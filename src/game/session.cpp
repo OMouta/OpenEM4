@@ -607,6 +607,7 @@ void Session::load_mission(std::string_view logical) {
 }
 
 void Session::State::run(const Order& order) {
+    // A caller deleted between the click and its tick drops the command (chosen without evidence).
     if (!world.registry.valid(order.caller)) {
         note(world, "issue " + order.command + " to " + order.caller_label + ": deleted before the command ran");
         return;
@@ -680,7 +681,8 @@ void Session::issue(std::string_view command, std::string_view caller_name, floa
     State& state = *state_;
     const World& world = state.world;
     const std::int64_t step = world.step_ms;
-    // The first tick boundary at or after the time asked for.
+    // The first tick boundary at or after the time asked for. When the original applies a click
+    // within its step is not known; this is chosen.
     const std::int64_t due = at_ms ? (*at_ms + step - 1) / step * step : world.now_ms;
     if (due < world.now_ms) throw std::invalid_argument("a command for " + number(static_cast<double>(*at_ms) / 1000) + " s cannot be issued at " + number(static_cast<double>(world.now_ms) / 1000) + " s");
     const Entity caller = find_object(caller_name);
@@ -698,6 +700,7 @@ void Session::run_until(std::int64_t ms) {
 std::size_t Session::frame(std::chrono::nanoseconds elapsed, std::int64_t until_ms) {
     State& state = *state_;
     if (elapsed < std::chrono::nanoseconds::zero()) throw std::invalid_argument("a frame cannot take negative time");
+    // Paused, commands wait too, so no script runs. Chosen without evidence (probe 8).
     if (state.paused) return 0;
     state.run_commands();
     const std::chrono::nanoseconds step = std::chrono::milliseconds(state.world.step_ms);

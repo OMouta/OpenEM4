@@ -96,6 +96,8 @@ struct World {
     std::map<std::string, std::vector<Entity>> names;
     std::uint64_t next_spawn = 0;
     std::int64_t now_ms = 0;
+    // The tick. The baseline gives the original's frame intervals, not its step; 50 ms is chosen
+    // (probe 8).
     std::int64_t step_ms = 50;
     // Map units per second. Chosen without evidence; T08 replaces them with the original's movement.
     float person_speed = 100;

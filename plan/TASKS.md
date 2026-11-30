@@ -464,8 +464,61 @@ Requires behavioural observations from T03/T06. Use synthetic scenes until the c
 
 Still open: macOS ARM64 numbers, which hosted CI will log from the ctest tier once these commits are pushed and which have not been collected; compile time and size with Apple Clang; the owner's confirmation of the selection. The checkbox stays open.
 
+**Item 2, Windows: the runtime on EnTT.** `src/game` holds the world in an EnTT 4.0.0 registry over `game::Entity`, a 64-bit identifier with a 32-bit slot and a 32-bit version. EnTT is now linked into `openem4_content` and so into the player; its licence is copied to `bin/licenses/EnTT.txt` as before. This builds on item 1's recommendation, which stays open.
+
+- Entities. Every object has `Identity` (spawn number, kind, map ID, name, prototype) and `Position`, `Commands` if it holds any, and `Actions` while its queue is not empty. The script handle is the identifier as slot and version. Passes follow the world's own spawn-order list, and `World::names` is the name index, lower case, in spawn order. A test deletes the van, spawns a truck into its slot under the next version, and a handle a script kept to the van fails as stale.
+- Traces. The six T06 scenarios in the table below print the same bytes before and after each commit. One test changed: a stale handle reports EnTT's first version, so `slot 2, generation 1` became `slot 2, generation 0`.
+- Lifetime. `Session::load_world` builds a world from a map after unloading the one loaded, `unload_world` releases it, and `generation()` counts both. Unloading runs the scripts' destructors, newest load first, then drops modules, the runtime, commands, the mission, entities, timers and pending commands. The registry outlives the world, so every identifier of an unloaded world stays invalid when the next world reuses its slots, and command and mission parts carry the generation in their handles. The trace stays readable until the next load. A test checks that nothing is live after an unload, that the old walker and command handles match nothing in the next world, and that 20 cycles of load, play and unload leave the heap after each unload at the same byte count.
+
+The tick and game speed. The baseline's mission captures show the original presenting uncapped at speed 1: medians of 5.7 to 5.9 ms, p99 of 10.9 to 12.1 ms, gaps up to 80 ms, CPU time equal to the interval. At game speed 2 the same ambulance trip took 8.0 s against 14.5 s, 1.9 to 2.0 times faster once human reaction is taken out, while the frame interval rose by about a tenth. So the original does not count mission time in frames of one length, and speed 2 about doubles simulated time per real second without halving the frame rate. Nothing recorded gives the tick length, whether the original's step is fixed or follows the frame, whether speed 2 runs twice the ticks or longer ones, what timers do while paused, or what happens after a stall.
+
+- Chosen: a fixed 50 ms tick, T06's, which every trace already uses. Game speed n runs n ticks per 50 ms of real time with the same tick, so both speeds give the same outcomes at a different rate. Pause runs nothing, commands issued meanwhile included. One frame catches up at most 250 ms of real time, 5 ticks at speed 1. Real time beyond that is dropped: simulated time falls behind the clock, and no tick is skipped or lengthened.
+- `Session::frame(elapsed, until)` is the frame driver. It runs the commands stamped for the current time, then the ticks that the elapsed real time makes due at the game speed, none past `until`. `run_until` runs ticks without real time, for tests and the harness.
+
+The order, stated once in `session.cpp` above `run_commands`. At each tick boundary t, first the actions advance to t, entities in spawn order; then the timers due by t fire, earliest due first, then in start order, and a timer started while timers fire waits a tick; then the commands stamped t run in the order issued. A command is stamped with the first boundary at or after the time it is issued for, by default the current time. Actions a callback pushes start when it returns. Everything runs on the caller's thread and nothing depends on container layout or hash order. Authored tests pin it:
+
+- Timers due at 1.010 and 1.020 both fire at 1.050, the one due at 1.010 first.
+- A timer due at a command's time fires before the command runs.
+- Two commands to one unit at one time run in issue order, and the second's `NEWLIST` aborts the first's move where it started.
+- A move that ends at a command's time finishes before the command runs. One tick earlier, the command aborts it at (297, 396).
+
+Frame rate. An authored scenario with an interval timer, a single timer that starts another, and five stamped orders, two of them at one time and one an insert that suspends a move, gives the same trace and the same captures at 6 s and 12 s when driven by `run_until`, at 30, 60 and 144 frames a second, at 60 frames and speed 2, and at irregular intervals of 0.1 to 120 ms with a 1.5 s stall every 40 frames. Another test runs frames, pause, speed, and a 2 s stall that runs 5 ticks, each firing its timer.
+
+The capture. `Session::capture()` returns text with the time, step and speeds; the next spawn, action and timer numbers; entities in spawn order with kind, map ID, name, prototype, position, commands and action queue; timers in start order; commands not yet run; command parts with their set-up calls; the mission; and each load's variables with their values (`PROCESS_ID`, globals and object instances in source order, static locals that have run). Floats are written as their bits. A handle is written as the spawn number of what it names, `stale` or `null`, and a command or mission part by its number. Left out: identifier slots and versions, the generation, pause, speed, real time owed, the trace and the counts of host calls. Not written: what a pointer points at, only its element, and whether two strings share characters. `game::digest` is 64-bit FNV-1a. A repeat run, a world loaded again in the same session and a fresh session give the same bytes. The runtime gained `script::Module::variables()` for this.
+
+Floating point between MSVC x64 and Apple Clang ARM64. The world's arithmetic is IEEE 754 addition, subtraction, multiplication, division and `sqrt` in double, then conversion to float. Time is integer milliseconds and nothing calls a transcendental function. Both targets do double arithmetic in hardware without extended precision, and IEEE 754 requires each of those operations to round correctly, so the results agree as long as both compilers emit the same operations. Apple Clang's default `-ffp-contract=on` may fuse `a + b * c` written as one expression into a single FMA rounding; MSVC x64 does not. Two sums had that form, a move's squared distance and the terrain height under a click. Each product is now its own statement, which leaves the Windows bits as they were. Not checked: whether Clang contracts anything in the interpreter's arithmetic, and whether the two C libraries print `%.2f` and `%.3f` the same at exact halfway values, which would change a trace but not a capture. Agreement is unconfirmed until the macOS digests are compared.
+
+Digests on Windows at revision `6a6f322`. Each scenario runs `openem4 --run mod:Maps/m01.e4m --root <LA Mod v2.1, where given> --root <Data> <orders> --digest`, unframed, with `--frames 30`, `60`, `144` and `irregular`, and with `--frames 60 --speed 2`. The six outputs of each scenario were byte-identical, and so was a repeat of the unframed run.
+
+| Scenario | Orders | Digest | Capture bytes |
+|---|---|---|---:|
+| Base `MoveTo` | `--issue 1 MoveTo worker01 -1100 1000 --for 10` | `a3d54247e6ca98f0` | 139,756 |
+| Interrupted | and `--issue 3 MoveTo worker01 -1500 800` | `68a00416d18cd8f9` | 139,756 |
+| LA Mod first | both orders | `685b4979cf50b617` | 251,084 |
+| Data on a vehicle | `--issue 1 MoveTo #15434 -1100 1000 --for 10` | `8da3888ec5d87910` | 139,756 |
+| LA on a vehicle | the same | `db8c3c153216dda5` | 251,084 |
+| Mission 01 | `--mission mod:Scripts/Game/Mission/1.script --for 5` | `0880328a4d99ed7c` | 141,266 |
+
+The frame-rate test prints `T07 digests: trace a3b15c9751529f5d, capture at 6 s 412cf3f728711024, at 12 s e4505ffccb9efa55` into ctest's output, which the hosted macOS log should repeat.
+
+Chosen without evidence, each marked in the code:
+
+- The 50 ms tick, game speed as more ticks of the same length, and speeds as whole numbers (probe 8; the T03 two-speed run records no discrete outcome).
+- Pause holds commands as well as ticks (probe 8).
+- The 250 ms catch-up bound, and dropping real time beyond it. No stall of the original was measured.
+- Actions, then timers, then commands at a boundary, and a timer due between boundaries firing at the next one (probes 8 and 9).
+- A command issued for a time between boundaries runs at the next one. A command whose caller is deleted before it runs is dropped with a trace line.
+- Unloading runs destructors, newest load first (probe 4).
+
+Still open:
+
+- macOS. Apple Clang has not compiled EnTT, the world or these tests in this project. The hosted run has to build, pass and print the same `T07 digests` line. The scenario digests above need the game, so CI cannot repeat them.
+- No registered host function spawns, deletes or issues a command from a script. A spawn inside a callback would not be undone with it, and a command issued while commands run would run in the same pass with nothing to bound it.
+- A player's click is stamped with the boundary current when a frame collects it, so which tick it lands on depends on when frames run. Replays keep the stamps.
+- No threads: the scheduler is item 3.
+
 - [ ] Compare Flecs and EnTT on spawn/delete, dispatch, component queries and handle stability across both architectures. Record timing, memory and maintenance implications; select one and retain the workload for regressions.
-- [ ] Implement world lifetime, stable entity IDs, simulation time, pause/game speed, due events, command ordering and deterministic state capture. Set tick behaviour from observed timing. Ensure rendering frequency cannot advance mission time.
+- [x] Implement world lifetime, stable entity IDs, simulation time, pause/game speed, due events, command ordering and deterministic state capture. Set tick behaviour from observed timing. Ensure rendering frequency cannot advance mission time.
 - [ ] Add the custom bounded job scheduler for independent work. Keep a serial comparison mode. Discard stale route/import results after world or topology changes. Compare 1-worker and multi-worker traces at different presentation rates.
 - [ ] Exercise concurrent targeting, deletion during callbacks, pending actions and profile unload. Verify discrete outcomes exactly and calibrate floating-point tolerances against meaningful effects such as reaching a trigger.
 

@@ -81,7 +81,9 @@ public:
     std::size_t frame(std::chrono::nanoseconds elapsed, std::int64_t until_ms = std::numeric_limits<std::int64_t>::max());
     void set_paused(bool paused);
     bool paused() const;
-    // Ticks per tick of real time, from 1. Game speed changes the rate only, never the tick.
+    // Ticks per tick of real time, from 1. Game speed changes the rate only, never the tick. The
+    // baseline fits speed 2 doubling the rate; whether the original lengthens its step instead is
+    // not known (probe 8), so this is chosen.
     void set_speed(int speed);
     int speed() const;
 
