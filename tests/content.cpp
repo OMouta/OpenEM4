@@ -503,3 +503,37 @@ TEST_CASE("Installed maps resolve the terrain files recorded in the local instal
         REQUIRE(campaign.terrain.rows == 16);
     }
 }
+
+namespace {
+// An 8 by 8 DXT1 image with its full chain of four mip levels.
+Bytes dds_image(std::string_view four_cc = "DXT1") {
+    Bytes file;
+    file.raw("DDS ").u32(124).u32(0x21007).u32(8).u32(8).u32(0).u32(0).u32(4);
+    while (file.data.size() < 76) file.u32(0);
+    file.u32(32).u32(0x4).raw(four_cc);
+    while (file.data.size() < 128) file.u32(0);
+    file.data.resize(128 + 32 + 8 + 8 + 8, std::byte{0x55});
+    return file;
+}
+}
+
+TEST_CASE("A block-compressed image lists the mip levels its file holds") {
+    const std::vector<std::byte> good = dds_image().data;
+    const content::DdsImage image = content::read_dds(good);
+    REQUIRE(image.info.four_cc == "DXT1");
+    REQUIRE(image.levels.size() == 4);
+    REQUIRE(image.levels[0].offset == 128);
+    REQUIRE(image.levels[0].size == 32);
+    REQUIRE(image.levels[1].width == 4);
+    REQUIRE(image.levels[1].size == 8);
+    REQUIRE(image.levels[3].width == 1);
+    REQUIRE(image.levels[3].offset + image.levels[3].size == good.size());
+
+    REQUIRE(content::read_dds(std::span(good).first(128 + 32 + 8 + 4)).levels.size() == 2);
+    REQUIRE_THROWS_WITH(content::read_dds(std::span(good).first(128 + 31)), ContainsSubstring("ends inside its first level"));
+    REQUIRE_THROWS_WITH(content::read_dds(dds_image("ATI2").data), ContainsSubstring("'ATI2' is not supported"));
+    Bytes wide_blocks = dds_image("DXT5");
+    wide_blocks.data.resize(128 + 64 + 16 + 16 + 16);
+    REQUIRE(content::read_dds(wide_blocks.data).levels.size() == 4);
+    REQUIRE(content::read_dds(wide_blocks.data).levels[0].size == 64);
+}
