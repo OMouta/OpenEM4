@@ -103,7 +103,7 @@ Models by kind: static, with vertex animation (`M` and `A` records) and skeletal
 
 ### Vertex animation
 
-An `M` record names a frame (animation name plus frame number) with one integer; the `A` records after it give vertex, position and normal. Positions are offsets from the base vertex. In 223 of the 225 base models with frames, adding a frame's positions to the base vertices keeps the distances between vertices closer to the base model's than using them in place, and for vertices more than 10 units from the origin, 856,946 of 865,733 frame positions lie closer to zero than to the vertex. In LA Mod's aerial ladder the first frame of each animation is zero at every vertex. The `M` value's unit is open.
+An `M` record names a frame (animation name plus frame number) with one integer; the `A` records after it give vertex, position and normal. Positions are offsets from the base vertex. In 223 of the 225 base models with frames, adding a frame's positions to the base vertices keeps the distances between vertices closer to the base model's than using them in place, and for vertices more than 10 units from the origin, 856,946 of 865,733 frame positions lie closer to zero than to the vertex. In LA Mod's aerial ladder the first frame of each animation is zero at every vertex. The `M` value is the milliseconds to the next frame, as in VMO; the T05 notes give the evidence.
 
 ### Skeletal models
 
@@ -124,7 +124,7 @@ Established from the 542 flagged skeletal models unless stated:
 - The 16 matrix values are the identity (16384 is 1) in every base bone. Some mod exporters store a rotation and translation there; 1,300 mod bones differ from the identity. The 8 following values are zero except in 50 bones, 6 of them in Data.
 - Weights of one vertex sum to 1022–1024 in every base model and in 521 of the 542; 21 mod models fall outside.
 
-All 673 skeletal models other than SC's `Shooter.V3O` now decode into `V3oModel::bones` and `V3oModel::blends`. `build_mesh` refuses them, because vertices in bone space need a pose.
+All 673 skeletal models other than SC's `Shooter.V3O` now decode into `V3oModel::bones` and `V3oModel::blends`. `scene::skin` places their vertices from a pose.
 
 ### Rejected V3O files
 
@@ -151,11 +151,11 @@ Binary, little-endian. 516 files: Data 178, LA 54, BH 100, MT 54, SC 130. A layo
 
 - Bone names and their order equal the model's `K` records in all 474 flagged skeletal models with a VMO beside them. The VMO version matches the model's VNUM in all but 11 of them.
 - Each matrix is relative to the bone's parent. Chaining them from the root over the first animation maps each `BP` position and the `D` position of the same vertex to the same point in 465 of those 474 models.
-- Frame times are multiples of 33⅓ rounded to whole numbers (33, 67, 100, 133, 167, 333 are the most common), so they read as milliseconds at 30 keys per second. The last frame of every animation has time 1.
+- Frame times are multiples of 33⅓ rounded to whole numbers (33, 67, 100, 133, 167, 333 are the most common), so they read as milliseconds at 30 keys per second. Each is the time from a frame to the next, and the last frame of every animation has time 1.
 - 493 files start with `BindPose`; others start with an animation such as `rotate` or `BoneReference`. 141 base person files hold only `BindPose`. `Data/Models/Persons/adult_anim.vmo` holds 187 animations on the 20-bone adult skeleton. `Specs/animationinfo.xml` lists 187 `animation` entries with `name`, `mode` and `speed` under `adultset`, naming the same animations except that it lists `BindPose` twice and omits `zombiewalk`.
-- 183 mod skeletal models have no VMO beside them (BH 101, MT 6, SC 76), and 182 of them use the adult skeleton. Which file supplies their bind pose is open.
+- 183 mod skeletal models have no VMO beside them (BH 101, MT 6, SC 76), and 182 of them use the adult skeleton. With `adult_anim.vmo`'s `BindPose`, `BP` and `D` positions agree in 179 of those 182. In 65 mod models the `K` matrix holds each bone's bind transform relative to its parent, stored by columns, and it brings `BP` and `D` together in the 3 of them without a VMO.
 
-No reader exists for VMO yet.
+`read_vmo` reads all 516 files.
 
 ## E4P prototypes
 
@@ -204,7 +204,7 @@ How the kinds are told apart:
 - **Particle references** come in three forms. 292 prototypes have `isparticle` 1 and a `ModelName` with no prefix or extension; 290 of those name a file in `Emitters` in their own root or Data. `Explosion/Emitter` names an `Emitters/*.xml` file by `mod:` path in 1,811 prototypes. `FireChild/LargeFire` and `SmallFire` name an emitter by bare name in `Effect`; 8,264 of 8,330 name a file in `Emitters`.
 - **Animations** are `animations/animation` entries and the default in `defanim`. In prototypes whose model has vertex animation, 1,179 of 1,200 `animation` names are frame names in that model without the frame number.
 
-The engine reads the root's `ModelName` and, for every `Child` directly under a top-level element, `Filename`, `PosX`, `PosY`, `PosZ` and `Rotation`. A child whose model is skeletal or that fails to load is reported and left out. Nothing else is read yet.
+The engine reads the root's `ModelName`, `defanim` and the modes in `animations`, and for every `Child` directly under a top-level element, `Filename`, `PosX`, `PosY`, `PosZ` and `Rotation`. A child that fails to load is reported and left out. Nothing else is read yet.
 
 ## Maps and terrain
 
