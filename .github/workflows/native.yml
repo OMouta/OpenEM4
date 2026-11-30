@@ -1,0 +1,65 @@
+name: Native builds
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64
+      - uses: actions/checkout@v4
+        with:
+          repository: microsoft/vcpkg
+          ref: ba33ef1a2fb3c6519e819cd767bb8fd1677f1323
+          path: build/vcpkg
+      - name: Cache offline shader compiler
+        id: shader-tool
+        uses: actions/cache@v4
+        with:
+          path: build/vcpkg/installed
+          key: shadercross-windows-2025-ba33ef1a2fb3c6519e819cd767bb8fd1677f1323
+      - name: Build ShaderCross
+        if: steps.shader-tool.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          build/vcpkg/bootstrap-vcpkg.bat -disableMetrics
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          build/vcpkg/vcpkg.exe install sdl3-shadercross:x64-windows --classic --vcpkg-root="$PWD/build/vcpkg"
+      - name: Configure and build
+        shell: pwsh
+        run: |
+          $tool = (Get-Item build/vcpkg/installed/x64-windows/tools/sdl3-shadercross/shadercross.exe).FullName
+          cmake --preset native "-DSHADERCROSS=$tool"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build --preset native
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory build/metal-shaders | Out-Null
+          foreach ($stage in 'vertex', 'fragment') {
+            & $tool "shaders/triangle.$stage.hlsl" -t $stage -o "build/metal-shaders/triangle.$stage.msl"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+      - run: ctest --preset native
+      - uses: actions/upload-artifact@v4
+        with:
+          name: metal-shaders
+          path: build/metal-shaders/
+          retention-days: 1
+  mac:
+    needs: windows
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: metal-shaders
+          path: build/metal-shaders
+      - name: Configure and build
+        run: |
+          test "$(uname -m)" = arm64
+          cmake --preset native -DOPENEM4_SHADER_DIR="$PWD/build/metal-shaders"
+          cmake --build --preset native
+      - run: ctest --preset native
