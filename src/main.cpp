@@ -7,7 +7,9 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -46,10 +48,14 @@ constexpr const char* usage =
     "      bodies that do not parse.\n"
     "  openem4 --run <map> --root <dir> [--root <dir>...] [--mission <logical>]\n"
     "          [--issue <seconds> <command> <object> <x> <y>]... --for <seconds>\n"
+    "          [--frames <per second> | --frames irregular] [--speed <n>] [--digest]\n"
     "      Run scripts headless on a map such as mod:Maps/m01.e4m: load every command script and\n"
     "      the mission, if given, and run its Start. At each --issue time, give the command to the\n"
     "      object, named or as #<map ID>, as a click on the floor at (x, y). Print the trace after\n"
-    "      the given simulated time, then the host functions run. Exit 1 if a callback failed.";
+    "      the given simulated time, then the host functions run. Exit 1 if a callback failed.\n"
+    "      --frames drives the ticks from frames of real time at a steady rate, or at intervals of\n"
+    "      0.1 to 120 ms with a 1.5 s stall every 40 frames, at game speed --speed (1 by default).\n"
+    "      Without it, ticks run back to back. --digest prints the state capture's digest last.";
 
 // Prints each candidate as selected, found or missing. Returns 1 if none exists.
 int print_lookup(const std::vector<std::string_view>& args) {
@@ -104,6 +110,28 @@ void print_script(const std::filesystem::path& file) {
     for (const std::string& line : unparsable) std::printf("unparsable %s\n", line.c_str());
 }
 
+// Drives a session to a simulated time with frames of real time: rate frames a second, or
+// "irregular", intervals of 0.1 to 120 ms from splitmix64 with a fixed seed and a 1.5 s stall
+// every 40 frames.
+void drive(game::Session& session, std::string_view rate, std::int64_t end) {
+    if (rate == "irregular") {
+        std::uint64_t state = 7;
+        for (int frame = 1; session.world().now_ms < end; ++frame) {
+            std::uint64_t z = state += 0x9e3779b97f4a7c15u;
+            z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9u;
+            z = (z ^ (z >> 27)) * 0x94d049bb133111ebu;
+            z ^= z >> 31;
+            const std::int64_t interval = frame % 40 == 0 ? 1'500'000'000 : static_cast<std::int64_t>(100'000 + z % 120'000'000);
+            session.frame(std::chrono::nanoseconds(interval), end);
+        }
+        return;
+    }
+    const double per_second = std::atof(std::string(rate).c_str());
+    if (!(per_second >= 1 && per_second <= 100'000)) throw std::runtime_error("--frames takes frames per second, from 1 to 100000, or 'irregular'\n" + std::string(usage));
+    const std::chrono::nanoseconds interval(std::llround(1e9 / per_second));
+    while (session.world().now_ms < end) session.frame(interval, end);
+}
+
 // Returns 1 if a callback failed.
 int run_scenario(const std::vector<std::string_view>& args) {
     struct Order {
@@ -115,6 +143,9 @@ int run_scenario(const std::vector<std::string_view>& args) {
     std::string mission;
     std::vector<Order> orders;
     double duration = -1;
+    std::string frames;
+    int speed = 1;
+    bool digest = false;
     for (std::size_t i = 2; i < args.size(); ++i) {
         const auto value = [&]() -> std::string {
             if (++i >= args.size()) throw std::runtime_error(std::string(args[i - 1]) + " needs a value\n" + usage);
@@ -131,6 +162,12 @@ int run_scenario(const std::vector<std::string_view>& args) {
             orders.push_back(order);
         } else if (args[i] == "--for") {
             duration = std::atof(value().c_str());
+        } else if (args[i] == "--frames") {
+            frames = value();
+        } else if (args[i] == "--speed") {
+            speed = std::atoi(value().c_str());
+        } else if (args[i] == "--digest") {
+            digest = true;
         } else {
             throw std::runtime_error("Unknown argument " + std::string(args[i]) + "\n" + usage);
         }
@@ -144,9 +181,16 @@ int run_scenario(const std::vector<std::string_view>& args) {
     session.load_commands();
     if (!mission.empty()) session.load_mission(mission);
     for (const Order& order : orders) session.issue(order.command, order.object, order.x, order.y, ms(order.at));
-    session.run_until(ms(duration));
+    session.set_speed(speed);
+    if (frames.empty()) session.run_until(ms(duration));
+    else drive(session, frames, ms(duration));
     for (const std::string& line : session.world().trace) std::printf("%s\n", line.c_str());
     for (const auto& [signature, count] : session.executed()) std::printf("executed %zu %s\n", count, signature.c_str());
+    if (digest) {
+        const std::string capture = session.capture();
+        std::printf("digest %016llx of %zu bytes at %.3f s\n", static_cast<unsigned long long>(game::digest(capture)), capture.size(),
+                    static_cast<double>(session.world().now_ms) / 1000);
+    }
     return session.failed() ? 1 : 0;
 }
 
