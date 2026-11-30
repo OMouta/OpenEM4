@@ -1276,6 +1276,7 @@ TEST_CASE("An authored map yields heights, the terrain reference, prototypes and
         REQUIRE(crate.bounds == std::array{9.5f, -21.0f, -782.0f, 11.5f, -19.0f, -780.0f});
         REQUIRE(crate.animation == "none");
         REQUIRE(crate.children == std::vector<std::uint32_t>{31, 32});
+        REQUIRE(crate.commands.empty());
         REQUIRE(crate.path.empty());
 
         REQUIRE(map.objects[1].type == 8);
@@ -1285,6 +1286,7 @@ TEST_CASE("An authored map yields heights, the terrain reference, prototypes and
         REQUIRE(map.objects[2].type == 16);
         REQUIRE(map.objects[2].position == std::array{-5.0f, 6.0f, 7.0f});
         REQUIRE(map.objects[2].children.empty());
+        REQUIRE(map.objects[2].commands == std::vector<std::string>{"EnterCar", "MoveTo"});
         REQUIRE(map.objects[2].path == "Person West");
     }
 

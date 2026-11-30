@@ -377,9 +377,9 @@ E4mObject object(ByteReader& reader) {
     reader.skip(4);
     result.animation = narrow(reader);
 
-    // Command names, for example "EnterCar" on a firefighter.
     const std::uint32_t commands = reader.count(5, "command");
-    for (std::uint32_t i = 0; i < commands; ++i) narrow(reader);
+    result.commands.reserve(commands);
+    for (std::uint32_t i = 0; i < commands; ++i) result.commands.push_back(narrow(reader));
     reader.skip(4);
     skip_list(reader, 4, "object list");
     reader.skip(4);
