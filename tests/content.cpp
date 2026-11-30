@@ -969,10 +969,13 @@ TEST_CASE("A file reached through a link must stay inside its content root") {
     const std::array roots{mod};
 
     SECTION("a file or directory link that leaves the root is rejected and named") {
+        // The message names the target with links followed, which also expands a short 8.3 name
+        // in the temporary directory's own path.
+        const std::string secret = std::filesystem::canonical(outside / "Maps/secret.eft").generic_string();
         REQUIRE_THROWS_WITH(content::find_logical(roots, "mod:Maps/secret.eft"),
-                            ContainsSubstring("'mod:Maps/secret.eft' links to " + (outside / "Maps/secret.eft").generic_string() + ", outside the content root"));
+                            ContainsSubstring("'mod:Maps/secret.eft' links to " + secret + ", outside the content root"));
         REQUIRE_THROWS_WITH(content::find_logical(roots, "mod:Links/Maps/secret.eft"),
-                            ContainsSubstring("'mod:Links/Maps/secret.eft' links to " + (outside / "Maps/secret.eft").generic_string()));
+                            ContainsSubstring("'mod:Links/Maps/secret.eft' links to " + secret));
     }
     SECTION("a link that stays inside the root is followed") {
         REQUIRE(content::find_logical(roots, "mod:Links/inside.eft") == mod / "Links/inside.eft");
