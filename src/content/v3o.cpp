@@ -1,61 +1,15 @@
 #include "content/v3o.hpp"
 #include "content/error.hpp"
+#include "content/packed.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cstdio>
 #include <string_view>
-#include <zlib.h>
 
 namespace content {
 namespace {
-// The largest base-game model inflates to 5 MiB.
+// Plain-text models. The largest base-game model is 5 MiB.
 constexpr std::size_t max_text_size = 64 * 1024 * 1024;
-constexpr std::size_t packed_header_size = 20;
-constexpr std::array packed_signature{std::byte{0xD3}, std::byte{0xC0}, std::byte{0x37}, std::byte{0x13}};
-
-std::uint32_t u32_at(std::span<const std::byte> data, std::size_t offset) {
-    std::uint32_t value = 0;
-    for (std::size_t i = 0; i < 4; ++i) value |= std::to_integer<std::uint32_t>(data[offset + i]) << (8 * i);
-    return value;
-}
-
-// Packed layout: signature, 4 bytes, inflated size, 8 bytes, then one zlib stream to end of file.
-std::string inflate_packed(std::span<const std::byte> data) {
-    if (data.size() < packed_header_size) throw Error("packed V3O is shorter than its header");
-    const std::size_t declared = u32_at(data, 8);
-    const std::size_t compressed = data.size() - packed_header_size;
-    // Deflate cannot expand by more than about 1032 to 1.
-    if (declared > max_text_size || declared / 1032 > compressed) {
-        throw Error("packed V3O declares " + std::to_string(declared) + " bytes from " +
-                    std::to_string(compressed) + " compressed bytes");
-    }
-
-    std::string text(declared, '\0');
-    z_stream stream{};
-    stream.next_in = const_cast<Bytef*>(reinterpret_cast<const Bytef*>(data.data() + packed_header_size));
-    stream.avail_in = static_cast<uInt>(compressed);
-    stream.next_out = reinterpret_cast<Bytef*>(text.data());
-    stream.avail_out = static_cast<uInt>(declared);
-    if (inflateInit(&stream) != Z_OK) throw Error("zlib failed to initialise");
-    const int status = inflate(&stream, Z_FINISH);
-    const std::size_t produced = stream.total_out;
-    const std::size_t unread = stream.avail_in;
-    const std::string damage = stream.msg ? stream.msg : "";
-    inflateEnd(&stream);
-
-    // 130 base-game models and most of LA Mod's stop without the final deflate block and
-    // checksum. zlib reports those as Z_BUF_ERROR, so the declared size decides completeness.
-    if (status != Z_STREAM_END && status != Z_BUF_ERROR) throw Error("packed V3O stream is damaged: " + damage);
-    if (produced != declared) {
-        throw Error("packed V3O inflated to " + std::to_string(produced) + " bytes, header declares " +
-                    std::to_string(declared));
-    }
-    if (unread != 0) {
-        throw Error(std::to_string(unread) + " compressed bytes remain after the declared " +
-                    std::to_string(declared) + " of packed V3O text");
-    }
-    return text;
-}
 
 std::string_view trim(std::string_view text) {
     const auto blank = [](char c) { return c == ' ' || c == '\t' || c == '\r'; };
@@ -308,8 +262,9 @@ private:
 V3oModel read_v3o(std::span<const std::byte> data) {
     // Mods ship DDS images under this extension, some of them in the packed container.
     constexpr std::string_view dds_signature = "DDS ";
-    if (data.size() >= packed_signature.size() && std::equal(packed_signature.begin(), packed_signature.end(), data.begin())) {
-        const std::string text = inflate_packed(data);
+    if (is_packed(data)) {
+        const std::vector<std::byte> payload = inflate_packed(data);
+        const std::string_view text(reinterpret_cast<const char*>(payload.data()), payload.size());
         if (text.starts_with(dds_signature)) throw Error("a packed DDS image, not a model");
         return Parser(text).parse();
     }

@@ -1,5 +1,6 @@
 #include "content/error.hpp"
 #include "content/map.hpp"
+#include "content/packed.hpp"
 #include "content/prototype.hpp"
 #include "scene/mesh.hpp"
 #include <catch2/catch_test_macros.hpp>
@@ -129,6 +130,7 @@ constexpr std::string_view arm_text =
     "CBOX, 0.000, -0.500, 0.000, 3.500, 0.500, 0.000\r\n";
 
 std::span<const std::byte> bytes_of(std::string_view text) { return std::as_bytes(std::span(text)); }
+std::string_view as_text(std::span<const std::byte> data) { return {reinterpret_cast<const char*>(data.data()), data.size()}; }
 
 // Drops the last value of every record with this tag, as some mod tools write them.
 std::string without_last_value(std::string_view text, std::string_view tag) {
@@ -554,6 +556,13 @@ TEST_CASE("A prototype resolves to its model and texture through logical paths")
         const content::PrototypeAssets moved = content::load_prototype(roots, "mod:Prototypes/Props/crate.e4p");
         REQUIRE(moved.textures[0].file == root.path / "basedata/crate_skin.dds");
         REQUIRE(moved.textures[0].dds->width == 16);
+    }
+    SECTION("a texture in the packed container is read through it") {
+        root.write("Models/Props/crate_skin.dds", packed(as_text(dds_header(16, 32, "DXT3").data)).data);
+        const content::PrototypeAssets unpacked = content::load_prototype(roots, "mod:Prototypes/Props/crate.e4p");
+        REQUIRE(unpacked.textures[0].dds->width == 16);
+        REQUIRE(unpacked.textures[0].dds->height == 32);
+        REQUIRE(unpacked.textures[0].dds->four_cc == "DXT3");
     }
     SECTION("a texture found nowhere leaves the surface without a file") {
         std::filesystem::remove(root.path / "Models/Props/crate_skin.dds");
@@ -1393,6 +1402,14 @@ TEST_CASE("A block-compressed image lists the mip levels its file holds") {
     wide_blocks.data.resize(128 + 64 + 16 + 16 + 16);
     REQUIRE(content::read_dds(wide_blocks.data).levels.size() == 4);
     REQUIRE(content::read_dds(wide_blocks.data).levels[0].size == 64);
+
+    // Mods store some images in the packed container. The viewer reads their levels from the payload.
+    const Bytes container = packed(as_text(good));
+    REQUIRE(content::is_packed(container.data));
+    REQUIRE(!content::is_packed(good));
+    const std::vector<std::byte> payload = content::inflate_packed(container.data);
+    REQUIRE(payload == good);
+    REQUIRE(content::read_dds(payload).levels.size() == 4);
 }
 
 // Needs a lawful installation. Set OPENEM4_GAME_DATA to its Data directory to run it.

@@ -1,5 +1,6 @@
 #include "model_view.hpp"
 #include "content/error.hpp"
+#include "content/packed.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -201,7 +202,8 @@ SDL_GPUTexture* ModelView::texture_for(const content::TextureFile& file) {
 
     SDL_GPUTexture* texture = fallback_texture_;
     try {
-        const std::vector<std::byte> data = content::read_file(file.file);
+        std::vector<std::byte> data = content::read_file(file.file);
+        if (content::is_packed(data)) data = content::inflate_packed(data);
         const content::DdsImage image = content::read_dds(data);
         const SDL_GPUTextureFormat format = block_format(image.info.four_cc);
         if (!SDL_GPUTextureSupportsFormat(device_, format, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_SAMPLER)) {

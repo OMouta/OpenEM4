@@ -1,4 +1,5 @@
 #include "content/prototype.hpp"
+#include "content/packed.hpp"
 #include <algorithm>
 #include <cctype>
 
@@ -43,7 +44,12 @@ PrototypeAssets load_prototype(Roots roots, std::string_view logical) {
             for (const std::filesystem::path& candidate : candidates) {
                 if (!std::filesystem::is_regular_file(candidate)) continue;
                 texture.file = candidate;
-                if (has_dds_extension(surface.texture)) texture.dds = read_dds_header(read_file_start(candidate, 128));
+                if (has_dds_extension(surface.texture)) {
+                    // Mods store some images in the packed container that models use.
+                    std::vector<std::byte> head = read_file_start(candidate, 128);
+                    if (is_packed(head)) head = inflate_packed(read_file(candidate));
+                    texture.dds = read_dds_header(head);
+                }
                 break;
             }
             return texture;

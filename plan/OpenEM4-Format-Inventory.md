@@ -219,10 +219,10 @@ E4M: 55 files (Data 29 including `default.e4m`, LA 18, BH 3, MT 2, SC 3), all st
 | DDS DXT1 | 3,613 (one under `.v3o`) | header and mip levels |
 | DDS uncompressed, 32-bit | 1,347 | header only; `read_dds` rejects the pixel format |
 | DDS uncompressed, 24-, 16- and 8-bit | 32 (one under `.ico`) | header only |
-| DDS in the packed container | 761 | rejected as "not a DDS header" |
+| DDS in the packed container | 761 (755 under `.dds`) | as plain DDS once inflated |
 | PNG, JPEG, TGA, BMP | 4,850, 1,205, 307, 38 | not read |
 
-TGA files are type 2 (uncompressed, 233 with 32 bits and 64 with 24) or type 10 (run-length, 10). `.tex`: two UTF-16 text files and two binary files in Data. Model surfaces name `.dds` in 9,581 cases, `.png` in 8,654, `.jpg` or `.jpeg` in 2,337, `.bmp` in 87, `.tif` in 39 (Data, where no `.tif` exists), `.tga` in 7, `.tex` in 5, `.webp` in 1 and nothing in 129. Only DDS headers are read for model textures; a texture found in the packed container makes `load_prototype` fail.
+TGA files are type 2 (uncompressed, 233 with 32 bits and 64 with 24) or type 10 (run-length, 10). `.tex`: two UTF-16 text files and two binary files in Data. Model surfaces name `.dds` in 9,581 cases, `.png` in 8,654, `.jpg` or `.jpeg` in 2,337, `.bmp` in 87, `.tif` in 39 (Data, where no `.tif` exists), `.tga` in 7, `.tex` in 5, `.webp` in 1 and nothing in 129. `load_prototype` reads only DDS headers for model textures, inflating a packed one first.
 
 ## Particles and emitters
 
