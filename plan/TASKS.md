@@ -2,7 +2,7 @@
 
 Work from [the product specification](spec.md). The [research brief](OpenEM4-Research-Brief.md) defines the questions, the [technical report](OpenEM4-Technical-Research.md) covers public evidence, and the [local installation study](OpenEM4-Local-Installation-Study.md) records what was actually inspected. The order below follows dependencies. Section numbers refer to the spec.
 
-**Start here:** use the existing Steam Deluxe evidence in T00. Open T01 to identify reference editions, T02 for the native build, and T03 for the Windows baseline. The first playable-content work is T04–T05. Start the script investigation in T06 alongside it. A working model viewer alone tells us little about whether a mission will run.
+**Start here:** use the existing Steam Deluxe evidence in T00. Use the T01 reference inventory for T02 native builds and T03 Windows baseline work. The first playable-content work is T04–T05. Start the script investigation in T06 alongside it. A working model viewer alone tells us little about whether a mission will run.
 
 Check off an item when its stated outcome has evidence. For an original-game observation, record edition, executable hash, mod/profile, setup, action, expected and observed result, and repeatability. For an engine result, also record revision, platform and test command or replay. Keep proprietary inputs local. If a result varies, record the range and what remains unexplained.
 
@@ -17,10 +17,10 @@ These checks establish historical observations. Native rendering, command execut
 
 ## T01. Identify reference editions and sources · Spec sections 1–5, 17
 
-Depends on T00 for the local edition. Synthetic engine work can proceed independently.
+Evidence: [reference editions and source inventory](OpenEM4-Reference-Inventory.md).
 
-- [ ] Inventory the terms supplied with each available edition, public manuals, editor, mod documentation and candidate dependencies. For each source, record who published it, the permitted use and what may enter public tests. Track missing retail, 911 and localized references separately.
-- [ ] List candidate editions and identify which have a working reference installation.
+- [x] Inventory the terms supplied with each available edition, public manuals, editor, mod documentation and candidate dependencies. For each source, record who published it, the permitted use and what may enter public tests. Track missing retail, 911 and localized references separately.
+- [x] List candidate editions and identify which have a working reference installation.
 
 ## T02. Bring up both native builds · Spec sections 3, 7, 14–16
 
