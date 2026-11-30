@@ -23,10 +23,11 @@ PrototypeAssets load_prototype(Roots roots, std::string_view logical) {
 
     const std::filesystem::path model_file = reading(logical, [&] { return find_logical(roots, assets.model_reference); });
     assets.model = reading(assets.model_reference, [&] { return read_v3o(read_file(model_file)); });
+    const std::vector<Candidate> model_candidates = trace_logical(roots, assets.model_reference).candidates;
 
     for (const V3oSurface& surface : assets.model.surfaces) {
-        // The base game keeps some textures beside the model and others in a shared basedata
-        // directory. A texture found in neither leaves the surface without a file.
+        // The original looked beside the model in each root, then at the top of each root, then in
+        // the base installation's basedata. It never opened a mod's basedata.
         const std::string texture_logical = assets.model_reference + " surface '" + surface.name + "' texture '" + surface.texture + "'";
         assets.textures.push_back(reading(texture_logical, [&] {
             TextureFile texture;
@@ -35,8 +36,10 @@ PrototypeAssets load_prototype(Roots roots, std::string_view logical) {
             if (!plain_name) return texture;
 
             const std::filesystem::path name(std::u8string(surface.texture.begin(), surface.texture.end()));
-            std::vector<std::filesystem::path> candidates{model_file.parent_path() / name};
-            for (const std::filesystem::path& root : roots) candidates.push_back(root / "basedata" / name);
+            std::vector<std::filesystem::path> candidates;
+            for (const Candidate& model : model_candidates) candidates.push_back(model.file.parent_path() / name);
+            for (const std::filesystem::path& root : roots) candidates.push_back(root / name);
+            candidates.push_back(roots.back() / "basedata" / name);
             for (const std::filesystem::path& candidate : candidates) {
                 if (!std::filesystem::is_regular_file(candidate)) continue;
                 texture.file = candidate;

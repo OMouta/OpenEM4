@@ -411,6 +411,27 @@ TEST_CASE("A prototype resolves to its model and texture through logical paths")
     }
 }
 
+TEST_CASE("A model texture is looked for in the order the original game opened candidates") {
+    const TemporaryRoot root;
+    const std::filesystem::path mod = root.path / "mod", base = root.path / "base";
+    const std::array roots{mod, base};
+    root.write("mod/Prototypes/Props/crate.e4p", crate_prototype().data);
+    root.write("mod/Models/Props/crate.v3o", packed(pyramid_text).data);
+    const auto found = [&] { return content::load_prototype(roots, "mod:Prototypes/Props/crate.e4p").textures.at(0).file; };
+
+    // Each copy is removed in turn, so every candidate is shown to come before the next.
+    const std::array order{"mod/Models/Props/crate_skin.dds", "base/Models/Props/crate_skin.dds", "mod/crate_skin.dds",
+                           "base/crate_skin.dds", "base/basedata/crate_skin.dds"};
+    for (const char* copy : order) root.write(copy, dds_header(8, 8, "DXT1").data);
+    root.write("mod/basedata/crate_skin.dds", dds_header(8, 8, "DXT1").data);
+    for (const char* copy : order) {
+        REQUIRE(found() == root.path / copy);
+        std::filesystem::remove(root.path / copy);
+    }
+    // A mod's basedata is not searched.
+    REQUIRE(found().empty());
+}
+
 // Needs a lawful installation. Set OPENEM4_GAME_DATA to its Data directory to run it.
 TEST_CASE("The installed ambulance prototype reproduces the recorded model and texture facts") {
     const char* data_directory = std::getenv("OPENEM4_GAME_DATA");

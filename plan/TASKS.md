@@ -124,7 +124,7 @@ A one-off local inventory read the references stored in Data and the four mods. 
 | LA - South Central | 7,584 | 7,135 | 2,452 | 1,209 |
 
 - Language files: Data's metastrings.xml names 31 as `lang:<file>.xml`. Each mod's names 28 as `mod:Lang/en/<file>.xml`. Every root holds only `Lang/en`.
-- 68 texture names in mod models, 12 to 31 per mod, are found only beside the model's path under Data. `load_prototype` does not look there.
+- 68 texture names in mod models, 12 to 31 per mod, are found only beside the model's path under Data. `load_prototype` now looks there, in the order the trace below records: the model's directory in each root, then the top of each root, then the last root's basedata.
 
 The EngineProbe trace of 27 September 2026 covers one LA - South Central session of about 60 minutes. It records failed opens as NTSTATUS codes: 36,880 opens failed with 0xC0000034 (name not found), 10,263 with 0xC000003A (path not found) and 3 with 0xC0000033 (invalid name). The earlier search looked for Win32 errors 2 and 3, which is why it found no failed mod open. Apart from each mod's e4mod.info, nothing under Mods was opened until LA - South Central was mounted 190 seconds in. After that, grouping consecutive opens of one relative path shows:
 
@@ -172,7 +172,7 @@ Mission 01 draws as its opening scene: the crane collapsed across the scaffolded
 
 - A map object's position and nine rotation values place its prototype the same way a child's do.
 - Terrain tiles and the height grid sit where T04 records. Each tile is a mesh with a vertex at every height sample it covers.
-- Textures missing beside a model are in `Data/basedata`. The loader looks beside the model, then in each root's `basedata`.
+- Textures missing beside a model are in `Data/basedata`. The loader looks in the model's directory in each root, then at the top of each root, then in the last root's `basedata`, the order the original opened them.
 - Attached children named without a path, such as `funnelsmoke04`, are particle effects. A child that fails to load is reported and left out, and its parent still draws.
 
 The viewer's shading is one fixed light for legibility, and it cuts out texels under half alpha so foliage has holes. It does not reproduce the original's lighting, materials or blending. Each object is drawn with its own draw calls and terrain tiles have no mip levels.
