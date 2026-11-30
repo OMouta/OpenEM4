@@ -184,7 +184,7 @@ Vocabulary across all 11,802 binary files. Occurrences, files, then attributes w
 | `RigidBody/Joint` | 2,332 | 63 | body:i, class:i, stopHi:f, stopLo:f, and in some: ax, ay, az, ax1–az2, stopHi2, stopLo2 (all f) |
 | `RouterCollisions/Collision` | 24,671 | 6,589 | body:i, collision:i, geom:i |
 | `contvol` | 94 | 94 | rotation:s, with `extents` and `position` children holding x, y, z:f |
-| `lights/light` | 52,598 | 2,341 | billboard:i, brightlight:i, burnstatus:i, capintensity:i, color:i, corona:i, coronasize:f, coronatex:s, darklight (52,555):i, flashfreq:f, flashoffs:f, id:i, ilimit:f, lightmap:s, lighttype:i (1–4), lightvis:i (0–2), offset:s, polylightmap (12):s, radiate:i |
+| `lights/light` | 52,598 | 2,341 | billboard:i, brightlight:i, burnstatus:i, capintensity:i, color:i, corona:i, coronasize:f, coronatex:s, darklight (52,555):i, flashfreq:f, flashoffs:f, id:i, ilimit:f, lightmap:s, lighttype:i (0–9), lightvis:i (0–2), offset:s, polylightmap (12):s, radiate:i |
 | `light/points/point` | 210,392 | 2,341 | x, y, z:f; four per light |
 | `light/polydata` | 52,532 | 2,305 | polygon:i, with 63,076 `litpolygon` (litpolycolor:i, texture:s, textured:i) holding 321,924 `point` (x, y, z:f) |
 | `light/litpolygon` | 66 | 36 | litpolycolor:i, polygon:i, textured:i, with 192 `point` |
@@ -201,10 +201,10 @@ How the kinds are told apart:
 - **Named children** are `Child` elements under `Children`, `Doors`, `Wheels`, `Superstructures`, `Walls` and `Ceiling`. Each names a prototype in `Filename` and places it with `PosX`–`PosZ` and a nine-value `Rotation`. `Type` is 0 under `Children`, `Walls` and `Ceiling`, 3 under `Doors`, 2 under `Wheels` and 4 under `Superstructures`.
 - **Collision shapes** are `PhysicsObject/RigidBody/Geom` elements, each with a class, a size (length, width and height, or a radius), mass and friction; `RigidBody/Joint` elements join bodies; `RouterCollisions/Collision` entries name a body and geom. `contvol` is a separate volume with extents.
 - **Lights** are `lights/light` elements: four points, colour, corona, flash frequency and offset, light map, and lit polygons.
-- **Particle references** come in three forms. 292 prototypes have `isparticle` 1 and a `ModelName` with no prefix or extension; 290 of those name a file in `Emitters` in their own root or Data. `Explosion/Emitter` names an `Emitters/*.xml` file by `mod:` path in 1,811 prototypes. `FireChild/LargeFire` and `SmallFire` name an emitter by bare name in `Effect`; 8,264 of 8,330 name a file in `Emitters`.
+- **Particle references** come in three forms. 292 prototypes have `isparticle` 1 and a `ModelName` with no prefix or extension; 290 of those name a file in `Emitters` in their own root or Data. `Explosion/Emitter` names `mod:/Emitter/<file>.xml` in 1,811 prototypes; no root has an `Emitter` directory, and 1,658 of the 1,814 file names are in `Emitters`. `FireChild/LargeFire` and `SmallFire` name an emitter by bare name in `Effect`; 8,264 of 8,330 name a file in `Emitters`.
 - **Animations** are `animations/animation` entries and the default in `defanim`. In prototypes whose model has vertex animation, 1,179 of 1,200 `animation` names are frame names in that model without the frame number.
 
-The engine reads the root's `ModelName`, `defanim`, `AlphaReflection` and the modes in `animations`, and for every `Child` directly under a top-level element, `Filename`, `PosX`, `PosY`, `PosZ` and `Rotation`. A child that fails to load is reported and left out. Nothing else is read yet.
+The engine reads the root's `ModelName`, `isparticle`, `defanim`, `AlphaReflection` and the modes in `animations`; for every `Child` directly under a top-level element, `Filename`, `PosX`, `PosY`, `PosZ` and `Rotation`; and each light's type, visibility, flashing, corona and lit polygons, as the T05 notes describe. A child that fails to load is reported and left out. Nothing else is read yet.
 
 ## Maps and terrain
 
@@ -227,7 +227,7 @@ TGA files are type 2 (uncompressed, 233 with 32 bits and 64 with 24) or type 10 
 
 ## Particles and emitters
 
-`Emitters/*.xml`: 846 UTF-16 files with root `<effect>` (Data 242, LA 50, BH 260, MT 34, SC 260) holding 3,097 `<layer>` elements. Each layer has elements including `birthrate`, `lifetime`, `maxparticles`, `speed`, `direction`, `gravity`, `size`, `startcolor`, `endcolor`, `blending`, `TexName`, `Shape` and `Collision`. Not read.
+`Emitters/*.xml`: 846 UTF-16 files with root `<effect>` (Data 242, LA 50, BH 260, MT 34, SC 260) holding 3,097 `<layer>` elements. Each layer has elements including `birthrate`, `lifetime`, `maxparticles`, `speed`, `direction`, `gravity`, `size`, `startcolor`, `endcolor`, `blending`, `TexName`, `Shape` and `Collision`. `read_effect` reads all 846; the T05 notes give what it reads and how the viewer uses it.
 
 ## Sound, video and speech
 
