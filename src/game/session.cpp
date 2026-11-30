@@ -102,7 +102,9 @@ struct Session::State {
 
     TypeId actor = 0, game_object = 0, person = 0, vehicle = 0, command_script = 0, mission_script = 0, vector = 0, move_result = 0;
 
-    State(std::vector<std::filesystem::path> search, const content::E4mMap& map, std::string_view map_name);
+    void register_host();
+    void load_world(std::vector<std::filesystem::path> search, const content::E4mMap& map, std::string_view map_name);
+    void unload_world();
 
     void add(const std::string& signature, std::function<Value(HostCall&)> function) {
         host.add(signature, [this, signature, function = std::move(function)](HostCall& call) {
@@ -119,6 +121,9 @@ struct Session::State {
         default: return game_object;
         }
     }
+    // Command and mission parts are numbered per world; their handles carry the world's
+    // generation, so that one kept from an unloaded world matches nothing.
+    std::uint32_t part_generation() const { return static_cast<std::uint32_t>(world.generation); }
     Kind kind(Entity entity) const { return world.registry.get<Identity>(entity).kind; }
     // The handle is the identifier, as its slot and its version.
     script::Object handle_of(Entity entity) const {
@@ -149,8 +154,6 @@ struct Session::State {
         if (mode < 0 || mode > static_cast<std::int32_t>(Insert::replace_first)) throw HostError("insertion mode " + std::to_string(mode) + " is not an ACTION_* constant");
         return static_cast<Insert>(mode);
     }
-
-    void register_host();
 
     float ground(float x, float y) const {
         if (heights.empty()) return 0;
@@ -267,7 +270,13 @@ struct Session::State {
     }
 };
 
-Session::State::State(std::vector<std::filesystem::path> search, const content::E4mMap& map, std::string_view map_name) : roots(std::move(search)) {
+void Session::State::load_world(std::vector<std::filesystem::path> search, const content::E4mMap& map, std::string_view map_name) {
+    unload_world();
+    world.trace.clear();
+    executed.clear();
+    failed = false;
+    clear(world);
+    roots = std::move(search);
     height_columns = map.height_columns;
     height_rows = map.height_rows;
     heights = map.heights;
@@ -300,9 +309,31 @@ Session::State::State(std::vector<std::filesystem::path> search, const content::
     for (std::size_t i = 0; i < roots.size(); ++i) note(world, "root " + std::to_string(i) + " " + root_label(roots[i]));
     note(world, "step " + number(static_cast<double>(world.step_ms) / 1000) + " s, persons move " + number(world.person_speed) + " units/s, vehicles " +
                     number(world.vehicle_speed));
-
-    register_host();
     runtime = std::make_unique<script::Runtime>(host);
+}
+
+void Session::State::unload_world() {
+    if (!runtime) return;
+    // Destructors run newest load first, as the reverse of construction. When the original runs
+    // them is not known (probe 4).
+    for (std::size_t i = loads.size(); i-- > 0;) {
+        note(world, "unload " + std::to_string(i + 1) + " " + loads[i].logical);
+        const std::vector<script::RuntimeError> errors = runtime->unload(*loads[i].module);
+        for (const script::RuntimeError& error : errors) report(error);
+        failed = failed || !errors.empty();
+    }
+    std::vector<Load>().swap(loads);
+    runtime.reset();
+    std::vector<Command>().swap(commands);
+    by_name.clear();
+    std::vector<std::string>().swap(missions);
+    mission.reset();
+    mission_object.clear();
+    std::vector<std::filesystem::path>().swap(roots);
+    std::vector<std::uint16_t>().swap(heights);
+    height_columns = height_rows = 0;
+    floor = {};
+    clear(world);
 }
 
 void Session::State::register_host() {
@@ -354,8 +385,8 @@ void Session::State::register_host() {
     enumeration(host, {"CFN_FAIL", "CFN_NEEDED"}, 1);
 
     host.alive = [this](const Handle& handle) {
-        if (handle.type == command_script) return handle.index < commands.size() && handle.generation == 1;
-        if (handle.type == mission_script) return handle.index < missions.size() && handle.generation == 1;
+        if (handle.type == command_script) return handle.index < commands.size() && handle.generation == part_generation();
+        if (handle.type == mission_script) return handle.index < missions.size() && handle.generation == part_generation();
         const Entity entity = entity_of(handle);
         return world.registry.valid(entity) && type_of(kind(entity)) == handle.type;
     };
@@ -367,7 +398,7 @@ void Session::State::register_host() {
         note(world, "enter " + name + "::" + name + "() [load " + std::to_string(loading + 1) + "]");
         const auto index = static_cast<std::uint32_t>(commands.size());
         commands.push_back({name, loading, 0, {}});
-        return script::Object{command_script, Handle{command_script, index, 1}};
+        return script::Object{command_script, Handle{command_script, index, part_generation()}};
     });
     add("void CommandScript::SetValidTargets(int)", [this](HostCall& call) -> Value {
         command(call).valid_targets = call.integer(0);
@@ -401,7 +432,7 @@ void Session::State::register_host() {
         note(world, "enter " + name + "::" + name + "() [load " + std::to_string(loading + 1) + "]");
         const auto index = static_cast<std::uint32_t>(missions.size());
         missions.push_back(name);
-        return script::Object{mission_script, Handle{mission_script, index, 1}};
+        return script::Object{mission_script, Handle{mission_script, index, part_generation()}};
     });
 
     add("Vector(float, float, float)", [this](HostCall& call) -> Value {
@@ -469,10 +500,18 @@ void Session::State::register_host() {
     });
 }
 
-Session::Session(std::vector<std::filesystem::path> roots, const content::E4mMap& map, std::string_view map_name)
-    : state_(std::make_unique<State>(std::move(roots), map, map_name)) {}
+Session::Session(std::vector<std::filesystem::path> roots, const content::E4mMap& map, std::string_view map_name) : state_(std::make_unique<State>()) {
+    state_->register_host();
+    state_->load_world(std::move(roots), map, map_name);
+}
 
 Session::~Session() = default;
+
+void Session::load_world(std::vector<std::filesystem::path> roots, const content::E4mMap& map, std::string_view map_name) {
+    state_->load_world(std::move(roots), map, map_name);
+}
+void Session::unload_world() { state_->unload_world(); }
+std::uint64_t Session::generation() const { return state_->world.generation; }
 
 Load& Session::load(std::string_view logical) { return state_->load(logical); }
 

@@ -37,11 +37,22 @@ struct Command {
 // variables it changed keep their values. The original's behaviour is unknown (probe 11).
 class Session {
 public:
-    // Roots in search order, the last being the base installation, as content::Roots.
+    // Registers the host functions and loads a world. Roots are in search order, the last being
+    // the base installation, as content::Roots.
     Session(std::vector<std::filesystem::path> roots, const content::E4mMap& map, std::string_view map_name);
     ~Session();
     Session(const Session&) = delete;
     Session& operator=(const Session&) = delete;
+
+    // Builds a world from a map, after unloading the one loaded. The trace and the counts of
+    // host functions run start again.
+    void load_world(std::vector<std::filesystem::path> roots, const content::E4mMap& map, std::string_view map_name);
+    // Runs the destructors of every loaded script, newest load first, then releases the world's
+    // entities, scripts, commands, mission and timers. Handles from it stay invalid. The trace
+    // keeps what the world wrote, and the unload, until the next load.
+    void unload_world();
+    // Bumped by each load and unload.
+    std::uint64_t generation() const;
 
     // Loads a script through the content resolver. Throws content::Error if no root holds it and
     // script::Error if it does not parse.

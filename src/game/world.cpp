@@ -75,6 +75,21 @@ std::string lower(std::string_view text) {
     return result;
 }
 
+void clear(World& world) {
+    if (world.journal) throw std::logic_error("a world was cleared while a callback's changes were being recorded");
+    // Destroying an entity bumps its slot's version, which the registry keeps.
+    world.registry.clear();
+    for (auto&& [id, storage] : world.registry.storage()) storage.shrink_to_fit();
+    std::vector<Entity>().swap(world.spawned);
+    world.names.clear();
+    world.next_spawn = 0;
+    world.now_ms = 0;
+    std::vector<Timer>().swap(world.timers);
+    world.next_action = 1;
+    world.next_timer = 1;
+    ++world.generation;
+}
+
 Entity spawn(World& world, Identity identity, Vec3 position, std::vector<std::string> commands) {
     const Entity entity = world.registry.create();
     identity.spawn = world.next_spawn++;

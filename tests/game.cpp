@@ -1,6 +1,7 @@
 #include "content/e4m.hpp"
 #include "content/files.hpp"
 #include "game/session.hpp"
+#include "heap.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
 #include <algorithm>
@@ -376,6 +377,76 @@ object Use : CommandScript { Use() { SetValidTargets(ACTOR_FLOOR); } void PushAc
     REQUIRE(lines[2] == "error mod:Scripts/Game/Command/keep.script:4:158: a Vehicle handle (slot 2, generation 0) no longer names an object");
     REQUIRE_FALSE(world.registry.all_of<game::Actions>(truck));
     REQUIRE(session.find_object("truck") == truck);
+}
+
+TEST_CASE("Unloading a world releases what it held, and repeated loads leave the heap level") {
+    const Root root("openem4-game-lifetime");
+    root.write("Game/Command/orders.script", orders);
+    root.write("Game/Mission/story.script", R"(
+object Story : MissionScript
+{
+	Story() {}
+	~Story() { Mission::StopTimer("Tick"); }
+	void Start() { Mission::StartIntervalTimer("Tick", 1.f); }
+	void OnTimer(const char *timer, float time) {}
+};
+)");
+    game::Session session({root.path}, yard(), "yard");
+    const auto play = [&] {
+        session.load_commands();
+        session.load_mission("mod:Scripts/Game/Mission/story.script");
+        session.issue("Errand", "walker", 0, 0);
+        session.run_until(1500);
+    };
+    play();
+    const game::Entity walker = session.find_object("walker");
+    const script::Handle part = session.loads()[0].module->instances()[0].part.handle;
+    const std::uint64_t generation = session.generation();
+    game::World& world = session.world();
+    REQUIRE(world.registry.all_of<game::Actions>(walker));
+    REQUIRE(world.timers.size() == 1);
+
+    session.unload_world();
+    REQUIRE(session.generation() == generation + 1);
+    // The mission's destructor ran before the world went.
+    REQUIRE(lines_from(world, world.trace.size() - 3) == std::vector<std::string>{
+                "1.500 unload 2 mod:Scripts/Game/Mission/story.script",
+                "1.500 timer stop 'Tick'",
+                "1.500 unload 1 mod:Scripts/Game/Command/orders.script",
+            });
+    REQUIRE(session.loads().empty());
+    REQUIRE(session.commands().empty());
+    REQUIRE(world.registry.storage<game::Entity>().free_list() == 0);
+    REQUIRE(world.registry.storage<game::Actions>().empty());
+    REQUIRE(world.spawned.empty());
+    REQUIRE(world.names.empty());
+    REQUIRE(world.timers.empty());
+    REQUIRE(world.now_ms == 0);
+    REQUIRE_THROWS_WITH(session.find_object("walker"), "0 objects are named 'walker'");
+
+    // The next world reuses the slots under new versions, and numbers its commands again under
+    // its own generation, so nothing kept from the last one names anything in it.
+    session.load_world({root.path}, yard(), "yard");
+    REQUIRE(session.generation() == generation + 2);
+    REQUIRE(world.trace.front() == "0.000 map yard: 3 objects, 1 persons, 1 vehicles, 0 houses");
+    play();
+    const game::Entity walker_again = session.find_object("walker");
+    const script::Handle part_again = session.loads()[0].module->instances()[0].part.handle;
+    REQUIRE(walker_again != walker);
+    REQUIRE_FALSE(world.registry.valid(walker));
+    REQUIRE(part_again.index == part.index);
+    REQUIRE(part_again.generation != part.generation);
+
+    // The heap after each unload is where the first left it.
+    std::vector<std::ptrdiff_t> heap;
+    heap.reserve(20);
+    for (int i = 0; i < 20; ++i) {
+        session.unload_world();
+        heap.push_back(heap_in_use);
+        session.load_world({root.path}, yard(), "yard");
+        play();
+    }
+    CHECK(heap == std::vector<std::ptrdiff_t>(heap.size(), heap.front()));
 }
 
 TEST_CASE("A mod's command file is read again in place of the base file, and the first definition of a name answers") {

@@ -84,8 +84,13 @@ struct Journal {
     std::size_t changes = 0;
 };
 
+// The world of one loaded map. One World serves every load of a session: unloading empties it
+// and keeps the registry, whose versions then make every identifier of the unloaded world
+// invalid, also once the next world reuses its slots.
 struct World {
     Registry registry;
+    // Bumped by each load and unload. Work started under one generation is stale under another.
+    std::uint64_t generation = 0;
     std::vector<Entity> spawned;  // Live entities in spawn order.
     // Live entities by lower-case name, each list in spawn order. Map names repeat.
     std::map<std::string, std::vector<Entity>> names;
@@ -103,6 +108,10 @@ struct World {
 };
 
 std::string lower(std::string_view text);
+
+// Deletes every entity, timer and action, returns time and numbering to zero, and frees the
+// components' storage. Bumps the generation. The trace is left as it is.
+void clear(World& world);
 
 Entity spawn(World& world, Identity identity, Vec3 position, std::vector<std::string> commands);
 // Deletes an entity. Its handle is invalid from then on.
