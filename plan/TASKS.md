@@ -66,7 +66,7 @@ A one-off local run of both readers over the installed content:
 - Most mod models are plain text, some without count headers. Mod variants still rejected: vertex records with 11 values, surface records with 17, animation records with other than 7 values, empty integer fields, a second binary container starting `c4 20 94 02`, and DDS images saved as `.v3o`.
 - In the ITW model the BOX record equals the vertex bounds divided by 100 and rounded outward, so its positions are hundredths of a unit. Normals have length 256. Other field units are open.
 
-Maps and terrain, same build. The readers take content roots in a caller-chosen order and use the first root that holds a file. With `OPENEM4_LA_MOD` also set and the order mod then Data, LA freeplay resolves `lamod_freeplay.eft` in the mod, and lamod01, lamod02 and lamod08 resolve `campaign.eft` in Data.
+Maps and terrain, same build. The readers take content roots in a caller-chosen order and use the first root that holds a file, except that `base:` names use only the last root. With `OPENEM4_LA_MOD` also set and the order mod then Data, LA freeplay resolves `lamod_freeplay.eft` in the mod, and lamod01, lamod02 and lamod08 resolve `campaign.eft` in Data.
 
 - EFT: a 16-byte header with the tile columns and rows, a 16×16 lookup table, then the tiles in row order. Each tile is 512×512 DXT1 without mipmaps. In all 42 installed files the size matches exactly and the table centres the grid and repeats it. A low-resolution local render of m01 shows roads continuous across tiles.
 - E4M: `EM3M`, version 259, then revision 291 in 23 installed maps and 292 in 34, which adds one byte. A 513×513 grid of 16-bit heights follows in every map, then the terrain's logical path in ASCII, two outlines of unknown purpose, the object count and a table of prototype paths. `default.e4m` is version 258 revision 261 and is not read.
@@ -77,6 +77,47 @@ Maps and terrain, same build. The readers take content roots in a caller-chosen 
 - Map coordinates against the terrain: one texel covers 4 map units, +Y points up the image, and the origin is the centre of the 16×16 tile square that the EFT's lookup table describes. A search over scale, offset and all eight orientations, scored by plants landing on vegetation-coloured texels and vehicles and street furniture on grey ones, picked this mapping on m01, m15 and m03. It predicted the origin texel exactly on m15 (8×6 tiles) and within the 16-texel search step on m03 (11×8). An overlay of m01's objects shows plants tracing the grass plots, fences on plot borders, cars in parking bays and the church on the plaza. `EftLayout::tile_bounds` holds the rule.
 - Height grid: sample (column, row) sits at x = -16384 + 64·column and y = 16384 - 64·row, so the grid covers the whole 16×16 tile square, and the ground there is at z = height / 16 - 2032. That formula gives exactly -782 for the value 20000 that fills mission 01's flat ground, which is the z of its ground-level objects. Fitting object z against the height under each object on d02, m14 and m07 gave correlations of 0.992, 0.963 and 0.999 for this layout, with slopes of 0.0625, 0.0572 and 0.0624. Other layouts scored 0.77 or less on d02 and m14. `E4mMap::ground_point` holds the rule.
 - Still open for this item: the meaning of most object fields and every map section after the objects. A list of type 32 records follows them in mission 01.
+
+Path resolution, same build. `trace_logical` returns each root's candidate for a logical name in search order, whether it exists, and the first that does. A miss names every candidate tried, and `openem4 --resolve <logical> --root <dir>...` prints the same list. The resolver accepts `mod:` and `base:`, either slash, and skips empty parts. It looks for a `base:` name in the last root only. It rejects other prefixes, unprefixed names, and `.`, `..` or `:` parts.
+
+A one-off local inventory read the references stored in Data and the four mods. It covered E4P string attributes that name files, E4M terrain and prototype tables, V3O surface textures, and quoted strings and element text in XML, script and other text files. That gave 305,471 references plus 19,393 texture names.
+
+- Prefixes: `mod:` 131,411, `base:` 1,804, `lang:` 31, none 172,225. All `lang:` names are in Data's Specs/metastrings.xml. Almost every unprefixed name is an E4P light or decal texture (`texture`, `coronatex`, `lightmap`, `polylightmap`, `smuttex`, `DirtSpotTexture`), which are always bare names. E4P attributes that name other files (`ModelName`, `Filename`, `Emitter`, `FileRef`, `Driver`, `Wreck`, `FullBurnedModelName`, `HalfBurnedModelName`) and E4M prototype tables always use `mod:`. Data's default.e4m and Montana's freeplay.e4m name their terrain `base:/maps/default/default.eft`. Montana's freeplay map now loads.
+- No reference contains a backslash. 1,894 start with a slash after the prefix, including every E4P `Emitter` value. One doubled slash occurs, in an E4P's stored own path. 89 references, all in scripts and Data's Specs/protoprecache.xml, are relative paths with a directory and no prefix.
+- 2,210 references differ in case from the file they name: 248 E4P, 3 E4M, 809 V3O textures, 655 script and 495 XML. Each mod holds 43 to 59 files and 18 to 20 directories that Data holds under different case, such as `Ui` and `UI`. The default filesystems of Windows and macOS ignore case, so these resolve and the resolver does no case folding of its own. They would fail on a case-sensitive volume.
+- The table resolves each mod's `mod:` references mod first, then Data, leaving out E4P stored own paths. Of Data's own 37,241, 422 resolve nowhere.
+
+| Mod | Mod only | Data only | Both | Neither |
+|---|---:|---:|---:|---:|
+| Los Angeles Mod v2.1 | 4,819 | 27,476 | 2,292 | 211 |
+| Beaverhead County Modification V1.5 | 9,119 | 6,593 | 2,620 | 1,204 |
+| Montana Mod 2.5 Public | 5,069 | 3,710 | 461 | 414 |
+| LA - South Central | 7,584 | 7,135 | 2,452 | 1,209 |
+
+- Language files: Data's metastrings.xml names 31 as `lang:<file>.xml`. Each mod's names 28 as `mod:Lang/en/<file>.xml`. Every root holds only `Lang/en`.
+- 68 texture names in mod models, 12 to 31 per mod, are found only beside the model's path under Data. `load_prototype` does not look there.
+
+The EngineProbe trace of 27 September 2026 covers one LA - South Central session of about 60 minutes. It records failed opens as NTSTATUS codes: 36,880 opens failed with 0xC0000034 (name not found), 10,263 with 0xC000003A (path not found) and 3 with 0xC0000033 (invalid name). The earlier search looked for Win32 errors 2 and 3, which is why it found no failed mod open. Apart from each mod's e4mod.info, nothing under Mods was opened until LA - South Central was mounted 190 seconds in. After that, grouping consecutive opens of one relative path shows:
+
+- The mod's candidate came first in every lookup that tried both roots. 23,440 lookups failed in the mod and opened Data's copy, 2,661 failed in both, and 171,150 opened the mod's copy and never tried Data.
+- 7,285 lookups opened the mod's copy, then Data's, then the mod's again. Data held the file in 1,085 of them. Each read 20 bytes from the mod's copy and, where Data held the file, 20 from Data's, then reopened the mod's copy to read it. Data's copy was never read further.
+- `base:` names skipped the mod. Data's default.e4m terrain was opened only as `Data\maps\default\default.eft`. Three emitter textures named `base:Emitters/...` were read from Data although the mod holds them.
+- A model texture was looked for beside the model in the mod, then in Data, then by bare name at the top of the mod and of Data, then in Data's basedata. 249 lookups went that far. Nothing under a mod's basedata was opened.
+- Opens keep the case the game asked for. Every mod open names `mods\` for the `Mods` directory. Below the roots, 177,129 of 193,419 successful mod opens (910 distinct paths) and 10,196 of 63,378 Data opens (1,632 paths) differ in case from disk, for example `maps\default\default.eft` and `scripts\game\command\`.
+- Only `Lang\en` was opened. The mod's 28 language files were each opened in the mod, in Data, then in the mod. Supervisor videos were opened as `Data\lang\en\Supervisor\<id>.mpg` with no mod candidate.
+- Three opens of `Data\Models\Objects\mod:Models\Objects\...\Spineboard.*` failed as invalid names while the mod's candidate for the same file opened. The game appended a full `mod:` name to a fixed directory for the Data candidate.
+
+The trace cannot show the requested slash direction or empty parts, since it records every path with single backslashes. It does not record which logical name an open served, or lookups answered without an open, such as from a directory listing. It says nothing about case-sensitive volumes, locale fallback, since only `en` is installed, or LA Mod v2.1, which was not running. It is not tied to an executable hash.
+
+Probes of the original game with authored inputs still needed, each on a hashed executable:
+
+- A distinguishable file in both a mod and Data, and LA Mod's dfreeplay.eft. Decides whether the mod always wins.
+- A `base:` reference to a file the mod also holds. Decides whether `base:` always skips the mod.
+- An authored E4P reference written with backslashes, mixed separators, a leading slash and a doubled slash. Decides which forms resolve.
+- An unprefixed relative path in an E4P and in an E4M table. Decides whether such names resolve and from which directory.
+- A mod reference present in neither root. Decides what the original loads or reports on a miss.
+- A mod file that differs from Data's only in case, in a case-sensitive directory. Decides whether the engine matches case itself or relies on the filesystem.
+- A second language directory, and a mod without one of its `Lang/en` files. Decides language selection and fallback for `lang:` and `mod:Lang/...` names.
 
 - [ ] Mount a selected base installation and one mod read-only. Trace logical name, candidate roots and selected file. Probe explicit prefixes, relative references, missing overrides, slash direction, case collisions and locale fallback using distinguishable, user-authored inputs. Record original behaviour before fixing search order.
 - [x] Implement bounded E4P tree reading and V3O model decoding. From a supplied logical prototype path, resolve mesh and material references. Reproduce the ITW counts in T00 and pass an independently authored fixture with different filenames and geometry.
