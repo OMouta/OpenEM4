@@ -26,11 +26,11 @@ Evidence: [reference editions and source inventory](OpenEM4-Reference-Inventory.
 
 **Partial, Windows verified.** Local x64 Release build used MSVC 19.50.35727, Windows SDK 10.0.26100.0, CMake 4.3.0 and Ninja 1.13.2. SDL 3.4.20 (zlib) and Catch2 3.16.1 (Boost Software License 1.0) are pinned in CMake. The local offline compiler was SDL_shadercross (zlib) revision `1ff05bec573988a98ef9e0260b4da44f512b8367`. Catch2 passed. D3D12 readback confirmed the clear background and all four authored texture colors at 128×128 and 256×128. The hidden window resized to a 640×360 drawable. A dummy video driver produced a presentation diagnostic and exit code 1.
 
-The native workflow builds on Windows x64 and macOS ARM64 using authored content. MSL generation succeeded locally. A hosted CI run, physical Metal readback and non-unit display-scale testing remain outstanding. [Native workflow](../.github/workflows/native.yml)
+The [native workflow](../.github/workflows/native.yml) builds and tests on hosted Windows x64 and macOS ARM64 runners using authored content. [Run 46352425635](https://github.com/OMouta/OpenEM4/actions/runs/46352425635) at `f153902` passed on both: MSVC 19.52.37029 with Windows SDK 10.0.26100.0 on image windows-2025-vs2026 20261123.321.1, and AppleClang 17.0.0.17000013 on macos-15-arm64 20261123.0558.1 (Darwin 24.6.0) with deployment target 15.0. The log does not print the macOS SDK version. The Windows job generates the MSL that the macOS job builds with. The workflow has read-only repository permission and uses no secrets or game paths. Physical Metal readback and non-unit display-scale testing remain outstanding.
 
 - [ ] Configure C++23 with CMake and Ninja on Windows x86-64/MSVC and macOS ARM64/Apple Clang. Record actual compiler, SDK and deployment target. Build a player executable and a Catch2 test executable from a clean checkout.
 - [ ] Initialize SDL3 window/input and SDL3 GPU. Compile an authored HLSL shader offline with SDL ShaderCross. Draw the same synthetic textured triangle through D3D12 and Metal. Exercise resize, high DPI and startup on an unsupported device.
-- [ ] Run native builds and synthetic tests in GitHub Actions without a game installation. Record dependency revisions and notices as each library enters a build. Keep game paths, signing credentials and downloaded proprietary assets outside PR jobs.
+- [x] Run native builds and synthetic tests in GitHub Actions without a game installation. Record dependency revisions and notices as each library enters a build. Keep game paths, signing credentials and downloaded proprietary assets outside PR jobs.
 
 ## T03. Record original behaviour and baseline costs · Spec sections 3, 5, 9, 11–12
 
