@@ -5,6 +5,7 @@
 #include "content/v3o.hpp"
 #include "content/vmo.hpp"
 #include <array>
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -17,6 +18,37 @@ struct TextureFile {
     std::optional<DdsInfo> dds;  // Set when a .dds file was found.
 };
 
+// A light's polygon drawn in one colour while the light is on, such as the glass of a lamp.
+struct LitPolygon {
+    std::uint32_t colour;                      // 0xAARRGGBB.
+    std::vector<std::array<float, 3>> points;  // A convex outline in model units.
+};
+
+// What switches a light on, from its lighttype value. The original's scripts switch blue lights
+// with EnableBlueLights, headlights with EnableHeadLights, special lights with EnableSpecialLights,
+// signals with EnableTrafficLight and indicators with EnableBlinker. What switches rear lights is
+// not established.
+enum class LightType { fixed, rear, blue, head, special, green, yellow, red, left, right };
+
+// One element of a prototype's lights list. The light's colour, light map and radiate flag, which
+// light up the ground around it, are not read.
+struct PrototypeLight {
+    LightType type;
+    bool night_only;        // lightvis 1 or 2. 0 shows by day and by night.
+    float flash_frequency;  // Flashes per second. Below 0.01 the light is steady.
+    float flash_offset;     // How far ahead in its period the light flashes, as a fraction of it.
+    bool corona;
+    std::string corona_texture;        // A file name looked up in Textures/Coronas.
+    std::filesystem::path corona_file;  // Set by load_prototype when the texture is found.
+    float corona_size;                  // Width of the corona in model units.
+    std::array<float, 3> position;      // Of the corona, in model units.
+    std::vector<LitPolygon> lit_polygons;
+};
+
+// Reads the light elements of a prototype's lights element in file order. Throws Error naming the
+// light that lacks a value or holds one out of range.
+std::vector<PrototypeLight> read_lights(const E4pFile& prototype);
+
 struct PrototypeAssets {
     E4pFile prototype;
     std::string model_reference;  // The prototype's ModelName, a logical path.
@@ -26,6 +58,7 @@ struct PrototypeAssets {
     std::optional<VmoFile> animations;
     // The name in the prototype's defanim element, "none" when it plays nothing. Empty if it has none.
     std::string default_animation;
+    std::vector<PrototypeLight> lights;
 };
 
 // Whether a prototype plays an animation once and holds its last frame: its animations element

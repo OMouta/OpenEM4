@@ -3,6 +3,7 @@
 #include "viewer.hpp"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -19,11 +20,14 @@ constexpr const char* usage =
     "  openem4 (--prototype <logical> | --map <logical>) --root <dir> [--root <dir>...]\n"
     "          [--capture <file.png>] [--size <width> <height>] [--yaw <degrees>] [--pitch <degrees>]\n"
     "          [--target <x> <y> <z>] [--distance <units>] [--time <seconds>] [--animation <name>]\n"
+    "          [--lights <name>[,<name>...]]\n"
     "      Show a prototype such as mod:Prototypes/Vehicles/Ambulance/itw.e4p, or a map such as\n"
     "      mod:Maps/m01.e4m with its terrain and objects. Roots are searched in the order given: a\n"
     "      mod directory first, then the game's Data directory.\n"
     "      Animations start --time seconds in, 0 by default, and run on in the window. Each object\n"
     "      plays its default animation, or the one --animation names.\n"
+    "      Fixed lights show by day. --lights switches on more, as the game's scripts and clock\n"
+    "      would: night, rear, blue, head, special, green, yellow, red, left, right, or all.\n"
     "      In the window: left drag orbits, right or middle drag slides the view over the ground,\n"
     "      the wheel zooms, and WASD or the arrow keys move. Hold Shift to move faster.\n"
     "      With --capture, write one frame to a PNG and exit.\n"
@@ -41,6 +45,26 @@ int print_lookup(const std::vector<std::string_view>& args) {
         std::printf("%-8s %s\n", state, candidate.file.generic_string().c_str());
     }
     return lookup.selected.empty() ? 1 : 0;
+}
+
+scene::LightSwitches parse_lights(std::string_view list) {
+    // In the order of content::LightType.
+    constexpr std::string_view types[]{"fixed", "rear", "blue", "head", "special", "green", "yellow", "red", "left", "right"};
+    scene::LightSwitches lights;
+    for (std::size_t start = 0; start <= list.size();) {
+        const std::size_t comma = std::min(list.find(',', start), list.size());
+        const std::string_view name = list.substr(start, comma - start);
+        start = comma + 1;
+        if (name == "night" || name == "all") {
+            lights.night = true;
+            if (name == "all") lights.types = ~0u;
+            continue;
+        }
+        const auto found = std::ranges::find(types, name);
+        if (found == std::begin(types) || found == std::end(types)) throw std::runtime_error("Unknown light " + std::string(name) + "\n" + usage);
+        lights.types |= 1u << (found - std::begin(types));
+    }
+    return lights;
 }
 
 ViewerOptions parse_viewer_options(const std::vector<std::string_view>& args) {
@@ -77,6 +101,8 @@ ViewerOptions parse_viewer_options(const std::vector<std::string_view>& args) {
             options.time = number();
         } else if (name == "--animation") {
             options.animation = text();
+        } else if (name == "--lights") {
+            options.lights = parse_lights(text());
         } else {
             throw std::runtime_error("Unknown argument " + std::string(name) + "\n" + usage);
         }

@@ -3,10 +3,13 @@
 #include "content/prototype.hpp"
 #include "gpu.hpp"
 #include "scene/camera.hpp"
+#include "scene/light.hpp"
 #include "scene/material.hpp"
 #include "scene/math.hpp"
 #include "scene/mesh.hpp"
+#include "scene/sprite.hpp"
 #include <cstddef>
+#include <filesystem>
 #include <functional>
 #include <limits>
 #include <map>
@@ -16,7 +19,7 @@
 #include <utility>
 #include <vector>
 
-// Draws prototypes placed in a scene, and a map's terrain under them.
+// Draws prototypes placed in a scene with their lights, and a map's terrain under them.
 class ModelView {
 public:
     ModelView(const Gpu& gpu, SDL_GPUTextureFormat color_format);
@@ -34,8 +37,9 @@ public:
 
     // A camera that frames everything placed so far.
     scene::OrbitCamera framing_camera() const;
-    // Draws the scene with every animation at the given time.
-    void draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32 width, Uint32 height, const scene::OrbitCamera& camera, float seconds);
+    // Draws the scene with every animation and flashing light at the given time.
+    void draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32 width, Uint32 height, const scene::OrbitCamera& camera, float seconds,
+              const scene::LightSwitches& lights);
 
 private:
     struct Group {
@@ -51,6 +55,10 @@ private:
         scene::TextureAlpha alpha;
     };
     using Animate = std::function<void(float seconds, std::span<scene::Vertex> vertices)>;
+    struct Light {
+        content::PrototypeLight light;
+        SDL_GPUTexture* corona;  // Null when the light has no corona or its texture was not found.
+    };
     struct Part {
         SDL_GPUBuffer* vertices{};
         SDL_GPUBuffer* indices{};
@@ -58,6 +66,7 @@ private:
         scene::Mat4 model_from_part;
         Animate animate;                    // Set for parts that move. Poses the vertices at a time.
         std::vector<scene::Vertex> posed;  // The vertices animate writes before they are uploaded.
+        std::vector<Light> lights;
     };
     struct Model {
         std::vector<Part> parts;
@@ -68,15 +77,31 @@ private:
         scene::Mat4 world_from_model;
     };
 
-    void add_part(Model& model, const scene::Mesh& mesh, const scene::Mat4& model_from_part, std::vector<Group> groups, Animate animate = {});
+    // A run of sprite vertices drawn with one texture, such as one corona.
+    struct SpriteDraw {
+        Uint32 first_vertex;
+        Uint32 vertex_count;
+        SDL_GPUTexture* texture;
+        scene::Blend blend;  // alpha_blend or additive.
+    };
+
+    void add_part(Model& model, const scene::Mesh& mesh, const scene::Mat4& model_from_part, std::vector<Group> groups, Animate animate = {},
+                  std::vector<Light> lights = {});
     void upload_poses(SDL_GPUCommandBuffer* commands, float seconds);
+    void upload_sprites(SDL_GPUCommandBuffer* commands, std::span<const scene::SpriteVertex> vertices);
     SDL_GPUBuffer* upload_buffer(SDL_GPUBufferUsageFlags usage, const void* data, Uint32 size);
     Texture texture_for(const content::TextureFile& file);
+    SDL_GPUTexture* tga_texture(const std::filesystem::path& file);
     SDL_GPUTexture* upload_texture(SDL_GPUTextureFormat format, Uint32 width, Uint32 height, const std::vector<std::pair<const void*, Uint32>>& levels);
 
     SDL_GPUDevice* device_;
     // By blend, then whether the surface is two-sided.
     SDL_GPUGraphicsPipeline* pipelines_[3][2]{};
+    SDL_GPUGraphicsPipeline* sprite_pipelines_[2]{};  // Mixed by alpha, then added.
+    SDL_GPUTexture* white_texture_{};
+    SDL_GPUBuffer* sprite_vertices_{};
+    SDL_GPUTransferBuffer* sprite_staging_{};
+    Uint32 sprite_capacity_{};  // In bytes, of both buffers.
     SDL_GPUSampler* repeat_sampler_{};
     SDL_GPUSampler* clamp_sampler_{};
     SDL_GPUTexture* fallback_texture_{};

@@ -38,7 +38,7 @@ jobs:
           cmake --build --preset native
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           New-Item -ItemType Directory build/metal-shaders | Out-Null
-          foreach ($shader in 'triangle', 'model') {
+          foreach ($shader in 'triangle', 'model', 'sprite') {
             foreach ($stage in 'vertex', 'fragment') {
               & $tool "shaders/$shader.$stage.hlsl" -t $stage -o "build/metal-shaders/$shader.$stage.msl"
               if ($LASTEXITCODE) { exit $LASTEXITCODE }

@@ -44,7 +44,7 @@ Material surface_material(const content::V3oSurface& surface, const TextureAlpha
 std::vector<std::uint32_t> draw_order(std::span<const DrawKey> draws, Vec3 eye) {
     std::vector<std::uint32_t> order(draws.size());
     std::iota(order.begin(), order.end(), 0u);
-    const auto blended = std::ranges::stable_partition(order, [&](std::uint32_t i) { return draws[i].blend != Blend::alpha_blend; });
+    const auto blended = std::ranges::stable_partition(order, [&](std::uint32_t i) { return draws[i].blend != Blend::alpha_blend && draws[i].blend != Blend::additive; });
     std::ranges::stable_sort(blended, std::greater{}, [&](std::uint32_t i) {
         const Vec3 offset = draws[i].centre - eye;
         return dot(offset, offset);

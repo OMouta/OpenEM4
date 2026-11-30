@@ -1,6 +1,7 @@
 #include "model_view.hpp"
 #include "content/error.hpp"
 #include "content/packed.hpp"
+#include "content/tga.hpp"
 #include "scene/animation.hpp"
 #include <algorithm>
 #include <cmath>
@@ -103,6 +104,30 @@ ModelView::ModelView(const Gpu& gpu, SDL_GPUTextureFormat color_format) : device
         for (SDL_GPUGraphicsPipeline* pipeline : by_side) require(pipeline, "Create model pipeline");
     }
 
+    // Sprites are tested against depth but leave it alone, and show from both sides.
+    vertex = gpu.shader("sprite", SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
+    fragment = gpu.shader("sprite", SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0);
+    const SDL_GPUVertexBufferDescription sprite_buffer{.slot = 0, .pitch = sizeof(scene::SpriteVertex), .input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX, .instance_step_rate = 0};
+    const SDL_GPUVertexAttribute sprite_attributes[]{
+        {.location = 0, .buffer_slot = 0, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, .offset = offsetof(scene::SpriteVertex, position)},
+        {.location = 1, .buffer_slot = 0, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, .offset = offsetof(scene::SpriteVertex, uv)},
+        {.location = 2, .buffer_slot = 0, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, .offset = offsetof(scene::SpriteVertex, colour)},
+    };
+    desc.vertex_shader = vertex;
+    desc.fragment_shader = fragment;
+    desc.vertex_input_state.vertex_buffer_descriptions = &sprite_buffer;
+    desc.vertex_input_state.vertex_attributes = sprite_attributes;
+    desc.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+    desc.depth_stencil_state.enable_depth_write = false;
+    target.blend_state.enable_blend = true;
+    for (const bool additive : {false, true}) {
+        target.blend_state.dst_color_blendfactor = additive ? SDL_GPU_BLENDFACTOR_ONE : SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+        sprite_pipelines_[additive] = SDL_CreateGPUGraphicsPipeline(device_, &desc);
+    }
+    SDL_ReleaseGPUShader(device_, vertex);
+    SDL_ReleaseGPUShader(device_, fragment);
+    for (SDL_GPUGraphicsPipeline* pipeline : sprite_pipelines_) require(pipeline, "Create sprite pipeline");
+
     SDL_GPUSamplerCreateInfo sampler{};
     sampler.min_filter = sampler.mag_filter = SDL_GPU_FILTER_LINEAR;
     sampler.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
@@ -115,21 +140,28 @@ ModelView::ModelView(const Gpu& gpu, SDL_GPUTextureFormat color_format) : device
     clamp_sampler_ = SDL_CreateGPUSampler(device_, &sampler);
     require(clamp_sampler_, "Create terrain sampler");
 
-    const Uint8 grey[4]{160, 160, 160, 255};
+    const Uint8 grey[4]{160, 160, 160, 255}, white[4]{255, 255, 255, 255};
     fallback_texture_ = upload_texture(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, 1, 1, {{grey, 4}});
+    white_texture_ = upload_texture(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, 1, 1, {{white, 4}});
 }
 
 ModelView::~ModelView() {
     SDL_WaitForGPUIdle(device_);
     for (const Model& model : models_) {
         for (const Part& part : model.parts) {
-            SDL_ReleaseGPUBuffer(device_, part.vertices);
-            SDL_ReleaseGPUBuffer(device_, part.indices);
+            if (part.vertices) SDL_ReleaseGPUBuffer(device_, part.vertices);
+            if (part.indices) SDL_ReleaseGPUBuffer(device_, part.indices);
         }
     }
     for (const auto& [file, texture] : textures_) SDL_ReleaseGPUTexture(device_, texture.texture);
     for (SDL_GPUTexture* texture : terrain_textures_) SDL_ReleaseGPUTexture(device_, texture);
     if (fallback_texture_) SDL_ReleaseGPUTexture(device_, fallback_texture_);
+    if (white_texture_) SDL_ReleaseGPUTexture(device_, white_texture_);
+    if (sprite_vertices_) SDL_ReleaseGPUBuffer(device_, sprite_vertices_);
+    if (sprite_staging_) SDL_ReleaseGPUTransferBuffer(device_, sprite_staging_);
+    for (SDL_GPUGraphicsPipeline* pipeline : sprite_pipelines_) {
+        if (pipeline) SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
+    }
     if (pose_staging_) SDL_ReleaseGPUTransferBuffer(device_, pose_staging_);
     if (depth_) SDL_ReleaseGPUTexture(device_, depth_);
     if (repeat_sampler_) SDL_ReleaseGPUSampler(device_, repeat_sampler_);
@@ -172,7 +204,11 @@ std::size_t ModelView::add_model(const content::PrototypeTree& tree, const conte
                               .material = scene::surface_material(assets.model.surfaces[group.surface], texture.alpha, assets.prototype),
                               .centre = scene::group_centre(mesh, group)});
         }
-        add_part(model, mesh, model_from_part, std::move(groups), std::move(animate));
+        std::vector<Light> lights;
+        for (const content::PrototypeLight& light : assets.lights) {
+            lights.push_back({.light = light, .corona = light.corona && !light.corona_file.empty() ? tga_texture(light.corona_file) : nullptr});
+        }
+        add_part(model, mesh, model_from_part, std::move(groups), std::move(animate), std::move(lights));
     };
     add(tree.root, animation.empty() ? std::string_view(tree.root.default_animation) : animation, scene::Mat4{});
     for (const content::PrototypeChild& child : tree.children) add(child.assets, child.assets.default_animation, scene::placement(child.position, child.rotation));
@@ -200,7 +236,8 @@ void ModelView::add_terrain(const content::MapTerrain& map) {
     place(models_.size() - 1, scene::Mat4{});
 }
 
-void ModelView::add_part(Model& model, const scene::Mesh& mesh, const scene::Mat4& model_from_part, std::vector<Group> groups, Animate animate) {
+void ModelView::add_part(Model& model, const scene::Mesh& mesh, const scene::Mat4& model_from_part, std::vector<Group> groups, Animate animate,
+                         std::vector<Light> lights) {
     if (mesh.indices.empty()) return;
     for (const scene::Vertex& vertex : mesh.vertices) {
         const scene::Vec3 point = model_from_part.transform_point({vertex.position[0], vertex.position[1], vertex.position[2]});
@@ -214,6 +251,7 @@ void ModelView::add_part(Model& model, const scene::Mesh& mesh, const scene::Mat
     part.vertices = upload_buffer(SDL_GPU_BUFFERUSAGE_VERTEX, mesh.vertices.data(), static_cast<Uint32>(mesh.vertices.size() * sizeof(scene::Vertex)));
     part.indices = upload_buffer(SDL_GPU_BUFFERUSAGE_INDEX, mesh.indices.data(), static_cast<Uint32>(mesh.indices.size() * sizeof(std::uint32_t)));
     part.groups = std::move(groups);
+    part.lights = std::move(lights);
     if (animate) {
         part.animate = std::move(animate);
         part.posed = mesh.vertices;
@@ -408,7 +446,54 @@ SDL_GPUTexture* ModelView::upload_texture(SDL_GPUTextureFormat format, Uint32 wi
     return texture;
 }
 
-void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32 width, Uint32 height, const scene::OrbitCamera& camera, float seconds) {
+SDL_GPUTexture* ModelView::tga_texture(const std::filesystem::path& file) {
+    const std::string key = file.generic_string();
+    if (const auto found = textures_.find(key); found != textures_.end()) return found->second.texture;
+    try {
+        const content::TgaImage image = content::read_tga(content::read_file(file));
+        if (image.width > 16384 || image.height > 16384) throw content::Error("image is larger than 16384 pixels a side");
+        SDL_GPUTexture* texture =
+            upload_texture(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, image.width, image.height, {{image.pixels.data(), static_cast<Uint32>(image.pixels.size())}});
+        textures_[key] = {.texture = texture, .alpha = {}};
+        return texture;
+    } catch (const content::Error& error) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Leaving out what %s draws: %s", key.c_str(), error.what());
+        return nullptr;
+    }
+}
+
+void ModelView::upload_sprites(SDL_GPUCommandBuffer* commands, std::span<const scene::SpriteVertex> vertices) {
+    const auto size = static_cast<Uint32>(vertices.size_bytes());
+    if (size == 0) return;
+    if (size > sprite_capacity_) {
+        if (sprite_vertices_) SDL_ReleaseGPUBuffer(device_, sprite_vertices_);
+        if (sprite_staging_) SDL_ReleaseGPUTransferBuffer(device_, sprite_staging_);
+        sprite_capacity_ = std::max(size, 2 * sprite_capacity_);
+        SDL_GPUBufferCreateInfo info{};
+        info.usage = SDL_GPU_BUFFERUSAGE_VERTEX;
+        info.size = sprite_capacity_;
+        sprite_vertices_ = SDL_CreateGPUBuffer(device_, &info);
+        require(sprite_vertices_, "Create sprite buffer");
+        SDL_GPUTransferBufferCreateInfo staging{};
+        staging.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+        staging.size = sprite_capacity_;
+        sprite_staging_ = SDL_CreateGPUTransferBuffer(device_, &staging);
+        require(sprite_staging_, "Create sprite staging buffer");
+    }
+    // Cycling gives fresh memory and buffers while the GPU may still read the previous frame's.
+    void* memory = SDL_MapGPUTransferBuffer(device_, sprite_staging_, true);
+    require(memory, "Map sprite staging buffer");
+    std::memcpy(memory, vertices.data(), size);
+    SDL_UnmapGPUTransferBuffer(device_, sprite_staging_);
+    SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
+    const SDL_GPUTransferBufferLocation source{.transfer_buffer = sprite_staging_, .offset = 0};
+    const SDL_GPUBufferRegion destination{.buffer = sprite_vertices_, .offset = 0, .size = size};
+    SDL_UploadToGPUBuffer(copy, &source, &destination, true);
+    SDL_EndGPUCopyPass(copy);
+}
+
+void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32 width, Uint32 height, const scene::OrbitCamera& camera, float seconds,
+                     const scene::LightSwitches& lights) {
     if (seconds != posed_seconds_) {
         upload_poses(commands, seconds);
         posed_seconds_ = seconds;
@@ -426,24 +511,46 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
         require(depth_, "Create depth target");
     }
 
+    using scene::operator-;  // Vec3 is a std::array, so lookup does not find it in scene.
+    const scene::Vec3 eye = camera.eye();
     const scene::Mat4 clip_from_world =
         scene::perspective(scene::OrbitCamera::vertical_fov_degrees * std::numbers::pi_v<float> / 180, static_cast<float>(width) / static_cast<float>(height),
                            camera.distance / 50, camera.distance * 20) *
-        scene::look_at(camera.eye(), camera.target, {0, 0, 1});
+        scene::look_at(eye, camera.target, {0, 0, 1});
+    // The camera's axes, which sprites face along.
+    const scene::Vec3 forward = scene::normalized(camera.target - eye);
+    const scene::Vec3 right = scene::normalized(scene::cross(forward, {0, 0, 1}));
+    const scene::Vec3 up = scene::cross(right, forward);
+    // Moves a point toward the eye, at most half way.
+    const auto toward_eye = [&](scene::Vec3 point, float units) {
+        const scene::Vec3 offset = eye - point;
+        const float distance = std::sqrt(scene::dot(offset, offset));
+        const float step = std::min(units, distance / 2) / distance;
+        return scene::Vec3{point[0] + offset[0] * step, point[1] + offset[1] * step, point[2] + offset[2] * step};
+    };
 
     // One draw per surface of each placed part. Blended ones are sorted by the centre of their
-    // surface, the smallest unit drawn in one call; their triangles keep the file's order.
+    // surface, the smallest unit drawn in one call; their triangles keep the file's order. Each
+    // corona and each light's lit polygons are one more draw.
     struct PartDraw {
         const Part* part;
         DrawUniforms uniforms;
     };
     struct Draw {
-        std::size_t part_draw;
+        std::size_t part_draw;  // The sprite draw instead, for a draw without a group.
         const Group* group;
     };
     std::vector<PartDraw> part_draws;
     std::vector<Draw> draws;
     std::vector<scene::DrawKey> keys;
+    std::vector<scene::SpriteVertex> sprite_vertices;
+    std::vector<SpriteDraw> sprite_draws;
+    const auto add_sprite_draw = [&](std::size_t first, SDL_GPUTexture* texture, scene::Blend blend, scene::Vec3 centre) {
+        sprite_draws.push_back(
+            {.first_vertex = static_cast<Uint32>(first), .vertex_count = static_cast<Uint32>(sprite_vertices.size() - first), .texture = texture, .blend = blend});
+        draws.push_back({.part_draw = sprite_draws.size() - 1, .group = nullptr});
+        keys.push_back({.blend = blend, .centre = centre});
+    };
     for (const Instance& instance : instances_) {
         for (const Part& part : models_[instance.model].parts) {
             const scene::Mat4 world_from_part = instance.world_from_model * part.model_from_part;
@@ -452,8 +559,35 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
                 draws.push_back({.part_draw = part_draws.size() - 1, .group = &group});
                 keys.push_back({.blend = group.material.blend, .centre = world_from_part.transform_point(group.centre)});
             }
+            for (const Light& light : part.lights) {
+                if (!scene::light_on(light.light, lights, seconds)) continue;
+                if (light.corona) {
+                    // Drawn half its width nearer the eye, so that the lamp around it does not cut it.
+                    const scene::Vec3 centre = toward_eye(world_from_part.transform_point(light.light.position), light.light.corona_size / 2);
+                    const std::size_t first = sprite_vertices.size();
+                    scene::add_billboard(sprite_vertices, centre, light.light.corona_size, 0, right, up, {1, 1, 1, 1});
+                    add_sprite_draw(first, light.corona, scene::Blend::additive, centre);
+                }
+                if (light.light.lit_polygons.empty()) continue;
+                const std::size_t first = sprite_vertices.size();
+                scene::Vec3 sum{};
+                float count = 0;
+                for (const content::LitPolygon& polygon : light.light.lit_polygons) {
+                    // Lit polygons lie on the model's surface; a unit toward the eye keeps them in front.
+                    std::vector<scene::Vec3> points;
+                    for (const std::array<float, 3>& point : polygon.points) {
+                        points.push_back(toward_eye(world_from_part.transform_point(point), 1));
+                        for (int axis = 0; axis < 3; ++axis) sum[axis] += points.back()[axis];
+                        ++count;
+                    }
+                    const auto channel = [&](int shift) { return static_cast<float>((polygon.colour >> shift) & 0xFF) / 255; };
+                    scene::add_polygon(sprite_vertices, points, {channel(16), channel(8), channel(0), channel(24)});
+                }
+                add_sprite_draw(first, white_texture_, scene::Blend::additive, {sum[0] / count, sum[1] / count, sum[2] / count});
+            }
         }
     }
+    upload_sprites(commands, sprite_vertices);
 
     SDL_GPUColorTargetInfo target{};
     target.texture = color;
@@ -470,8 +604,24 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
     SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(commands, &target, 1, &depth);
     SDL_GPUGraphicsPipeline* bound_pipeline = nullptr;
     std::size_t bound_part_draw = part_draws.size();
-    for (const std::uint32_t index : scene::draw_order(keys, camera.eye())) {
+    for (const std::uint32_t index : scene::draw_order(keys, eye)) {
         const Draw& draw = draws[index];
+        if (!draw.group) {
+            const SpriteDraw& sprite = sprite_draws[draw.part_draw];
+            SDL_GPUGraphicsPipeline* pipeline = sprite_pipelines_[sprite.blend == scene::Blend::additive];
+            if (pipeline != bound_pipeline) {
+                SDL_BindGPUGraphicsPipeline(pass, pipeline);
+                SDL_PushGPUVertexUniformData(commands, 0, &clip_from_world, sizeof clip_from_world);
+                const SDL_GPUBufferBinding vertices{.buffer = sprite_vertices_, .offset = 0};
+                SDL_BindGPUVertexBuffers(pass, 0, &vertices, 1);
+                bound_pipeline = pipeline;
+                bound_part_draw = part_draws.size();
+            }
+            const SDL_GPUTextureSamplerBinding binding{.texture = sprite.texture, .sampler = clamp_sampler_};
+            SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
+            SDL_DrawGPUPrimitives(pass, sprite.vertex_count, 1, sprite.first_vertex, 0);
+            continue;
+        }
         const scene::Material& material = draw.group->material;
         SDL_GPUGraphicsPipeline* pipeline = pipelines_[static_cast<int>(material.blend)][material.two_sided];
         if (pipeline != bound_pipeline) {

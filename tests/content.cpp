@@ -2,10 +2,13 @@
 #include "content/map.hpp"
 #include "content/packed.hpp"
 #include "content/prototype.hpp"
+#include "content/tga.hpp"
 #include "content/vmo.hpp"
 #include "scene/animation.hpp"
+#include "scene/light.hpp"
 #include "scene/material.hpp"
 #include "scene/mesh.hpp"
+#include "scene/sprite.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
@@ -20,6 +23,7 @@
 #include <filesystem>
 #include <fstream>
 #include <new>
+#include <numbers>
 #include <ranges>
 #include <span>
 #include <stdexcept>
@@ -133,7 +137,8 @@ Bytes crate_prototype(std::u16string_view model = u"mod:Models/Props/crate.v3o")
     file.open(u"Prototype", 2);
     file.open(u"Children", 0).u32(0);
     file.open(u"lights", 1);
-    file.open(u"light", 0).u32(2).integer(u"id", -7).string(u"offset", u"1, 2, 3");
+    file.open(u"light", 0).u32(9).integer(u"id", -7).string(u"offset", u"1, 2, 3").integer(u"lighttype", 3).integer(u"lightvis", 1);
+    file.real(u"flashfreq", 0).real(u"flashoffs", 0).integer(u"corona", 1).string(u"coronatex", u"crate_glow.tga").real(u"coronasize", 12.5f);
     file.u32(0);  // attributes of "lights"
     file.u32(4).string(u"Name", u"Kiste \u00e9 \U0001F4E6").string(u"ModelName", model).integer(u"Placement", 3).real(u"Scale", 1.5f);
     return file;
@@ -1972,6 +1977,206 @@ TEST_CASE("Blended surfaces draw after opaque ones, from the farthest to the nea
                                             {.blend = scene::Blend::alpha_blend, .centre = {9, 0, 0}},
                                             {.blend = scene::Blend::opaque, .centre = {1, 0, 0}}};
     REQUIRE(scene::draw_order(mixed, {10, 0, 0}) == std::vector<std::uint32_t>{1, 3, 0, 2});
+
+    // Additive draws, such as coronas and fire, sort among the blended ones by distance alone.
+    std::vector<scene::DrawKey> lit = draws;
+    lit.push_back({.blend = scene::Blend::additive, .centre = {0, 0, 1.5f}});
+    lit.push_back({.blend = scene::Blend::additive, .centre = {3, 0, 1}});
+    REQUIRE(scene::draw_order(lit, {10, 0, 1}) == std::vector<std::uint32_t>{1, 2, 3, 0, 4});
+    REQUIRE(scene::draw_order(lit, {-10, 0, 1}) == std::vector<std::uint32_t>{1, 4, 0, 3, 2});
+}
+
+namespace {
+// A prototype with three lights: a flashing blue light with a corona and a lit lens, a steady
+// night light whose only lit polygon sits outside its disabled polydata, and a light given as
+// the arguments say, for rejection tests.
+Bytes beacon_prototype(std::int32_t third_type = 1, std::u16string_view third_offset = u"0,0,0") {
+    Bytes file;
+    file.text(u"mod:Prototypes/Props/beacon.e4p").u32(1);
+    file.open(u"Prototype", 1);
+    file.open(u"lights", 3);
+    const auto light = [&](std::uint32_t children, std::int32_t type, std::int32_t vis, float frequency, float offset, std::int32_t corona,
+                           std::u16string_view texture, float size, std::u16string_view position) {
+        file.open(u"light", children);
+        // Points first, as the installed files store them; they place the light map, which is not read.
+        file.open(u"points", 1).open(u"point", 0).u32(3).real(u"x", -100).real(u"y", -100).real(u"z", 0).u32(0);
+        return [=, &file] {
+            file.u32(9).integer(u"lighttype", type).integer(u"lightvis", vis).real(u"flashfreq", frequency).real(u"flashoffs", offset);
+            file.integer(u"corona", corona).string(u"coronatex", texture).real(u"coronasize", size).string(u"offset", position).integer(u"billboard", 0);
+        };
+    };
+    const auto lit = [&](std::uint32_t points, std::int32_t colour, float x) {
+        file.open(u"litpolygon", points);
+        for (std::uint32_t i = 0; i < points; ++i) file.open(u"point", 0).u32(3).real(u"x", x).real(u"y", static_cast<float>(i)).real(u"z", static_cast<float>(i % 2));
+        file.u32(3).integer(u"litpolycolor", colour).integer(u"textured", 0).string(u"texture", u"rectangle2.tga");
+    };
+    const auto blue = light(2, 2, 0, 2.0f, 0.25f, 1, u"glow_a.tga", 30, u"10, -5.5, 120");
+    file.open(u"polydata", 1);
+    lit(4, static_cast<std::int32_t>(0xFF0A238Cu), 10);
+    file.u32(1).integer(u"polygon", 1);
+    blue();
+    const auto lamp = light(3, 0, 1, 0, 0, 0, u"glow_b.tga", 128, u"0, 0, 300");
+    file.open(u"polydata", 1);
+    lit(4, -1, 0);
+    file.u32(1).integer(u"polygon", 0);
+    lit(3, static_cast<std::int32_t>(0xFFFFFF00u), -1);
+    lamp();
+    light(1, third_type, 0, 0, 0, 1, u"glow_b.tga", 8, third_offset)();
+    file.u32(0);  // attributes of "lights"
+    file.u32(1).string(u"ModelName", u"mod:Models/Props/crate.v3o");
+    return file;
+}
+}
+
+TEST_CASE("A prototype's lights read back with their type, flashing, corona and lit polygons") {
+    const std::vector<content::PrototypeLight> lights = content::read_lights(content::read_e4p(beacon_prototype().data));
+    REQUIRE(lights.size() == 3);
+    const content::PrototypeLight& blue = lights[0];
+    REQUIRE(blue.type == content::LightType::blue);
+    REQUIRE(!blue.night_only);
+    REQUIRE(blue.flash_frequency == 2.0f);
+    REQUIRE(blue.flash_offset == 0.25f);
+    REQUIRE(blue.corona);
+    REQUIRE(blue.corona_texture == "glow_a.tga");
+    REQUIRE(blue.corona_size == 30);
+    REQUIRE(blue.position == std::array<float, 3>{10, -5.5f, 120});
+    REQUIRE(blue.lit_polygons.size() == 1);
+    REQUIRE(blue.lit_polygons[0].colour == 0xFF0A238Cu);
+    REQUIRE(blue.lit_polygons[0].points.size() == 4);
+    REQUIRE(blue.lit_polygons[0].points[3] == std::array<float, 3>{10, 3, 1});
+
+    const content::PrototypeLight& lamp = lights[1];
+    REQUIRE(lamp.type == content::LightType::fixed);
+    REQUIRE(lamp.night_only);
+    REQUIRE(!lamp.corona);
+    REQUIRE(lamp.position == std::array<float, 3>{0, 0, 300});
+    // The polydata with polygon 0 is off; the lit polygon beside it is read.
+    REQUIRE(lamp.lit_polygons.size() == 1);
+    REQUIRE(lamp.lit_polygons[0].colour == 0xFFFFFF00u);
+    REQUIRE(lamp.lit_polygons[0].points.size() == 3);
+    REQUIRE(lights[2].type == content::LightType::rear);
+    REQUIRE(lights[2].position == std::array<float, 3>{0, 0, 0});
+
+    REQUIRE_THROWS_WITH(content::read_lights(content::read_e4p(beacon_prototype(10).data)), ContainsSubstring("light 3 has lighttype 10"));
+    REQUIRE_THROWS_WITH(content::read_lights(content::read_e4p(beacon_prototype(1, u"1, 2").data)), ContainsSubstring("light 3 has no offset"));
+    REQUIRE_THROWS_WITH(content::read_lights(content::read_e4p(beacon_prototype(1, u"1, 2, 3, 4").data)), ContainsSubstring("light 3 has no offset"));
+    REQUIRE_THROWS_WITH(content::read_lights(content::read_e4p(beacon_prototype(1, u"1, x, 3").data)), ContainsSubstring("light 3 has no offset"));
+
+    SECTION("corona textures are found in Textures/Coronas, the mod's first") {
+        const TemporaryRoot root;
+        root.write("mod/Prototypes/Props/beacon.e4p", beacon_prototype().data);
+        root.write("mod/Models/Props/crate.v3o", bytes_of(pyramid_text));
+        root.write("mod/Textures/Coronas/glow_a.tga", bytes_of("mod"));
+        root.write("data/Textures/Coronas/glow_a.tga", bytes_of("data"));
+        root.write("data/Textures/Coronas/glow_b.tga", bytes_of("data"));
+        const std::array roots{root.path / "mod", root.path / "data"};
+        const content::PrototypeAssets assets = content::load_prototype(roots, "mod:Prototypes/Props/beacon.e4p");
+        REQUIRE(assets.lights.size() == 3);
+        REQUIRE(assets.lights[0].corona_file == roots[0] / "Textures/Coronas/glow_a.tga");
+        // A light without a corona does not look for its texture.
+        REQUIRE(assets.lights[1].corona_file.empty());
+        REQUIRE(assets.lights[2].corona_file == roots[1] / "Textures/Coronas/glow_b.tga");
+    }
+}
+
+TEST_CASE("A light is on when switched and, while flashing, for the first half of each period") {
+    content::PrototypeLight light{.type = content::LightType::blue, .night_only = false, .flash_frequency = 2, .flash_offset = 0.25f, .corona = true,
+                                  .corona_texture = {}, .corona_file = {}, .corona_size = 1, .position = {}, .lit_polygons = {}};
+    const scene::LightSwitches off{}, blue{.night = false, .types = 1u << static_cast<unsigned>(content::LightType::blue)};
+    REQUIRE(!scene::light_on(light, off, 0));
+    // Two flashes a second, a quarter of a period ahead: on from -0.125 s to 0.125 s, then from 0.375 s.
+    REQUIRE(scene::light_on(light, blue, 0));
+    REQUIRE(scene::light_on(light, blue, 0.124f));
+    REQUIRE(!scene::light_on(light, blue, 0.126f));
+    REQUIRE(!scene::light_on(light, blue, 0.374f));
+    REQUIRE(scene::light_on(light, blue, 0.376f));
+    REQUIRE(scene::light_on(light, blue, 100.1f));
+    REQUIRE(!scene::light_on(light, blue, 100.2f));
+
+    // Frequencies under 0.01 are steady, whatever the offset.
+    light.flash_frequency = 1e-7f;
+    light.flash_offset = 0.75f;
+    REQUIRE(scene::light_on(light, blue, 1000));
+
+    // A fixed light needs no switch, but a night light needs night.
+    light.type = content::LightType::fixed;
+    REQUIRE(scene::light_on(light, off, 0));
+    light.night_only = true;
+    REQUIRE(!scene::light_on(light, off, 0));
+    REQUIRE(scene::light_on(light, {.night = true, .types = 0}, 0));
+}
+
+TEST_CASE("A billboard faces the camera and a lit polygon becomes a fan of triangles") {
+    std::vector<scene::SpriteVertex> out;
+    const scene::Colour white{1, 1, 1, 1};
+    // A camera looking along +Y: right is +X and up is +Z.
+    scene::add_billboard(out, {10, 20, 30}, 4, 0, {1, 0, 0}, {0, 0, 1}, white);
+    REQUIRE(out.size() == 6);
+    const auto at = [&](std::size_t i) { return scene::Vec3{out[i].position[0], out[i].position[1], out[i].position[2]}; };
+    REQUIRE(at(0) == scene::Vec3{8, 20, 28});
+    REQUIRE(at(2) == scene::Vec3{12, 20, 32});
+    // The texture's first row is at the top.
+    REQUIRE((out[0].uv[0] == 0 && out[0].uv[1] == 1));
+    REQUIRE((out[2].uv[0] == 1 && out[2].uv[1] == 0));
+
+    // A quarter turn counter-clockwise takes the bottom-left corner to the bottom right.
+    out.clear();
+    scene::add_billboard(out, {0, 0, 0}, 2, std::numbers::pi_v<float> / 2, {1, 0, 0}, {0, 0, 1}, white, true);
+    REQUIRE(std::abs(at(0)[0] - 1) < 1e-6f);
+    REQUIRE(std::abs(at(0)[2] + 1) < 1e-6f);
+    REQUIRE(out[0].uv[0] == 1);
+
+    out.clear();
+    const std::array<scene::Vec3, 5> pentagon{{{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0.5f, 2, 0}, {0, 1, 0}}};
+    scene::add_polygon(out, pentagon, {0, 0, 1, 1});
+    REQUIRE(out.size() == 9);
+    REQUIRE(at(6) == scene::Vec3{0, 0, 0});
+    REQUIRE(at(8) == scene::Vec3{0, 1, 0});
+    REQUIRE(out[8].colour[2] == 1);
+}
+
+namespace {
+// A 2 by 2 image: red and green on the bottom row, blue and half-transparent white on top, stored
+// bottom row first as TGA does by default.
+Bytes tga_image(std::uint8_t type = 2, std::uint8_t bits = 32, std::uint8_t descriptor = 0x08) {
+    Bytes file;
+    file.u8(3).u8(0).u8(type).raw(std::string(9, '\0')).u16(2).u16(2).u8(bits).u8(descriptor).raw("abc");
+    const auto pixel = [&](std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t a) {
+        file.u8(b).u8(g).u8(r);
+        if (bits == 32) file.u8(a);
+    };
+    if (type == 2) {
+        pixel(255, 0, 0, 255), pixel(0, 255, 0, 255), pixel(0, 0, 255, 255), pixel(255, 255, 255, 128);
+    } else {
+        // A run of two red pixels, then a raw packet of two.
+        file.u8(0x81);
+        pixel(255, 0, 0, 255);
+        file.u8(0x01);
+        pixel(0, 0, 255, 255), pixel(255, 255, 255, 128);
+    }
+    return file;
+}
+}
+
+TEST_CASE("A TGA image reads as RGBA rows from the top, plain or run-length encoded") {
+    const content::TgaImage plain = content::read_tga(tga_image().data);
+    REQUIRE(plain.width == 2);
+    REQUIRE(plain.height == 2);
+    REQUIRE(plain.pixels == std::vector<std::uint8_t>{0, 0, 255, 255, 255, 255, 255, 128, 255, 0, 0, 255, 0, 255, 0, 255});
+    // With bit 5 of the descriptor set, the first stored row is the top one.
+    const content::TgaImage top_first = content::read_tga(tga_image(2, 32, 0x28).data);
+    REQUIRE(std::vector(top_first.pixels.begin(), top_first.pixels.begin() + 4) == std::vector<std::uint8_t>{255, 0, 0, 255});
+    const content::TgaImage packed_rows = content::read_tga(tga_image(10).data);
+    REQUIRE(packed_rows.pixels == std::vector<std::uint8_t>{0, 0, 255, 255, 255, 255, 255, 128, 255, 0, 0, 255, 255, 0, 0, 255});
+    REQUIRE(content::read_tga(tga_image(10, 24).data).pixels[7] == 255);
+
+    REQUIRE_THROWS_WITH(content::read_tga(tga_image(1).data), ContainsSubstring("image type 1"));
+    REQUIRE_THROWS_WITH(content::read_tga(tga_image(2, 16).data), ContainsSubstring("16 bits"));
+    Bytes long_run = tga_image(10);
+    long_run.data[21] = std::byte{0x84};
+    REQUIRE_THROWS_WITH(content::read_tga(long_run.data), ContainsSubstring("past the last pixel"));
+    const std::vector<std::byte> whole = tga_image().data;
+    for (std::size_t size = 0; size < whole.size(); ++size) REQUIRE_THROWS_AS(content::read_tga(std::span(whole).first(size)), Error);
 }
 
 // Needs a lawful installation. Set OPENEM4_GAME_DATA to its Data directory to run it.
@@ -2100,8 +2305,14 @@ TEST_CASE("Every reader returns or rejects each truncated or altered fixture wit
     constexpr std::size_t text_heap = 64, packed_heap = 1100;
 
     SECTION("E4P") {
-        for (const Bytes& fixture : {crate_prototype(), cart_prototype()}) {
-            REQUIRE(sweep(fixture.data, heap_for(fixture.data, text_heap), [](std::span<const std::byte> data) { content::read_e4p(data); }) == "");
+        for (const Bytes& fixture : {crate_prototype(), cart_prototype(), beacon_prototype()}) {
+            REQUIRE(sweep(fixture.data, heap_for(fixture.data, text_heap), [](std::span<const std::byte> data) { content::read_lights(content::read_e4p(data)); }) == "");
+        }
+    }
+    SECTION("TGA, plain and run-length encoded") {
+        // A pixel takes 4 bytes of RGBA, and a run-length packet of 4 bytes can cover 128 of them.
+        for (const Bytes& fixture : {tga_image(), tga_image(10), tga_image(10, 24)}) {
+            REQUIRE(sweep(fixture.data, heap_for(fixture.data, 4 * 128), [](std::span<const std::byte> data) { content::read_tga(data); }) == "");
         }
     }
     SECTION("V3O, plain and packed, and the meshes built from it") {

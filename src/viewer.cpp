@@ -67,7 +67,7 @@ void add_map(ModelView& view, const ViewerOptions& options, const content::VmoFi
 
 void capture_frame(const Gpu& gpu, ModelView& view, const scene::OrbitCamera& camera, const ViewerOptions& options) {
     std::vector<Uint8> pixels = gpu.render_offscreen(options.width, options.height, [&](SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* target) {
-        view.draw(cmd, target, options.width, options.height, camera, options.time);
+        view.draw(cmd, target, options.width, options.height, camera, options.time, options.lights);
     });
     SDL_Surface* surface = SDL_CreateSurfaceFrom(static_cast<int>(options.width), static_cast<int>(options.height), SDL_PIXELFORMAT_RGBA32, pixels.data(),
                                                  static_cast<int>(options.width * 4));
@@ -133,6 +133,6 @@ void view_scene(const ViewerOptions& options) {
             move_with_keys(camera, std::min(static_cast<float>(now - last_frame) / 1.0e9f, 0.1f));
             last_frame = now;
             viewport_height = static_cast<float>(height);
-            view.draw(cmd, surface, width, height, camera, options.time + static_cast<float>(static_cast<double>(now - start) / 1.0e9));
+            view.draw(cmd, surface, width, height, camera, options.time + static_cast<float>(static_cast<double>(now - start) / 1.0e9), options.lights);
         });
 }

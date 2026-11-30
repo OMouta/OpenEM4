@@ -24,7 +24,7 @@ FetchContent_MakeAvailable(SDL Catch2 zlib)
 set(OPENEM4_SHADER_DIR "" CACHE PATH "Optional directory of precompiled shaders")
 set(output_dir "${CMAKE_CURRENT_BINARY_DIR}/bin")
 set(shader_outputs)
-foreach(shader triangle model)
+foreach(shader triangle model sprite)
   foreach(stage vertex fragment)
     set(name "${shader}.${stage}.${shader_format}")
     set(output "${output_dir}/shaders/${name}")
@@ -50,7 +50,8 @@ configure_file("${sdl_SOURCE_DIR}/LICENSE.txt" "${output_dir}/licenses/SDL.txt" 
 
 add_library(openem4_content STATIC src/content/bytes.cpp src/content/dds.cpp src/content/e4m.cpp src/content/e4p.cpp
   src/content/eft.cpp src/content/files.cpp src/content/map.cpp src/content/packed.cpp src/content/prototype.cpp
-  src/content/v3o.cpp src/content/vmo.cpp src/scene/animation.cpp src/scene/material.cpp src/scene/mesh.cpp
+  src/content/tga.cpp src/content/v3o.cpp src/content/vmo.cpp src/scene/animation.cpp src/scene/light.cpp src/scene/material.cpp src/scene/mesh.cpp
+  src/scene/sprite.cpp
   "${zlib_SOURCE_DIR}/adler32.c" "${zlib_SOURCE_DIR}/crc32.c" "${zlib_SOURCE_DIR}/inffast.c"
   "${zlib_SOURCE_DIR}/inflate.c" "${zlib_SOURCE_DIR}/inftrees.c" "${zlib_SOURCE_DIR}/zutil.c")
 target_include_directories(openem4_content PUBLIC src PRIVATE "${zlib_SOURCE_DIR}")

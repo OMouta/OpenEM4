@@ -1,4 +1,5 @@
 #pragma once
+#include "scene/light.hpp"
 #include "scene/math.hpp"
 #include <cstdint>
 #include <filesystem>
@@ -17,6 +18,7 @@ struct ViewerOptions {
     std::optional<float> distance;
     float time = 0;         // Seconds into every animation. In a window, time runs on from here.
     std::string animation;  // Played instead of each object's default when set.
+    scene::LightSwitches lights;  // Which lights the scene has switched on, and whether it is night.
 };
 
 // Shows a prototype or a map. In a window: drag with the left button to orbit, drag with the

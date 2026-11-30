@@ -12,6 +12,7 @@ enum class Blend {
     opaque,       // Texture alpha is ignored.
     alpha_test,   // Texels under half alpha are cut out and the rest drawn opaque.
     alpha_blend,  // Mixed over what is behind by alpha, after every opaque draw, without depth writes.
+    additive,     // Added to what is behind, weighted by alpha, ordered and drawn like alpha_blend.
 };
 
 struct Material {
@@ -41,6 +42,6 @@ struct DrawKey {
 };
 
 // Indices into draws in the order to submit them: opaque and cut-out draws in the order given,
-// then blended draws from the farthest centre to the nearest.
+// then blended and additive draws together from the farthest centre to the nearest.
 std::vector<std::uint32_t> draw_order(std::span<const DrawKey> draws, Vec3 eye);
 }
