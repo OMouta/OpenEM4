@@ -89,7 +89,14 @@ struct E4mMessageGroup {
     std::vector<std::string> messages;
 };
 
-// A map up to the end of its placed objects, then the sections the reader understands so far.
+// A texture laid flat on the ground.
+struct E4mDecal {
+    std::uint32_t id;
+    std::string texture;  // Logical path, such as "mod:/Textures/Decals/greenzones/gre_a_07.dds".
+    std::array<float, 3> position;
+};
+
+// A whole map. Fields without an established meaning are checked for shape and skipped.
 struct E4mMap {
     std::uint32_t revision;  // 291 in most base maps, 292 in Deluxe and mod maps.
 
@@ -125,9 +132,12 @@ struct E4mMap {
     std::vector<E4mCamera> cameras;
     std::vector<E4mMessageGroup> message_groups;
     std::string default_message_group;  // Not always one of message_groups.
+    std::vector<E4mPoint> bridge_points;    // Where a pontoon bridge can be laid.
+    std::vector<E4mShape> stopping_points;  // Areas where buses, taxis and halting cars stop.
+    std::vector<E4mDecal> decals;
 };
 
-// Throws Error for malformed input, for revisions other than 291 and 292, and for object
-// types and record versions the reader does not know.
+// Throws Error for malformed input, for revisions other than 291 and 292, for object types and
+// record versions the reader does not know, and for bytes after the last section.
 E4mMap read_e4m(std::span<const std::byte> data);
 }

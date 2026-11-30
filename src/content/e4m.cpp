@@ -70,7 +70,7 @@ void records(ByteReader& reader, std::size_t min_size, const char* what, Read re
 // a name and bounds. The section's own version follows.
 constexpr std::size_t record_min = 46;
 
-E4mShape record_start(ByteReader& reader, std::uint32_t type, std::uint32_t version, const char* what) {
+E4mShape record_start(ByteReader& reader, std::uint32_t type, const char* what) {
     expect_version(reader, 0x103, what);
     if (const std::uint32_t stored = reader.u32(); stored != type) {
         reader.back(4);
@@ -78,6 +78,11 @@ E4mShape record_start(ByteReader& reader, std::uint32_t type, std::uint32_t vers
     }
     E4mShape shape{.id = reader.u32(), .name = wide(reader), .points = {}, .closed = false};
     reader.skip(24);
+    return shape;
+}
+
+E4mShape record_start(ByteReader& reader, std::uint32_t type, std::uint32_t version, const char* what) {
+    E4mShape shape = record_start(reader, type, what);
     expect_version(reader, version, what);
     return shape;
 }
@@ -217,6 +222,83 @@ void message_groups(ByteReader& reader, E4mMap& map) {
         map.message_groups.push_back(std::move(group));
     });
     map.default_message_group = narrow(reader);
+}
+
+// Unlike the other records, a bridge point starts with its version. No installed map holds more
+// than one, so the version may belong to the section instead.
+E4mPoint bridge_point(ByteReader& reader) {
+    expect_version(reader, 0x102, "bridge point");
+    const E4mShape start = record_start(reader, 262144, "bridge point");
+    reader.skip(12);
+    E4mPoint result{.id = start.id, .name = start.name, .position = {reader.f32(), reader.f32(), reader.f32()}};
+    reader.skip(70);
+    return result;
+}
+
+E4mShape stopping_point(ByteReader& reader) {
+    E4mShape result = record_start(reader, 524288, 0x102, "stopping point");
+    reader.skip(60);
+    outline(reader, result);
+    wide(reader);
+    reader.skip(5);
+    return result;
+}
+
+// Two points and lists of points in a space other than map coordinates. Missions start their
+// first list near the first point, which is about (366, 128) in most of them.
+void skip_point_lists(ByteReader& reader) {
+    reader.skip(16);
+    records(reader, 4, "point list", [&] {
+        const std::uint32_t points = reader.count(8, "point");
+        reader.skip(std::size_t{points} * 8);
+    });
+    reader.skip(5);
+}
+
+E4mDecal decal(ByteReader& reader) {
+    const E4mShape start = record_start(reader, 1048576, 0x102, "decal");
+    E4mDecal result{.id = start.id, .texture = wide(reader), .position = {}};
+    reader.skip(12);
+    result.position = {reader.f32(), reader.f32(), reader.f32()};
+    // A mesh: vertices of 32 bytes, then 16-bit indices, three for each triangle, then bounds.
+    const std::uint32_t vertices = reader.count(32, "decal vertex");
+    const std::uint32_t indices = reader.count(2, "decal index");
+    if (const std::uint32_t triangles = reader.u32(); std::uint64_t{triangles} * 3 != indices) {
+        reader.back(4);
+        reader.fail(std::to_string(triangles) + " decal triangles do not match " + std::to_string(indices) + " indices");
+    }
+    reader.skip(std::size_t{vertices} * 32 + std::size_t{indices} * 2 + 24);
+    return result;
+}
+
+// Everything after the decals: 24 values that are zero in every freeplay and multiplayer map,
+// 21 bytes of settings, a grid of bytes, a list of named records, 44 bytes, a list of named places
+// and 16 bytes. None of it has an established meaning.
+void skip_closing_data(ByteReader& reader) {
+    reader.skip(96 + 21);
+    const std::uint32_t columns = reader.u32();
+    const std::uint32_t rows = reader.u32();
+    if (std::uint64_t{columns} * rows > reader.remaining()) {
+        reader.back(8);
+        reader.fail("grid of " + std::to_string(columns) + " by " + std::to_string(rows) + " bytes is larger than the rest of the file");
+    }
+    reader.skip(std::size_t{columns} * rows);
+    records(reader, 14, "named record", [&] {
+        narrow(reader);
+        if (const std::uint8_t placed = reader.u8(); placed > 1) {
+            reader.back(1);
+            reader.fail("named record flag " + std::to_string(placed) + " is neither 0 nor 1");
+        } else if (placed == 1) {
+            reader.skip(68);
+        }
+        reader.skip(8);
+    });
+    reader.skip(44);
+    records(reader, 21, "named place", [&] {
+        narrow(reader);
+        reader.skip(16);
+    });
+    reader.skip(16);
 }
 
 // What follows the shared part of an object record depends on the object's type. Each form
@@ -377,6 +459,12 @@ E4mMap read_e4m(std::span<const std::byte> data) {
     records(reader, record_min, "ambient sound", [&] { map.ambient_sounds.push_back(ambient_sound(reader)); });
     cameras(reader, map);
     message_groups(reader, map);
+    records(reader, record_min, "bridge point", [&] { map.bridge_points.push_back(bridge_point(reader)); });
+    records(reader, record_min, "stopping point", [&] { map.stopping_points.push_back(stopping_point(reader)); });
+    skip_point_lists(reader);
+    records(reader, record_min, "decal", [&] { map.decals.push_back(decal(reader)); });
+    skip_closing_data(reader);
+    if (reader.remaining() != 0) reader.fail(std::to_string(reader.remaining()) + " bytes follow the last section");
     return map;
 }
 }

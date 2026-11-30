@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <ranges>
 #include <span>
 #include <string>
 #include <vector>
@@ -441,8 +442,6 @@ TEST_CASE("The installed ambulance prototype reproduces the recorded model and t
 }
 
 namespace {
-constexpr std::string_view map_trailer = "sections the reader does not parse yet";
-
 // Appends one placed object. Fields with no known meaning carry values the base game writes,
 // and every list holds at least one entry so that skipping them is exercised.
 void map_object(Bytes& file, std::uint32_t type, std::uint32_t id, std::u16string_view prototype, std::array<float, 3> position,
@@ -624,6 +623,47 @@ void map_sections(Bytes& file) {
     file.narrow("2").u32(2).wide(u"M01_CIVIL05").wide(u"M01_CIVIL06");
     file.narrow("default").u32(1).wide(u"M01_CIVIL01");
     file.narrow("default");
+
+    // A bridge point starts with its version.
+    file.u32(1).u32(0x102).u32(0x103).u32(262144).u32(714).wide(u"Unnamed");
+    for (int i = 0; i < 6; ++i) file.f32(0);
+    file.f32(334).f32(82).f32(100).f32(5140).f32(4297).f32(-464);
+    for (const float value : {1, 0, 0, 0, 1, 0, 0, 0, 1}) file.f32(value);
+    file.f32(5000).f32(3950).f32(-564).f32(5280).f32(4640).f32(-364).f32(358).f32(444).u8(1).u8(2);
+
+    file.u32(1);
+    record_start(file, 524288, 715, u"Busstop 5_2", 0x102);
+    for (const float value : {-4018, 1867, -777, -4184, 2055, -777, 0, -1, 0, 1, 0, 0, 0, 0, 1}) file.f32(value);
+    outline(file, {{-3900, 1700, -778}, {-3880, 1800, -778}, {-4100, 1850, -778}, {-4120, 1750, -778}}, true);
+    file.wide(u"none").u32(0).u8(1);
+
+    // Two points and three point lists, the second empty.
+    file.f32(366).f32(128).f32(261).f32(81).u32(3);
+    file.u32(2).f32(359).f32(142).f32(338).f32(143).u32(0).u32(1).f32(343).f32(102);
+    file.u32(0).u8(0);
+
+    file.u32(1);
+    record_start(file, 1048576, 716, u"Unnamed", 0x102);
+    file.wide(u"mod:/Textures/Decals/greenzones/gre_a_07.dds").f32(0).f32(128).f32(128).f32(-1753).f32(959).f32(-782);
+    file.u32(4).u32(6).u32(2);
+    for (int vertex = 0; vertex < 4; ++vertex) {
+        file.f32(vertex % 2 ? 64.0f : -64.0f).f32(vertex / 2 ? 64.0f : -64.0f).f32(8).f32(vertex % 2).f32(vertex / 2).f32(0).f32(0).f32(1);
+    }
+    for (const std::uint16_t index : {0, 1, 3, 0, 3, 2}) file.u16(index);
+    for (const float bound : {-64, -64, 8, 64, 64, 8}) file.f32(bound);
+
+    // 24 values, settings, a 3 by 2 grid of bytes, two named records, a named place and 16 bytes.
+    for (int i = 0; i < 24; ++i) file.u32(i % 5);
+    file.u8(1).f32(0.4f).f32(0.4f).f32(4.2f).f32(0.4f).u32(1);
+    file.u32(3).u32(2).u8(0xFF).u8(0xFF).u8(0xFE).u8(0xFE).u8(1).u8(2);
+    file.u32(2).narrow("Unnamed").u8(0).u32(0).u32(0xFFFFFFFE);
+    file.narrow("Unnamed").u8(1);
+    for (int i = 0; i < 17; ++i) file.f32(1);
+    file.u32(0).u32(0);
+    for (const float value : {-0.27f, 0.96f, 0.0f, 1.0f, 1.0f, -5666.5f, -3612.75f, -782.0f, 1200.0f}) file.f32(value);
+    file.u32(8).u32(8);
+    file.u32(1).narrow("base").f32(-11147).f32(-2802).f32(-1077).u32(2);
+    file.u32(256).u32(0).u32(68).u32(127);
 }
 
 // Replaces the one occurrence of a byte pattern, so that a test can damage a single field.
@@ -657,7 +697,7 @@ Bytes map_file(std::uint32_t revision, std::string_view terrain = "mod:Maps/shar
     map_object(file, 8, 15434, u"mod:Prototypes/Props/lamp.e4p", {300, 400, -780});
     map_object(file, third_type, 4145, u"mod:Prototypes/Props/crate.e4p", {-5, 6, 7}, {}, {"EnterCar", "MoveTo"}, behaviour);
     map_sections(file);
-    return file.raw(map_trailer);
+    return file;
 }
 
 Bytes terrain_file(std::uint32_t columns, std::uint32_t rows) {
@@ -711,11 +751,13 @@ TEST_CASE("An authored map yields heights, the terrain reference, prototypes and
         REQUIRE(map.objects[2].children.empty());
     }
 
-    SECTION("every truncation before the unread sections is rejected") {
-        const std::vector<std::byte> good = map_file(292).data;
-        for (std::size_t size = 0; size < good.size() - map_trailer.size(); ++size) {
+    SECTION("every truncation is rejected, and so is a byte after the end") {
+        std::vector<std::byte> good = map_file(292).data;
+        for (std::size_t size = 0; size < good.size(); ++size) {
             REQUIRE_THROWS_AS(content::read_e4m(std::span(good).first(size)), Error);
         }
+        good.push_back(std::byte{0});
+        REQUIRE_THROWS_WITH(content::read_e4m(good), ContainsSubstring("1 bytes follow the last section"));
     }
     SECTION("the other person behaviour forms are read") {
         for (const std::uint32_t behaviour : {2u, 3u, 4u, 5u}) {
@@ -812,6 +854,19 @@ TEST_CASE("An authored map yields the sections that follow its placed objects") 
     REQUIRE(map.message_groups[1].messages == std::vector<std::string>{"M01_CIVIL01"});
     REQUIRE(map.default_message_group == "default");
 
+    REQUIRE(map.bridge_points.size() == 1);
+    REQUIRE(map.bridge_points[0].id == 714);
+    REQUIRE(map.bridge_points[0].position == std::array{5140.0f, 4297.0f, -464.0f});
+
+    REQUIRE(map.stopping_points.size() == 1);
+    REQUIRE(map.stopping_points[0].name == "Busstop 5_2");
+    REQUIRE(map.stopping_points[0].points[2] == std::array{-4100.0f, 1850.0f, -778.0f});
+
+    REQUIRE(map.decals.size() == 1);
+    REQUIRE(map.decals[0].id == 716);
+    REQUIRE(map.decals[0].texture == "mod:/Textures/Decals/greenzones/gre_a_07.dds");
+    REQUIRE(map.decals[0].position == std::array{-1753.0f, 959.0f, -782.0f});
+
     SECTION("damaged sections name the record") {
         const auto start = [](std::uint32_t type, std::u16string_view name) {
             Bytes bytes;
@@ -859,6 +914,23 @@ TEST_CASE("An authored map yields the sections that follow its placed objects") 
         other_entry.u32(0x103).u32(1).u32(0).f32(-6250);
         REQUIRE_THROWS_WITH(content::read_e4m(replaced(good, entry, other_entry)),
                             ContainsSubstring("entry or exit point 2 of 2: ") && ContainsSubstring("entry or exit point version 259 is not supported"));
+
+        Bytes mesh, other_mesh;
+        mesh.u32(4).u32(6).u32(2);
+        other_mesh.u32(4).u32(6).u32(3);
+        REQUIRE_THROWS_WITH(content::read_e4m(replaced(good, mesh, other_mesh)),
+                            ContainsSubstring("decal 1 of 1: ") && ContainsSubstring("3 decal triangles do not match 6 indices"));
+
+        Bytes grid, larger_grid;
+        grid.u32(3).u32(2).u8(0xFF);
+        larger_grid.u32(3000).u32(2).u8(0xFF);
+        REQUIRE_THROWS_WITH(content::read_e4m(replaced(good, grid, larger_grid)), ContainsSubstring("grid of 3000 by 2 bytes is larger than the rest of the file"));
+
+        Bytes record_flag, other_flag;
+        record_flag.narrow("Unnamed").u8(1);
+        other_flag.narrow("Unnamed").u8(2);
+        REQUIRE_THROWS_WITH(content::read_e4m(replaced(good, record_flag, other_flag)),
+                            ContainsSubstring("named record 2 of 2: ") && ContainsSubstring("named record flag 2 is neither 0 nor 1"));
     }
 }
 
@@ -960,6 +1032,15 @@ TEST_CASE("Installed maps resolve the terrain files recorded in the local instal
     REQUIRE(mission.map.ground_point(256, 256) == std::array{0.0f, 0.0f, -782.0f});
     const auto in_table = [&](const content::E4mObject& object) { return std::ranges::find(mission.map.prototypes, object.prototype) != mission.map.prototypes.end(); };
     REQUIRE(std::ranges::count_if(mission.map.objects, in_table) == 982);
+    // Names that mission 1's script uses for its triggers, camera locations, rain sound and talk.
+    const auto names = [](const auto& records) { return records | std::views::transform([](const auto& record) { return record.name; }) | std::ranges::to<std::vector>(); };
+    REQUIRE(names(mission.map.triggers) == std::vector<std::string>{"target_church", "move_plank"});
+    REQUIRE(names(mission.map.cameras) == std::vector<std::string>{"cs0", "cs1", "cs2"});
+    REQUIRE(mission.map.ambient_sounds.front().name == "rain");
+    REQUIRE(names(mission.map.message_groups) == std::vector<std::string>{"2", "default"});
+    REQUIRE(mission.map.water.size() == 12);
+    REQUIRE(mission.map.decals.size() == 137);
+    REQUIRE(mission.map.time_of_day == std::array<std::uint32_t, 3>{16, 38, 7});
     REQUIRE(mission.terrain.columns == 5);
     REQUIRE(mission.terrain.rows == 5);
 
