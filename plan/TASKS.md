@@ -1,0 +1,129 @@
+# OpenEM4 development tasks
+
+Work from [the product specification](spec.md). The [research brief](OpenEM4-Research-Brief.md) defines the questions, the [technical report](OpenEM4-Technical-Research.md) covers public evidence, and the [local installation study](OpenEM4-Local-Installation-Study.md) records what was actually inspected. The order below follows dependencies. Section numbers refer to the spec.
+
+**Start here:** use the existing Steam Deluxe evidence in T00. Open T01 for reference and rights work, T02 for the native build, and T03 for the Windows baseline. The first playable-content work is T04–T05. Start the script investigation in T06 alongside it. A working model viewer alone tells us little about whether a mission will run.
+
+Check off an item when its stated outcome has evidence. For an original-game observation, record edition, executable hash, mod/profile, setup, action, expected and observed result, and repeatability. For an engine result, also record revision, platform and test command or replay. Keep proprietary inputs local. If a result varies, record the range and what remains unexplained.
+
+## T00. Carry forward established evidence · §§1, 5, 6
+
+- [x] Identify the local reference installation. English Steam Deluxe, app 757210, manifest build 2745187. The current x86 executable and backup differ. Historical local logs identify OpenGL and Vision PC-4, 7, 28, 0. See the local study for hashes and attribution limits.
+- [x] Establish a real asset chain. The ITW prototype references a packed V3O with 1,183 D and 876 P records and a 256 × 256 DXT1 surface. A structural E4P reader consumed 200 sampled prototypes across base and LA Mod.
+- [x] Establish a mod lookup case. Nine of fourteen top-level LA maps reference ground textures found only under Data. One references a texture present under both roots. The winning root in that case remains open.
+- [x] Establish the first scripting questions. Local scripts use three queue insertion modes. All 24 base PSCRIPT inputs failed the strict inflation test that decoded the ITW mesh. Runtime selection between paired script representations remains open.
+
+These checks establish historical observations. Native rendering, command execution, mission parity and performance are still unverified.
+
+## T01. Establish rights and reference scope · §§1–5, 17
+
+Depends on T00 for the local edition. Synthetic engine work can proceed independently.
+
+- [ ] Inventory the terms supplied with each available edition, public manuals, editor, mod documentation and candidate dependencies. For each source, record who published it, the permitted use and what may enter public tests. Track missing retail, 911 and localized references separately.
+- [ ] Prepare the studio inquiry for Tiago's review. Ask who controls each edition and third-party middleware, then request an independent implementation/publication grant and shareable format or scripting documentation. Record any response against the exact materials and acts covered.
+- [ ] Resolve the applicable route for each disputed activity. With documentation permission, record publication limits. With confidential access, require explicit usage rights, segregated readers/storage and approved handoffs. With silence or refusal, obtain qualified review of the specific independent work before relying on a legal exception. Keep restricted material out of AI tools, Git and CI.
+- [ ] Identify the supported-edition candidates and remaining trademark, project licence and redistribution questions. Record who can resolve each one. A record of an unanswered inquiry establishes permission status only.
+
+## T02. Bring up both native builds · §§3, 7, 14–16
+
+- [ ] Configure C++23 with CMake and Ninja on Windows x86-64/MSVC and macOS ARM64/Apple Clang. Record actual compiler, SDK and deployment target. Build a player executable and a Catch2 test executable from a clean checkout.
+- [ ] Initialize SDL3 window/input and SDL3 GPU. Compile an authored HLSL shader offline with SDL ShaderCross. Draw the same synthetic textured triangle through D3D12 and Metal. Exercise resize, high DPI and startup on an unsupported device.
+- [ ] Run native builds and synthetic tests in GitHub Actions without a game installation. Record dependency revisions and notices as each library enters a build. Keep game paths, signing credentials and downloaded proprietary assets outside PR jobs.
+
+## T03. Record original behaviour and baseline costs · §§3, 5, 9, 11–12
+
+Requires a lawful working reference. Begin before optimizing the replacement.
+
+- [ ] Record actual Windows CPU, GPU, memory, OS, driver, executable hash, enabled tweaks, profile, game speed, display mode and physical resolution. Identify the M5 Air configuration and access to an older Apple Silicon machine and a Windows integrated GPU.
+- [ ] Define repeatable reference scenarios: dispatch and return, patient treatment and transport, interrupted movement, a spreading fire, a freeplay incident and a mod reload. Record start conditions, player actions, visible outcomes and timing precision. Use ordinary play or editor-authored cases with explicit permission for any real desktop interaction.
+- [ ] Measure original Windows frame intervals, time to playable state, process memory and long-session stability. Separate cold import, warm application cache and OS cache state. Repeat runs to estimate variance. Mark unavailable internal counters as missing.
+- [ ] Capture a mission run at two game speeds or display rates. Establish which observations can be compared exactly, which require timing windows and which vary across original runs. Preserve a reference record another tester can repeat.
+
+## T04. Resolve and read original content · §§4–6, 15
+
+Requires T00 and T02 for implementation. Use T01's evidence boundary for local assets.
+
+- [ ] Mount a selected base installation and one mod read-only. Trace logical name, candidate roots and selected file. Probe explicit prefixes, relative references, missing overrides, slash direction, case collisions and locale fallback using distinguishable, user-authored inputs. Record original behaviour before fixing search order.
+- [ ] Implement bounded E4P tree reading and V3O model decoding. From a supplied logical prototype path, resolve mesh and material references. Reproduce the ITW counts in T00 and pass an independently authored fixture with different filenames and geometry.
+- [ ] Read E4M scene references and EFT terrain. Load LA freeplay's differently named texture and the base campaign texture referenced by LA missions. Determine the original winner for dfreeplay.eft. Test terrain orientation and height with an asymmetric map.
+- [ ] Inventory variants across available editions/mods. Record signatures, sizes, coordinate units, axis order, field meaning and unsupported cases separately. Compare editor outputs after changing one property at a time. Distinguish morph animation, skeletons, named children, collisions, lights and particle definitions.
+- [ ] Validate archive paths, links, input sizes, recursion and decompression bounds. Exercise truncated assets, missing dependencies and collisions. A failed import must identify the logical file and leave source content and previous valid cache entries intact.
+
+## T05. Render a vehicle, then a map · §§3, 6–7, 10
+
+Requires the corresponding readers in T04 and both T02 backends.
+
+- [ ] Render the ITW vehicle from its prototype on both platforms. Compare chassis orientation, material, door pivots and wheel placement with an original editor view. Preserve the observed transforms in an authored regression fixture.
+- [ ] Render a map with terrain, props, animation and named attachments. Compare the same camera view on both backends. Check alpha ordering with glass, smoke and flashing lights at multiple times.
+- [ ] Implement resource sharing and bounded uploads. Keep GPU resources alive until submitted frames finish. Exercise a profile switch during loading and verify cancellation and retirement of the old world's resources.
+
+## T06. Characterize and implement EM4 scripting · §§5, 7–9, 15
+
+Research can start from T00. Use the T02 harness for execution; full map rendering is unnecessary.
+
+- [ ] Inventory syntax and host calls by edition, mod and script role. Distinguish text occurrence, loaded script and executed branch. Determine when the original selects SCRIPT versus PSCRIPT using permitted observations. Record any unsupported family and the affected missions.
+- [ ] Probe handles, null/deleted targets, global initialization, type conversions, timers, callback order, immediate read-after-write and state after reload. Use small independent scripts where reference behaviour is ambiguous.
+- [ ] Implement the custom runtime with source locations, stable handles, bounded execution and scoped host calls. Report unsupported constructs or APIs explicitly. Confirm that an invalid script can neither escape its permitted filesystem access nor silently complete a gameplay action.
+- [ ] Run a representative command and a mission timer in the headless harness. Compare replacement, append and insertion of actions, including a move interrupted before arrival. Record the first divergent callback or state transition.
+- [ ] Repeat with an LA override sharing its relative path with a base script. Verify which command executes and its visible result. Keep a coverage list of scripts and host calls required by each supported scenario.
+
+## T07. Build the simulation runtime · §§7–9, 11, 14
+
+Requires behavioural observations from T03/T06. Use synthetic scenes until the corresponding original content loads.
+
+- [ ] Compare Flecs and EnTT on spawn/delete, dispatch, component queries and handle stability across both architectures. Record timing, memory and maintenance implications; select one and retain the workload for regressions.
+- [ ] Implement world lifetime, stable entity IDs, simulation time, pause/game speed, due events, command ordering and deterministic state capture. Set tick behaviour from observed timing. Ensure rendering frequency cannot advance mission time.
+- [ ] Add the custom bounded job scheduler for independent work. Keep a serial comparison mode. Discard stale route/import results after world or topology changes. Compare 1-worker and multi-worker traces at different presentation rates.
+- [ ] Exercise concurrent targeting, deletion during callbacks, pending actions and profile unload. Verify discrete outcomes exactly and calibrate floating-point tolerances against meaningful effects such as reaching a trigger.
+
+## T08. Reproduce movement and emergency systems · §§5, 8–9
+
+Requires T04, T06 and T07. Compare individual systems before diagnosing whole-mission failures.
+
+- [ ] Load authored civilian paths, emergency streets, spawns, virtual objects and access rules. Verify one-way endpoint deletion, looping, blocked streets, intersections, station aprons and class-specific access. Combine Recast & Detour walkable navigation with EM4 road routing.
+- [ ] Integrate Jolt where physical interaction affects supported scenarios. Compare obstacle contact, vehicle stopping position, moving attachments and collision-trigger timing to the reference.
+- [ ] Implement selection, dispatch, personnel roles, equipment, vehicle entry/exit and occupancy. Complete a rescue, a medical handoff and a police arrest/transport. Record state and costs before and after cancellation.
+- [ ] Implement fire material parameters, heat transfer, cooling, damage and extinguishing. Compare intermittent heating and continuous exposure, with and without water. Check ignition order, outcome and timing independently of smoke rendering.
+
+## T09. Deliver playable missions and freeplay · §§4–5, 8–10
+
+Requires T05–T08.
+
+- [ ] Connect mission triggers, objectives, budgets, timers, scoring, success/failure and transitions. Complete a reference mission and deliberately fail it. Compare event order and final score.
+- [ ] Implement freeplay generation, incident resolution and progression. Compare repeated runs when original RNG seeds are unavailable. Check simultaneous incidents and offscreen actors over a long session.
+- [ ] Implement the player HUD, camera, picking, keyboard/mouse commands, locale text, fonts and cutscenes. Match selection and input after a resize, fullscreen change or switch between monitors of different scale.
+- [ ] Integrate miniaudio for speech, sirens, effects and streamed music. Verify loop lifetime, attenuation, device changes and localized speech against game events.
+- [ ] Save and restore a world mid-action with script globals, RNG state, occupants, timers and queues. Compare resumed and uninterrupted outcomes. Write native saves atomically outside the install. Track legacy save import separately until its format and behaviour are known.
+
+## T10. Support installation, profiles and representative mods · §§3–6, 13, 15
+
+- [ ] Implement first-run discovery and manual selection, edition/language validation, profile switching and per-user settings, logs, caches and saves. Try a missing file, unsupported edition, read-only folder and a lawful data tree transferred to macOS.
+- [ ] Key generated assets by source/dependency digests, importer version, options and target representation. Verify invalidation on mod override, bounded eviction and recovery from interrupted or concurrent writes.
+- [ ] Support required mod packages and extracted trees within the resolver's safety rules. Distinguish installers from runtime hooks. Reject unsupported native dependencies with an actionable diagnostic.
+- [ ] Expand the compatibility matrix across claimed editions, locales, campaign missions, Deluxe bonus missions and freeplay on both platforms. Exercise LA station dispatch, interrupted orders and patient transport. Use Beaverhead for a larger local content set. Record exactly which version and scenario passed.
+
+## T11. Measure and improve sustained performance · §§3, 7, 10–12, 14
+
+Instrumentation begins with T02. Speedup comparisons require the matched T03 and T09 scenarios.
+
+- [ ] Capture CPU and worker timings with Tracy, GPU passes with PIX and Xcode Metal tools, and gameplay correctness from replay. Report median/p95/p99 frame time, tick debt, routing latency, draws, load time and memory. Measure profiling overhead.
+- [ ] Follow measured bottlenecks. Compare spatial indexing, batching, SIMD or asynchronous queries against serial behaviour. Compare instancing, culling, upload scheduling and shader caching at identical resolution, scene composition and blend order.
+- [ ] Measure resident assets, transient allocations, GPU budgets, cache growth and reload cycles. Separate discrete VRAM from system memory and avoid double-counting unified memory. Repeat until the world returns to a consistent idle state after each unload.
+- [ ] Measure cold/warm runs, uncapped and capped presentation, idle power and sustained sessions on the fanless Air. Compare burst versus warmed-up results. Publish raw measurements and variability, including regressions; derive thresholds from repeatable hardware results.
+
+## T12. Complete tools and settle optional compatibility claims · §§5, 9, 13–14
+
+- [ ] Build Dear ImGui inspectors for entities, resource resolution, scripts, actions and navigation. Ensure the inspector reads consistent world state and can identify which profile supplied a selected asset.
+- [ ] Build native authoring tools against the same readers, simulation and renderer. Edit a user-owned map or prototype in a separate workspace, reopen it and compare semantics. Claim original-editor round-trip support only for formats and fields preserved on export.
+- [ ] For desired native multiplayer, characterize discovery, ordering and sync with consenting peers. If included in the supported product, exercise a complete co-op session across Windows and macOS with content-version mismatch, disconnect and divergent state handling.
+- [ ] Decide legacy save interchange and original-client multiplayer independently. Record evidence, applicable rights, support status and limitations for each. An untested or deferred capability stays visible in the compatibility matrix.
+
+## T13. Qualify distribution and close the research · §§1–5, 12–17
+
+- [ ] Confirm the project name, licence, contributor provenance and rights basis for the supported editions. Inventory shipped components, notices and corresponding-source obligations. Inspect final packages for game data, personal paths, secrets and restricted fixtures.
+- [ ] Build native Windows packages and macOS app bundles through CI. Verify signing/notarization as applicable, clean installation, update, rollback and uninstall with user saves intact. Check optional crash reporting and consent. Keep symbols matched to build IDs.
+- [ ] Prepare native nightly builds with revision, supported scope and known limitations. Verify physical GPU, input, long-session behaviour and performance on the declared minimum configurations. Record hardware still unqualified.
+- [ ] Reconcile every claim in the spec and research brief with evidence. For each outstanding question, record the source or experiment, observed result, affected edition, confidence and consequence. A failed hypothesis is a valid research outcome. An unsupported required behaviour remains open implementation work.
+- [ ] Complete release review against the declared platform, edition, mission, freeplay and mod matrix. Publish reproducible benchmark results, troubleshooting and precise exclusions with the release **when Tiago authorizes publication**. Expand support only when the corresponding evidence exists.
+
+**Research completion:** each material question has a cited or repeatable answer, or a documented limit explaining which claim cannot be made. **Product completion:** each required behaviour in the declared scope runs on both native targets, with compatibility results, performance measurements and distributable packages to support that claim.
