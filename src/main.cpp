@@ -1,8 +1,11 @@
+#include "content/files.hpp"
 #include "triangle.hpp"
 #include "viewer.hpp"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
+#include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -21,7 +24,22 @@ constexpr const char* usage =
     "      mod directory first, then the game's Data directory.\n"
     "      In the window: left drag orbits, right or middle drag slides the view over the ground,\n"
     "      the wheel zooms, and WASD or the arrow keys move. Hold Shift to move faster.\n"
-    "      With --capture, write one frame to a PNG and exit.";
+    "      With --capture, write one frame to a PNG and exit.\n"
+    "  openem4 --resolve <logical> --root <dir> [--root <dir>...]\n"
+    "      Print where a logical name is looked for, in order, and which file is selected.";
+
+// Prints each candidate as selected, found or missing. Returns 1 if none exists.
+int print_lookup(const std::vector<std::string_view>& args) {
+    std::vector<std::filesystem::path> roots;
+    for (std::size_t i = 2; i + 1 < args.size() && args[i] == "--root"; i += 2) roots.emplace_back(std::string(args[i + 1]));
+    if (roots.empty() || args.size() != 2 + 2 * roots.size()) throw std::runtime_error(usage);
+    const content::Lookup lookup = content::trace_logical(roots, args[1]);
+    for (const content::Candidate& candidate : lookup.candidates) {
+        const char* state = candidate.file == lookup.selected ? "selected" : candidate.exists ? "found" : "missing";
+        std::printf("%-8s %s\n", state, candidate.file.generic_string().c_str());
+    }
+    return lookup.selected.empty() ? 1 : 0;
+}
 
 ViewerOptions parse_viewer_options(const std::vector<std::string_view>& args) {
     ViewerOptions options;
@@ -71,6 +89,8 @@ int main(int argc, char** argv) {
             triangle::show();
         } else if (args.size() == 1 && args[0] == "--smoke-test") {
             triangle::smoke_test();
+        } else if (args.size() >= 2 && args[0] == "--resolve") {
+            return print_lookup(args);
         } else {
             view_scene(parse_viewer_options(args));
         }
