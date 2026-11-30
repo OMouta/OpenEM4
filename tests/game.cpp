@@ -2210,6 +2210,183 @@ TEST_CASE("The tick boundary after an object with a route job running is deleted
 }
 
 namespace {
+std::string float_bits(float value) {
+    char text[16];
+    std::snprintf(text, sizeof text, "%08x", static_cast<unsigned>(std::bit_cast<std::uint32_t>(value)));
+    return text;
+}
+}
+
+TEST_CASE("Captures compare floats within the position tolerance and every other byte exactly") {
+    const auto capture = [](float x, int time, const char* flag, float script) {
+        return "time " + std::to_string(time) + " step 50 speeds 42c80000 43c80000\nentity 1 person #101 'walker one' 'mod:Prototypes/walker.e4p' at " + float_bits(x) +
+               " 00000000 c4438000 commands 'Walk'\n  action 1 move to 447a0000 00000000 c4438000 flag " + flag +
+               " started 0 from 00000000 00000000 c4438000\n  Pulse = {int 10, float " + float_bits(script) + "; base mission 0}\n";
+    };
+    const std::string reference = capture(100, 1000, "false", 1);
+    CHECK(game::compare_captures(reference, reference).empty());
+    CHECK(game::compare_captures(reference, capture(std::nextafter(100.0f, 200.0f), 1000, "false", 1)).empty());
+    CHECK(game::compare_captures(reference, capture(100.009f, 1000, "false", 1.009f)).empty());
+    const std::string apart = game::compare_captures(reference, capture(100.011f, 1000, "false", 1));
+    CHECK(apart.starts_with("line 2: 'entity 1 person #101 'walker one'"));
+    CHECK(apart.ends_with(": 100.000 and 100.011 differ by more than 0.010"));
+    CHECK(game::compare_captures(reference, capture(100, 1050, "false", 1)).starts_with("line 1: "));
+    CHECK(game::compare_captures(reference, capture(100, 1000, "true", 1)).starts_with("line 3: "));
+    CHECK(game::compare_captures(reference, capture(100, 1000, "false", 1.02f)).starts_with("line 4: "));
+    CHECK(game::compare_captures(reference, reference + "timer 1 'Late' due 1020 period 1020 single\n").starts_with("line 5: '' against 'timer 1"));
+}
+
+namespace {
+// One person's move, alone in a world with one trigger, ticked until it arrives: the ticks of its
+// first entry into the trigger and of its arrival, and whether a tick left it exactly on the
+// outline or arriving exactly as the tick ended.
+struct Passage {
+    std::int64_t entry = -1, arrival = -1;
+    bool on_outline = false, exact_arrival = false;
+};
+
+// Whether a point lies exactly on an edge of the outline, by the arithmetic game::inside uses.
+bool on_outline(const game::Trigger& trigger, game::Vec3 point) {
+    const std::vector<std::array<float, 2>>& outline = trigger.outline;
+    for (std::size_t i = 0, j = outline.size() - 1; i < outline.size(); j = i++) {
+        const std::array<float, 2>& p = outline[j];
+        const std::array<float, 2>& q = outline[i];
+        if (p[1] == point[1] && q[1] == point[1] && std::min(p[0], q[0]) <= point[0] && point[0] <= std::max(p[0], q[0])) return true;
+        if ((p[1] > point[1]) == (q[1] > point[1])) continue;
+        const std::array<float, 2>& lower = p[1] > point[1] ? q : p;
+        const std::array<float, 2>& upper = p[1] > point[1] ? p : q;
+        const double across = (static_cast<double>(upper[0]) - lower[0]) * (static_cast<double>(point[1]) - lower[1]);
+        const double along = (static_cast<double>(upper[1]) - lower[1]) * (static_cast<double>(point[0]) - lower[0]);
+        if (across == along) return true;
+    }
+    return false;
+}
+
+Passage pass(jobs::Scheduler& serial, const game::Trigger& trigger, game::Vec3 start, game::Vec3 target, float speed, std::int64_t step) {
+    game::World world;
+    world.jobs = &serial;
+    world.step_ms = step;
+    world.person_speed = speed;
+    world.triggers = {trigger};
+    const game::Entity unit = game::spawn(world, {.kind = game::Kind::person, .map_id = 1, .name = "unit"}, start, {});
+    game::push(world, unit, game::Insert::newlist, game::Action{.type = game::Action::Type::move, .target = target});
+    game::settle(world);
+    const double length = game::straight_route({start, target}).length;
+    Passage passage;
+    for (std::int64_t tick = 1; passage.arrival < 0; ++tick) {
+        world.now_ms += step;
+        game::apply_routes(world);
+        game::advance(world);
+        game::check_triggers(world, [&](const std::string&, game::Entity) { passage.entry = passage.entry < 0 ? tick : passage.entry; });
+        passage.on_outline = passage.on_outline || on_outline(world.triggers[0], world.registry.get<game::Position>(unit).value);
+        if (world.registry.all_of<game::Actions>(unit)) continue;
+        passage.arrival = tick;
+        // As advance computes it.
+        passage.exact_arrival = static_cast<double>(speed) * static_cast<double>(world.now_ms) / 1000 == length;
+    }
+    return passage;
+}
+}
+
+// Measures how far a start position, the speed or the step can change before the tick of a
+// trigger entry or of an arrival changes, on random slanted moves and on authored-style moves
+// with whole-unit coordinates along an axis. Prints a table; T07 in plan/TASKS.md records it.
+// Run it with: openem4_tests "[calibration]"
+TEST_CASE("Calibration of position tolerance against trigger entries and arrivals", "[.calibration]") {
+    constexpr int moves = 1000;
+    std::uint64_t seed = 2026;
+    const auto uniform = [&](double low, double high) {
+        const double part = (high - low) * (static_cast<double>(mix(seed) >> 11) / 9007199254740992.0);
+        return low + part;
+    };
+    struct Family {
+        const char* name;
+        game::Trigger trigger;
+        std::vector<std::pair<game::Vec3, game::Vec3>> moves;
+    };
+    Family slanted{"random slanted", outline({{1000, -400}, {1600, -300}, {1500, 500}, {950, 350}}), {}};
+    Family authored{"whole units along x", outline({{1000, -500}, {1500, -500}, {1500, 500}, {1000, 500}}), {}};
+    for (int i = 0; i < moves; ++i) {
+        slanted.moves.push_back({{static_cast<float>(uniform(600, 800)), static_cast<float>(uniform(-200, 200)), 0},
+                                 {static_cast<float>(uniform(1700, 1900)), static_cast<float>(uniform(-200, 200)), 0}});
+        const auto x = static_cast<float>(500 + mix(seed) % 401), y = static_cast<float>(static_cast<int>(mix(seed) % 801) - 400);
+        authored.moves.push_back({{x, y, 0}, {x + static_cast<float>(800 + mix(seed) % 701), y, 0}});
+    }
+
+    // A change to a move: start pushed along the path, the speed, or the step.
+    struct Change {
+        std::string name;
+        std::function<Passage(jobs::Scheduler&, const game::Trigger&, game::Vec3, game::Vec3)> run;
+    };
+    // Each change runs ahead along the path and back.
+    std::vector<Change> changes;
+    for (const float sign : {1.0f, -1.0f}) {
+        changes.push_back({sign > 0 ? "start +1 ulp in x" : "start -1 ulp in x", [sign](jobs::Scheduler& serial, const game::Trigger& trigger, game::Vec3 from, game::Vec3 to) {
+                               from[0] = std::nextafter(from[0], sign > 0 ? to[0] : -to[0]);
+                               return pass(serial, trigger, from, to, 100, 50);
+                           }});
+        for (const double size : {1e-4, 1e-3, 1e-2, 0.05, 0.1, 0.5, 1.0, 2.5}) {
+            const double shift = sign * size;
+            char name[48];
+            std::snprintf(name, sizeof name, "start %+g units", shift);
+            changes.push_back({name, [shift](jobs::Scheduler& serial, const game::Trigger& trigger, game::Vec3 from, game::Vec3 to) {
+                                   const game::Route line = game::straight_route({from, to});
+                                   for (std::size_t k = 0; k < 3; ++k) {
+                                       const double moved = shift * (line.offset[k] / line.length);
+                                       from[k] = static_cast<float>(from[k] + moved);
+                                   }
+                                   return pass(serial, trigger, from, to, 100, 50);
+                               }});
+        }
+        changes.push_back({sign > 0 ? "speed +1 ulp" : "speed -1 ulp", [sign](jobs::Scheduler& serial, const game::Trigger& trigger, game::Vec3 from, game::Vec3 to) {
+                               return pass(serial, trigger, from, to, std::nextafter(100.0f, sign > 0 ? 200.0f : 0.0f), 50);
+                           }});
+        for (const double size : {1e-6, 1e-5, 1e-4, 1e-3, 1e-2}) {
+            const double relative = sign * size;
+            char name[48];
+            std::snprintf(name, sizeof name, "speed x(1 %+g)", relative);
+            changes.push_back({name, [relative](jobs::Scheduler& serial, const game::Trigger& trigger, game::Vec3 from, game::Vec3 to) {
+                                   return pass(serial, trigger, from, to, static_cast<float>(100 * (1 + relative)), 50);
+                               }});
+        }
+    }
+    for (const std::int64_t step : {49, 51}) {
+        changes.push_back({"step " + std::to_string(step) + " ms", [step](jobs::Scheduler& serial, const game::Trigger& trigger, game::Vec3 from, game::Vec3 to) {
+                               return pass(serial, trigger, from, to, 100, step);
+                           }});
+    }
+
+    jobs::Scheduler serial(0);
+    for (const Family& family : {slanted, authored}) {
+        std::vector<Passage> base;
+        std::size_t on_outline_count = 0, exact = 0;
+        for (const auto& [from, to] : family.moves) {
+            base.push_back(pass(serial, family.trigger, from, to, 100, 50));
+            on_outline_count += base.back().on_outline;
+            exact += base.back().exact_arrival;
+            REQUIRE(base.back().entry > 0);
+        }
+        std::printf("calibration %s: %d moves, %zu with a tick on the outline, %zu arriving exactly as a tick ends\n", family.name, moves, on_outline_count, exact);
+        for (const Change& change : changes) {
+            std::size_t entries = 0, arrivals = 0;
+            std::int64_t largest = 0;
+            for (std::size_t i = 0; i < family.moves.size(); ++i) {
+                const Passage changed = change.run(serial, family.trigger, family.moves[i].first, family.moves[i].second);
+                // A different step is compared in time, not ticks.
+                const std::int64_t step = change.name.starts_with("step") ? std::stoll(change.name.substr(5)) : 50;
+                const auto at = [&](std::int64_t tick, std::int64_t length) { return (tick * length + 49) / 50; };
+                const std::int64_t entry = at(changed.entry, step), arrival = at(changed.arrival, step);
+                entries += entry != base[i].entry;
+                arrivals += arrival != base[i].arrival;
+                largest = std::max({largest, std::abs(entry - base[i].entry), std::abs(arrival - base[i].arrival)});
+            }
+            std::printf("calibration %s, %s: entry tick changed in %zu, arrival tick in %zu, by at most %lld\n", family.name, change.name.c_str(), entries, arrivals,
+                        static_cast<long long>(largest));
+        }
+    }
+}
+
+namespace {
 // The trace from the first order or the mission's constructor on.
 std::vector<std::string> scenario_lines(const game::World& world) {
     std::vector<std::string> lines;

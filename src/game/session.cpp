@@ -3,6 +3,8 @@
 #include "content/files.hpp"
 #include <algorithm>
 #include <bit>
+#include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -1102,5 +1104,77 @@ std::uint64_t digest(std::string_view bytes) {
         hash *= 0x100000001b3u;
     }
     return hash;
+}
+
+namespace {
+// A capture line's words, a quoted name kept whole with any spaces in it.
+std::vector<std::string_view> words(std::string_view line) {
+    std::vector<std::string_view> out;
+    for (std::size_t i = 0; i < line.size();) {
+        if (line[i] == ' ') {
+            ++i;
+            continue;
+        }
+        std::size_t end = i;
+        if (line[i] == '\'') end = std::min(line.find('\'', i + 1), line.size() - 1) + 1;
+        end = std::min(line.find(' ', end), line.size());
+        out.push_back(line.substr(i, end - i));
+        i = end;
+    }
+    return out;
+}
+
+// The value of a float or double written as its bits, and what follows them, such as ',' or '}'.
+std::optional<double> written(std::string_view word, std::string_view& rest) {
+    std::size_t digits = 0;
+    while (digits < word.size() && std::isxdigit(static_cast<unsigned char>(word[digits]))) ++digits;
+    rest = word.substr(digits);
+    if (digits == 8) {
+        std::uint32_t value = 0;
+        std::from_chars(word.data(), word.data() + 8, value, 16);
+        return std::bit_cast<float>(value);
+    }
+    if (digits == 16) {
+        std::uint64_t value = 0;
+        std::from_chars(word.data(), word.data() + 16, value, 16);
+        return std::bit_cast<double>(value);
+    }
+    return std::nullopt;
+}
+
+std::string compare_line(std::string_view a, std::string_view b) {
+    const std::string differ = "'" + std::string(a) + "' against '" + std::string(b) + "'";
+    const std::vector<std::string_view> x = words(a), y = words(b);
+    if (x.size() != y.size()) return differ;
+    int floats = 0;  // How many of the next words are floats written as bits.
+    for (std::size_t i = 0; i < x.size(); ++i) {
+        if (floats > 0) {
+            --floats;
+            std::string_view x_rest, y_rest;
+            const std::optional<double> u = written(x[i], x_rest), v = written(y[i], y_rest);
+            if (u && v && x_rest == y_rest) {
+                if (x[i] != y[i] && !(std::abs(*u - *v) <= position_tolerance)) return differ + ": " + number(*u) + " and " + number(*v) + " differ by more than " + number(position_tolerance);
+                continue;
+            }
+        }
+        if (x[i] != y[i]) return differ;
+        std::string_view word = x[i];
+        while (!word.empty() && (word.front() == '{' || word.front() == '[')) word.remove_prefix(1);
+        if (word == "at" || word == "to" || word == "from") floats = 3;
+        else if (word == "speeds") floats = 2;
+        else if (word == "float" || word == "double") floats = 1;
+    }
+    return {};
+}
+}
+
+std::string compare_captures(std::string_view expected, std::string_view actual) {
+    for (std::size_t line = 1; !expected.empty() || !actual.empty(); ++line) {
+        const std::size_t a = std::min(expected.find('\n'), expected.size()), b = std::min(actual.find('\n'), actual.size());
+        if (const std::string why = compare_line(expected.substr(0, a), actual.substr(0, b)); !why.empty()) return "line " + std::to_string(line) + ": " + why;
+        expected.remove_prefix(std::min(a + 1, expected.size()));
+        actual.remove_prefix(std::min(b + 1, actual.size()));
+    }
+    return {};
 }
 }

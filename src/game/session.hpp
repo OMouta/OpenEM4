@@ -132,4 +132,16 @@ private:
 
 // 64-bit FNV-1a, to compare captures at a glance.
 std::uint64_t digest(std::string_view bytes);
+
+// How far apart, in map units, two positions may be and still count as the same when captures
+// from two platforms, or from this world and the original, are compared. A person covers 5 units
+// a tick; on random moves a start this far off changed 1 to 4 of 1,000 trigger entry or arrival
+// ticks, each by one tick. It is also the trace's print precision, and 5 units in the last place
+// of a float at the map's edge, 16,384 units out. T07 in plan/TASKS.md gives the measurements.
+inline constexpr float position_tolerance = 0.01f;
+
+// Compares two captures: every float or double, written as its bits after "at", "to", "from",
+// "speeds", "float" or "double", within position_tolerance, and every other byte exactly. Returns
+// nothing if they agree, or the first line that differs and why.
+std::string compare_captures(std::string_view expected, std::string_view actual);
 }
