@@ -43,3 +43,64 @@ PrototypeAssets load_prototype(Roots roots, std::string_view logical) {
     return assets;
 }
 }
+
+namespace content {
+namespace {
+// Plain decimals such as "-1.000". std::from_chars for float is missing from Apple's libc++.
+bool parse_decimal(std::string_view text, float& value) {
+    std::size_t i = 0;
+    const bool negative = i < text.size() && text[i] == '-';
+    if (i < text.size() && (text[i] == '-' || text[i] == '+')) ++i;
+    double number = 0, scale = 1;
+    std::size_t digits = 0;
+    for (; i < text.size() && text[i] >= '0' && text[i] <= '9'; ++i, ++digits) number = number * 10 + (text[i] - '0');
+    if (i < text.size() && text[i] == '.') {
+        for (++i; i < text.size() && text[i] >= '0' && text[i] <= '9'; ++i, ++digits) number += (text[i] - '0') * (scale /= 10);
+    }
+    if (digits == 0 || i != text.size()) return false;
+    value = static_cast<float>(negative ? -number : number);
+    return true;
+}
+
+float number_attribute(const E4pElement& element, std::string_view name, std::string_view context) {
+    const E4pValue* value = element.attribute(name);
+    if (value && std::holds_alternative<float>(*value)) return std::get<float>(*value);
+    if (value && std::holds_alternative<std::int32_t>(*value)) return static_cast<float>(std::get<std::int32_t>(*value));
+    throw Error(std::string(context) + " has no numeric " + std::string(name));
+}
+}
+
+PrototypeTree load_prototype_tree(Roots roots, std::string_view logical) {
+    PrototypeTree tree{.root = load_prototype(roots, logical), .children = {}};
+    for (const E4pElement& group : tree.root.prototype.root.children) {
+        for (const E4pElement& entry : group.children) {
+            const E4pValue* filename = entry.name == "Child" ? entry.attribute("Filename") : nullptr;
+            const std::string* reference = filename ? std::get_if<std::string>(filename) : nullptr;
+            if (!reference || reference->empty()) continue;
+
+            const std::string context = std::string(logical) + ": " + group.name + " child " + *reference;
+            PrototypeChild child{.group = group.name, .reference = *reference, .position = {}, .rotation = {}, .assets = {}};
+            child.position = {number_attribute(entry, "PosX", context), number_attribute(entry, "PosY", context),
+                              number_attribute(entry, "PosZ", context)};
+
+            const E4pValue* rotation = entry.attribute("Rotation");
+            const std::string* text = rotation ? std::get_if<std::string>(rotation) : nullptr;
+            std::size_t count = 0;
+            for (std::string_view rest = text ? std::string_view(*text) : std::string_view(); !rest.empty();) {
+                const std::size_t space = std::min(rest.find(' '), rest.size());
+                const std::string_view part = rest.substr(0, space);
+                rest.remove_prefix(std::min(space + 1, rest.size()));
+                if (part.empty()) continue;
+                if (count == child.rotation.size() || !parse_decimal(part, child.rotation[count])) count = child.rotation.size() + 1;
+                if (count > child.rotation.size()) break;
+                ++count;
+            }
+            if (count != child.rotation.size()) throw Error(context + " has no Rotation of nine numbers");
+
+            child.assets = reading(logical, [&] { return load_prototype(roots, *reference); });
+            tree.children.push_back(std::move(child));
+        }
+    }
+    return tree;
+}
+}

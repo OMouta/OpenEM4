@@ -1,6 +1,7 @@
 #include "content/error.hpp"
 #include "content/map.hpp"
 #include "content/prototype.hpp"
+#include "scene/mesh.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <algorithm>
@@ -505,6 +506,26 @@ TEST_CASE("Installed maps resolve the terrain files recorded in the local instal
 }
 
 namespace {
+// A prototype with two attached children, in the shape the base game uses for wheels and doors.
+Bytes cart_prototype(std::u16string_view door_rotation = u"0.000 1.000 0.000 -1.000 0.000 0.000 0.000 0.000 1.000") {
+    Bytes file;
+    file.text(u"mod:Prototypes/Props/cart.e4p").u32(1);
+    file.open(u"Prototype", 2);
+    file.open(u"Wheels", 1);
+    file.open(u"Child", 0).u32(6);
+    file.string(u"Filename", u"mod:Prototypes/Props/crate.e4p").real(u"PosX", 30.5f).real(u"PosY", -12).integer(u"PosZ", 4);
+    file.string(u"Rotation", u"1.000 0.000 0.000 0.000 1.000 0.000 0.000 0.000 1.000").integer(u"Type", 2);
+    file.u32(0);  // attributes of "Wheels"
+    file.open(u"Doors", 2);
+    file.open(u"Child", 0).u32(5);
+    file.string(u"Filename", u"mod:Prototypes/Props/crate.e4p").real(u"PosX", 100).real(u"PosY", -50).real(u"PosZ", 20);
+    file.string(u"Rotation", door_rotation);
+    file.open(u"Child", 0).u32(1).string(u"Filename", u"");  // An empty slot is skipped.
+    file.u32(0);  // attributes of "Doors"
+    file.u32(1).string(u"ModelName", u"mod:Models/Props/crate.v3o");
+    return file;
+}
+
 // An 8 by 8 DXT1 image with its full chain of four mip levels.
 Bytes dds_image(std::string_view four_cc = "DXT1") {
     Bytes file;
@@ -515,6 +536,79 @@ Bytes dds_image(std::string_view four_cc = "DXT1") {
     file.data.resize(128 + 32 + 8 + 8 + 8, std::byte{0x55});
     return file;
 }
+}
+
+TEST_CASE("A model becomes floating-point vertices with triangles grouped by surface") {
+    const scene::Mesh mesh = scene::build_mesh(content::read_v3o(bytes_of(pyramid_text)));
+    REQUIRE(mesh.vertices.size() == 5);
+    REQUIRE(mesh.vertices[4].position[2] == 7.31f);
+    REQUIRE(mesh.vertices[0].position[0] == -2.5f);
+    REQUIRE(mesh.vertices[4].normal[2] == 1.0f);
+    REQUIRE(mesh.vertices[2].uv[0] == 1.0f);
+    REQUIRE(mesh.vertices[4].uv[1] == 0.5f);
+    REQUIRE(mesh.indices.size() == 18);
+    REQUIRE(mesh.groups.size() == 1);
+    REQUIRE(mesh.groups[0].surface == 0);
+    REQUIRE(mesh.groups[0].index_count == 18);
+
+    SECTION("two surfaces give two runs in surface order") {
+        std::string text(pyramid_text);
+        text.replace(text.find("[NUMSURFACES=1]"), 15, "[NUMSURFACES=2]");
+        text.replace(text.find("D, -250"), 0, "SRF, lid, 0, 0, 0, lid.dds, 517, 0, 0, 0, , 0, 0, 0, 76, 76, 76, 0, 0\r\n");
+        // The first triangle in the file moves to the second surface.
+        text.replace(text.find("P, 3, 1, 3, 2, 0, 0, 0, 0, 1"), 28, "P, 3, 1, 3, 2, 0, 0, 0, 0, 2");
+        const scene::Mesh split = scene::build_mesh(content::read_v3o(bytes_of(text)));
+        REQUIRE(split.groups.size() == 2);
+        REQUIRE(split.groups[0].surface == 0);
+        REQUIRE(split.groups[0].index_count == 15);
+        REQUIRE(split.groups[1].surface == 1);
+        REQUIRE(split.groups[1].first_index == 15);
+        REQUIRE(std::vector<std::uint32_t>(split.indices.end() - 3, split.indices.end()) == std::vector<std::uint32_t>{0, 2, 1});
+    }
+    SECTION("a triangle naming a missing surface is rejected") {
+        std::string text(pyramid_text);
+        text.replace(text.find("P, 3, 1, 3, 2, 0, 0, 0, 0, 1"), 28, "P, 3, 1, 3, 2, 0, 0, 0, 0, 2");
+        REQUIRE_THROWS_WITH(scene::build_mesh(content::read_v3o(bytes_of(text))), ContainsSubstring("surface 2 of 1"));
+    }
+}
+
+TEST_CASE("A prototype's children load with the placement the ambulance render confirmed") {
+    const TemporaryRoot root;
+    root.write("Prototypes/Props/cart.e4p", cart_prototype().data);
+    root.write("Prototypes/Props/crate.e4p", crate_prototype().data);
+    root.write("Models/Props/crate.v3o", packed(pyramid_text).data);
+    root.write("Models/Props/crate_skin.dds", dds_image().data);
+    const std::array roots{root.path};
+
+    const content::PrototypeTree tree = content::load_prototype_tree(roots, "mod:Prototypes/Props/cart.e4p");
+    REQUIRE(tree.root.model.triangles.size() == 6);
+    REQUIRE(tree.children.size() == 2);
+    REQUIRE(tree.children[0].group == "Wheels");
+    REQUIRE(tree.children[0].reference == "mod:Prototypes/Props/crate.e4p");
+    REQUIRE(tree.children[0].position == std::array{30.5f, -12.0f, 4.0f});
+    REQUIRE(tree.children[1].group == "Doors");
+    REQUIRE(tree.children[1].assets.model.vertices.size() == 5);
+
+    // The base game's door rotation. A door mesh hangs along -Y from its hinge at the origin.
+    // On the ambulance this placement closes both doors flush with the body, so a point 10
+    // units along the door lies 10 units behind the hinge on the vehicle's X axis.
+    const scene::Mat4 door = scene::child_transform(tree.children[1]);
+    REQUIRE(door.transform_point({0, 0, 0}) == scene::Vec3{100, -50, 20});
+    REQUIRE(door.transform_point({0, -10, 0}) == scene::Vec3{90, -50, 20});
+    REQUIRE(door.transform_point({2, 0, 5}) == scene::Vec3{100, -52, 25});
+    REQUIRE(scene::child_transform(tree.children[0]).transform_point({1, 2, 3}) == scene::Vec3{31.5f, -10, 7});
+
+    SECTION("a rotation that is not nine numbers names the child") {
+        root.write("Prototypes/Props/cart.e4p", cart_prototype(u"1 0 0 0 1 0 0 0").data);
+        REQUIRE_THROWS_WITH(content::load_prototype_tree(roots, "mod:Prototypes/Props/cart.e4p"),
+                            ContainsSubstring("Doors child mod:Prototypes/Props/crate.e4p has no Rotation of nine numbers"));
+        root.write("Prototypes/Props/cart.e4p", cart_prototype(u"1 0 0 0 1 0 0 0 one").data);
+        REQUIRE_THROWS_AS(content::load_prototype_tree(roots, "mod:Prototypes/Props/cart.e4p"), Error);
+    }
+    SECTION("a missing child prototype names its parent") {
+        std::filesystem::remove(root.path / "Prototypes/Props/crate.e4p");
+        REQUIRE_THROWS_WITH(content::load_prototype_tree(roots, "mod:Prototypes/Props/cart.e4p"), ContainsSubstring("mod:Prototypes/Props/cart.e4p: "));
+    }
 }
 
 TEST_CASE("A block-compressed image lists the mip levels its file holds") {
@@ -536,4 +630,28 @@ TEST_CASE("A block-compressed image lists the mip levels its file holds") {
     wide_blocks.data.resize(128 + 64 + 16 + 16 + 16);
     REQUIRE(content::read_dds(wide_blocks.data).levels.size() == 4);
     REQUIRE(content::read_dds(wide_blocks.data).levels[0].size == 64);
+}
+
+// Needs a lawful installation. Set OPENEM4_GAME_DATA to its Data directory to run it.
+TEST_CASE("The installed ambulance loads with four wheels and two animated doors") {
+    const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
+    if (!data_directory) SKIP("OPENEM4_GAME_DATA is not set");
+    const std::array<std::filesystem::path, 1> roots{data_directory};
+
+    const content::PrototypeTree tree = content::load_prototype_tree(roots, "mod:Prototypes/Vehicles/Ambulance/itw.e4p");
+    REQUIRE(tree.children.size() == 6);
+    for (std::size_t i = 0; i < 4; ++i) {
+        REQUIRE(tree.children[i].group == "Wheels");
+        REQUIRE(tree.children[i].reference == "mod:Prototypes/Vehicles/Ambulance/itw_wheel01.e4p");
+        REQUIRE(tree.children[i].assets.model.muscle_frames.empty());
+    }
+    for (std::size_t i = 4; i < 6; ++i) {
+        REQUIRE(tree.children[i].group == "Doors");
+        REQUIRE(tree.children[i].rotation == std::array<float, 9>{0, 1, 0, -1, 0, 0, 0, 0, 1});
+        REQUIRE(!tree.children[i].assets.model.muscle_frames.empty());
+    }
+    REQUIRE(tree.children[4].assets.model.muscle_frames.size() == 2);
+    REQUIRE(tree.children[4].assets.model.muscle_frames[0].name == "open0");
+    REQUIRE(tree.children[4].assets.model.muscle_frames[1].name == "close0");
+    REQUIRE(scene::build_mesh(tree.root.model).groups.size() == 1);
 }
