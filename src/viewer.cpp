@@ -59,6 +59,17 @@ void capture_frame(const Gpu& gpu, ModelView& view, const scene::OrbitCamera& ca
     require(saved, options.capture.c_str());
     SDL_Log("Wrote %s", options.capture.c_str());
 }
+
+// Moves the camera with the held movement keys. A second of holding a key covers about the
+// distance from the eye to its target, so movement feels the same at any zoom.
+void move_with_keys(scene::OrbitCamera& camera, float seconds) {
+    const bool* keys = SDL_GetKeyboardState(nullptr);
+    const auto held = [&](SDL_Scancode first, SDL_Scancode second) { return keys[first] || keys[second] ? 1.0f : 0.0f; };
+    const float forward = held(SDL_SCANCODE_W, SDL_SCANCODE_UP) - held(SDL_SCANCODE_S, SDL_SCANCODE_DOWN);
+    const float right = held(SDL_SCANCODE_D, SDL_SCANCODE_RIGHT) - held(SDL_SCANCODE_A, SDL_SCANCODE_LEFT);
+    const float speed = camera.distance * (held(SDL_SCANCODE_LSHIFT, SDL_SCANCODE_RSHIFT) > 0 ? 3.0f : 1.0f);
+    camera.move(forward * speed * seconds, right * speed * seconds);
+}
 }
 
 void view_scene(const ViewerOptions& options) {
@@ -82,13 +93,26 @@ void view_scene(const ViewerOptions& options) {
     }
 
     SDL_SetWindowTitle(gpu.window, ("OpenEM4 - " + (options.map.empty() ? options.prototype : options.map)).c_str());
+    float viewport_height = 800;
+    Uint64 last_frame = SDL_GetTicksNS();
     gpu.present_loop(
         [&](const SDL_Event& event) {
             if (event.type == SDL_EVENT_MOUSE_MOTION && (event.motion.state & SDL_BUTTON_LMASK)) {
                 camera.orbit(-event.motion.xrel * 0.4f, event.motion.yrel * 0.4f);
+            } else if (event.type == SDL_EVENT_MOUSE_MOTION && (event.motion.state & (SDL_BUTTON_RMASK | SDL_BUTTON_MMASK))) {
+                // Motion arrives in window coordinates, which a high-density display scales.
+                const float scale = SDL_GetWindowPixelDensity(gpu.window);
+                camera.pan(event.motion.xrel * scale, event.motion.yrel * scale, viewport_height);
             } else if (event.type == SDL_EVENT_MOUSE_WHEEL) {
                 camera.zoom(event.wheel.y > 0 ? 0.9f : 1.1f);
             }
         },
-        [&](SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* surface, Uint32 width, Uint32 height) { view.draw(cmd, surface, width, height, camera); });
+        [&](SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* surface, Uint32 width, Uint32 height) {
+            const Uint64 now = SDL_GetTicksNS();
+            // A long stall, such as a window drag, must not turn into one huge step.
+            move_with_keys(camera, std::min(static_cast<float>(now - last_frame) / 1.0e9f, 0.1f));
+            last_frame = now;
+            viewport_height = static_cast<float>(height);
+            view.draw(cmd, surface, width, height, camera);
+        });
 }

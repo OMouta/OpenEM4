@@ -18,7 +18,9 @@ constexpr const char* usage =
     "          [--target <x> <y> <z>] [--distance <units>]\n"
     "      Show a prototype such as mod:Prototypes/Vehicles/Ambulance/itw.e4p, or a map such as\n"
     "      mod:Maps/m01.e4m with its terrain and objects. Roots are searched in the order given: a\n"
-    "      mod directory first, then the game's Data directory. Drag to orbit, scroll to zoom.\n"
+    "      mod directory first, then the game's Data directory.\n"
+    "      In the window: left drag orbits, right or middle drag slides the view over the ground,\n"
+    "      the wheel zooms, and WASD or the arrow keys move. Hold Shift to move faster.\n"
     "      With --capture, write one frame to a PNG and exit.";
 
 ViewerOptions parse_viewer_options(const std::vector<std::string_view>& args) {
