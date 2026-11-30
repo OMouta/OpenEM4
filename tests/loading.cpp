@@ -1,5 +1,6 @@
 #include "scene/loading.hpp"
 #include <catch2/catch_test_macros.hpp>
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <thread>
@@ -45,16 +46,18 @@ TEST_CASE("A loader ahead of uploading waits for room, and the queue stays withi
         for (std::size_t i = 0; i < count; ++i) pushed += queue.push(world, static_cast<int>(i), 30) ? 1 : 0;
     });
     std::vector<int> taken;
+    std::size_t most = 0;  // Checked once: how often this loop runs depends on thread timing.
     while (taken.size() < count) {
         // Until the last three, the loader fills the queue with three items and waits to add a
         // fourth, which would pass 100 bytes, once for each item taken.
         if (taken.size() + 3 < count) until_waited(queue, taken.size() + 1);
-        REQUIRE(queue.bytes() <= 100);
+        most = std::max(most, queue.bytes());
         const std::vector<int> items = queue.take(30, 1);
         if (items.empty()) std::this_thread::yield();
         taken.insert(taken.end(), items.begin(), items.end());
     }
     loader.join();
+    REQUIRE(most <= 100);
     REQUIRE(pushed == count);
     REQUIRE(queue.waits() == count - 3);
     REQUIRE(queue.peak_bytes() == 90);
