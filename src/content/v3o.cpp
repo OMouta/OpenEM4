@@ -181,7 +181,8 @@ private:
             for (std::size_t i = 0; i < 16; ++i) triangle.rest[i] = integer(fields[5 + i]);
             model_.triangles.push_back(triangle);
         } else if (tag == "SRF") {
-            expect({18});
+            // 24 mod models write one value fewer. Name and texture sit in the same place.
+            expect({17, 18});
             V3oSurface surface;
             surface.name = fields[1];
             surface.texture = fields[5];

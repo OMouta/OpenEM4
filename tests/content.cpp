@@ -284,6 +284,13 @@ TEST_CASE("The model decoder names what it rejects") {
         REQUIRE_THROWS_WITH(read(without_last_value(without_last_value(pyramid_text, "D"), "D")),
                             ContainsSubstring("D record has 10 values, expected 11 or 12"));
     }
+    SECTION("surface records with 17 values keep their name and texture") {
+        const content::V3oModel model = read(without_last_value(pyramid_text, "SRF"));
+        REQUIRE(model.surfaces.size() == 1);
+        REQUIRE(model.surfaces[0].name == "crate_skin");
+        REQUIRE(model.surfaces[0].texture == "crate_skin.dds");
+        REQUIRE(model.surfaces[0].fields.size() == 17);
+    }
 
     SECTION("a tool credit line in brackets is not data") {
         REQUIRE(read(with("// authored test model", "[(C) - somebody 2007]")).vertices.size() == 5);
