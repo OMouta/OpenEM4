@@ -47,24 +47,28 @@ Partial evidence: [Windows reference machine, scenario definitions and first mis
 
 Requires T00 and T02 for implementation.
 
-**Partial, Windows verified.** `src/content` reads binary E4P trees and static V3O models, packed or plain text. From a logical prototype path it loads the model named by `ModelName` and the header of each texture its surfaces name, all from one content root. Inflate comes from zlib 1.4 (zlib licence), revision `99623ef7097352da7993ba614161fd6a311e046e`. `ctest --preset native` passes on authored fixtures with MSVC 19.50. With `OPENEM4_GAME_DATA` set to the Steam Deluxe Data directory, the same test binary loads `mod:Prototypes/Vehicles/Ambulance/itw.e4p` and reproduces 1 surface, 1,183 vertices, 876 triangles and a 256×256 DXT1 texture. The macOS build has not run.
+**Partial, Windows verified.** `src/content` reads binary E4P trees and V3O models, packed or plain text, with their vertex animation and skeletal bones. From a logical prototype path it loads the model named by `ModelName` and the header of each texture its surfaces name, all from one content root. Inflate comes from zlib 1.4 (zlib licence), revision `99623ef7097352da7993ba614161fd6a311e046e`. `ctest --preset native` passes on authored fixtures with MSVC 19.50. With `OPENEM4_GAME_DATA` set to the Steam Deluxe Data directory, the same test binary loads `mod:Prototypes/Vehicles/Ambulance/itw.e4p` and reproduces 1 surface, 1,183 vertices, 876 triangles and a 256×256 DXT1 texture. The macOS build has not run.
 
 A one-off local run of both readers over the installed content:
 
 | Root | E4P read | V3O decoded |
 |---|---:|---:|
-| Data | 4,293 of 4,295 | 3,689 of 3,866 |
-| Los Angeles Mod v2.1 | 818 of 818 | 720 of 800 |
-| Beaverhead County Modification V1.5 | 2,659 of 2,659 | 2,643 of 2,878 |
-| Montana Mod 2.5 Public | 1,413 of 1,413 | 1,248 of 1,312 |
-| LA - South Central | 2,619 of 2,619 | 2,250 of 2,492 |
+| Data | 4,293 of 4,295 | 3,862 of 3,866 |
+| Los Angeles Mod v2.1 | 818 of 818 | 799 of 800 |
+| Beaverhead County Modification V1.5 | 2,659 of 2,659 | 2,870 of 2,878 |
+| Montana Mod 2.5 Public | 1,413 of 1,413 | 1,311 of 1,312 |
+| LA - South Central | 2,619 of 2,619 | 2,486 of 2,492 |
 
+Signatures and sizes of every file kind, the model variants, the skeletal records and their `.vmo` animation files, and the prototype vocabulary are in [the format inventory](OpenEM4-Format-Inventory.md).
+
+- The 22 files still rejected, by cause: 2 XML prototypes; 6 packed models whose stream stops short of its declared size and 1 plain-text copy of one of them cut off mid-record; 7 DDS images under `.v3o`; 2 copies of a text model with 8 non-text bytes where `[VNUM=1.` belongs; 2 copies with stray bytes before the first header; 1 model with a damaged `CBOX` line; 1 that declares 21 surfaces and holds 2.
 - The two unread base prototypes, PersonPhysics and PersonChildPhysics, are UTF-16 XML text under the `.e4p` extension.
-- Vertex animation is read and kept as stored: each `M` record names a frame and the `A` records under it list changed vertices. The positions are offsets from the base vertex: in 223 of the 225 base models with frames, adding them keeps the distances between vertices closer to the base model's than using them in its place, and 99% of base frame positions lie closer to zero than to their vertex. Mods often declare a frame count their frames do not match, so the count is not checked.
-- 173 base models are skeletal and the decoder rejects them by name. Three more base models are cut short inside their animation data. One has stray bytes before its first header.
+- Vertex animation is read and kept as stored: each `M` record names a frame and the `A` records under it list changed vertices. The positions are offsets from the base vertex: in 223 of the 225 base models with frames, adding them keeps the distances between vertices closer to the base model's than using them in its place, and 99% of base frame positions at vertices more than 10 units from the origin lie closer to zero than to their vertex. Mods often declare a frame count their frames do not match, so the count is not checked.
+- 173 base models are skeletal. Their bones and blended vertices are kept as stored, and `build_mesh` refuses them because their vertices are in bone space. Three more base models are cut short inside their animation data. One has stray bytes before its first header.
 - 130 base packed models, and most of LA Mod's, end without the final deflate block and checksum. The decoder accepts a stream that inflates to exactly the declared size. All 3,866 base models share one 20-byte packed header layout.
-- Most mod models are plain text, some without count headers. Mod variants still rejected: vertex records with 11 values, surface records with 17, animation records with other than 7 values, empty integer fields, a second binary container starting `c4 20 94 02`, and DDS images saved as `.v3o`.
+- Most mod models are plain text, some without count headers. The decoder reads the mod variants with vertex records of 11 values, surface records of 17, polygon records of 19, animation records of 8 and 12, and empty integer fields. The file starting `c4 20 94 02` is not a second container but a text model whose first 8 bytes were overwritten.
 - In the ITW model the BOX record equals the vertex bounds divided by 100 and rounded outward, so its positions are hundredths of a unit. Normals have length 256. Other field units are open.
+- Still needed for the inventory checkbox: editor output compared after changing one property at a time, for the fields the inventory lists. That needs the running editor.
 
 Maps and terrain, same build. The readers take content roots in a caller-chosen order and use the first root that holds a file, except that `base:` names use only the last root. With `OPENEM4_LA_MOD` also set and the order mod then Data, LA freeplay resolves `lamod_freeplay.eft` in the mod, and lamod01, lamod02 and lamod08 resolve `campaign.eft` in Data.
 
