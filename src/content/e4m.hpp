@@ -21,6 +21,9 @@ struct E4mObject {
     std::array<float, 6> bounds;          // Minimum x, y, z then maximum, in map coordinates.
     std::string animation;                // "none" when the object has no animation set.
     std::vector<std::uint32_t> children;  // IDs of other objects on the map.
+    // For vehicles and persons, the name of the path they follow, or empty. A few name a path
+    // their map does not hold.
+    std::string path;
 };
 
 // A named outline or line drawn in the editor, such as a water body or a path.

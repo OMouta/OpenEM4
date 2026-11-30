@@ -302,8 +302,9 @@ void skip_closing_data(ByteReader& reader) {
 }
 
 // What follows the shared part of an object record depends on the object's type. Each form
-// starts with its own version number.
-void skip_type_data(ByteReader& reader, std::uint32_t type) {
+// starts with its own version number. Returns the path a vehicle or person follows.
+std::string type_data(ByteReader& reader, std::uint32_t type) {
+    std::string path;
     switch (type) {
     case 2:
     case 4:
@@ -313,7 +314,9 @@ void skip_type_data(ByteReader& reader, std::uint32_t type) {
     case 8:
         expect_version(reader, 0x108, "vehicle data");
         reader.skip(10);
-        for (int i = 0; i < 3; ++i) wide(reader);
+        path = wide(reader);
+        wide(reader);
+        wide(reader);  // Empty or the name of another object on the map.
         reader.skip(8);
         break;
     case 16: {
@@ -321,7 +324,7 @@ void skip_type_data(ByteReader& reader, std::uint32_t type) {
         reader.skip(39);
         skip_list(reader, 8, "person list");
         reader.skip(13);
-        wide(reader);
+        path = wide(reader);
         wide(reader);
         expect_version(reader, 0x101, "person behaviour");
         // Five behaviour forms occur in the installed maps. Their lengths were found by reading
@@ -345,6 +348,7 @@ void skip_type_data(ByteReader& reader, std::uint32_t type) {
     default:
         reader.fail("object type " + std::to_string(type) + " is not supported");
     }
+    return path;
 }
 
 E4mObject object(ByteReader& reader) {
@@ -385,7 +389,7 @@ E4mObject object(ByteReader& reader) {
     reader.skip(2);
     wide(reader);
 
-    skip_type_data(reader, result.type);
+    result.path = type_data(reader, result.type);
     return result;
 }
 }

@@ -742,13 +742,16 @@ TEST_CASE("An authored map yields heights, the terrain reference, prototypes and
         REQUIRE(crate.bounds == std::array{9.5f, -21.0f, -782.0f, 11.5f, -19.0f, -780.0f});
         REQUIRE(crate.animation == "none");
         REQUIRE(crate.children == std::vector<std::uint32_t>{31, 32});
+        REQUIRE(crate.path.empty());
 
         REQUIRE(map.objects[1].type == 8);
         REQUIRE(map.objects[1].id == 15434);
         REQUIRE(map.objects[1].prototype == "mod:Prototypes/Props/lamp.e4p");
+        REQUIRE(map.objects[1].path == "Car Circle 01");
         REQUIRE(map.objects[2].type == 16);
         REQUIRE(map.objects[2].position == std::array{-5.0f, 6.0f, 7.0f});
         REQUIRE(map.objects[2].children.empty());
+        REQUIRE(map.objects[2].path == "Person West");
     }
 
     SECTION("every truncation is rejected, and so is a byte after the end") {
@@ -1041,6 +1044,10 @@ TEST_CASE("Installed maps resolve the terrain files recorded in the local instal
     REQUIRE(mission.map.water.size() == 12);
     REQUIRE(mission.map.decals.size() == 137);
     REQUIRE(mission.map.time_of_day == std::array<std::uint32_t, 3>{16, 38, 7});
+    const std::vector<std::string> paths = names(mission.map.paths);
+    const auto on_path = [&](const content::E4mObject& object) { return std::ranges::contains(paths, object.path); };
+    REQUIRE(std::ranges::count_if(mission.map.objects, on_path) == std::ranges::count_if(mission.map.objects, [](const auto& object) { return !object.path.empty(); }));
+    REQUIRE(std::ranges::count_if(mission.map.objects, on_path) > 0);
     REQUIRE(mission.terrain.columns == 5);
     REQUIRE(mission.terrain.rows == 5);
 
