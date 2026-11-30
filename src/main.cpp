@@ -1,6 +1,7 @@
 #include "content/e4m.hpp"
 #include "content/files.hpp"
 #include "game/session.hpp"
+#include "jobs/scheduler.hpp"
 #include "script/syntax.hpp"
 #include "triangle.hpp"
 #include "viewer.hpp"
@@ -16,6 +17,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -48,14 +50,16 @@ constexpr const char* usage =
     "      bodies that do not parse.\n"
     "  openem4 --run <map> --root <dir> [--root <dir>...] [--mission <logical>]\n"
     "          [--issue <seconds> <command> <object> <x> <y>]... --for <seconds>\n"
-    "          [--frames <per second> | --frames irregular] [--speed <n>] [--digest]\n"
+    "          [--frames <per second> | --frames irregular] [--speed <n>] [--workers <n>] [--digest]\n"
     "      Run scripts headless on a map such as mod:Maps/m01.e4m: load every command script and\n"
     "      the mission, if given, and run its Start. At each --issue time, give the command to the\n"
     "      object, named or as #<map ID>, as a click on the floor at (x, y). Print the trace after\n"
     "      the given simulated time, then the host functions run. Exit 1 if a callback failed.\n"
     "      --frames drives the ticks from frames of real time at a steady rate, or at intervals of\n"
     "      0.1 to 120 ms with a 1.5 s stall every 40 frames, at game speed --speed (1 by default).\n"
-    "      Without it, ticks run back to back. --digest prints the state capture's digest last.";
+    "      Without it, ticks run back to back. --workers runs route jobs on n threads, or with 0 on\n"
+    "      the simulation's thread; by default one fewer than the processor's hardware threads.\n"
+    "      --digest prints the state capture's digest last.";
 
 // Prints each candidate as selected, found or missing. Returns 1 if none exists.
 int print_lookup(const std::vector<std::string_view>& args) {
@@ -145,6 +149,8 @@ int run_scenario(const std::vector<std::string_view>& args) {
     double duration = -1;
     std::string frames;
     int speed = 1;
+    const unsigned threads = std::thread::hardware_concurrency();
+    long long workers = threads > 1 ? threads - 1 : 1;
     bool digest = false;
     for (std::size_t i = 2; i < args.size(); ++i) {
         const auto value = [&]() -> std::string {
@@ -166,18 +172,21 @@ int run_scenario(const std::vector<std::string_view>& args) {
             frames = value();
         } else if (args[i] == "--speed") {
             speed = std::atoi(value().c_str());
+        } else if (args[i] == "--workers") {
+            workers = std::atoll(value().c_str());
         } else if (args[i] == "--digest") {
             digest = true;
         } else {
             throw std::runtime_error("Unknown argument " + std::string(args[i]) + "\n" + usage);
         }
     }
-    if (roots.empty() || duration < 0) throw std::runtime_error(usage);
+    if (roots.empty() || duration < 0 || workers < 0 || workers > 256) throw std::runtime_error(usage);
     const auto ms = [](double seconds) { return static_cast<std::int64_t>(std::llround(seconds * 1000)); };
 
     const std::string map(args[1]);
     const content::E4mMap e4m = content::reading(map, [&] { return content::read_e4m(content::read_file(content::find_logical(roots, map))); });
-    game::Session session(roots, e4m, map);
+    jobs::Scheduler scheduler(static_cast<std::size_t>(workers));
+    game::Session session(roots, e4m, map, &scheduler);
     session.load_commands();
     if (!mission.empty()) session.load_mission(mission);
     for (const Order& order : orders) session.issue(order.command, order.object, order.x, order.y, ms(order.at));

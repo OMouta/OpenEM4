@@ -2,20 +2,27 @@
 #include "content/files.hpp"
 #include "game/session.hpp"
 #include "heap.hpp"
+#include "jobs/scheduler.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -475,7 +482,7 @@ std::uint64_t mix(std::uint64_t& state) {
 }
 }
 
-TEST_CASE("The same stamped orders give the same trace and captures at any frame rate and game speed") {
+TEST_CASE("The same stamped orders give the same trace and captures at any frame rate, game speed and worker count") {
     using std::chrono::nanoseconds;
     const Root root("openem4-game-rates");
     root.write("Game/Command/orders.script", orders);
@@ -499,9 +506,10 @@ object Pulse : MissionScript
         std::string middle, end;
         bool operator==(const Result&) const = default;
     };
-    // Runs the scenario, driving it to a time with drive(session, time).
-    const auto run = [&](const std::function<void(game::Session&, std::int64_t)>& drive) {
-        game::Session session({root.path}, yard(), "yard");
+    // Runs the scenario with route jobs on scheduler, or serial without one, driving it to a time
+    // with drive(session, time).
+    const auto run = [&](const std::function<void(game::Session&, std::int64_t)>& drive, jobs::Scheduler* scheduler = nullptr) {
+        game::Session session({root.path}, yard(), "yard", scheduler);
         session.load_commands();
         session.load_mission("mod:Scripts/Game/Mission/pulse.script");
         session.issue("Errand", "walker", 0, 0, 250);
@@ -532,24 +540,271 @@ object Pulse : MissionScript
     REQUIRE(reference.middle.find("  Pulse = {int 10; base mission 0}\n") != std::string::npos);
     REQUIRE(reference.end.find("  Pulse = {int 12; base mission 0}\n") != std::string::npos);
 
-    CHECK(run(steady(nanoseconds(33'333'333), 1)) == reference);
-    CHECK(run(steady(nanoseconds(16'666'667), 1)) == reference);
-    CHECK(run(steady(nanoseconds(6'944'444), 1)) == reference);
-    CHECK(run(steady(nanoseconds(16'666'667), 2)) == reference);
     // Intervals from 0.1 to 120 ms, and a 1.5 s stall every 40 frames.
-    CHECK(run([](game::Session& session, std::int64_t until) {
-              std::uint64_t seed = 7;
-              for (int frame = 1; session.world().now_ms < until; ++frame) {
-                  const nanoseconds interval = frame % 40 == 0 ? nanoseconds(1'500'000'000) : nanoseconds(100'000 + mix(seed) % 120'000'000);
-                  session.frame(interval, until);
-              }
-          }) == reference);
+    const auto irregular = [](int speed) {
+        return [=](game::Session& session, std::int64_t until) {
+            session.set_speed(speed);
+            std::uint64_t seed = 7;
+            for (int frame = 1; session.world().now_ms < until; ++frame) {
+                const nanoseconds interval = frame % 40 == 0 ? nanoseconds(1'500'000'000) : nanoseconds(100'000 + mix(seed) % 120'000'000);
+                session.frame(interval, until);
+            }
+        };
+    };
+    // Serial, one worker, two, and the machine's hardware threads, at 30, 60 and 144 frames a
+    // second and irregular frames, at both game speeds.
+    const std::size_t cores = std::max(1u, std::thread::hardware_concurrency());
+    for (const std::size_t workers : {std::size_t{0}, std::size_t{1}, std::size_t{2}, cores}) {
+        jobs::Scheduler scheduler(workers);
+        for (const int speed : {1, 2}) {
+            INFO(workers << " workers at speed " << speed);
+            CHECK(run(steady(nanoseconds(33'333'333), speed), &scheduler) == reference);
+            CHECK(run(steady(nanoseconds(16'666'667), speed), &scheduler) == reference);
+            CHECK(run(steady(nanoseconds(6'944'444), speed), &scheduler) == reference);
+            CHECK(run(irregular(speed), &scheduler) == reference);
+        }
+    }
 
     // For comparing platforms: the hosted runs print these with the test output.
     std::string trace;
     for (const std::string& line : reference.trace) trace += line + "\n";
     std::printf("T07 digests: trace %016llx, capture at 6 s %016llx, at 12 s %016llx\n", static_cast<unsigned long long>(game::digest(trace)),
                 static_cast<unsigned long long>(game::digest(reference.middle)), static_cast<unsigned long long>(game::digest(reference.end)));
+}
+
+namespace {
+constexpr std::size_t crowd_size = 24;
+
+std::string unit_name(std::size_t unit) {
+    char name[16];
+    std::snprintf(name, sizeof name, "unit%02zu", unit);
+    return name;
+}
+
+// Persons unit00 to unit23 in a row at x = 100 i on mission 01's ground, and a crate.
+content::E4mMap crowd_map() {
+    content::E4mMap map = yard();
+    map.objects.erase(map.objects.begin(), map.objects.begin() + 2);
+    for (std::size_t unit = 0; unit < crowd_size; ++unit) {
+        content::E4mObject object{};
+        object.type = 16;
+        object.id = static_cast<std::uint32_t>(200 + unit);
+        object.name = unit_name(unit);
+        object.prototype = "mod:Prototypes/unit.e4p";
+        object.position = {100.0f * static_cast<float>(unit), 0, -782};
+        object.commands = {"Walk"};
+        map.objects.push_back(std::move(object));
+    }
+    return map;
+}
+
+// Holds back each unit's first route job until the test releases it, so that the jobs finish in
+// an order the test chooses whatever the worker count. Unit i walks to x = 100 i.
+class RouteGates {
+public:
+    // Open gates hold nothing, as serial mode needs: its jobs run on the thread that releases.
+    explicit RouteGates(bool open) : open_(open) {}
+
+    game::Route route(const game::RouteQuery& query) {
+        const auto unit = static_cast<std::size_t>(std::lround(query.to[0] / 100));
+        std::unique_lock lock(mutex_);
+        Unit& held = units_[unit];
+        ++asked_;
+        if (held.asked++ == 0 && !open_) {
+            held.arrived = true;
+            changed_.notify_all();
+            changed_.wait(lock, [&] { return held.released || open_; });
+        }
+        lock.unlock();
+        return game::straight_route(query);
+    }
+
+    // Releases count of the held jobs, each finished before the next is released. Released first
+    // is the waiting one that comes first in a scrambled order of units. With fewer workers than
+    // jobs, only jobs that have started can be released: once a released job ends, its worker
+    // starts the next job queued.
+    void release(jobs::Scheduler& scheduler, const std::vector<jobs::Job>& routes, std::size_t count) {
+        if (open_) return;
+        for (std::size_t i = 0; i < count; ++i) {
+            std::size_t unit;
+            {
+                std::unique_lock lock(mutex_);
+                std::size_t pending = 0;
+                for (std::size_t u = 0; u < crowd_size; ++u) pending += routes[u] && !units_[u].released ? 1 : 0;
+                changed_.wait(lock, [&] { return held() == std::min(scheduler.workers(), pending); });
+                unit = crowd_size;
+                for (std::size_t u = 0; u < crowd_size; ++u) {
+                    if (units_[u].arrived && !units_[u].released && (unit == crowd_size || rank(u) < rank(unit))) unit = u;
+                }
+                units_[unit].released = true;
+            }
+            changed_.notify_all();
+            scheduler.wait(routes[unit]);
+        }
+    }
+
+    // Waits until count jobs are held.
+    void until_held(std::size_t count) {
+        std::unique_lock lock(mutex_);
+        changed_.wait(lock, [&] { return held() == count; });
+    }
+    std::size_t holding() {
+        const std::lock_guard lock(mutex_);
+        return held();
+    }
+    void open() {
+        {
+            const std::lock_guard lock(mutex_);
+            open_ = true;
+        }
+        changed_.notify_all();
+    }
+    std::size_t asked() {
+        const std::lock_guard lock(mutex_);
+        return asked_;
+    }
+
+private:
+    struct Unit {
+        std::size_t asked = 0;
+        bool arrived = false, released = false;
+    };
+    static std::size_t rank(std::size_t unit) { return (unit * 7 + 5) % crowd_size; }
+    std::size_t held() const {
+        return static_cast<std::size_t>(std::ranges::count_if(units_, [](const Unit& unit) { return unit.arrived && !unit.released; }));
+    }
+
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    std::array<Unit, crowd_size> units_{};
+    std::size_t asked_ = 0;
+    bool open_;
+};
+
+// A crowd's session, route jobs held at gates when it has workers.
+struct Crowd {
+    RouteGates gates;
+    jobs::Scheduler scheduler;
+    game::Session session;
+    std::vector<jobs::Job> routes = std::vector<jobs::Job>(crowd_size);  // The job of the route each unit asked for last.
+
+    Crowd(const std::filesystem::path& root, std::size_t workers) : gates(workers == 0), scheduler(workers), session({root}, crowd_map(), "crowd", &scheduler) {
+        session.world().router = [this](const game::RouteQuery& query) { return gates.route(query); };
+        session.load_commands();
+    }
+    ~Crowd() { gates.open(); }
+
+    // Orders units first to last - 1 north at 1 s, and keeps the jobs of the routes they ask for.
+    void walk(std::size_t first, std::size_t last) {
+        for (std::size_t unit = first; unit < last; ++unit) session.issue("Walk", unit_name(unit), 100.0f * static_cast<float>(unit), 1000, 1000);
+        session.run_until(1000);
+        for (std::size_t unit = first; unit < last; ++unit) {
+            routes[unit] = session.world().registry.get<game::Actions>(session.find_object(unit_name(unit))).queue.front().requested->job;
+        }
+    }
+};
+
+struct Outcome {
+    std::vector<std::string> trace;
+    std::string capture;
+    bool operator==(const Outcome&) const = default;
+};
+}
+
+// Many routes asked for in one tick, their jobs finishing in a scrambled order, with the topology
+// changing between the first twelve and the rest. Six jobs finish before the change and the rest
+// while the simulation waits at the boundary that applies them.
+TEST_CASE("Routes apply at the boundary after they are asked for, in spawn order whatever order their jobs finish in, and stale ones are discarded") {
+    const Root root("openem4-game-crowd");
+    root.write("Game/Command/orders.script", orders);
+    const auto run = [&](std::size_t workers) {
+        Crowd crowd(root.path, workers);
+        crowd.walk(0, 12);
+        crowd.gates.release(crowd.scheduler, crowd.routes, 6);
+        game::remove_object(crowd.session.world(), crowd.session.find_object("crate"));
+        crowd.walk(12, crowd_size);
+        std::thread releaser([&] { crowd.gates.release(crowd.scheduler, crowd.routes, 18); });
+        crowd.session.run_until(1050);
+        const std::string applied = crowd.session.capture();
+        releaser.join();
+        // A step of 5 units at 1.05 s shows every route was applied there.
+        for (std::size_t unit = 0; unit < crowd_size; ++unit) {
+            CHECK(position(crowd.session, unit_name(unit)) == game::Vec3{100.0f * static_cast<float>(unit), 5, -782});
+        }
+        crowd.session.run_until(6000);
+        for (std::size_t unit = 0; unit < crowd_size; ++unit) {
+            CHECK(position(crowd.session, unit_name(unit)) == game::Vec3{100.0f * static_cast<float>(unit), 500, -782});
+        }
+        CHECK(crowd.gates.asked() == crowd_size + 12);
+        return Outcome{crowd.session.world().trace, applied + crowd.session.capture()};
+    };
+    const Outcome reference = run(0);
+    // The first twelve asked before the crate went, and are asked for again at the boundary.
+    std::vector<std::string> discarded;
+    for (const std::string& line : reference.trace) {
+        if (line.find(" discard ") != std::string::npos) discarded.push_back(line);
+    }
+    REQUIRE(discarded.size() == 12);
+    REQUIRE(discarded.front() == "1.050 discard route for #200 'unit00' action 1: the topology changed since it was asked for; asking again");
+    REQUIRE(discarded.back() == "1.050 discard route for #211 'unit11' action 12: the topology changed since it was asked for; asking again");
+    REQUIRE_FALSE(std::ranges::any_of(reference.trace, [](const std::string& line) { return line.find(" error ") != std::string::npos; }));
+
+    for (const std::size_t workers : {std::size_t{1}, std::size_t{2}, crowd_size}) {
+        INFO(workers << " workers");
+        CHECK(run(workers) == reference);
+    }
+}
+
+TEST_CASE("Unloading a world discards its routes and cancels their jobs without waiting for the ones running") {
+    const Root root("openem4-game-crowd-unload");
+    root.write("Game/Command/orders.script", orders);
+    // The unload's trace lines, and the next world's trace and capture.
+    const auto run = [&](std::size_t workers) {
+        Crowd crowd(root.path, workers);
+        crowd.walk(0, 12);
+        crowd.gates.release(crowd.scheduler, crowd.routes, 4);
+        // Of the eight jobs left, as many as there are workers have started and are held.
+        const std::size_t running = workers == 0 ? 0 : std::min<std::size_t>(workers, 8);
+        crowd.gates.until_held(running);
+        game::World& world = crowd.session.world();
+        const std::size_t before = world.trace.size();
+        crowd.session.unload_world();
+        const std::vector<std::string> unloaded(world.trace.begin() + static_cast<std::ptrdiff_t>(before), world.trace.end());
+        REQUIRE(crowd.gates.holding() == running);  // Unloading did not wait for them.
+        crowd.gates.open();
+        std::size_t cancelled = 0;
+        for (std::size_t unit = 0; unit < 12; ++unit) {
+            try {
+                crowd.scheduler.wait(crowd.routes[unit]);
+            } catch (const jobs::Cancelled&) {
+                ++cancelled;
+            }
+        }
+        CHECK(cancelled == (workers == 0 ? 0 : 8 - running));
+
+        crowd.session.load_world({root.path}, crowd_map(), "crowd");
+        crowd.session.load_commands();
+        crowd.walk(0, crowd_size);
+        crowd.session.run_until(6000);
+        return std::pair{unloaded, Outcome{world.trace, crowd.session.capture()}};
+    };
+    const auto [unloaded, next] = run(0);
+    REQUIRE(unloaded.size() == 13);
+    REQUIRE(unloaded[0] == "1.000 unload 1 mod:Scripts/Game/Command/orders.script");
+    REQUIRE(unloaded[1] == "1.000 discard route for #200 'unit00' action 1: the world is unloading");
+    REQUIRE(unloaded[12] == "1.000 discard route for #211 'unit11' action 12: the world is unloading");
+
+    // Nothing of the unloaded world reaches the next: it plays as a fresh session does.
+    game::Session fresh({root.path}, crowd_map(), "crowd");
+    fresh.load_commands();
+    for (std::size_t unit = 0; unit < crowd_size; ++unit) fresh.issue("Walk", unit_name(unit), 100.0f * static_cast<float>(unit), 1000, 1000);
+    fresh.run_until(6000);
+    REQUIRE(next == Outcome{fresh.world().trace, fresh.capture()});
+
+    for (const std::size_t workers : {std::size_t{1}, std::size_t{2}, crowd_size}) {
+        INFO(workers << " workers");
+        CHECK(run(workers) == std::pair{unloaded, next});
+    }
 }
 
 TEST_CASE("A capture writes what scripts can observe in a fixed order, and handles as what they name") {

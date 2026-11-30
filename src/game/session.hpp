@@ -1,6 +1,7 @@
 #pragma once
 #include "content/e4m.hpp"
 #include "game/world.hpp"
+#include "jobs/scheduler.hpp"
 #include "script/runtime.hpp"
 #include <chrono>
 #include <cstddef>
@@ -40,8 +41,9 @@ struct Command {
 class Session {
 public:
     // Registers the host functions and loads a world. Roots are in search order, the last being
-    // the base installation, as content::Roots.
-    Session(std::vector<std::filesystem::path> roots, const content::E4mMap& map, std::string_view map_name);
+    // the base installation, as content::Roots. Route jobs run on jobs, which must outlive the
+    // session, or in serial mode on the session's thread without it.
+    Session(std::vector<std::filesystem::path> roots, const content::E4mMap& map, std::string_view map_name, jobs::Scheduler* jobs = nullptr);
     ~Session();
     Session(const Session&) = delete;
     Session& operator=(const Session&) = delete;

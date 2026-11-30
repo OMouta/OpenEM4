@@ -100,6 +100,7 @@ constexpr std::chrono::nanoseconds catch_up = std::chrono::milliseconds(250);
 }
 
 struct Session::State {
+    jobs::Scheduler serial{0};  // For route jobs when the session is given no scheduler.
     std::vector<std::filesystem::path> roots;
     World world;
     Entity floor{};  // What a click on the ground targets.
@@ -547,7 +548,9 @@ void Session::State::register_host() {
     });
 }
 
-Session::Session(std::vector<std::filesystem::path> roots, const content::E4mMap& map, std::string_view map_name) : state_(std::make_unique<State>()) {
+Session::Session(std::vector<std::filesystem::path> roots, const content::E4mMap& map, std::string_view map_name, jobs::Scheduler* jobs)
+    : state_(std::make_unique<State>()) {
+    state_->world.jobs = jobs ? jobs : &state_->serial;
     state_->register_host();
     state_->load_world(std::move(roots), map, map_name);
 }
@@ -653,13 +656,18 @@ void Session::State::run(const Order& order) {
 
 // The order in which things take effect, and the only place it is decided. Simulated time moves
 // in ticks of World::step_ms. At the end of each tick, at its time t:
+//   0. Routes asked for at the boundary before t are applied, entities in spawn order. The
+//      simulation waits here for a job that has not finished, and never applies a route earlier
+//      or later, so outcomes do not depend on worker count or thread timing. A route asked for
+//      before the topology changed is discarded and asked for again, and waited for here.
 //   1. Actions advance to t: each entity's current action progresses, and one that is done
-//      finishes and the next starts, entities in spawn order.
+//      finishes and the next starts, entities in spawn order. A move asks for its route when it
+//      starts, and moves from the next boundary on.
 //   2. Timers due by t fire, earliest due first, then in start order. A timer started while
 //      timers fire waits for the next tick.
 //   3. Commands stamped t run, in the order issued, each running its callbacks to the end.
 // Actions a callback pushes start when it returns. Nothing depends on container layout or
-// hash order, and everything runs on the caller's thread.
+// hash order. Scripts, and everything but route jobs, run on the caller's thread.
 // Advancing actions before firing timers, and both before commands, is chosen without evidence
 // (probes 8 and 9).
 void Session::State::run_commands() {
@@ -671,6 +679,8 @@ void Session::State::run_commands() {
 }
 
 void Session::State::tick() {
+    world.now_ms += world.step_ms;
+    if (apply_routes(world) > 0) failed = true;
     advance(world);
     const std::uint64_t started_before = world.next_timer;
     while (const std::optional<Timer> timer = fire_timer(world, started_before)) fire(*timer);

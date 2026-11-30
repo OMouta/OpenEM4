@@ -3,6 +3,8 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <exception>
+#include <memory>
 #include <stdexcept>
 #include <utility>
 
@@ -67,6 +69,32 @@ std::string removal(World& world, Entity entity, const Action& action) {
 }
 
 float speed(const World& world, Entity entity) { return world.registry.get<Identity>(entity).kind == Kind::vehicle ? world.vehicle_speed : world.person_speed; }
+
+RouteRequest ask_route(World& world, const Action& move) {
+    RouteRequest request{world.generation, world.topology, {}, std::make_shared<Route>()};
+    request.job = world.jobs->submit([route = request.route, router = world.router, query = RouteQuery{move.from, move.target}] { *route = router(query); });
+    return request;
+}
+
+// The move at the front of an entity's queue that has asked for a route, if any. Only a started
+// move asks, and only the first action can have started.
+Action* asking(World& world, Entity entity) {
+    auto* actions = world.registry.try_get<Actions>(entity);
+    return actions && actions->queue.front().requested ? &actions->queue.front() : nullptr;
+}
+}
+
+Route straight_route(const RouteQuery& query) {
+    Route route{query.from, query.to, {}, 0};
+    // No product is added in the expression that makes it: Clang may fuse a * b + c into one
+    // rounding where MSVC rounds twice, and both platforms must agree.
+    for (std::size_t i = 0; i < 3; ++i) {
+        route.offset[i] = static_cast<double>(query.to[i]) - query.from[i];
+        const double square = route.offset[i] * route.offset[i];
+        route.length += square;
+    }
+    route.length = std::sqrt(route.length);
+    return route;
 }
 
 std::string lower(std::string_view text) {
@@ -77,6 +105,12 @@ std::string lower(std::string_view text) {
 
 void clear(World& world) {
     if (world.journal) throw std::logic_error("a world was cleared while a callback's changes were being recorded");
+    for (const Entity entity : world.spawned) {
+        if (const Action* move = asking(world, entity)) {
+            world.jobs->cancel(move->requested->job);
+            note(world, "discard route for " + label(world, entity) + " action " + std::to_string(move->id) + ": the world is unloading");
+        }
+    }
     // Destroying an entity bumps its slot's version, which the registry keeps.
     world.registry.clear();
     for (auto&& [id, storage] : world.registry.storage()) storage.shrink_to_fit();
@@ -87,6 +121,7 @@ void clear(World& world) {
     std::vector<Timer>().swap(world.timers);
     world.next_action = 1;
     world.next_timer = 1;
+    world.topology = 0;
     ++world.generation;
 }
 
@@ -97,6 +132,7 @@ Entity spawn(World& world, Identity identity, Vec3 position, std::vector<std::st
     world.registry.emplace<Position>(entity, position);
     if (!commands.empty()) world.registry.emplace<Commands>(entity, std::move(commands));
     index(world, entity);
+    ++world.topology;
     return entity;
 }
 
@@ -106,6 +142,7 @@ void remove_object(World& world, Entity entity) {
     note(world, "delete " + label(world, entity));
     unindex(world, entity);
     world.registry.destroy(entity);
+    ++world.topology;
 }
 
 std::string label(const World& world, Entity entity) {
@@ -145,6 +182,9 @@ void push(World& world, Entity entity, Insert mode, Action action) {
             Action& running = actions.front();
             if (running.type == Action::Type::wait) running.remaining_ms -= world.now_ms - running.started_ms;
             running.started = false;
+            // It asks again from where it stands when it starts again.
+            running.requested.reset();
+            running.route.reset();
             effects.push_back("suspend " + label(world, entity) + " action " + std::to_string(running.id) + " at " + text(world.registry.get<Position>(entity).value));
         }
         actions.push_front(action);
@@ -172,11 +212,36 @@ void settle(World& world) {
         if (action.type == Action::Type::move) line += "move from " + text(action.from) + " to " + text(action.target);
         else line += describe(action);
         note(world, line);
+        if (action.type == Action::Type::move) action.requested = ask_route(world, action);
     }
 }
 
+std::size_t apply_routes(World& world) {
+    std::size_t failures = 0;
+    for (const Entity entity : world.spawned) {
+        Action* move = asking(world, entity);
+        if (!move) continue;
+        RouteRequest& request = *move->requested;
+        // Requests go with their world's actions, so clear discards them first.
+        if (request.generation != world.generation) throw std::logic_error("a route request outlived its world");
+        if (request.topology != world.topology) {
+            world.jobs->cancel(request.job);
+            note(world, "discard route for " + label(world, entity) + " action " + std::to_string(move->id) + ": the topology changed since it was asked for; asking again");
+            request = ask_route(world, *move);
+        }
+        try {
+            world.jobs->wait(request.job);
+            move->route = std::move(request.route);
+        } catch (const std::exception& error) {
+            note(world, "error route for " + label(world, entity) + " action " + std::to_string(move->id) + ": " + error.what());
+            ++failures;
+        }
+        move->requested.reset();
+    }
+    return failures;
+}
+
 void advance(World& world) {
-    world.now_ms += world.step_ms;
     for (const Entity entity : world.spawned) {
         auto* actions = world.registry.try_get<Actions>(entity);
         if (!actions || !actions->queue.front().started) continue;
@@ -184,25 +249,17 @@ void advance(World& world) {
         Vec3& position = world.registry.get<Position>(entity).value;
         bool done = false;
         if (action.type == Action::Type::move) {
-            // No product is added in the expression that makes it: Clang may fuse a * b + c into
-            // one rounding where MSVC rounds twice, and both platforms must agree.
-            double offset[3];
-            double distance = 0;
-            for (std::size_t i = 0; i < 3; ++i) {
-                offset[i] = static_cast<double>(action.target[i]) - action.from[i];
-                const double square = offset[i] * offset[i];
-                distance += square;
-            }
-            distance = std::sqrt(distance);
+            if (!action.route) continue;
+            const Route& route = *action.route;
             const double travelled = static_cast<double>(speed(world, entity)) * static_cast<double>(world.now_ms - action.started_ms) / 1000;
-            done = travelled >= distance;
+            done = travelled >= route.length;
             if (done) {
-                position = action.target;
+                position = route.to;
             } else {
-                const double fraction = travelled / distance;
+                const double fraction = travelled / route.length;
                 for (std::size_t i = 0; i < 3; ++i) {
-                    const double moved = offset[i] * fraction;
-                    position[i] = static_cast<float>(action.from[i] + moved);
+                    const double moved = route.offset[i] * fraction;
+                    position[i] = static_cast<float>(route.from[i] + moved);
                 }
             }
         } else {
@@ -278,7 +335,10 @@ std::size_t rollback(World& world) {
         else registry.remove<Commands>(entity);
         if (saved.actions) registry.emplace_or_replace<Actions>(entity, std::move(*saved.actions));
         else registry.remove<Actions>(entity);
-        if (deleted) index(world, entity);
+        if (deleted) {
+            index(world, entity);
+            ++world.topology;
+        }
     }
     world.timers = std::move(journal.timers);
     return journal.changes;
