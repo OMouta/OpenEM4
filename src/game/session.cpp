@@ -301,11 +301,13 @@ struct Session::State {
     // A command a script issues runs at this tick boundary, after the commands already waiting
     // for it, so after the callback issuing it has returned. Whether the original runs it at once,
     // inside the call, is not known (probe 16).
-    void issue_scripted(std::string_view command, Entity caller, Entity target, std::int32_t child) {
+    // The target may have been deleted, as an execute action's can be while it waits, so its
+    // label is given: the command is dropped when it runs.
+    void issue_scripted(std::string_view command, Entity caller, Entity target, const std::string& target_label, std::int32_t child) {
         count(issued, commands_per_tick, "commands issued");
-        note(world, "queue " + std::string(command) + " for " + label(world, caller) + " at " + label(world, target) + " child " + std::to_string(child));
+        note(world, "queue " + std::string(command) + " for " + label(world, caller) + " at " + target_label + " child " + std::to_string(child));
         queue({.due_ms = world.now_ms, .number = 0, .command = std::string(command), .caller = caller, .caller_label = label(world, caller), .target = target,
-               .target_label = label(world, target), .point = {}, .child = child, .scripted = true});
+               .target_label = target_label, .point = {}, .child = child, .scripted = true});
     }
 
     // What an object made from a prototype holds: the prototype's E4P commands.
@@ -610,7 +612,8 @@ void Session::State::register_host() {
     // patrol, and DummyPatrol's CheckPossible and CheckTarget return false; 52 LA Dummy commands
     // that scripts issue set no valid targets.
     add("void Game::ExecuteCommand(const char*, GameObject*, Actor*)", [this](HostCall& call) -> Value {
-        issue_scripted(call.text(0), object_at(call.handle(1), "the caller"), object_at(call.handle(2), "the target"), 0);
+        const Entity target = object_at(call.handle(2), "the target");
+        issue_scripted(call.text(0), object_at(call.handle(1), "the caller"), target, label(world, target), 0);
         return {};
     });
     add("void Game::RemoveGameObject(GameObject*)", [this](HostCall& call) -> Value {
@@ -671,7 +674,7 @@ Session::Session(std::vector<std::filesystem::path> roots, const content::E4mMap
     // bound is traced as an error and the action ends without it.
     state.world.execute = [&state](Entity owner, const Action& action) {
         try {
-            state.issue_scripted(action.command, owner, action.object, action.child);
+            state.issue_scripted(action.command, owner, action.object, action.object_label, action.child);
         } catch (const HostError& error) {
             note(state.world, "error " + label(state.world, owner) + " action " + std::to_string(action.id) + ": " + error.what());
             state.failed = true;

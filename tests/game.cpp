@@ -1314,6 +1314,29 @@ object Flood : CommandScript { Flood() { SetValidTargets(ACTOR_FLOOR); } void Pu
     }
 }
 
+TEST_CASE("An execute action whose target is deleted while it waits issues its command, which is dropped") {
+    const Root root("openem4-game-rules-gone");
+    root.write("Game/Command/rules.script", rules);
+    game::Session session({root.path}, yard(), "yard");
+    session.load_commands();
+    session.issue("Fetch", "walker", "crate", 0);
+    session.issue("Take", "van", "crate", 500);
+    session.run_until(2000);
+    const std::vector<std::string> lines = session.world().trace;
+    REQUIRE(std::vector(lines.end() - 10, lines.end()) == std::vector<std::string>{
+                "0.500 issue Take [load 1 mod:Scripts/Game/Command/rules.script from root 0] to #102 'van' at #103 'crate', which it does not hold",
+                "0.500 enter Take::PushActions(#102 'van', #103 'crate', 0) [load 1]",
+                "0.500 delete #103 'crate'",
+                "0.500 return Take::PushActions",
+                "1.000 finish #101 'walker' action 1 wait",
+                "1.000 start #101 'walker' action 2 execute Take on #103 'crate' child 3 flag false",
+                "1.000 queue Take for #101 'walker' at #103 'crate' child 3",
+                "1.000 start #101 'walker' action 3 wait 1.000 s",
+                "1.000 issue Take to #101 'walker': its target #103 'crate' was deleted before the command ran",
+                "2.000 finish #101 'walker' action 3 wait",
+            });
+}
+
 namespace {
 content::E4mShape square(std::string name, float left, float bottom, float right, float top) {
     return {.id = 0, .name = std::move(name), .points = {{left, bottom, -782}, {right, bottom, -782}, {right, top, -782}, {left, top, -782}}, .closed = true};
