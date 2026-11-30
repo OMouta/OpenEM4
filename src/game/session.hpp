@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
@@ -58,12 +59,21 @@ public:
     // Runs the destructors of every loaded script, newest load first, then releases the world's
     // entities, scripts, commands, mission and timers. Handles from it stay invalid. The trace
     // keeps what the world wrote, and the unload, until the next load.
+    //
+    // Asked for while a script runs, from a host function or a route job on the session's
+    // thread, the unload waits until that script returns; then it happens, and the call that
+    // was running, such as run_until, returns: nothing after that callback in the tick runs.
+    // load_world throws std::logic_error while scripts run.
     void unload_world();
     // Bumped by each load and unload.
     std::uint64_t generation() const;
+    // Called before each host function a script runs, with its signature and arguments, so that
+    // a harness can act while a callback runs.
+    void on_host_call(std::function<void(std::string_view signature, const script::HostCall& call)> hook);
 
     // Loads a script through the content resolver. Throws content::Error if no root holds it and
-    // script::Error if it does not parse.
+    // script::Error if it does not parse, and std::logic_error if the world was unloaded while
+    // its constructors ran.
     Load& load(std::string_view logical);
     // Loads every command file as the EngineProbe trace shows the original did: each file in
     // the first root's Scripts/Game/Command, then each file name in the next root's, and so on,

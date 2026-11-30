@@ -1428,6 +1428,249 @@ object Watch : MissionScript
 }
 
 namespace {
+// Ways to drive a session to a time: ticks back to back, frames at 60 a second, frames at 144 a
+// second at game speed 2, and irregular frames with stalls. Each stops if the world is unloaded
+// on the way.
+struct Drive {
+    std::string name;
+    std::function<void(game::Session&, std::int64_t)> to;
+};
+
+std::vector<Drive> drives() {
+    using std::chrono::nanoseconds;
+    const auto steady = [](nanoseconds interval, int speed) {
+        return [=](game::Session& session, std::int64_t until) {
+            session.set_speed(speed);
+            const std::uint64_t generation = session.generation();
+            while (session.world().now_ms < until && session.generation() == generation) session.frame(interval, until);
+        };
+    };
+    const auto irregular = [](game::Session& session, std::int64_t until) {
+        std::uint64_t seed = 11;
+        const std::uint64_t generation = session.generation();
+        for (int frame = 1; session.world().now_ms < until && session.generation() == generation; ++frame) {
+            session.frame(frame % 40 == 0 ? nanoseconds(1'500'000'000) : nanoseconds(100'000 + mix(seed) % 120'000'000), until);
+        }
+    };
+    return {
+        {"ticks back to back", [](game::Session& session, std::int64_t until) { session.run_until(until); }},
+        {"60 frames a second", steady(nanoseconds(16'666'667), 1)},
+        {"144 frames a second at speed 2", steady(nanoseconds(6'944'444), 2)},
+        {"irregular frames", irregular},
+    };
+}
+
+using Play = std::function<std::vector<std::string>(jobs::Scheduler*, const Drive&)>;
+
+// Plays a scenario serially with ticks back to back, then with 0, 1, 2 and the machine's
+// hardware threads of workers under every drive, and checks that each run gives the same
+// record. play returns what the scenario observed: its trace and captures.
+std::vector<std::string> everywhere(const Play& play) {
+    const std::vector<Drive> ways = drives();
+    const std::vector<std::string> reference = play(nullptr, ways[0]);
+    const std::size_t cores = std::max(1u, std::thread::hardware_concurrency());
+    for (const std::size_t workers : {std::size_t{0}, std::size_t{1}, std::size_t{2}, cores}) {
+        jobs::Scheduler scheduler(workers);
+        for (const Drive& drive : ways) {
+            INFO(workers << " workers, " << drive.name);
+            CHECK(play(&scheduler, drive) == reference);
+        }
+    }
+    return reference;
+}
+
+struct Placed {
+    std::uint32_t id;
+    const char* name;
+    float x, y;
+};
+
+// yard's ground and crate, with persons that hold Walk in place of the walker and the van.
+content::E4mMap field(std::initializer_list<Placed> persons) {
+    content::E4mMap map = yard();
+    map.objects.erase(map.objects.begin(), map.objects.begin() + 2);
+    for (const Placed& person : persons) {
+        content::E4mObject object{};
+        object.type = 16;
+        object.id = person.id;
+        object.name = person.name;
+        object.prototype = "mod:Prototypes/person.e4p";
+        object.position = {person.x, person.y, -782};
+        object.commands = {"Walk"};
+        map.objects.push_back(std::move(object));
+    }
+    return map;
+}
+
+// The trace from the first line holding " issue ", without lines naming a temporary path.
+std::vector<std::string> from_first_issue(const std::vector<std::string>& trace) {
+    std::vector<std::string> lines;
+    for (const std::string& line : trace) {
+        if (lines.empty() && line.find(" issue ") == std::string::npos) continue;
+        if (line.find(" gives no commands: ") == std::string::npos) lines.push_back(line);
+    }
+    return lines;
+}
+
+// Three timers due together; the second's callback stops a timer named Leave, which a test's hook
+// takes as the script asking for an unload. The destructor stops the third.
+constexpr std::string_view leaver = R"(
+object Leaver : MissionScript
+{
+	int mFired;
+	Leaver() { mFired = 0; }
+	~Leaver() { Mission::StopTimer("Third"); }
+	void Start() { Mission::StartSingleTimer("First", 1.f); Mission::StartSingleTimer("Second", 1.f); Mission::StartSingleTimer("Third", 1.f); }
+	void OnTimer(const char *timer, float time) { mFired++; if (timer == "Second") Mission::StopTimer("Leave"); }
+};
+)";
+
+// Waits a second, then walks east.
+constexpr std::string_view hold = R"(
+object Hold : CommandScript
+{
+	Hold() { SetValidTargets(ACTOR_FLOOR); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionWait(ACTION_NEWLIST, 1.f); Caller->PushActionMove(ACTION_APPEND, Vector(500, 0, -782), true); }
+};
+)";
+
+// What scripts load into a session's world for the unload tests, and the orders: u1 and u2 wait
+// to 1 s and then walk, so that their routes are asked for at 1 s; Walk orders stand for 1 s and
+// 2 s, and the mission's three timers are due at 1 s.
+void prepare_leave(game::Session& session) {
+    session.load_commands();
+    session.load_mission("mod:Scripts/Game/Mission/leaver.script");
+    session.issue("Hold", "u1", 0, 0, 0);
+    session.issue("Hold", "u2", 0, 0, 0);
+    session.issue("Walk", "u3", 300, 200, 1000);
+    session.issue("Walk", "u1", 300, 0, 1000);
+    session.issue("Walk", "u2", 300, 100, 2000);
+}
+
+const content::E4mMap& leave_map() {
+    static const content::E4mMap map = field({{301, "u1", 0, 0}, {302, "u2", 0, 100}, {303, "u3", 0, 200}});
+    return map;
+}
+
+// The next world: yard, a walk and the mission's timers, to 6 s.
+std::vector<std::string> play_yard(game::Session& session, const Drive& drive) {
+    session.load_commands();
+    session.load_mission("mod:Scripts/Game/Mission/leaver.script");
+    session.issue("Walk", "walker", 300, 400, 0);
+    session.issue("Errand", "van", 0, 0, 1000);
+    drive.to(session, 6000);
+    std::vector<std::string> out = session.world().trace;
+    out.push_back(session.capture());
+    return out;
+}
+}
+
+// The script's own host call, or the harness during a command's callback, asks for an unload at
+// 1 s while routes are asked for, timers are due and commands wait for 1 s and 2 s. The callback
+// runs to its end, the world unloads, nothing more of the tick runs, and the next world plays as
+// a fresh session plays it.
+TEST_CASE("An unload asked for during a callback happens when the callback returns, and the next world plays as a fresh session does") {
+    const Root root("openem4-game-leave");
+    root.write("Game/Command/orders.script", orders);
+    root.write("Game/Command/rules.script", std::string(rules) + std::string(hold));
+    root.write("Game/Mission/leaver.script", leaver);
+    std::vector<std::string> fresh;
+    {
+        game::Session session({root.path}, yard(), "yard");
+        fresh = play_yard(session, drives()[0]);
+    }
+    const auto play = [&](bool by_script) {
+        return [&, by_script](jobs::Scheduler* scheduler, const Drive& drive) {
+            game::Session session({root.path}, leave_map(), "field", scheduler);
+            int moves = 0;
+            session.on_host_call([&](std::string_view signature, const script::HostCall& call) {
+                if (by_script && signature == "void Mission::StopTimer(const char*)" && call.text(0) == "Leave") session.unload_world();
+                if (!by_script && signature == "void GameObject::PushActionMove(int, Vector, bool)" && session.world().now_ms == 1000 && ++moves == 1) session.unload_world();
+            });
+            prepare_leave(session);
+            const std::uint64_t generation = session.generation();
+            drive.to(session, 3000);
+            std::vector<std::string> out = from_first_issue(session.world().trace);
+            out.push_back("now " + std::to_string(session.world().now_ms) + ", generation " + std::to_string(session.generation() - generation));
+            session.on_host_call({});
+            session.load_world({root.path}, yard(), "yard");
+            CHECK(play_yard(session, drive) == fresh);
+            return out;
+        };
+    };
+
+    SECTION("asked for by the script's own host call while timers fire") {
+        const std::vector<std::string> record = everywhere(play(true));
+        const std::vector<std::string> tail(record.end() - 19, record.end());
+        CHECK(tail == std::vector<std::string>{
+                  "1.000 finish #301 'u1' action 1 wait",
+                  "1.000 finish #302 'u2' action 3 wait",
+                  "1.000 start #301 'u1' action 2 move from (0.00, 0.00, -782.00) to (500.00, 0.00, -782.00)",
+                  "1.000 start #302 'u2' action 4 move from (0.00, 100.00, -782.00) to (500.00, 0.00, -782.00)",
+                  "1.000 timer fire 'First'",
+                  "1.000 enter Leaver::OnTimer('First', 1.000) [load 3]",
+                  "1.000 return Leaver::OnTimer",
+                  "1.000 timer fire 'Second'",
+                  "1.000 enter Leaver::OnTimer('Second', 1.000) [load 3]",
+                  "1.000 unload asked for",
+                  "1.000 timer stop 'Leave': none running",
+                  "1.000 return Leaver::OnTimer",
+                  // The third timer, due now, and the commands for 1 s and 2 s never run.
+                  "1.000 unload 3 mod:Scripts/Game/Mission/leaver.script",
+                  "1.000 timer stop 'Third'",
+                  "1.000 unload 2 mod:Scripts/Game/Command/rules.script",
+                  "1.000 unload 1 mod:Scripts/Game/Command/orders.script",
+                  "1.000 discard route for #301 'u1' action 2: the world is unloading",
+                  "1.000 discard route for #302 'u2' action 4: the world is unloading",
+                  "now 0, generation 1",
+              });
+    }
+    SECTION("asked for by the harness while a command's callback runs") {
+        const std::vector<std::string> record = everywhere(play(false));
+        const std::vector<std::string> tail(record.end() - 14, record.end());
+        CHECK(tail == std::vector<std::string>{
+                  "1.000 issue Walk [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #303 'u3' at floor (300.00, 200.00, -782.00)",
+                  "1.000 enter Walk::CheckTarget(#303 'u3', floor (300.00, 200.00, -782.00), 0) [load 1]",
+                  "1.000 return Walk::CheckTarget = true",
+                  "1.000 enter Walk::PushActions(#303 'u3', floor (300.00, 200.00, -782.00), 0) [load 1]",
+                  "1.000 unload asked for",
+                  "1.000 push #303 'u3' action 5 move to (300.00, 200.00, -782.00) flag true newlist queue [5]",
+                  "1.000 return Walk::PushActions",
+                  // The move it pushed never starts; u1's order for 1 s never runs.
+                  "1.000 unload 3 mod:Scripts/Game/Mission/leaver.script",
+                  "1.000 timer stop 'Third': none running",
+                  "1.000 unload 2 mod:Scripts/Game/Command/rules.script",
+                  "1.000 unload 1 mod:Scripts/Game/Command/orders.script",
+                  "1.000 discard route for #301 'u1' action 2: the world is unloading",
+                  "1.000 discard route for #302 'u2' action 4: the world is unloading",
+                  "now 0, generation 1",
+              });
+    }
+}
+
+TEST_CASE("Loading and playing a world that unloads during a callback 20 times leaves the heap level") {
+    const Root root("openem4-game-leave-heap");
+    root.write("Game/Command/orders.script", orders);
+    root.write("Game/Command/rules.script", std::string(rules) + std::string(hold));
+    root.write("Game/Mission/leaver.script", leaver);
+    game::Session session({root.path}, leave_map(), "field");
+    session.on_host_call([&](std::string_view signature, const script::HostCall& call) {
+        if (signature == "void Mission::StopTimer(const char*)" && call.text(0) == "Leave") session.unload_world();
+    });
+    std::vector<std::ptrdiff_t> heap;
+    heap.reserve(20);
+    for (int i = 0; i < 20; ++i) {
+        prepare_leave(session);
+        // The unload at 1 s ends the run there.
+        session.run_until(3000);
+        REQUIRE(session.world().spawned.empty());
+        heap.push_back(heap_in_use);
+        session.load_world({root.path}, leave_map(), "field");
+    }
+    CHECK(heap == std::vector<std::ptrdiff_t>(heap.size(), heap.front()));
+}
+
+namespace {
 // The trace from the first order or the mission's constructor on.
 std::vector<std::string> scenario_lines(const game::World& world) {
     std::vector<std::string> lines;

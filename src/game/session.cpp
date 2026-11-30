@@ -105,6 +105,10 @@ constexpr std::chrono::nanoseconds catch_up = std::chrono::milliseconds(250);
 // boundary forever. Chosen without evidence; work undone with a failed callback does not count.
 constexpr std::size_t commands_per_tick = 1024;
 constexpr std::size_t objects_per_tick = 1024;
+
+// Thrown once a script has returned after an unload was asked for while it ran, to leave
+// whatever the session was running; caught where that began (Session::State::guarded).
+struct Unloading {};
 }
 
 struct Session::State {
@@ -153,6 +157,11 @@ struct Session::State {
     bool paused = false;
     int speed = 1;  // Ticks per tick of real time.
     std::chrono::nanoseconds owed{};  // Simulated time due that no tick has run yet.
+    // Above 0 while the session runs something that can run scripts. An unload asked for then
+    // waits for the script running to return.
+    int running = 0;
+    bool unload_asked = false;
+    std::function<void(std::string_view, const HostCall&)> on_call;
 
     TypeId actor = 0, game_object = 0, person = 0, vehicle = 0, command_script = 0, mission_script = 0, vector = 0, move_result = 0;
 
@@ -170,8 +179,31 @@ struct Session::State {
     void add(const std::string& signature, std::function<Value(HostCall&)> function) {
         host.add(signature, [this, signature, function = std::move(function)](HostCall& call) {
             ++executed[signature];
+            if (on_call) on_call(signature, call);
             return function(call);
         });
+    }
+
+    // Leaves what the session is running if an unload was asked for. Called only where no
+    // script is running.
+    void checkpoint() const {
+        if (unload_asked) throw Unloading{};
+    }
+
+    // Runs work that can run scripts. An unload asked for meanwhile happens once the script
+    // running has returned, and the work stops there: nothing after that callback runs.
+    template <typename Work>
+    void guarded(Work&& work) {
+        ++running;
+        try {
+            work();
+        } catch (const Unloading&) {
+        } catch (...) {
+            --running;
+            throw;
+        }
+        --running;
+        if (running == 0 && unload_asked) unload_world();
     }
 
     TypeId type_of(Kind kind) const {
@@ -269,23 +301,23 @@ struct Session::State {
         begin(world);
         const std::uint64_t first_order = next_order;
         const auto counts = std::tuple(counted_ms, issued, created);
+        std::optional<Value> result;
         try {
-            const Value result = runtime->call(*loads[load].module, object, method, arguments);
+            result = runtime->call(*loads[load].module, object, method, arguments);
             commit(world);
-            note(world, "return " + name + describe(result));
-            settle(world);
-            return result;
+            note(world, "return " + name + describe(*result));
         } catch (const script::RuntimeError& error) {
             const std::size_t undone = undo(first_order, counts);
             report(error);
             note(world, "rollback " + std::to_string(undone) + " changes");
             failed = true;
-            settle(world);
-            return std::nullopt;
         } catch (...) {
             undo(first_order, counts);
             throw;
         }
+        checkpoint();
+        settle(world);
+        return result;
     }
 
     // Counts one more of what scripts set off at this boundary, or fails the call past the bound.
@@ -430,15 +462,19 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
 }
 
 void Session::State::unload_world() {
+    unload_asked = false;
     if (!runtime) return;
     // Destructors run newest load first, as the reverse of construction. When the original runs
-    // them is not known (probe 4).
+    // them is not known (probe 4). An unload asked for while they run is this one.
+    ++running;
     for (std::size_t i = loads.size(); i-- > 0;) {
         note(world, "unload " + std::to_string(i + 1) + " " + loads[i].logical);
         const std::vector<script::RuntimeError> errors = runtime->unload(*loads[i].module);
         for (const script::RuntimeError& error : errors) report(error);
         failed = failed || !errors.empty();
     }
+    --running;
+    unload_asked = false;
     std::vector<Load>().swap(loads);
     runtime.reset();
     std::vector<Command>().swap(commands);
@@ -687,55 +723,81 @@ Session::Session(std::vector<std::filesystem::path> roots, const content::E4mMap
 Session::~Session() = default;
 
 void Session::load_world(std::vector<std::filesystem::path> roots, const content::E4mMap& map, std::string_view map_name) {
+    if (state_->running > 0) throw std::logic_error("a world cannot be loaded while the session runs scripts");
     state_->load_world(std::move(roots), map, map_name);
 }
-void Session::unload_world() { state_->unload_world(); }
+
+void Session::unload_world() {
+    State& state = *state_;
+    if (state.running == 0) {
+        state.unload_world();
+        return;
+    }
+    if (!state.unload_asked) note(state.world, "unload asked for");
+    state.unload_asked = true;
+}
+
 std::uint64_t Session::generation() const { return state_->world.generation; }
 
-Load& Session::load(std::string_view logical) { return state_->load(logical); }
+void Session::on_host_call(std::function<void(std::string_view signature, const script::HostCall& call)> hook) { state_->on_call = std::move(hook); }
+
+Load& Session::load(std::string_view logical) {
+    State& state = *state_;
+    const std::uint64_t generation = state.world.generation;
+    Load* loaded = nullptr;
+    state.guarded([&] { loaded = &state.load(logical); });
+    if (state.world.generation != generation) throw std::logic_error("the world was unloaded while " + std::string(logical) + " loaded");
+    return *loaded;
+}
 
 void Session::load_commands() {
     State& state = *state_;
-    for (const std::filesystem::path& root : state.roots) {
-        const std::filesystem::path directory = root / "Scripts" / "Game" / "Command";
-        if (!std::filesystem::is_directory(directory)) continue;
-        // Listed in the order NTFS gives, which ignores case.
-        std::vector<std::string> names;
-        for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(directory)) {
-            if (entry.is_regular_file() && lower(entry.path().extension().string()) == ".script") names.push_back(entry.path().filename().string());
-        }
-        std::ranges::sort(names, [](const std::string& a, const std::string& b) { return std::pair(lower(a), a) < std::pair(lower(b), b); });
-        for (const std::string& name : names) {
-            try {
-                state.load("mod:Scripts/Game/Command/" + name);
-            } catch (const content::Error& error) {
-                note(state.world, std::string("error ") + error.what());
-                continue;
+    state.guarded([&] {
+        for (const std::filesystem::path& root : state.roots) {
+            const std::filesystem::path directory = root / "Scripts" / "Game" / "Command";
+            if (!std::filesystem::is_directory(directory)) continue;
+            // Listed in the order NTFS gives, which ignores case.
+            std::vector<std::string> names;
+            for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(directory)) {
+                if (entry.is_regular_file() && lower(entry.path().extension().string()) == ".script") names.push_back(entry.path().filename().string());
             }
-            state.name_commands();
+            std::ranges::sort(names, [](const std::string& a, const std::string& b) { return std::pair(lower(a), a) < std::pair(lower(b), b); });
+            for (const std::string& name : names) {
+                try {
+                    state.load("mod:Scripts/Game/Command/" + name);
+                } catch (const content::Error& error) {
+                    note(state.world, std::string("error ") + error.what());
+                    continue;
+                }
+                state.name_commands();
+                state.checkpoint();
+            }
         }
-    }
+    });
 }
 
 void Session::load_mission(std::string_view logical) {
     State& state = *state_;
-    const Load& loaded = state.load(logical);
-    if (!loaded.module->errors().empty()) state.failed = true;
-    const auto& instances = loaded.module->instances();
-    const auto found = std::ranges::find_if(instances, [&](const script::Module::Instance& instance) { return !instance.error && instance.part.handle.type == state.mission_script; });
-    if (found == instances.end()) {
-        note(state.world, "mission " + std::string(logical) + " has no MissionScript object that constructed");
-        state.failed = true;
-        return;
-    }
-    state.mission = state.loads.size() - 1;
-    state.mission_object = found->name;
-    std::string unused;
-    for (const std::string_view callback : mission_callbacks) {
-        if (loaded.module->defines(found->name, callback)) unused += (unused.empty() ? "" : ", ") + std::string(callback);
-    }
-    if (!unused.empty()) note(state.world, "not called by this world: " + found->name + "::" + unused);
-    if (loaded.module->defines(found->name, "Start")) state.callback(*state.mission, found->name, "Start", {}, "");
+    state.guarded([&] {
+        const Load& loaded = state.load(logical);
+        state.checkpoint();
+        if (!loaded.module->errors().empty()) state.failed = true;
+        const auto& instances = loaded.module->instances();
+        const auto found = std::ranges::find_if(instances, [&](const script::Module::Instance& instance) { return !instance.error && instance.part.handle.type == state.mission_script; });
+        if (found == instances.end()) {
+            note(state.world, "mission " + std::string(logical) + " has no MissionScript object that constructed");
+            state.failed = true;
+            return;
+        }
+        state.mission = state.loads.size() - 1;
+        state.mission_object = found->name;
+        std::string unused;
+        for (const std::string_view callback : mission_callbacks) {
+            if (loaded.module->defines(found->name, callback)) unused += (unused.empty() ? "" : ", ") + std::string(callback);
+        }
+        if (!unused.empty()) note(state.world, "not called by this world: " + found->name + "::" + unused);
+        if (loaded.module->defines(found->name, "Start")) state.callback(*state.mission, found->name, "Start", {}, "");
+    });
 }
 
 void Session::State::queue(Order order) {
@@ -835,6 +897,8 @@ void Session::State::tick() {
     world.now_ms += world.step_ms;
     if (apply_routes(world) > 0) failed = true;
     advance(world);
+    // A route job running in serial mode, on this thread, may have asked for an unload.
+    checkpoint();
     check_triggers(world, [this](const std::string& trigger, Entity entity) { entered(trigger, entity); });
     const std::uint64_t started_before = world.next_timer;
     while (const std::optional<Timer> timer = fire_timer(world, started_before)) fire(*timer);
@@ -873,8 +937,10 @@ void Session::issue(std::string_view command, std::string_view caller_name, std:
 
 void Session::run_until(std::int64_t ms) {
     State& state = *state_;
-    state.run_commands();
-    while (state.world.now_ms < ms) state.tick();
+    state.guarded([&] {
+        state.run_commands();
+        while (state.world.now_ms < ms) state.tick();
+    });
 }
 
 std::size_t Session::frame(std::chrono::nanoseconds elapsed, std::int64_t until_ms) {
@@ -882,15 +948,17 @@ std::size_t Session::frame(std::chrono::nanoseconds elapsed, std::int64_t until_
     if (elapsed < std::chrono::nanoseconds::zero()) throw std::invalid_argument("a frame cannot take negative time");
     // Paused, commands wait too, so no script runs. Chosen without evidence (probe 8).
     if (state.paused) return 0;
-    state.run_commands();
-    const std::chrono::nanoseconds step = std::chrono::milliseconds(state.world.step_ms);
-    state.owed = std::min(state.owed + std::min(elapsed, catch_up) * state.speed, catch_up * state.speed);
     std::size_t ticks = 0;
-    while (state.owed >= step && state.world.now_ms < until_ms) {
-        state.tick();
-        state.owed -= step;
-        ++ticks;
-    }
+    state.guarded([&] {
+        state.run_commands();
+        const std::chrono::nanoseconds step = std::chrono::milliseconds(state.world.step_ms);
+        state.owed = std::min(state.owed + std::min(elapsed, catch_up) * state.speed, catch_up * state.speed);
+        while (state.owed >= step && state.world.now_ms < until_ms) {
+            state.tick();
+            state.owed -= step;
+            ++ticks;
+        }
+    });
     return ticks;
 }
 
