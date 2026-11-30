@@ -18,6 +18,24 @@ bool has_dds_extension(std::string_view name) {
     std::ranges::transform(extension, extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return extension == ".dds";
 }
+
+// The file and DDS header of a texture, packed or not, or nothing.
+TextureFile texture_header(const std::filesystem::path& file, std::string_view name) {
+    TextureFile texture{.file = file, .dds = std::nullopt};
+    if (has_dds_extension(name)) {
+        // Mods store some images in the packed container that models use.
+        std::vector<std::byte> head = read_file_start(file, 128);
+        if (is_packed(head)) head = inflate_packed(read_file(file));
+        texture.dds = read_dds_header(head);
+    }
+    return texture;
+}
+
+// A texture an effect names by logical path. One found nowhere leaves the TextureFile empty.
+TextureFile texture_file(Roots roots, std::string_view logical) {
+    const std::filesystem::path file = trace_logical(roots, logical).selected;
+    return file.empty() ? TextureFile{} : reading(logical, [&] { return texture_header(file, logical); });
+}
 }
 
 PrototypeAssets load_prototype(Roots roots, std::string_view logical) {
@@ -28,6 +46,16 @@ PrototypeAssets load_prototype(Roots roots, std::string_view logical) {
     const std::string* reference = model_name ? std::get_if<std::string>(model_name) : nullptr;
     if (!reference || reference->empty()) throw Error(std::string(logical) + ": prototype names no model");
     assets.model_reference = *reference;
+
+    // 290 of the 292 installed prototypes with isparticle 1 name a file in Emitters by a bare name.
+    if (const E4pValue* particle = assets.prototype.root.attribute("isparticle"); particle && *particle == E4pValue(1)) {
+        const std::string effect = effect_logical(*reference);
+        assets.effect = reading(logical, [&] { return reading(effect, [&] { return read_effect(read_file(find_logical(roots, effect))); }); });
+        for (const EffectLayer& layer : assets.effect->layers) {
+            assets.effect_textures.push_back(reading(logical, [&] { return reading(effect, [&] { return texture_file(roots, layer.texture); }); }));
+        }
+        return assets;
+    }
 
     const std::filesystem::path model_file = reading(logical, [&] { return find_logical(roots, assets.model_reference); });
     assets.model = reading(logical, [&] { return reading(assets.model_reference, [&] { return read_v3o(read_file(model_file)); }); });
@@ -48,13 +76,7 @@ PrototypeAssets load_prototype(Roots roots, std::string_view logical) {
             candidates.emplace_back(roots.back(), roots.back() / "basedata" / name);
             for (const auto& [root, candidate] : candidates) {
                 if (!is_file_in_root(root, candidate, surface.texture)) continue;
-                texture.file = candidate;
-                if (has_dds_extension(surface.texture)) {
-                    // Mods store some images in the packed container that models use.
-                    std::vector<std::byte> head = read_file_start(candidate, 128);
-                    if (is_packed(head)) head = inflate_packed(read_file(candidate));
-                    texture.dds = read_dds_header(head);
-                }
+                texture = texture_header(candidate, surface.texture);
                 break;
             }
             return texture;

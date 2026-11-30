@@ -176,6 +176,27 @@ ModelView::~ModelView() {
 std::size_t ModelView::add_model(const content::PrototypeTree& tree, const content::VmoFile* shared, std::string_view animation) {
     Model model;
     const auto add = [&](const content::PrototypeAssets& assets, std::string_view name, const scene::Mat4& model_from_part) {
+        if (assets.effect) {
+            Part part;
+            part.model_from_part = model_from_part;
+            part.effect = assets.effect;
+            for (std::size_t i = 0; i < assets.effect->layers.size(); ++i) {
+                const content::EffectLayer& layer = assets.effect->layers[i];
+                part.effect_textures.push_back(assets.effect_textures[i].file.empty() ? nullptr : texture_for(assets.effect_textures[i]).texture);
+                // For framing: the box particles start in, widened by their largest size.
+                const float reach = std::ranges::max(layer.size.values);
+                for (const float side : {-1.0f, 1.0f}) {
+                    const scene::Vec3 corner = model_from_part.transform_point(
+                        {layer.centre[0] + side * (layer.radius[0] + reach), layer.centre[1] + side * (layer.radius[1] + reach), layer.centre[2] + side * (layer.radius[2] + reach)});
+                    for (int axis = 0; axis < 3; ++axis) {
+                        model.low[axis] = std::min(model.low[axis], corner[axis]);
+                        model.high[axis] = std::max(model.high[axis], corner[axis]);
+                    }
+                }
+            }
+            model.parts.push_back(std::move(part));
+            return;
+        }
         scene::Mesh mesh = scene::build_mesh(assets.model);
         Animate animate;
         if (!assets.model.bones.empty()) {
@@ -554,6 +575,26 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
     for (const Instance& instance : instances_) {
         for (const Part& part : models_[instance.model].parts) {
             const scene::Mat4 world_from_part = instance.world_from_model * part.model_from_part;
+            for (std::size_t i = 0; part.effect && i < part.effect->layers.size(); ++i) {
+                if (!part.effect_textures[i]) continue;
+                const content::EffectLayer& layer = part.effect->layers[i];
+                // Each placed layer has its own seed, so that copies of an effect do not move in step.
+                const auto seed = static_cast<std::uint32_t>(((&instance - instances_.data()) * 64 + (&part - models_[instance.model].parts.data())) * 16 + i);
+                std::vector<scene::Particle> particles = scene::particles_at(layer, world_from_part, seconds, seed);
+                if (particles.empty()) continue;
+                // Far to near, so that nearer smoke covers farther smoke.
+                std::ranges::sort(particles, std::greater{}, [&](const scene::Particle& particle) {
+                    const scene::Vec3 offset = particle.position - eye;
+                    return scene::dot(offset, offset);
+                });
+                const std::size_t first = sprite_vertices.size();
+                scene::Vec3 sum{};
+                for (const scene::Particle& particle : particles) {
+                    scene::add_billboard(sprite_vertices, particle.position, particle.size, particle.angle, right, up, particle.colour, layer.flip_u);
+                    for (int axis = 0; axis < 3; ++axis) sum[axis] += particle.position[axis] / static_cast<float>(particles.size());
+                }
+                add_sprite_draw(first, part.effect_textures[i], layer.additive ? scene::Blend::additive : scene::Blend::alpha_blend, sum);
+            }
             part_draws.push_back({.part = &part, .uniforms = {.clip_from_model = clip_from_world * world_from_part, .world_from_model = world_from_part}});
             for (const Group& group : part.groups) {
                 draws.push_back({.part_draw = part_draws.size() - 1, .group = &group});

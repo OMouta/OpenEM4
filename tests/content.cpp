@@ -1,13 +1,16 @@
 #include "content/error.hpp"
 #include "content/map.hpp"
 #include "content/packed.hpp"
+#include "content/effect.hpp"
 #include "content/prototype.hpp"
 #include "content/tga.hpp"
+#include "content/xml.hpp"
 #include "content/vmo.hpp"
 #include "scene/animation.hpp"
 #include "scene/light.hpp"
 #include "scene/material.hpp"
 #include "scene/mesh.hpp"
+#include "scene/particles.hpp"
 #include "scene/sprite.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
@@ -2179,6 +2182,247 @@ TEST_CASE("A TGA image reads as RGBA rows from the top, plain or run-length enco
     for (std::size_t size = 0; size < whole.size(); ++size) REQUIRE_THROWS_AS(content::read_tga(std::span(whole).first(size)), Error);
 }
 
+namespace {
+// Text as UTF-16 with a byte-order mark, the encoding of every installed emitter file.
+Bytes utf16(std::string_view text) {
+    Bytes file;
+    file.raw("\xFF\xFE");
+    for (const char c : text) file.u16(static_cast<unsigned char>(c));
+    return file;
+}
+
+// Three layers: continuous smoke given by curves, prewarmed, moving along +X at 10 units a
+// second; a burst of three sparks given by start and end values, rising and falling; and a
+// disabled layer.
+constexpr std::string_view puffs_text = R"(<?xml version="1.0" ?>
+<effect version="0.1">
+    <layer>
+        <birthrate value="2.000000" />
+        <radius x="0.000000" y="0.000000" z="0.000000" />
+        <speed start="99.000000" end="0.000000" variation="0.000000" />
+        <direction worldspace="0" x="1.000000" y="0.000000" z="0.000000" vx="0.000000" vy="0.000000" vz="0.000000" />
+        <gravity x="0.000000" y="0.000000" z="0.000000" />
+        <rotation startspeed="0.500000" startvar="0.000000" endspeed="0.000000" endvar="0.000000" randomStart="0" />
+        <size start="1.000000" startvariation="0.000000" end="1.000000" endvariation="0.000000" />
+        <lifetime time="1.000000" variation="0.000000" />
+        <startcolor r="0" g="0" b="0" a="0" />
+        <endcolor r="0" g="0" b="0" a="0" />
+        <maxparticles count="40" />
+        <blending mode="1" />
+        <TexName TexName="mod:Emitters/puff.dds" />
+        <Type Type="1" />
+        <Enabled Enabled="1" />
+        <delay time="0.000000" />
+        <fullinit />
+        <center x="0.000000" y="0.000000" z="5.000000" />
+        <colorRed numValues="2" scale="255.000000" v0="1.000000" v1="0.500000" />
+        <colorGreen numValues="1" scale="255.000000" v0="1.000000" />
+        <colorBlue numValues="1" scale="255.000000" v0="1.000000" />
+        <colorAlpha numValues="3" scale="255.000000" v0="0.000000" v1="1.000000" v2="0.000000" />
+        <newsize numValues="2" scale="10.000000" v0="0.200000" v1="0.400000" />
+        <newspeed numValues="1" scale="10.000000" v0="1.000000" />
+        <flipTex u="1" v="0" />
+    </layer>
+    <layer>
+        <birthrate value="10" />
+        <radius x="2" y="0" z="0" />
+        <speed start="4" end="2" variation="0" />
+        <direction x="0" y="0" z="1" vx="0" vy="0" vz="0" />
+        <gravity x="0" y="0" z="-10" />
+        <size start="3" startvariation="0" end="5" endvariation="0" />
+        <lifetime time="1" variation="0" />
+        <startcolor r="255" g="128" b="0" a="255" />
+        <endcolor r="255" g="0" b="0" a="0" />
+        <maxparticles count="3" />
+        <blending mode="0" />
+        <TexName TexName="base:Emitters/spark.dds" />
+        <Type Type="0" />
+        <Enabled Enabled="1" />
+        <delay time="0.5" />
+        <center x="0" y="0" z="0" />
+    </layer>
+    <layer><Enabled Enabled="0" /></layer>
+</effect>
+)";
+
+// A particle effect prototype, as the base game's chimney smoke is.
+Bytes puffs_prototype() {
+    Bytes file;
+    file.text(u"mod:Prototypes/Objects/puffs.e4p").u32(1);
+    file.open(u"Prototype", 0).u32(2).integer(u"isparticle", 1).string(u"ModelName", u"puffs");
+    return file;
+}
+}
+
+TEST_CASE("An XML file reads as nested elements with attributes, in UTF-16 or ASCII") {
+    const std::string_view text = "<?xml version=\"1.0\" ?>\r\n<a x=\"1\" y=\"two words\">\r\n\t<b/>\n  <c z = \"\"></c>\n</a>\n";
+    for (const Bytes& file : {utf16(text), Bytes{std::vector<std::byte>(bytes_of(text).begin(), bytes_of(text).end())}}) {
+        const content::XmlElement root = content::read_xml(file.data);
+        REQUIRE(root.name == "a");
+        REQUIRE(*root.attribute("y") == "two words");
+        REQUIRE(root.attribute("z") == nullptr);
+        REQUIRE(root.children.size() == 2);
+        REQUIRE(root.children[0].name == "b");
+        REQUIRE(*root.children[1].attribute("z") == "");
+    }
+    const auto error = [](std::string_view text) { return error_from([&] { content::read_xml(utf16(text).data); }); };
+    REQUIRE_THAT(error("<a>words</a>"), ContainsSubstring("holds text"));
+    REQUIRE_THAT(error("<a></b>"), ContainsSubstring("closed by another name"));
+    REQUIRE_THAT(error("<a x=\"1></a>"), ContainsSubstring("not closed"));
+    REQUIRE_THAT(error("<a><!-- note --></a>"), ContainsSubstring("comments"));
+    REQUIRE_THAT(error("<a/><b/>"), ContainsSubstring("follows the root"));
+    REQUIRE_THAT(error("<a x=\"&amp;\"/>"), ContainsSubstring("markup"));
+    REQUIRE_THAT(error("<a>\xE9</a>"), ContainsSubstring("not ASCII"));
+    std::string deep;
+    for (int i = 0; i < 17; ++i) deep += "<a>";
+    REQUIRE_THAT(error(deep), ContainsSubstring("nest deeper"));
+}
+
+TEST_CASE("An emitter file reads into layers, from curves or from start and end values") {
+    const content::Effect effect = content::read_effect(utf16(puffs_text).data);
+    REQUIRE(effect.layers.size() == 2);
+    const content::EffectLayer& smoke = effect.layers[0];
+    REQUIRE(!smoke.burst);
+    REQUIRE(!smoke.additive);
+    REQUIRE(smoke.birth_rate == 2);
+    REQUIRE(smoke.max_particles == 40);
+    REQUIRE(smoke.prewarm);
+    REQUIRE(!smoke.world_space);
+    REQUIRE(smoke.centre == std::array<float, 3>{0, 0, 5});
+    // The curves win over the start and end values they repeat.
+    REQUIRE(smoke.speed.values == std::vector<float>{10});
+    REQUIRE(smoke.size.values == std::vector<float>{2, 4});
+    REQUIRE(smoke.red.values == std::vector<float>{1, 0.5f});
+    REQUIRE(smoke.alpha.values == std::vector<float>{0, 1, 0});
+    REQUIRE(smoke.rotation_speed == 0.5f);
+    REQUIRE(smoke.flip_u);
+    REQUIRE(smoke.texture == "mod:Emitters/puff.dds");
+
+    const content::EffectLayer& sparks = effect.layers[1];
+    REQUIRE(sparks.burst);
+    REQUIRE(sparks.additive);
+    REQUIRE(sparks.delay == 0.5f);
+    REQUIRE(!sparks.prewarm);
+    REQUIRE(sparks.speed.values == std::vector<float>{4, 2});
+    REQUIRE(sparks.size.values == std::vector<float>{3, 5});
+    REQUIRE(sparks.green.values == std::vector<float>{128.0f / 255, 0});
+    REQUIRE(sparks.gravity == std::array<float, 3>{0, 0, -10});
+    REQUIRE(!sparks.flip_u);
+
+    const auto error = [](std::string_view from, std::string_view to) {
+        std::string text(puffs_text);
+        text.replace(text.find(from), from.size(), to);
+        return error_from([&] { content::read_effect(utf16(text).data); });
+    };
+    REQUIRE_THAT(error("<birthrate value=\"2.000000\" />", ""), ContainsSubstring("layer 1 has no birthrate"));
+    REQUIRE_THAT(error("count=\"3\"", "count=\"20000\""), ContainsSubstring("layer 2 has maxparticles count outside"));
+    REQUIRE_THAT(error("numValues=\"3\"", "numValues=\"0\""), ContainsSubstring("colorAlpha numValues outside"));
+    REQUIRE_THAT(error("<Type Type=\"0\" />", "<Type Type=\"2\" />"), ContainsSubstring("Type Type neither 0 nor 1"));
+    REQUIRE_THAT(error("time=\"1\" variation", "time=\"-1\" variation"), ContainsSubstring("negative lifetime time"));
+    REQUIRE_THROWS_WITH(content::read_effect(utf16("<emitter/>").data), ContainsSubstring("not an effect"));
+
+    REQUIRE(content::effect_logical("funnelsmoke04") == "mod:Emitters/funnelsmoke04.xml");
+    REQUIRE(content::effect_logical("mod:/Emitters/explosioncar01.xml") == "mod:/Emitters/explosioncar01.xml");
+}
+
+TEST_CASE("A curve is read between its evenly spread values and integrated exactly") {
+    const content::EffectCurve curve{{0, 10, 10}};
+    REQUIRE(curve.at(0.25f) == 5);
+    REQUIRE(curve.at(0.75f) == 10);
+    REQUIRE(curve.at(2) == 10);
+    REQUIRE(curve.integral(0.25f) == 0.625f);
+    REQUIRE(curve.integral(1) == 7.5f);
+    REQUIRE(content::EffectCurve{{4}}.integral(0.5f) == 2);
+    REQUIRE(content::EffectCurve{}.at(0.5f) == 0);
+}
+
+TEST_CASE("A layer's particles at a time follow from the time and seed alone") {
+    const content::Effect effect = content::read_effect(utf16(puffs_text).data);
+    const content::EffectLayer& smoke = effect.layers[0];
+
+    // Prewarmed, two a second for a second: at 0 the particles born half a second ago and now.
+    std::vector<scene::Particle> particles = scene::particles_at(smoke, scene::Mat4{}, 0, 7);
+    REQUIRE(particles.size() == 2);
+    REQUIRE(particles[0].position == scene::Vec3{5, 0, 5});
+    REQUIRE(particles[0].size == 3);
+    REQUIRE(particles[0].colour == scene::Colour{0.75f, 1, 1, 1});
+    REQUIRE(particles[0].angle == 0.25f);
+    REQUIRE(particles[1].position == scene::Vec3{0, 0, 5});
+    REQUIRE(particles[1].size == 2);
+    REQUIRE(scene::particles_at(smoke, scene::Mat4{}, 10.25f, 7).size() == 2);
+
+    // The effect's placement turns and moves the particles: its +X is the world's +Y.
+    const scene::Mat4 turned = scene::placement({100, 0, 0}, {0, -1, 0, 1, 0, 0, 0, 0, 1});
+    REQUIRE(scene::particles_at(smoke, turned, 0, 7)[0].position == scene::Vec3{100, 5, 5});
+    content::EffectLayer world = smoke;
+    world.world_space = true;
+    REQUIRE(scene::particles_at(world, turned, 0, 7)[0].position == scene::Vec3{105, 0, 5});
+
+    // A continuous layer holds max_particles: a hundred a second for a second become five.
+    content::EffectLayer crowded = smoke;
+    crowded.birth_rate = 100;
+    crowded.max_particles = 5;
+    crowded.prewarm = false;
+    REQUIRE(scene::particles_at(crowded, scene::Mat4{}, 10, 7).size() == 5);
+
+    // A burst starts after its delay and stops after max_particles.
+    const content::EffectLayer& sparks = effect.layers[1];
+    REQUIRE(scene::particles_at(sparks, scene::Mat4{}, 0.4f, 7).empty());
+    REQUIRE(scene::particles_at(sparks, scene::Mat4{}, 0.5f, 7).size() == 1);
+    particles = scene::particles_at(sparks, scene::Mat4{}, 1.0f, 7);
+    REQUIRE(particles.size() == 3);
+    // Half a second at a speed falling from 4 to 2 covers 1.75; gravity pulls back 1.25.
+    REQUIRE(std::abs(particles[0].position[2] - 0.5f) < 1e-5f);
+    REQUIRE(std::abs(particles[0].position[0]) <= 2);
+    REQUIRE(scene::particles_at(sparks, scene::Mat4{}, 1.55f, 7).size() == 2);
+    REQUIRE(scene::particles_at(sparks, scene::Mat4{}, 100, 7).empty());
+
+    // The same time and seed give the same particles; another seed starts them elsewhere.
+    const auto xs = [&](std::uint32_t seed) {
+        std::vector<float> result;
+        for (const scene::Particle& particle : scene::particles_at(sparks, scene::Mat4{}, 1.0f, seed)) result.push_back(particle.position[0]);
+        return result;
+    };
+    REQUIRE(xs(7) == xs(7));
+    REQUIRE(xs(7) != xs(8));
+}
+
+TEST_CASE("A particle prototype loads the effect its ModelName names, as a map object or a child") {
+    const TemporaryRoot root;
+    root.write("mod/Prototypes/Objects/puffs.e4p", puffs_prototype().data);
+    root.write("data/Emitters/puffs.xml", utf16(puffs_text).data);
+    root.write("mod/Emitters/puff.dds", dds_image("DXT5").data);
+    const std::array roots{root.path / "mod", root.path / "data"};
+    const content::PrototypeAssets assets = content::load_prototype(roots, "mod:Prototypes/Objects/puffs.e4p");
+    REQUIRE(assets.effect);
+    REQUIRE(assets.effect->layers.size() == 2);
+    REQUIRE(assets.effect_textures.size() == 2);
+    REQUIRE(assets.effect_textures[0].file == roots[0] / "Emitters/puff.dds");
+    REQUIRE(assets.effect_textures[0].dds->four_cc == "DXT5");
+    // base: names look in the last root only, which lacks this one.
+    REQUIRE(assets.effect_textures[1].file.empty());
+    REQUIRE(assets.model.surfaces.empty());
+
+    // A child that is a particle prototype loads with its parent.
+    Bytes chimney;
+    chimney.text(u"mod:Prototypes/Props/chimney.e4p").u32(1);
+    chimney.open(u"Prototype", 1).open(u"Children", 1).open(u"Child", 0).u32(5).string(u"Filename", u"mod:Prototypes/Objects/puffs.e4p");
+    chimney.real(u"PosX", 0).real(u"PosY", 0).real(u"PosZ", 300).string(u"Rotation", u"1 0 0 0 1 0 0 0 1");
+    chimney.u32(0);  // attributes of "Children"
+    chimney.u32(1).string(u"ModelName", u"mod:Models/Props/crate.v3o");
+    root.write("mod/Prototypes/Props/chimney.e4p", chimney.data);
+    root.write("mod/Models/Props/crate.v3o", bytes_of(pyramid_text));
+    const content::PrototypeTree tree = content::load_prototype_tree(roots, "mod:Prototypes/Props/chimney.e4p");
+    REQUIRE(tree.unloaded_children.empty());
+    REQUIRE(tree.children.size() == 1);
+    REQUIRE(tree.children[0].assets.effect);
+    REQUIRE(tree.children[0].position == std::array<float, 3>{0, 0, 300});
+
+    root.write("data/Emitters/puffs.xml", bytes_of("<effect><layer><Enabled Enabled=\"1\" /></layer></effect>"));
+    REQUIRE_THROWS_WITH(content::load_prototype(roots, "mod:Prototypes/Objects/puffs.e4p"),
+                        ContainsSubstring("mod:Prototypes/Objects/puffs.e4p: mod:Emitters/puffs.xml: layer 1 has no Type"));
+}
+
 // Needs a lawful installation. Set OPENEM4_GAME_DATA to its Data directory to run it.
 TEST_CASE("The installed ambulance loads with four wheels and two animated doors") {
     const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
@@ -2308,6 +2552,10 @@ TEST_CASE("Every reader returns or rejects each truncated or altered fixture wit
         for (const Bytes& fixture : {crate_prototype(), cart_prototype(), beacon_prototype()}) {
             REQUIRE(sweep(fixture.data, heap_for(fixture.data, text_heap), [](std::span<const std::byte> data) { content::read_lights(content::read_e4p(data)); }) == "");
         }
+    }
+    SECTION("Emitter XML") {
+        const Bytes fixture = utf16(puffs_text);
+        REQUIRE(sweep(fixture.data, heap_for(fixture.data, text_heap), [](std::span<const std::byte> data) { content::read_effect(data); }) == "");
     }
     SECTION("TGA, plain and run-length encoded") {
         // A pixel takes 4 bytes of RGBA, and a run-length packet of 4 bytes can cover 128 of them.

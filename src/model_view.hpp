@@ -7,19 +7,22 @@
 #include "scene/material.hpp"
 #include "scene/math.hpp"
 #include "scene/mesh.hpp"
+#include "scene/particles.hpp"
 #include "scene/sprite.hpp"
 #include <cstddef>
 #include <filesystem>
 #include <functional>
 #include <limits>
 #include <map>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
-// Draws prototypes placed in a scene with their lights, and a map's terrain under them.
+// Draws prototypes placed in a scene with their lights and particle effects, and a map's terrain
+// under them.
 class ModelView {
 public:
     ModelView(const Gpu& gpu, SDL_GPUTextureFormat color_format);
@@ -67,6 +70,9 @@ private:
         Animate animate;                    // Set for parts that move. Poses the vertices at a time.
         std::vector<scene::Vertex> posed;  // The vertices animate writes before they are uploaded.
         std::vector<Light> lights;
+        // A particle effect has no mesh. Its layers' textures are null where none was found.
+        std::optional<content::Effect> effect;
+        std::vector<SDL_GPUTexture*> effect_textures;
     };
     struct Model {
         std::vector<Part> parts;

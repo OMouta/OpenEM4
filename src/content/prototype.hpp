@@ -1,5 +1,6 @@
 #pragma once
 #include "content/dds.hpp"
+#include "content/effect.hpp"
 #include "content/e4p.hpp"
 #include "content/files.hpp"
 #include "content/v3o.hpp"
@@ -59,6 +60,10 @@ struct PrototypeAssets {
     // The name in the prototype's defanim element, "none" when it plays nothing. Empty if it has none.
     std::string default_animation;
     std::vector<PrototypeLight> lights;
+    // Set instead of a model for a particle effect: a prototype with isparticle 1, whose ModelName
+    // names a file in Emitters. Each layer's texture is in effect_textures.
+    std::optional<Effect> effect;
+    std::vector<TextureFile> effect_textures;
 };
 
 // Whether a prototype plays an animation once and holds its last frame: its animations element
@@ -69,7 +74,8 @@ bool plays_once(const E4pFile& prototype, std::string_view animation);
 // The animations shared by every model with the adult person skeleton. Only Data holds the file.
 inline constexpr std::string_view adult_animations = "mod:Models/Persons/adult_anim.vmo";
 
-// Loads a prototype, the model it names and the header of each texture the model's surfaces name.
+// Loads a prototype, the model it names and the header of each texture the model's surfaces name,
+// or the particle effect it names and the header of each layer's texture.
 // A texture is looked up in the model's directory in each root in search order, then at the top
 // of each root, then in the last root's basedata directory, the order the original game opened
 // them. One found nowhere leaves its TextureFile empty. A skeletal model's .vmo file has the
