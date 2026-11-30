@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -247,6 +248,10 @@ public:
     const std::vector<RuntimeError>& errors() const;
     bool defines(std::string_view object, std::string_view method) const;
     bool defines(std::string_view function) const;
+    // The file's variables and their values, for a capture of its state: PROCESS_ID, then the
+    // globals and object instances that loaded, in source order, then the static locals that have
+    // run, in source order, each named "static <name> <line>:<column>".
+    std::vector<std::pair<std::string, Value>> variables() const;
 
 private:
     friend class Runtime;

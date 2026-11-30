@@ -2,6 +2,7 @@
 #include "content/e4p.hpp"
 #include "content/files.hpp"
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -79,6 +80,19 @@ std::string number(double value) {
     return text;
 }
 
+// A float or double as its bits in hexadecimal, so that a capture holds the exact value.
+std::string bits(float value) {
+    char text[16];
+    std::snprintf(text, sizeof text, "%08x", static_cast<unsigned>(std::bit_cast<std::uint32_t>(value)));
+    return text;
+}
+std::string bits(double value) {
+    char text[24];
+    std::snprintf(text, sizeof text, "%016llx", static_cast<unsigned long long>(std::bit_cast<std::uint64_t>(value)));
+    return text;
+}
+std::string bits(Vec3 point) { return bits(point[0]) + " " + bits(point[1]) + " " + bits(point[2]); }
+
 // The most real time one frame catches up: 5 ticks at speed 1. Real time beyond it is dropped,
 // so after a stall simulated time falls behind real time, and no tick is skipped or lengthened.
 // The original's behaviour after a stall is not measured (T03); the bound is chosen.
@@ -127,6 +141,9 @@ struct Session::State {
     void run(const Order& order);
     void run_commands();
     void tick();
+    // For capture: what a handle names, and a script value.
+    std::string target(const Handle& handle) const;
+    void write(std::string& out, const Value& value) const;
 
     void add(const std::string& signature, std::function<Value(HostCall&)> function) {
         host.add(signature, [this, signature, function = std::move(function)](HostCall& call) {
@@ -187,9 +204,13 @@ struct Session::State {
         const std::uint32_t c1 = std::min(c0 + 1, height_columns - 1), r1 = std::min(r0 + 1, height_rows - 1);
         const auto z = [&](std::uint32_t c, std::uint32_t r) { return static_cast<double>(heights[std::size_t{r} * height_columns + c]) / 16 - 2032; };
         const double fc = column - c0, fr = row - r0;
-        const double top = z(c0, r0) + (z(c1, r0) - z(c0, r0)) * fc;
-        const double bottom = z(c0, r1) + (z(c1, r1) - z(c0, r1)) * fc;
-        return static_cast<float>(top + (bottom - top) * fr);
+        // Each product is its own statement, so that Clang cannot fuse it with the sum (world.cpp).
+        const double top_rise = (z(c1, r0) - z(c0, r0)) * fc;
+        const double top = z(c0, r0) + top_rise;
+        const double bottom_rise = (z(c1, r1) - z(c0, r1)) * fc;
+        const double bottom = z(c0, r1) + bottom_rise;
+        const double rise = (bottom - top) * fr;
+        return static_cast<float>(top + rise);
     }
 
     void report(const script::RuntimeError& error) {
@@ -719,4 +740,102 @@ const std::vector<Load>& Session::loads() const { return state_->loads; }
 const std::vector<Command>& Session::commands() const { return state_->commands; }
 const std::map<std::string, std::size_t>& Session::executed() const { return state_->executed; }
 bool Session::failed() const { return state_->failed; }
+
+std::string Session::State::target(const Handle& handle) const {
+    if (handle.type == 0) return "null";
+    if (!host.alive(handle)) return "stale";
+    if (handle.type == command_script) return "command " + std::to_string(handle.index);
+    if (handle.type == mission_script) return "mission " + std::to_string(handle.index);
+    return "spawn " + std::to_string(world.registry.get<Identity>(entity_of(handle)).spawn);
+}
+
+void Session::State::write(std::string& out, const Value& value) const {
+    if (std::holds_alternative<std::monostate>(value)) out += "void";
+    else if (const auto* x = std::get_if<bool>(&value)) out += *x ? "true" : "false";
+    else if (const auto* x = std::get_if<std::int8_t>(&value)) out += "char " + std::to_string(*x);
+    else if (const auto* x = std::get_if<std::int16_t>(&value)) out += "short " + std::to_string(*x);
+    else if (const auto* x = std::get_if<std::uint16_t>(&value)) out += "ushort " + std::to_string(*x);
+    else if (const auto* x = std::get_if<std::int32_t>(&value)) out += "int " + std::to_string(*x);
+    else if (const auto* x = std::get_if<float>(&value)) out += "float " + bits(*x);
+    else if (const auto* x = std::get_if<double>(&value)) out += "double " + bits(*x);
+    else if (const auto* x = std::get_if<script::String>(&value)) out += x->chars ? "string '" + x->chars->text + "'" : "string null";
+    else if (const auto* x = std::get_if<script::CharArray>(&value)) out += "chars " + std::to_string(x->chars->capacity) + " '" + x->chars->text + "'";
+    else if (const auto* x = std::get_if<script::Object>(&value)) out += host.type_name(x->type) + " " + target(x->handle);
+    else if (const auto* x = std::get_if<script::Pointer>(&value)) out += x->null ? "pointer null" : x->store.expired() ? "pointer dangling" : "pointer " + std::to_string(x->index);
+    else {
+        const auto* record = std::get_if<script::Record>(&value);
+        const script::Store& store = record ? *record->store : *std::get<script::Array>(value).store;
+        out += record ? "{" : "[";
+        for (std::size_t i = 0; i < store.slots.size(); ++i) {
+            if (i > 0) out += ", ";
+            write(out, store.slots[i]);
+        }
+        if (store.base.handle.type != 0) out += "; base " + target(store.base.handle);
+        out += record ? "}" : "]";
+    }
+}
+
+std::string Session::capture() const {
+    const State& state = *state_;
+    const World& world = state.world;
+    const Registry& registry = world.registry;
+    constexpr const char* kinds[]{"floor", "object", "house", "open_house", "vehicle", "person"};
+    std::string out = "time " + std::to_string(world.now_ms) + " step " + std::to_string(world.step_ms) + " speeds " + bits(world.person_speed) + " " + bits(world.vehicle_speed) + "\n";
+    out += "next spawn " + std::to_string(world.next_spawn) + " action " + std::to_string(world.next_action) + " timer " + std::to_string(world.next_timer) + "\n";
+    for (const Entity entity : world.spawned) {
+        const Identity& identity = registry.get<Identity>(entity);
+        out += "entity " + std::to_string(identity.spawn) + " " + kinds[static_cast<int>(identity.kind)] + " #" + std::to_string(identity.map_id) + " '" + identity.name + "' '" +
+               identity.prototype + "' at " + bits(registry.get<Position>(entity).value);
+        if (const auto* commands = registry.try_get<Commands>(entity)) {
+            out += " commands";
+            for (const std::string& name : commands->names) out += " '" + name + "'";
+        }
+        out += "\n";
+        if (const auto* actions = registry.try_get<Actions>(entity)) {
+            for (const Action& action : actions->queue) {
+                out += "  action " + std::to_string(action.id);
+                if (action.type == Action::Type::move) out += " move to " + bits(action.target) + (action.flag ? " flag true" : " flag false");
+                else out += " wait " + std::to_string(action.remaining_ms);
+                if (action.started) out += " started " + std::to_string(action.started_ms) + " from " + bits(action.from);
+                out += "\n";
+            }
+        }
+    }
+    std::vector<const Timer*> timers;
+    for (const Timer& timer : world.timers) timers.push_back(&timer);
+    std::ranges::sort(timers, {}, &Timer::order);
+    for (const Timer* timer : timers) {
+        out += "timer " + std::to_string(timer->order) + " '" + timer->name + "' due " + std::to_string(timer->due_ms) + " period " + std::to_string(timer->period_ms) +
+               (timer->repeat ? " interval\n" : " single\n");
+    }
+    for (const State::Order& order : state.pending) {
+        const std::string caller = registry.valid(order.caller) ? std::to_string(registry.get<Identity>(order.caller).spawn) : "deleted";
+        out += "pending " + std::to_string(order.due_ms) + " '" + order.command + "' caller " + caller + " at " + bits(order.point) + "\n";
+    }
+    for (std::size_t i = 0; i < state.commands.size(); ++i) {
+        const Command& command = state.commands[i];
+        out += "command " + std::to_string(i) + " '" + command.name + "' load " + std::to_string(command.load + 1) + " targets " + std::to_string(command.valid_targets);
+        for (const std::string& setting : command.settings) out += " " + setting;
+        out += "\n";
+    }
+    if (state.mission) out += "mission load " + std::to_string(*state.mission + 1) + " '" + state.mission_object + "'\n";
+    for (std::size_t i = 0; i < state.loads.size(); ++i) {
+        out += "load " + std::to_string(i + 1) + " '" + state.loads[i].logical + "' root " + std::to_string(state.loads[i].root) + "\n";
+        for (const auto& [name, value] : state.loads[i].module->variables()) {
+            out += "  " + name + " = ";
+            state.write(out, value);
+            out += "\n";
+        }
+    }
+    return out;
+}
+
+std::uint64_t digest(std::string_view bytes) {
+    std::uint64_t hash = 0xcbf29ce484222325u;
+    for (const char c : bytes) {
+        hash ^= static_cast<unsigned char>(c);
+        hash *= 0x100000001b3u;
+    }
+    return hash;
+}
 }

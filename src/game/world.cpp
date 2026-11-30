@@ -184,11 +184,14 @@ void advance(World& world) {
         Vec3& position = world.registry.get<Position>(entity).value;
         bool done = false;
         if (action.type == Action::Type::move) {
+            // No product is added in the expression that makes it: Clang may fuse a * b + c into
+            // one rounding where MSVC rounds twice, and both platforms must agree.
             double offset[3];
             double distance = 0;
             for (std::size_t i = 0; i < 3; ++i) {
                 offset[i] = static_cast<double>(action.target[i]) - action.from[i];
-                distance += offset[i] * offset[i];
+                const double square = offset[i] * offset[i];
+                distance += square;
             }
             distance = std::sqrt(distance);
             const double travelled = static_cast<double>(speed(world, entity)) * static_cast<double>(world.now_ms - action.started_ms) / 1000;

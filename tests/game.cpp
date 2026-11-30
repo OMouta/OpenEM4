@@ -8,6 +8,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -474,7 +475,7 @@ std::uint64_t mix(std::uint64_t& state) {
 }
 }
 
-TEST_CASE("The same stamped orders give the same trace at any frame rate and game speed") {
+TEST_CASE("The same stamped orders give the same trace and captures at any frame rate and game speed") {
     using std::chrono::nanoseconds;
     const Root root("openem4-game-rates");
     root.write("Game/Command/orders.script", orders);
@@ -492,8 +493,14 @@ object Pulse : MissionScript
 	}
 };
 )");
-    constexpr std::int64_t end = 12000;
-    const auto run = [&](const std::function<void(game::Session&)>& drive) {
+    // The trace, and captures at 6 s and 12 s.
+    struct Result {
+        std::vector<std::string> trace;
+        std::string middle, end;
+        bool operator==(const Result&) const = default;
+    };
+    // Runs the scenario, driving it to a time with drive(session, time).
+    const auto run = [&](const std::function<void(game::Session&, std::int64_t)>& drive) {
         game::Session session({root.path}, yard(), "yard");
         session.load_commands();
         session.load_mission("mod:Scripts/Game/Mission/pulse.script");
@@ -502,32 +509,103 @@ object Pulse : MissionScript
         session.issue("Walk", "van", -100, 50, 1234);
         session.issue("Insert", "walker", 0, 0, 4321);
         session.issue("Walk", "walker", 600, 0, 9000);
-        drive(session);
-        REQUIRE(session.world().now_ms == end);
-        return session.world().trace;
+        Result result;
+        drive(session, 6000);
+        REQUIRE(session.world().now_ms == 6000);
+        result.middle = session.capture();
+        drive(session, 12000);
+        REQUIRE(session.world().now_ms == 12000);
+        result.end = session.capture();
+        result.trace = session.world().trace;
+        return result;
     };
     const auto steady = [](nanoseconds interval, int speed) {
-        return [=](game::Session& session) {
+        return [=](game::Session& session, std::int64_t until) {
             session.set_speed(speed);
-            while (session.world().now_ms < end) session.frame(interval, end);
+            while (session.world().now_ms < until) session.frame(interval, until);
         };
     };
-    const std::vector<std::string> reference = run([](game::Session& session) { session.run_until(end); });
-    REQUIRE(std::ranges::count_if(reference, [](const std::string& line) { return line.find(" suspend ") != std::string::npos; }) == 1);
-    REQUIRE(std::ranges::count_if(reference, [](const std::string& line) { return line.find(" timer fire ") != std::string::npos; }) == 12);
+    const Result reference = run([](game::Session& session, std::int64_t until) { session.run_until(until); });
+    REQUIRE(std::ranges::count_if(reference.trace, [](const std::string& line) { return line.find(" suspend ") != std::string::npos; }) == 1);
+    REQUIRE(std::ranges::count_if(reference.trace, [](const std::string& line) { return line.find(" timer fire ") != std::string::npos; }) == 12);
+    // OnTimer has run 10 times by 6 s: 8 pulses, Once and Again.
+    REQUIRE(reference.middle.find("  Pulse = {int 10; base mission 0}\n") != std::string::npos);
+    REQUIRE(reference.end.find("  Pulse = {int 12; base mission 0}\n") != std::string::npos);
 
     CHECK(run(steady(nanoseconds(33'333'333), 1)) == reference);
     CHECK(run(steady(nanoseconds(16'666'667), 1)) == reference);
     CHECK(run(steady(nanoseconds(6'944'444), 1)) == reference);
     CHECK(run(steady(nanoseconds(16'666'667), 2)) == reference);
     // Intervals from 0.1 to 120 ms, and a 1.5 s stall every 40 frames.
-    CHECK(run([](game::Session& session) {
+    CHECK(run([](game::Session& session, std::int64_t until) {
               std::uint64_t seed = 7;
-              for (int frame = 1; session.world().now_ms < end; ++frame) {
+              for (int frame = 1; session.world().now_ms < until; ++frame) {
                   const nanoseconds interval = frame % 40 == 0 ? nanoseconds(1'500'000'000) : nanoseconds(100'000 + mix(seed) % 120'000'000);
-                  session.frame(interval, end);
+                  session.frame(interval, until);
               }
           }) == reference);
+
+    // For comparing platforms: the hosted runs print these with the test output.
+    std::string trace;
+    for (const std::string& line : reference.trace) trace += line + "\n";
+    std::printf("T07 digests: trace %016llx, capture at 6 s %016llx, at 12 s %016llx\n", static_cast<unsigned long long>(game::digest(trace)),
+                static_cast<unsigned long long>(game::digest(reference.middle)), static_cast<unsigned long long>(game::digest(reference.end)));
+}
+
+TEST_CASE("A capture writes what scripts can observe in a fixed order, and handles as what they name") {
+    const Root root("openem4-game-capture");
+    root.write("Game/Command/orders.script", orders);
+    root.write("Game/Command/keep.script", R"(
+GameObject *gKept;
+object Keep : CommandScript { Keep() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { static int sTimes; sTimes++; gKept = Caller; } };
+)");
+    root.write("Game/Mission/clock.script", clock_mission);
+    const auto play = [&](game::Session& session) {
+        session.load_commands();
+        session.load_mission("mod:Scripts/Game/Mission/clock.script");
+        session.issue("Errand", "walker", 0, 0, 0);
+        session.issue("Keep", "van", 0, 0, 0);
+        session.issue("Walk", "walker", 0, 0, 1500);
+        session.run_until(1000);
+    };
+    game::Session session({root.path}, yard(), "yard");
+    play(session);
+    const std::string capture = session.capture();
+    std::vector<std::string> lines;
+    for (std::size_t start = 0; start < capture.size();) {
+        const std::size_t end = capture.find('\n', start);
+        lines.push_back(capture.substr(start, end - start));
+        start = end + 1;
+    }
+    // 100 and 400 units a second; the walker 100 units along its errand to (1000, 0, -782).
+    CHECK(lines[0] == "time 1000 step 50 speeds 42c80000 43c80000");
+    CHECK(lines[1] == "next spawn 4 action 4 timer 4");
+    CHECK(lines[2] == "entity 0 floor #0 '' '' at 00000000 00000000 00000000");
+    CHECK(lines[3] == "entity 1 person #101 'walker' 'mod:Prototypes/walker.e4p' at 42c80000 00000000 c4438000 commands 'Walk' 'Errand'");
+    CHECK(lines[4] == "  action 1 move to 447a0000 00000000 c4438000 flag false started 0 from 00000000 00000000 c4438000");
+    CHECK(lines[5] == "  action 2 wait 1000");
+    CHECK(lines[7] == "entity 2 vehicle #102 'van' 'mod:Prototypes/van.e4p' at 43fa0000 43fa0000 c4438000 commands 'Walk'");
+    CHECK(lines[9] == "timer 1 'Late' due 1020 period 1020 single");
+    CHECK(lines[10] == "timer 2 'Early' due 1010 period 1010 single");
+    CHECK(lines[11] == "pending 1500 'Walk' caller 1 at 00000000 00000000 c4438000");
+    CHECK(lines[12] == "command 0 'Keep' load 1 targets 1");
+    CHECK(lines[13] == "command 1 'Walk' load 2 targets 3 SetIcon(walk) SetPriority(10)");
+    CHECK(std::ranges::count(lines, "  gKept = GameObject spawn 2") == 1);
+    CHECK(std::ranges::count(lines, "  static sTimes 3:150 = int 1") == 1);
+    CHECK(std::ranges::count(lines, "  Keep = {; base command 0}") == 1);
+
+    // Deleting the van leaves the kept handle stale.
+    game::remove_object(session.world(), session.find_object("van"));
+    CHECK(session.capture().find("  gKept = GameObject stale\n") != std::string::npos);
+
+    // A world loaded again under a new generation, run the same way, captures the same bytes:
+    // identifier slots and generations are not written.
+    session.load_world({root.path}, yard(), "yard");
+    play(session);
+    CHECK(session.capture() == capture);
+    game::Session fresh({root.path}, yard(), "yard");
+    play(fresh);
+    CHECK(fresh.capture() == capture);
 }
 
 // An invalid script must not leave a gameplay action half done. Here a callback that fails is

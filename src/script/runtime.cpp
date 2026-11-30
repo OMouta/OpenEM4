@@ -7,6 +7,7 @@
 #include <optional>
 #include <type_traits>
 #include <unordered_set>
+#include <utility>
 
 namespace script {
 namespace detail {
@@ -1748,6 +1749,30 @@ bool Module::defines(std::string_view object, std::string_view method) const {
     return false;
 }
 bool Module::defines(std::string_view function) const { return data_->functions.contains(function); }
+std::vector<std::pair<std::string, Value>> Module::variables() const {
+    const ModuleData& module = *data_;
+    std::vector<std::pair<std::string, Value>> result;
+    std::unordered_set<std::string_view> listed;
+    const auto add = [&](std::string_view name) {
+        const auto found = module.globals.find(name);
+        if (found != module.globals.end() && listed.insert(name).second) result.emplace_back(std::string(name), found->second.get());
+    };
+    add("PROCESS_ID");
+    for (const Item& item : module.script.items) {
+        if (const auto* owner = std::get_if<Class>(&item); owner && owner->kind == ClassKind::object) add(owner->name);
+        const auto* statement = std::get_if<Statement>(&item);
+        if (const auto* declaration = statement ? std::get_if<Declaration>(&statement->node) : nullptr) {
+            for (const Variable& variable : declaration->variables) add(variable.name);
+        }
+    }
+    std::vector<std::pair<const Variable*, const Place*>> statics;
+    for (const auto& [variable, place] : module.statics) statics.emplace_back(variable, &place);
+    std::ranges::sort(statics, {}, [](const auto& entry) { return std::pair(entry.first->where.line, entry.first->where.column); });
+    for (const auto& [variable, place] : statics) {
+        result.emplace_back("static " + variable->name + " " + std::to_string(variable->where.line) + ":" + std::to_string(variable->where.column), place->get());
+    }
+    return result;
+}
 
 Runtime::Runtime(const Host& host, Limits limits) : state_(std::make_unique<State>(*this, host, limits)) {}
 Runtime::~Runtime() = default;
