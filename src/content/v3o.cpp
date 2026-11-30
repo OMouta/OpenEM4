@@ -306,15 +306,23 @@ private:
 }
 
 V3oModel read_v3o(std::span<const std::byte> data) {
+    // Mods ship DDS images under this extension, some of them in the packed container.
+    constexpr std::string_view dds_signature = "DDS ";
     if (data.size() >= packed_signature.size() && std::equal(packed_signature.begin(), packed_signature.end(), data.begin())) {
         const std::string text = inflate_packed(data);
+        if (text.starts_with(dds_signature)) throw Error("a packed DDS image, not a model");
         return Parser(text).parse();
     }
     if (data.size() > max_text_size) throw Error("V3O text exceeds " + std::to_string(max_text_size) + " bytes");
+    const std::string_view text(reinterpret_cast<const char*>(data.data()), data.size());
+    if (text.starts_with(dds_signature)) throw Error("a DDS image, not a model");
 
-    // Mods ship other files under this extension, including DDS images and a second binary container.
     const std::span<const std::byte> head = data.first(std::min<std::size_t>(data.size(), 256));
-    if (data.empty() || std::ranges::any_of(head, [](std::byte b) { return std::to_integer<unsigned>(b) < 9; })) {
+    const auto binary = [](std::byte b) { return std::to_integer<unsigned>(b) < 9; };
+    if (data.empty() || std::ranges::any_of(head, binary)) {
+        // One mod model has eight such bytes in place of "[VNUM=1." and is text after them.
+        const auto newline = std::ranges::find(head, std::byte{'\n'});
+        if (newline != head.end() && std::none_of(newline, head.end(), binary)) throw Error("V3O text whose first line holds bytes that are not text");
         std::string bytes;
         for (const std::byte b : head.first(std::min<std::size_t>(head.size(), 4))) {
             char hex[4];
@@ -323,6 +331,6 @@ V3oModel read_v3o(std::span<const std::byte> data) {
         }
         throw Error("not a packed or text V3O, starts with" + (bytes.empty() ? std::string(" nothing") : bytes));
     }
-    return Parser(std::string_view(reinterpret_cast<const char*>(data.data()), data.size())).parse();
+    return Parser(text).parse();
 }
 }

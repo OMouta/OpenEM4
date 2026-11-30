@@ -301,7 +301,10 @@ TEST_CASE("The model decoder names what it rejects") {
         REQUIRE(model.muscle_frames[0].vertices[0].position == std::array{0, 0, 900});
         REQUIRE(model.muscle_frames[1].vertices.empty());
     }
-    REQUIRE_THROWS_WITH(read(std::string_view("DDS |\0\0\0", 8)), ContainsSubstring("not a packed or text V3O"));
+    REQUIRE_THROWS_WITH(read(std::string_view("DDS |\0\0\0", 8)), ContainsSubstring("a DDS image, not a model"));
+    REQUIRE_THROWS_WITH(content::read_v3o(packed(std::string_view("DDS |\0\0\0", 8)).data), ContainsSubstring("a packed DDS image, not a model"));
+    REQUIRE_THROWS_WITH(read(std::string_view("\x01\x02\x03\x04", 4)), ContainsSubstring("not a packed or text V3O, starts with 01 02 03 04"));
+    REQUIRE_THROWS_WITH(read(with("[VNUM=1.", "\xc4\x20\x94\x02\x08\x9f\x2d\x09")), ContainsSubstring("V3O text whose first line holds bytes that are not text"));
 
     SECTION("vertex records with 11 values leave the last value zero") {
         const content::V3oModel model = read(without_last_value(pyramid_text, "D"));
