@@ -1,5 +1,6 @@
 #include "content/bytes.hpp"
 #include "content/error.hpp"
+#include <bit>
 
 namespace content {
 namespace {
@@ -46,6 +47,8 @@ std::uint32_t ByteReader::u32() {
     offset_ += 4;
     return value;
 }
+
+float ByteReader::f32() { return std::bit_cast<float>(u32()); }
 
 void ByteReader::skip(std::size_t bytes) {
     if (remaining() < bytes) fail("file ends " + std::to_string(bytes - remaining()) + " bytes early");

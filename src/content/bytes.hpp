@@ -17,6 +17,7 @@ public:
     std::uint8_t u8();
     std::uint16_t u16();
     std::uint32_t u32();
+    float f32();
     void skip(std::size_t bytes);
     // Moves back so that fail() reports the offset of a value just read.
     void back(std::size_t bytes) { offset_ -= bytes; }

@@ -3,7 +3,7 @@
 namespace content {
 MapTerrain load_map_terrain(Roots roots, std::string_view logical_map) {
     MapTerrain result;
-    result.map = reading(logical_map, [&] { return read_e4m_header(read_file(find_logical(roots, logical_map))); });
+    result.map = reading(logical_map, [&] { return read_e4m(read_file(find_logical(roots, logical_map))); });
     result.terrain_file = reading(logical_map, [&] { return find_logical(roots, result.map.terrain); });
     result.terrain = reading(result.map.terrain, [&] {
         std::error_code error;

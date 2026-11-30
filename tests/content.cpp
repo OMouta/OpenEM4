@@ -351,8 +351,76 @@ TEST_CASE("The installed ambulance prototype reproduces the recorded model and t
 namespace {
 constexpr std::string_view map_trailer = "sections the reader does not parse yet";
 
-// A map header with a 3 by 2 height grid, so a transposed read cannot pass.
-Bytes map_file(std::uint32_t revision, std::string_view terrain = "mod:Maps/shared.eft") {
+// Appends one placed object. Fields with no known meaning carry values the base game writes,
+// and every list holds at least one entry so that skipping them is exercised.
+void map_object(Bytes& file, std::uint32_t type, std::uint32_t id, std::u16string_view prototype, std::array<float, 3> position,
+                const std::vector<std::uint32_t>& children = {}, const std::vector<std::string_view>& commands = {},
+                std::uint32_t behaviour = 1) {
+    const auto wide = [&](std::u16string_view text) { file.text(text).u16(0); };
+    const auto narrow = [&](std::string_view text) { file.u32(static_cast<std::uint32_t>(text.size())).raw(text).data.push_back(std::byte{0}); };
+    const auto real = [&](float value) { file.u32(std::bit_cast<std::uint32_t>(value)); };
+    const auto zeros = [&](std::size_t count) { file.data.insert(file.data.end(), count, std::byte{0}); };
+
+    file.u32(type).u32(0x103).u32(type).u32(id);
+    wide(u"Unnamed");
+    for (const float value : {position[0] - 1, position[1] - 1, position[2], position[0] + 1, position[1] + 1, position[2] + 2}) real(value);
+    file.u32(0x118).u32(0);
+    wide(u"Props");
+    wide(prototype);
+    file.u32(0);
+    for (const float value : position) real(value);
+    for (const float value : {0.0f, 1.0f, 0.0f, -1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f}) real(value);
+    file.u32(1);
+    real(0);
+    file.u32(static_cast<std::uint32_t>(children.size()));
+    for (const std::uint32_t child : children) file.u32(child);
+    file.u32(0);
+    narrow("none");
+    file.u32(static_cast<std::uint32_t>(commands.size()));
+    for (const std::string_view command : commands) narrow(command);
+    file.u32(0xFFFFFFFF).u32(1).u32(7).u32(1).u32(2).u32(8).u32(9);
+    zeros(1);
+    file.u32(0x80).u32(0xFFFFFFFF).data.push_back(std::byte{1});
+    file.u32(1).u32(3941).u16(0x101);
+    zeros(1);
+    file.data.push_back(std::byte{1});
+    wide(u"Injured");
+
+    if (type == 8) {
+        file.u32(0x108);
+        real(5000);
+        real(5000);
+        zeros(1);
+        file.data.push_back(std::byte{1});
+        wide(u"Car Circle 01");
+        wide(u"");
+        wide(u"racer1");
+        file.u32(0);
+        real(1.5f);
+    } else if (type == 16) {
+        file.u32(0x10C);
+        zeros(39);
+        file.u32(2);
+        zeros(16 + 13);
+        wide(u"Person West");
+        wide(u"");
+        file.u32(0x101).u32(behaviour);
+        if (behaviour == 3) {
+            zeros(48);
+        } else if (behaviour == 4) {
+            zeros(16);
+        } else {
+            zeros(6);
+            file.u32(10).raw("InsideHall");
+            zeros(10);
+        }
+    } else {
+        file.u32(0x101);
+    }
+}
+
+// A map with a 3 by 2 height grid, so a transposed read cannot pass, and three placed objects.
+Bytes map_file(std::uint32_t revision, std::string_view terrain = "mod:Maps/shared.eft", std::uint32_t third_type = 16, std::uint32_t behaviour = 1) {
     Bytes file;
     file.raw("EM3M").u32(0x103).u32(revision);
     if (revision == 292) file.data.push_back(std::byte{1});
@@ -365,8 +433,11 @@ Bytes map_file(std::uint32_t revision, std::string_view terrain = "mod:Maps/shar
         file.u32(0xFFFFFF01);
         for (int value = 0; value < 6; ++value) file.u32(0x41200000);
     }
-    file.u32(5).u32(2);
+    file.u32(3).u32(2);
     file.text(u"mod:Prototypes/Props/crate.e4p").u16(0).text(u"mod:Prototypes/Props/lamp.e4p").u16(0);
+    map_object(file, 2, 1247, u"mod:Prototypes/Props/crate.e4p", {10.5f, -20, -782}, {31, 32});
+    map_object(file, 8, 15434, u"mod:Prototypes/Props/lamp.e4p", {300, 400, -780});
+    map_object(file, third_type, 4145, u"mod:Prototypes/Props/crate.e4p", {-5, 6, 7}, {}, {"EnterCar", "MoveTo"}, behaviour);
     return file.raw(map_trailer);
 }
 
@@ -385,34 +456,64 @@ Bytes terrain_file(std::uint32_t columns, std::uint32_t rows) {
 }
 }
 
-TEST_CASE("An authored map header yields heights, the terrain reference and the prototype table") {
+TEST_CASE("An authored map yields heights, the terrain reference, prototypes and placed objects") {
     for (const std::uint32_t revision : {291u, 292u}) {
-        const content::E4mHeader map = content::read_e4m_header(map_file(revision).data);
+        const content::E4mMap map = content::read_e4m(map_file(revision).data);
         REQUIRE(map.revision == revision);
         REQUIRE(map.height_columns == 3);
         REQUIRE(map.height_rows == 2);
         REQUIRE(map.heights == std::vector<std::uint16_t>{100, 200, 300, 400, 500, 65535});
         REQUIRE(map.terrain == "mod:Maps/shared.eft");
         REQUIRE(map.prototypes == std::vector<std::string>{"mod:Prototypes/Props/crate.e4p", "mod:Prototypes/Props/lamp.e4p"});
+
+        REQUIRE(map.objects.size() == 3);
+        const content::E4mObject& crate = map.objects[0];
+        REQUIRE(crate.type == 2);
+        REQUIRE(crate.id == 1247);
+        REQUIRE(crate.name == "Unnamed");
+        REQUIRE(crate.category == "Props");
+        REQUIRE(crate.prototype == "mod:Prototypes/Props/crate.e4p");
+        REQUIRE(crate.position == std::array{10.5f, -20.0f, -782.0f});
+        REQUIRE(crate.rotation == std::array<float, 9>{0, 1, 0, -1, 0, 0, 0, 0, 1});
+        REQUIRE(crate.bounds == std::array{9.5f, -21.0f, -782.0f, 11.5f, -19.0f, -780.0f});
+        REQUIRE(crate.animation == "none");
+        REQUIRE(crate.children == std::vector<std::uint32_t>{31, 32});
+
+        REQUIRE(map.objects[1].type == 8);
+        REQUIRE(map.objects[1].id == 15434);
+        REQUIRE(map.objects[1].prototype == "mod:Prototypes/Props/lamp.e4p");
+        REQUIRE(map.objects[2].type == 16);
+        REQUIRE(map.objects[2].position == std::array{-5.0f, 6.0f, 7.0f});
+        REQUIRE(map.objects[2].children.empty());
     }
 
-    SECTION("every truncation of the header is rejected") {
+    SECTION("every truncation before the unread sections is rejected") {
         const std::vector<std::byte> good = map_file(292).data;
         for (std::size_t size = 0; size < good.size() - map_trailer.size(); ++size) {
-            REQUIRE_THROWS_AS(content::read_e4m_header(std::span(good).first(size)), Error);
+            REQUIRE_THROWS_AS(content::read_e4m(std::span(good).first(size)), Error);
         }
     }
+    SECTION("the other person behaviour forms are read") {
+        for (const std::uint32_t behaviour : {2u, 3u, 4u, 5u}) {
+            REQUIRE(content::read_e4m(map_file(291, "mod:Maps/shared.eft", 16, behaviour).data).objects.size() == 3);
+        }
+    }
+    SECTION("unknown object forms name the object") {
+        REQUIRE_THROWS_WITH(content::read_e4m(map_file(291, "mod:Maps/shared.eft", 32).data), ContainsSubstring("object 3 of 3: "));
+        REQUIRE_THROWS_WITH(content::read_e4m(map_file(291, "mod:Maps/shared.eft", 32).data), ContainsSubstring("object type 32 is not supported"));
+        REQUIRE_THROWS_WITH(content::read_e4m(map_file(291, "mod:Maps/shared.eft", 16, 9).data), ContainsSubstring("person behaviour 9 is not supported"));
+    }
     SECTION("other revisions and other files are named") {
-        REQUIRE_THROWS_WITH(content::read_e4m_header(map_file(261).data), ContainsSubstring("revision 261 is not supported"));
-        REQUIRE_THROWS_WITH(content::read_e4m_header(bytes_of("DDS and then some")), ContainsSubstring("EM3M"));
+        REQUIRE_THROWS_WITH(content::read_e4m(map_file(261).data), ContainsSubstring("revision 261 is not supported"));
+        REQUIRE_THROWS_WITH(content::read_e4m(bytes_of("DDS and then some")), ContainsSubstring("EM3M"));
     }
     SECTION("a terrain name outside ASCII is rejected") {
-        REQUIRE_THROWS_WITH(content::read_e4m_header(map_file(291, "mod:Maps/stra\xDF" "e.eft").data), ContainsSubstring("encoding"));
+        REQUIRE_THROWS_WITH(content::read_e4m(map_file(291, "mod:Maps/stra\xDF" "e.eft").data), ContainsSubstring("encoding"));
     }
     SECTION("a height grid larger than the file is rejected") {
         Bytes file;
         file.raw("EM3M").u32(0x103).u32(291).u32(0).u32(4097).u32(4097).u32(0);
-        REQUIRE_THROWS_WITH(content::read_e4m_header(file.data), ContainsSubstring("height grid"));
+        REQUIRE_THROWS_WITH(content::read_e4m(file.data), ContainsSubstring("height grid"));
     }
 }
 
@@ -487,6 +588,14 @@ TEST_CASE("Installed maps resolve the terrain files recorded in the local instal
     REQUIRE(mission.map.height_rows == 513);
     REQUIRE(mission.map.prototypes.size() == 710);
     REQUIRE(mission.map.prototypes.front() == "mod:Prototypes/Houses/Suburb - Apartment/rowhouse01.e4p");
+    REQUIRE(mission.map.objects.size() == 982);
+    REQUIRE(mission.map.objects.front().type == 2);
+    REQUIRE(mission.map.objects.front().id == 1247);
+    REQUIRE(mission.map.objects.front().category == "Walls");
+    REQUIRE(mission.map.objects.front().prototype == "mod:Prototypes/Objects/Walls/wall03_straight.e4p");
+    REQUIRE(mission.map.objects.front().position[2] == -782.0f);
+    const auto in_table = [&](const content::E4mObject& object) { return std::ranges::find(mission.map.prototypes, object.prototype) != mission.map.prototypes.end(); };
+    REQUIRE(std::ranges::count_if(mission.map.objects, in_table) == 982);
     REQUIRE(mission.terrain.columns == 5);
     REQUIRE(mission.terrain.rows == 5);
 
@@ -495,6 +604,7 @@ TEST_CASE("Installed maps resolve the terrain files recorded in the local instal
     REQUIRE(freeplay.map.revision == 292);
     REQUIRE(freeplay.map.terrain == "mod:Maps/lamod_freeplay.eft");
     REQUIRE(freeplay.terrain_file == mod / "Maps/lamod_freeplay.eft");
+    REQUIRE(freeplay.map.objects.size() == 5945);
 
     for (const char* name : {"mod:Maps/lamod01.e4m", "mod:Maps/lamod02.e4m", "mod:Maps/lamod08.e4m"}) {
         const content::MapTerrain campaign = content::load_map_terrain(with_mod, name);

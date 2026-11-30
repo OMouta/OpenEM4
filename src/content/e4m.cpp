@@ -4,57 +4,180 @@
 
 namespace content {
 namespace {
+// Text in a map is length-prefixed and followed by a terminator the length does not count.
+std::string wide(ByteReader& reader) {
+    std::string text = reader.utf16_string();
+    if (reader.u16() != 0) {
+        reader.back(2);
+        reader.fail("string is not followed by a zero terminator");
+    }
+    return text;
+}
+
+std::string narrow(ByteReader& reader) {
+    std::string text = reader.ascii_string();
+    if (reader.u8() != 0) {
+        reader.back(1);
+        reader.fail("string is not followed by a zero terminator");
+    }
+    return text;
+}
+
+void expect_version(ByteReader& reader, std::uint32_t expected, const char* what) {
+    if (const std::uint32_t version = reader.u32(); version != expected) {
+        reader.back(4);
+        reader.fail(std::string(what) + " version " + std::to_string(version) + " is not supported, expected " +
+                    std::to_string(expected));
+    }
+}
+
+// A count followed by that many fixed-size entries whose meaning is not established.
+void skip_list(ByteReader& reader, std::size_t entry_size, const char* item) {
+    const std::uint32_t count = reader.count(entry_size, item);
+    reader.skip(std::size_t{count} * entry_size);
+}
+
 // Two outlines follow the terrain name, each a point list and a bounding box. Their meaning is
 // not established, so they are checked for shape and skipped.
 void skip_outline(ByteReader& reader) {
-    if (const std::uint32_t marker = reader.u32(); marker != 0x102) {
-        reader.back(4);
-        reader.fail("expected outline marker 258, found " + std::to_string(marker));
-    }
+    expect_version(reader, 0x102, "outline");
     const std::uint32_t points = reader.count(12, "outline point");
     reader.skip(std::size_t{points} * 12 + 4 + 24);
 }
+
+// What follows the shared part of an object record depends on the object's type. Each form
+// starts with its own version number.
+void skip_type_data(ByteReader& reader, std::uint32_t type) {
+    switch (type) {
+    case 2:
+    case 4:
+    case 8192:
+        expect_version(reader, 0x101, "object data");
+        break;
+    case 8:
+        expect_version(reader, 0x108, "vehicle data");
+        reader.skip(10);
+        for (int i = 0; i < 3; ++i) wide(reader);
+        reader.skip(8);
+        break;
+    case 16: {
+        expect_version(reader, 0x10C, "person data");
+        reader.skip(39);
+        skip_list(reader, 8, "person list");
+        reader.skip(13);
+        wide(reader);
+        wide(reader);
+        expect_version(reader, 0x101, "person behaviour");
+        // Five behaviour forms occur in the installed maps. Their lengths were found by reading
+        // every person in 58 maps; their fields are not decoded.
+        switch (const std::uint32_t behaviour = reader.u32()) {
+        case 1:
+        case 2:
+        case 5:
+            reader.skip(6);
+            reader.ascii_string();
+            reader.skip(10);
+            break;
+        case 3: reader.skip(48); break;
+        case 4: reader.skip(16); break;
+        default:
+            reader.back(4);
+            reader.fail("person behaviour " + std::to_string(behaviour) + " is not supported");
+        }
+        break;
+    }
+    default:
+        reader.fail("object type " + std::to_string(type) + " is not supported");
+    }
 }
 
-E4mHeader read_e4m_header(std::span<const std::byte> data) {
+E4mObject object(ByteReader& reader) {
+    E4mObject result;
+    result.type = reader.u32();
+    expect_version(reader, 0x103, "object");
+    if (const std::uint32_t repeated = reader.u32(); repeated != result.type) {
+        reader.back(4);
+        reader.fail("object type " + std::to_string(result.type) + " is followed by " + std::to_string(repeated));
+    }
+    result.id = reader.u32();
+    result.name = wide(reader);
+    for (float& value : result.bounds) value = reader.f32();
+    expect_version(reader, 0x118, "object body");
+    reader.skip(4);
+    result.category = wide(reader);
+    result.prototype = wide(reader);
+    reader.skip(4);
+    for (float& value : result.position) value = reader.f32();
+    for (float& value : result.rotation) value = reader.f32();
+    reader.skip(8);
+
+    const std::uint32_t children = reader.count(4, "child");
+    result.children.reserve(children);
+    for (std::uint32_t i = 0; i < children; ++i) result.children.push_back(reader.u32());
+    reader.skip(4);
+    result.animation = narrow(reader);
+
+    // Command names, for example "EnterCar" on a firefighter.
+    const std::uint32_t commands = reader.count(5, "command");
+    for (std::uint32_t i = 0; i < commands; ++i) narrow(reader);
+    reader.skip(4);
+    skip_list(reader, 4, "object list");
+    reader.skip(4);
+    skip_list(reader, 4, "object list");
+    reader.skip(10);
+    skip_list(reader, 6, "object link");
+    reader.skip(2);
+    wide(reader);
+
+    skip_type_data(reader, result.type);
+    return result;
+}
+}
+
+E4mMap read_e4m(std::span<const std::byte> data) {
     ByteReader reader(data, "E4M");
     if (reader.u32() != 0x4D334D45) throw Error("not an E4M map, the file does not start with EM3M");
     const std::uint32_t version = reader.u32();
-    E4mHeader header{};
-    header.revision = reader.u32();
-    if (version != 0x103 || (header.revision != 291 && header.revision != 292)) {
-        throw Error("E4M version " + std::to_string(version) + " revision " + std::to_string(header.revision) +
+    E4mMap map{};
+    map.revision = reader.u32();
+    if (version != 0x103 || (map.revision != 291 && map.revision != 292)) {
+        throw Error("E4M version " + std::to_string(version) + " revision " + std::to_string(map.revision) +
                     " is not supported");
     }
-    if (header.revision == 292) reader.skip(1);
+    if (map.revision == 292) reader.skip(1);
     reader.skip(4);
 
     constexpr std::uint32_t max_side = 4097;
-    header.height_columns = reader.u32();
-    header.height_rows = reader.u32();
-    if (header.height_columns < 1 || header.height_columns > max_side || header.height_rows < 1 || header.height_rows > max_side) {
+    map.height_columns = reader.u32();
+    map.height_rows = reader.u32();
+    if (map.height_columns < 1 || map.height_columns > max_side || map.height_rows < 1 || map.height_rows > max_side) {
         reader.back(8);
-        reader.fail("height grid of " + std::to_string(header.height_columns) + " by " +
-                    std::to_string(header.height_rows) + " is outside 1 to " + std::to_string(max_side));
+        reader.fail("height grid of " + std::to_string(map.height_columns) + " by " + std::to_string(map.height_rows) +
+                    " is outside 1 to " + std::to_string(max_side));
     }
-    const std::size_t samples = std::size_t{header.height_columns} * header.height_rows;
+    const std::size_t samples = std::size_t{map.height_columns} * map.height_rows;
     if (samples > reader.remaining() / 2) reader.fail("file ends inside the height grid");
-    header.heights.reserve(samples);
-    for (std::size_t i = 0; i < samples; ++i) header.heights.push_back(reader.u16());
+    map.heights.reserve(samples);
+    for (std::size_t i = 0; i < samples; ++i) map.heights.push_back(reader.u16());
 
-    header.terrain = reader.ascii_string();
-    reader.skip(1);
+    map.terrain = narrow(reader);
     skip_outline(reader);
     skip_outline(reader);
-    reader.skip(4);
 
-    // Each entry is a name and a 16-bit value that is zero in every installed map.
+    // The smallest record seen is a plain object with empty names, about 150 bytes.
+    const std::uint32_t objects = reader.count(150, "object");
     const std::uint32_t prototypes = reader.count(6, "prototype");
-    header.prototypes.reserve(prototypes);
-    for (std::uint32_t i = 0; i < prototypes; ++i) {
-        header.prototypes.push_back(reader.utf16_string());
-        reader.skip(2);
+    map.prototypes.reserve(prototypes);
+    for (std::uint32_t i = 0; i < prototypes; ++i) map.prototypes.push_back(wide(reader));
+
+    map.objects.reserve(objects);
+    for (std::uint32_t i = 0; i < objects; ++i) {
+        try {
+            map.objects.push_back(object(reader));
+        } catch (const Error& error) {
+            throw Error("object " + std::to_string(i + 1) + " of " + std::to_string(objects) + ": " + error.what());
+        }
     }
-    return header;
+    return map;
 }
 }
