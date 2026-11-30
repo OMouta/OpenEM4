@@ -150,10 +150,10 @@ E4mMap read_e4m(std::span<const std::byte> data) {
     constexpr std::uint32_t max_side = 4097;
     map.height_columns = reader.u32();
     map.height_rows = reader.u32();
-    if (map.height_columns < 1 || map.height_columns > max_side || map.height_rows < 1 || map.height_rows > max_side) {
+    if (map.height_columns < 2 || map.height_columns > max_side || map.height_rows < 2 || map.height_rows > max_side) {
         reader.back(8);
         reader.fail("height grid of " + std::to_string(map.height_columns) + " by " + std::to_string(map.height_rows) +
-                    " is outside 1 to " + std::to_string(max_side));
+                    " is outside 2 to " + std::to_string(max_side));
     }
     const std::size_t samples = std::size_t{map.height_columns} * map.height_rows;
     if (samples > reader.remaining() / 2) reader.fail("file ends inside the height grid");

@@ -27,11 +27,20 @@ struct E4mObject {
 struct E4mMap {
     std::uint32_t revision;  // 291 in most base maps, 292 in Deluxe and mod maps.
 
-    // Heights in stored order, height_columns values per row. How rows and columns map to
-    // world axes and to the ground texture has not been compared with the original.
+    // Ground heights in stored order, height_columns values per row. The grid covers the square
+    // of 32768 map units centred on the origin, with its first row along the largest y.
     std::uint32_t height_columns;
     std::uint32_t height_rows;
     std::vector<std::uint16_t> heights;
+
+    // Where a height sample sits on the map: x, y and the ground's z there. A stored height
+    // of 20000, the flat ground of mission 01, is z -782.
+    std::array<float, 3> ground_point(std::uint32_t column, std::uint32_t row) const {
+        constexpr float side = 32768;
+        return {-side / 2 + side * static_cast<float>(column) / static_cast<float>(height_columns - 1),
+                side / 2 - side * static_cast<float>(row) / static_cast<float>(height_rows - 1),
+                static_cast<float>(heights[std::size_t{row} * height_columns + column]) / 16 - 2032};
+    }
 
     std::string terrain;                  // Logical path of the EFT, e.g. "mod:Maps/campaign.eft".
     std::vector<std::string> prototypes;  // Logical paths, in table order.

@@ -466,6 +466,11 @@ TEST_CASE("An authored map yields heights, the terrain reference, prototypes and
         REQUIRE(map.terrain == "mod:Maps/shared.eft");
         REQUIRE(map.prototypes == std::vector<std::string>{"mod:Prototypes/Props/crate.e4p", "mod:Prototypes/Props/lamp.e4p"});
 
+        // The grid spans 32768 units about the origin, first row at the largest y.
+        REQUIRE(map.ground_point(0, 0) == std::array{-16384.0f, 16384.0f, 100.0f / 16 - 2032});
+        REQUIRE(map.ground_point(1, 0) == std::array{0.0f, 16384.0f, 200.0f / 16 - 2032});
+        REQUIRE(map.ground_point(2, 1) == std::array{16384.0f, -16384.0f, 65535.0f / 16 - 2032});
+
         REQUIRE(map.objects.size() == 3);
         const content::E4mObject& crate = map.objects[0];
         REQUIRE(crate.type == 2);
@@ -604,6 +609,8 @@ TEST_CASE("Installed maps resolve the terrain files recorded in the local instal
     REQUIRE(mission.map.objects.front().category == "Walls");
     REQUIRE(mission.map.objects.front().prototype == "mod:Prototypes/Objects/Walls/wall03_straight.e4p");
     REQUIRE(mission.map.objects.front().position[2] == -782.0f);
+    // The centre of the height grid is the map origin, on mission 01's flat ground.
+    REQUIRE(mission.map.ground_point(256, 256) == std::array{0.0f, 0.0f, -782.0f});
     const auto in_table = [&](const content::E4mObject& object) { return std::ranges::find(mission.map.prototypes, object.prototype) != mission.map.prototypes.end(); };
     REQUIRE(std::ranges::count_if(mission.map.objects, in_table) == 982);
     REQUIRE(mission.terrain.columns == 5);
