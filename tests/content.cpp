@@ -730,11 +730,11 @@ TEST_CASE("A prototype's children load with the placement the ambulance render c
     // The base game's door rotation. A door mesh hangs along -Y from its hinge at the origin.
     // On the ambulance this placement closes both doors flush with the body, so a point 10
     // units along the door lies 10 units behind the hinge on the vehicle's X axis.
-    const scene::Mat4 door = scene::child_transform(tree.children[1]);
+    const scene::Mat4 door = scene::placement(tree.children[1].position, tree.children[1].rotation);
     REQUIRE(door.transform_point({0, 0, 0}) == scene::Vec3{100, -50, 20});
     REQUIRE(door.transform_point({0, -10, 0}) == scene::Vec3{90, -50, 20});
     REQUIRE(door.transform_point({2, 0, 5}) == scene::Vec3{100, -52, 25});
-    REQUIRE(scene::child_transform(tree.children[0]).transform_point({1, 2, 3}) == scene::Vec3{31.5f, -10, 7});
+    REQUIRE(scene::placement(tree.children[0].position, tree.children[0].rotation).transform_point({1, 2, 3}) == scene::Vec3{31.5f, -10, 7});
 
     SECTION("a rotation that is not nine numbers names the child") {
         root.write("Prototypes/Props/cart.e4p", cart_prototype(u"1 0 0 0 1 0 0 0").data);
@@ -797,4 +797,43 @@ TEST_CASE("The installed ambulance loads with four wheels and two animated doors
     REQUIRE(tree.children[4].assets.model.muscle_frames[0].name == "open0");
     REQUIRE(tree.children[4].assets.model.muscle_frames[1].name == "close0");
     REQUIRE(scene::build_mesh(tree.root.model).groups.size() == 1);
+}
+
+TEST_CASE("A terrain tile becomes a mesh over the height samples it covers") {
+    // A 17 by 17 grid has one cell per tile. Height 32512 is z 0, and one sample is raised by 100.
+    content::E4mMap map{};
+    map.height_columns = map.height_rows = 17;
+    map.heights.assign(17 * 17, 32512);
+    map.heights[7 * 17 + 8] = 32512 + 1600;
+    const content::EftLayout layout{.columns = 2, .rows = 1};
+
+    // Two columns sit in columns 7 and 8 of the 16-wide square and the single row in row 7.
+    const scene::Mesh mesh = scene::build_terrain_tile(map, layout, 0, 0);
+    REQUIRE(layout.tile_bounds(0, 0) == std::array<float, 4>{-2048, 0, 0, 2048});
+    REQUIRE(mesh.vertices.size() == 4);
+    const auto position = [&](std::size_t index) { return scene::Vec3{mesh.vertices[index].position[0], mesh.vertices[index].position[1], mesh.vertices[index].position[2]}; };
+    REQUIRE(position(0) == scene::Vec3{-2048, 2048, 0});
+    REQUIRE(position(1) == scene::Vec3{0, 2048, 100});
+    REQUIRE(position(2) == scene::Vec3{-2048, 0, 0});
+    REQUIRE(position(3) == scene::Vec3{0, 0, 0});
+
+    // The texture's first row lies along the largest y.
+    REQUIRE(mesh.vertices[0].uv[0] == 0);
+    REQUIRE(mesh.vertices[0].uv[1] == 0);
+    REQUIRE(mesh.vertices[1].uv[0] == 1);
+    REQUIRE(mesh.vertices[2].uv[1] == 1);
+
+    // Both triangles face up.
+    REQUIRE(mesh.indices == std::vector<std::uint32_t>{0, 2, 3, 0, 3, 1});
+    for (std::size_t first = 0; first < mesh.indices.size(); first += 3) {
+        const scene::Vec3 a = position(mesh.indices[first]), b = position(mesh.indices[first + 1]), c = position(mesh.indices[first + 2]);
+        REQUIRE(scene::cross(scene::Vec3{b[0] - a[0], b[1] - a[1], b[2] - a[2]}, scene::Vec3{c[0] - a[0], c[1] - a[1], c[2] - a[2]})[2] > 0);
+    }
+    for (const scene::Vertex& vertex : mesh.vertices) REQUIRE(vertex.normal[2] > 0.9f);
+
+    SECTION("a height grid that does not divide into tiles is rejected") {
+        map.height_columns = 18;
+        map.heights.assign(18 * 17, 32512);
+        REQUIRE_THROWS_WITH(scene::build_terrain_tile(map, layout, 0, 0), ContainsSubstring("does not divide into 16 tiles"));
+    }
 }

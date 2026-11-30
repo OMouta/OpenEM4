@@ -88,9 +88,9 @@ Maps and terrain, same build. The readers take content roots in a caller-chosen 
 
 Requires the corresponding readers in T04 and both T02 backends.
 
-**Partial, Windows D3D12 only.** `openem4 --prototype mod:Prototypes/Vehicles/Ambulance/itw.e4p --root <Data>` draws the ITW chassis, four wheels and two doors from the prototype, with the DXT1 texture and its mip levels uploaded as BC1. `--capture <file.png>` writes one offscreen frame. In captures from three angles the lettering reads the right way round on both sides and the roof, the wheels sit in the arches, and both doors close flush with the body stripes continuous across them. Not yet compared with an original editor view, and not run on Metal.
+**Partial, Windows D3D12 only.** `openem4 --prototype <logical> --root <Data>` draws a prototype with its children, and `openem4 --map <logical> --root <mod> --root <Data>` draws a map's terrain and objects. `--capture <file.png>` writes one offscreen frame. Nothing here has been compared with an original editor or game view yet, and nothing has run on Metal.
 
-What those captures settle for this model:
+The ITW ambulance draws with its chassis, four wheels and two doors, the DXT1 texture and its mip levels uploaded as BC1. In captures from three angles the lettering reads the right way round on both sides and the roof, the wheels sit in the arches, and both doors close flush with the body stripes continuous across them. What those captures settle for this model:
 
 - Model space is right-handed with Z up and the vehicle's front toward +X. Triangles wind counter-clockwise seen from outside, and back-face culling with that rule leaves no holes.
 - Texture coordinates are the stored values divided by 1024, with no vertical flip.
@@ -98,7 +98,14 @@ What those captures settle for this model:
 - The polygon field after four zero fields is the one-based surface index. It spans exactly 1 to the surface count in all 552 multi-surface static base models.
 - The doors' animation frames carry no vertex changes in `itw_door01`. Door motion is not implemented.
 
-The viewer's shading is one fixed light for legibility. It does not reproduce the original's lighting or materials.
+Mission 01 draws as its opening scene: the crane collapsed across the scaffolded church, with houses on their plots, walls on plot borders, lanterns along pavements and cars in parking bays. 905 of its 982 objects are placed. The rest are 37 skeletal prototypes, mostly persons, and two whose model name is a particle effect. LA Mod's freeplay draws with the mod searched before Data, and the lettering painted on its ground reads correctly. What the map captures settle:
+
+- A map object's position and nine rotation values place its prototype the same way a child's do.
+- Terrain tiles and the height grid sit where T04 records. Each tile is a mesh with a vertex at every height sample it covers.
+- Textures missing beside a model are in `Data/basedata`. The loader looks beside the model, then in each root's `basedata`.
+- Attached children named without a path, such as `funnelsmoke04`, are particle effects. A child that fails to load is reported and left out, and its parent still draws.
+
+The viewer's shading is one fixed light for legibility, and it cuts out texels under half alpha so foliage has holes. It does not reproduce the original's lighting, materials or blending. Each object is drawn with its own draw calls and terrain tiles have no mip levels.
 
 - [ ] Render the ITW vehicle from its prototype on both platforms. Compare chassis orientation, material, door pivots and wheel placement with an original editor view. Preserve the observed transforms in an authored regression fixture.
 - [ ] Render a map with terrain, props, animation and named attachments. Compare the same camera view on both backends. Check alpha ordering with glass, smoke and flashing lights at multiple times.

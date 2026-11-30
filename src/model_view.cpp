@@ -1,6 +1,5 @@
 #include "model_view.hpp"
 #include "content/error.hpp"
-#include "scene/mesh.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -21,7 +20,7 @@ SDL_GPUTextureFormat block_format(const std::string& four_cc) {
 }
 }
 
-ModelView::ModelView(const Gpu& gpu, SDL_GPUTextureFormat color_format, const content::PrototypeTree& tree) : device_(gpu.device) {
+ModelView::ModelView(const Gpu& gpu, SDL_GPUTextureFormat color_format) : device_(gpu.device) {
     depth_format_ = SDL_GPUTextureSupportsFormat(device_, SDL_GPU_TEXTUREFORMAT_D32_FLOAT, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET)
                         ? SDL_GPU_TEXTUREFORMAT_D32_FLOAT
                         : SDL_GPU_TEXTUREFORMAT_D24_UNORM;
@@ -64,53 +63,107 @@ ModelView::ModelView(const Gpu& gpu, SDL_GPUTextureFormat color_format, const co
     sampler.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
     sampler.address_mode_u = sampler.address_mode_v = sampler.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
     sampler.max_lod = 16;
-    sampler_ = SDL_CreateGPUSampler(device_, &sampler);
-    require(sampler_, "Create model sampler");
+    repeat_sampler_ = SDL_CreateGPUSampler(device_, &sampler);
+    require(repeat_sampler_, "Create model sampler");
+    // Terrain tiles meet edge to edge, so their texture must not wrap.
+    sampler.address_mode_u = sampler.address_mode_v = sampler.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+    clamp_sampler_ = SDL_CreateGPUSampler(device_, &sampler);
+    require(clamp_sampler_, "Create terrain sampler");
 
     const Uint8 grey[4]{160, 160, 160, 255};
     fallback_texture_ = upload_texture(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, 1, 1, {{grey, 4}});
-
-    scene::Vec3 low{1e30f, 1e30f, 1e30f}, high{-1e30f, -1e30f, -1e30f};
-    add_part(tree.root, scene::Mat4{}, low, high);
-    for (const content::PrototypeChild& child : tree.children) add_part(child.assets, scene::child_transform(child), low, high);
-
-    const scene::Vec3 size{high[0] - low[0], high[1] - low[1], high[2] - low[2]};
-    framing_.target = {(low[0] + high[0]) / 2, (low[1] + high[1]) / 2, (low[2] + high[2]) / 2};
-    framing_.distance = 1.6f * std::sqrt(scene::dot(size, size));
 }
 
 ModelView::~ModelView() {
     SDL_WaitForGPUIdle(device_);
-    for (const Part& part : parts_) {
-        SDL_ReleaseGPUBuffer(device_, part.vertices);
-        SDL_ReleaseGPUBuffer(device_, part.indices);
+    for (const Model& model : models_) {
+        for (const Part& part : model.parts) {
+            SDL_ReleaseGPUBuffer(device_, part.vertices);
+            SDL_ReleaseGPUBuffer(device_, part.indices);
+        }
     }
     for (const auto& [file, texture] : textures_) SDL_ReleaseGPUTexture(device_, texture);
+    for (SDL_GPUTexture* texture : terrain_textures_) SDL_ReleaseGPUTexture(device_, texture);
     if (fallback_texture_) SDL_ReleaseGPUTexture(device_, fallback_texture_);
     if (depth_) SDL_ReleaseGPUTexture(device_, depth_);
-    if (sampler_) SDL_ReleaseGPUSampler(device_, sampler_);
+    if (repeat_sampler_) SDL_ReleaseGPUSampler(device_, repeat_sampler_);
+    if (clamp_sampler_) SDL_ReleaseGPUSampler(device_, clamp_sampler_);
     if (pipeline_) SDL_ReleaseGPUGraphicsPipeline(device_, pipeline_);
 }
 
-void ModelView::add_part(const content::PrototypeAssets& assets, const scene::Mat4& world_from_model, scene::Vec3& low, scene::Vec3& high) {
-    const scene::Mesh mesh = scene::build_mesh(assets.model);
-    if (mesh.indices.empty()) return;
-    for (const scene::Vertex& vertex : mesh.vertices) {
-        const scene::Vec3 world = world_from_model.transform_point({vertex.position[0], vertex.position[1], vertex.position[2]});
-        for (int axis = 0; axis < 3; ++axis) {
-            low[axis] = std::min(low[axis], world[axis]);
-            high[axis] = std::max(high[axis], world[axis]);
+std::size_t ModelView::add_model(const content::PrototypeTree& tree) {
+    Model model;
+    const auto add = [&](const content::PrototypeAssets& assets, const scene::Mat4& model_from_part) {
+        const scene::Mesh mesh = scene::build_mesh(assets.model);
+        std::vector<Group> groups;
+        for (const scene::MeshGroup& group : mesh.groups) {
+            groups.push_back({.texture = texture_for(assets.textures[group.surface]), .sampler = repeat_sampler_, .first_index = group.first_index, .index_count = group.index_count});
+        }
+        add_part(model, mesh, model_from_part, std::move(groups));
+    };
+    add(tree.root, scene::Mat4{});
+    for (const content::PrototypeChild& child : tree.children) add(child.assets, scene::placement(child.position, child.rotation));
+    models_.push_back(std::move(model));
+    return models_.size() - 1;
+}
+
+void ModelView::add_terrain(const content::MapTerrain& map) {
+    const std::vector<std::byte> file = content::read_file(map.terrain_file);
+    if (!SDL_GPUTextureSupportsFormat(device_, SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_SAMPLER)) {
+        throw content::Error("this GPU cannot sample DXT1 terrain");
+    }
+    Model model;
+    for (std::uint32_t row = 0; row < map.terrain.rows; ++row) {
+        for (std::uint32_t column = 0; column < map.terrain.columns; ++column) {
+            const scene::Mesh mesh = scene::build_terrain_tile(map.map, map.terrain, column, row);
+            SDL_GPUTexture* texture = upload_texture(SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM, content::EftLayout::tile_pixels, content::EftLayout::tile_pixels,
+                                                     {{file.data() + map.terrain.tile_offset(column, row), static_cast<Uint32>(content::EftLayout::tile_bytes)}});
+            terrain_textures_.push_back(texture);
+            add_part(model, mesh, scene::Mat4{}, {{.texture = texture, .sampler = clamp_sampler_, .first_index = 0, .index_count = static_cast<Uint32>(mesh.indices.size())}});
         }
     }
+    models_.push_back(std::move(model));
+    place(models_.size() - 1, scene::Mat4{});
+}
 
+void ModelView::add_part(Model& model, const scene::Mesh& mesh, const scene::Mat4& model_from_part, std::vector<Group> groups) {
+    if (mesh.indices.empty()) return;
+    for (const scene::Vertex& vertex : mesh.vertices) {
+        const scene::Vec3 point = model_from_part.transform_point({vertex.position[0], vertex.position[1], vertex.position[2]});
+        for (int axis = 0; axis < 3; ++axis) {
+            model.low[axis] = std::min(model.low[axis], point[axis]);
+            model.high[axis] = std::max(model.high[axis], point[axis]);
+        }
+    }
     Part part;
-    part.world_from_model = world_from_model;
+    part.model_from_part = model_from_part;
     part.vertices = upload_buffer(SDL_GPU_BUFFERUSAGE_VERTEX, mesh.vertices.data(), static_cast<Uint32>(mesh.vertices.size() * sizeof(scene::Vertex)));
     part.indices = upload_buffer(SDL_GPU_BUFFERUSAGE_INDEX, mesh.indices.data(), static_cast<Uint32>(mesh.indices.size() * sizeof(std::uint32_t)));
-    for (const scene::MeshGroup& group : mesh.groups) {
-        part.groups.push_back({.texture = texture_for(assets.textures[group.surface]), .first_index = group.first_index, .index_count = group.index_count});
+    part.groups = std::move(groups);
+    model.parts.push_back(std::move(part));
+}
+
+void ModelView::place(std::size_t model, const scene::Mat4& world_from_model) {
+    const Model& source = models_.at(model);
+    if (source.parts.empty()) return;
+    instances_.push_back({.model = model, .world_from_model = world_from_model});
+    for (int corner = 0; corner < 8; ++corner) {
+        const scene::Vec3 point = world_from_model.transform_point({(corner & 1) ? source.high[0] : source.low[0], (corner & 2) ? source.high[1] : source.low[1],
+                                                                    (corner & 4) ? source.high[2] : source.low[2]});
+        for (int axis = 0; axis < 3; ++axis) {
+            low_[axis] = std::min(low_[axis], point[axis]);
+            high_[axis] = std::max(high_[axis], point[axis]);
+        }
     }
-    parts_.push_back(std::move(part));
+}
+
+OrbitCamera ModelView::framing_camera() const {
+    OrbitCamera camera;
+    if (instances_.empty()) return camera;
+    const scene::Vec3 size{high_[0] - low_[0], high_[1] - low_[1], high_[2] - low_[2]};
+    camera.target = {(low_[0] + high_[0]) / 2, (low_[1] + high_[1]) / 2, (low_[2] + high_[2]) / 2};
+    camera.distance = 1.6f * std::sqrt(scene::dot(size, size));
+    return camera;
 }
 
 SDL_GPUBuffer* ModelView::upload_buffer(SDL_GPUBufferUsageFlags usage, const void* data, Uint32 size) {
@@ -142,6 +195,7 @@ SDL_GPUBuffer* ModelView::upload_buffer(SDL_GPUBufferUsageFlags usage, const voi
 }
 
 SDL_GPUTexture* ModelView::texture_for(const content::TextureFile& file) {
+    if (file.file.empty()) return fallback_texture_;
     const std::string key = file.file.generic_string();
     if (const auto found = textures_.find(key); found != textures_.end()) return found->second;
 
@@ -239,7 +293,7 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
                           camera.target[2] + camera.distance * std::sin(pitch)};
     const scene::Mat4 clip_from_world =
         scene::perspective(35 * std::numbers::pi_v<float> / 180, static_cast<float>(width) / static_cast<float>(height),
-                           camera.distance / 100, camera.distance * 10) *
+                           camera.distance / 50, camera.distance * 20) *
         scene::look_at(eye, camera.target, {0, 0, 1});
 
     SDL_GPUColorTargetInfo target{};
@@ -256,17 +310,20 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
     depth.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
     SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(commands, &target, 1, &depth);
     SDL_BindGPUGraphicsPipeline(pass, pipeline_);
-    for (const Part& part : parts_) {
-        const DrawUniforms uniforms{.clip_from_model = clip_from_world * part.world_from_model, .world_from_model = part.world_from_model};
-        SDL_PushGPUVertexUniformData(commands, 0, &uniforms, sizeof uniforms);
-        const SDL_GPUBufferBinding vertices{.buffer = part.vertices, .offset = 0};
-        const SDL_GPUBufferBinding indices{.buffer = part.indices, .offset = 0};
-        SDL_BindGPUVertexBuffers(pass, 0, &vertices, 1);
-        SDL_BindGPUIndexBuffer(pass, &indices, SDL_GPU_INDEXELEMENTSIZE_32BIT);
-        for (const Group& group : part.groups) {
-            const SDL_GPUTextureSamplerBinding binding{.texture = group.texture, .sampler = sampler_};
-            SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
-            SDL_DrawGPUIndexedPrimitives(pass, group.index_count, 1, group.first_index, 0, 0);
+    for (const Instance& instance : instances_) {
+        for (const Part& part : models_[instance.model].parts) {
+            const scene::Mat4 world_from_part = instance.world_from_model * part.model_from_part;
+            const DrawUniforms uniforms{.clip_from_model = clip_from_world * world_from_part, .world_from_model = world_from_part};
+            SDL_PushGPUVertexUniformData(commands, 0, &uniforms, sizeof uniforms);
+            const SDL_GPUBufferBinding vertices{.buffer = part.vertices, .offset = 0};
+            const SDL_GPUBufferBinding indices{.buffer = part.indices, .offset = 0};
+            SDL_BindGPUVertexBuffers(pass, 0, &vertices, 1);
+            SDL_BindGPUIndexBuffer(pass, &indices, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+            for (const Group& group : part.groups) {
+                const SDL_GPUTextureSamplerBinding binding{.texture = group.texture, .sampler = group.sampler};
+                SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
+                SDL_DrawGPUIndexedPrimitives(pass, group.index_count, 1, group.first_index, 0, 0);
+            }
         }
     }
     SDL_EndGPURenderPass(pass);

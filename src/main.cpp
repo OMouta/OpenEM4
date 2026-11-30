@@ -1,12 +1,15 @@
 #include "content/error.hpp"
 #include "gpu.hpp"
 #include "model_view.hpp"
+#include "scene/mesh.hpp"
 #include "triangle.hpp"
 #include <SDL3/SDL_main.h>
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -189,20 +192,68 @@ void present_loop(const Gpu& gpu, OnEvent&& on_event, Draw&& draw) {
 
 struct ViewerOptions {
     std::string prototype;
+    std::string map;
     std::vector<std::filesystem::path> roots;  // Searched in the order given.
     std::string capture;
     Uint32 width = 1280, height = 800;
     float yaw = 35, pitch = 25;
+    std::optional<scene::Vec3> target;
+    std::optional<float> distance;
 };
 
-void view_prototype(const ViewerOptions& options) {
-    const content::PrototypeTree tree = content::load_prototype_tree(options.roots, options.prototype);
+// Uploads a map's terrain and every object whose prototype loads. Objects that do not load are
+// counted by reason and reported, so a partial scene is never shown as a whole one.
+void add_map(ModelView& view, const ViewerOptions& options) {
+    const content::MapTerrain map = content::load_map_terrain(options.roots, options.map);
+    view.add_terrain(map);
+
+    constexpr std::size_t unavailable = static_cast<std::size_t>(-1);
+    std::map<std::string, std::size_t> models;
+    std::map<std::string, std::size_t> skipped, skipped_children;
+    std::size_t placed = 0;
+    for (const content::E4mObject& object : map.map.objects) {
+        auto found = models.find(object.prototype);
+        if (found == models.end()) {
+            std::size_t model = unavailable;
+            try {
+                const content::PrototypeTree tree = content::load_prototype_tree(options.roots, object.prototype);
+                for (const std::string& message : tree.unloaded_children) {
+                    const std::size_t cause = message.rfind(": ");
+                    ++skipped_children[cause == std::string::npos ? message : message.substr(cause + 2)];
+                }
+                model = view.add_model(tree);
+            } catch (const content::Error& error) {
+                // Group by the cause, without the file names and line numbers in front of it.
+                const std::string what = error.what();
+                const std::size_t cause = what.rfind(": ");
+                ++skipped[cause == std::string::npos ? what : what.substr(cause + 2)];
+                SDL_LogDebug(SDL_LOG_CATEGORY_APPLICATION, "%s", what.c_str());
+            }
+            found = models.emplace(object.prototype, model).first;
+        }
+        if (found->second == unavailable) continue;
+        view.place(found->second, scene::placement(object.position, object.rotation));
+        ++placed;
+    }
+    SDL_Log("%s: placed %zu of %zu objects from %zu prototypes", options.map.c_str(), placed, map.map.objects.size(), models.size());
+    for (const auto& [cause, count] : skipped) SDL_Log("  %zu prototypes not drawn: %s", count, cause.c_str());
+    for (const auto& [cause, count] : skipped_children) SDL_Log("  %zu attached children not drawn: %s", count, cause.c_str());
+}
+
+void view_scene(const ViewerOptions& options) {
     const bool capture = !options.capture.empty();
     const Gpu gpu(capture);
-    ModelView view(gpu, capture ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM : SDL_GetGPUSwapchainTextureFormat(gpu.device, gpu.window), tree);
+    ModelView view(gpu, capture ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM : SDL_GetGPUSwapchainTextureFormat(gpu.device, gpu.window));
+    if (options.map.empty()) {
+        view.place(view.add_model(content::load_prototype_tree(options.roots, options.prototype)), scene::Mat4{});
+    } else {
+        add_map(view, options);
+    }
     OrbitCamera camera = view.framing_camera();
     camera.yaw_degrees = options.yaw;
     camera.pitch_degrees = options.pitch;
+    if (options.target) camera.target = *options.target;
+    if (options.distance) camera.distance = *options.distance;
 
     if (capture) {
         std::vector<Uint8> pixels = render_offscreen(gpu, options.width, options.height, [&](SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* target) {
@@ -218,7 +269,7 @@ void view_prototype(const ViewerOptions& options) {
         return;
     }
 
-    SDL_SetWindowTitle(gpu.window, ("OpenEM4 - " + options.prototype).c_str());
+    SDL_SetWindowTitle(gpu.window, ("OpenEM4 - " + (options.map.empty() ? options.prototype : options.map)).c_str());
     present_loop(
         gpu,
         [&](const SDL_Event& event) {
@@ -236,11 +287,13 @@ constexpr const char* usage =
     "Usage:\n"
     "  openem4                         show the authored test triangle\n"
     "  openem4 --smoke-test            verify the triangle offscreen and exit\n"
-    "  openem4 --prototype <logical> --root <dir> [--root <dir>...]\n"
+    "  openem4 (--prototype <logical> | --map <logical>) --root <dir> [--root <dir>...]\n"
     "          [--capture <file.png>] [--size <width> <height>] [--yaw <degrees>] [--pitch <degrees>]\n"
-    "      Show a prototype such as mod:Prototypes/Vehicles/Ambulance/itw.e4p. Roots are searched in\n"
-    "      the order given: a mod directory first, then the game's Data directory. Drag to orbit,\n"
-    "      scroll to zoom. With --capture, write one frame to a PNG and exit.";
+    "          [--target <x> <y> <z>] [--distance <units>]\n"
+    "      Show a prototype such as mod:Prototypes/Vehicles/Ambulance/itw.e4p, or a map such as\n"
+    "      mod:Maps/m01.e4m with its terrain and objects. Roots are searched in the order given: a\n"
+    "      mod directory first, then the game's Data directory. Drag to orbit, scroll to zoom.\n"
+    "      With --capture, write one frame to a PNG and exit.";
 }
 
 int main(int argc, char** argv) {
@@ -264,6 +317,9 @@ int main(int argc, char** argv) {
                 return std::string(args[i]);
             };
             if (args[i] == "--prototype") options.prototype = value();
+            else if (args[i] == "--map") options.map = value();
+            else if (args[i] == "--target") { scene::Vec3 target; for (float& axis : target) axis = static_cast<float>(std::atof(value().c_str())); options.target = target; }
+            else if (args[i] == "--distance") options.distance = static_cast<float>(std::atof(value().c_str()));
             else if (args[i] == "--root") options.roots.emplace_back(value());
             else if (args[i] == "--capture") options.capture = value();
             else if (args[i] == "--size") { options.width = static_cast<Uint32>(std::atoi(value().c_str())); options.height = static_cast<Uint32>(std::atoi(value().c_str())); }
@@ -271,10 +327,10 @@ int main(int argc, char** argv) {
             else if (args[i] == "--pitch") options.pitch = static_cast<float>(std::atof(value().c_str()));
             else throw std::runtime_error("Unknown argument " + std::string(args[i]) + "\n" + usage);
         }
-        if (options.prototype.empty() || options.roots.empty() || options.width < 16 || options.width > 8192 || options.height < 16 || options.height > 8192) {
+        if (options.prototype.empty() == options.map.empty() || options.roots.empty() || options.width < 16 || options.width > 8192 || options.height < 16 || options.height > 8192) {
             throw std::runtime_error(usage);
         }
-        view_prototype(options);
+        view_scene(options);
         return 0;
     } catch (const std::exception& error) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "%s", error.what());

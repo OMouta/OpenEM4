@@ -1,4 +1,5 @@
 #pragma once
+#include "content/map.hpp"
 #include "content/prototype.hpp"
 #include "scene/math.hpp"
 #include <cstdint>
@@ -29,7 +30,12 @@ struct Mesh {
 // surface each names. Throws content::Error if a triangle names a surface the model lacks.
 Mesh build_mesh(const content::V3oModel& model);
 
-// Where a child prototype sits relative to its parent. The nine rotation values are read as
-// rows of a matrix applied to column vectors. Not yet compared with the original.
-Mat4 child_transform(const content::PrototypeChild& child);
+// A position and nine rotation values as a transform. The rotation values are the rows of a
+// matrix applied to column vectors. On the base ambulance this closes both doors flush.
+Mat4 placement(const std::array<float, 3>& position, const std::array<float, 9>& rotation);
+
+// The ground under one terrain tile: a vertex at every height sample the tile covers, with the
+// tile's texture stretched across it. Throws content::Error if the height grid's samples do
+// not fall on tile edges.
+Mesh build_terrain_tile(const content::E4mMap& map, const content::EftLayout& layout, std::uint32_t column, std::uint32_t row);
 }
