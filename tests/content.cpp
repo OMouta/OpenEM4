@@ -282,6 +282,66 @@ TEST_CASE("The model decoder names what it rejects") {
     }
 }
 
+TEST_CASE("A logical name lists every candidate in search order and selects the first that exists") {
+    const TemporaryRoot root;
+    const std::filesystem::path mod = root.path / "mod", base = root.path / "base";
+    const std::array roots{mod, base};
+    root.write("mod/Maps/shared.eft", bytes_of("mod copy"));
+    root.write("base/Maps/shared.eft", bytes_of("base copy"));
+    root.write("base/Maps/base_only.eft", bytes_of("base only"));
+    const auto text_of = [](const std::filesystem::path& file) {
+        const std::vector<std::byte> data = content::read_file(file);
+        return std::string(reinterpret_cast<const char*>(data.data()), data.size());
+    };
+
+    SECTION("a file in both roots comes from the first, and both are listed") {
+        const content::Lookup lookup = content::trace_logical(roots, "mod:Maps/shared.eft");
+        REQUIRE(lookup.candidates.size() == 2);
+        REQUIRE(lookup.candidates[0].file == mod / "Maps/shared.eft");
+        REQUIRE(lookup.candidates[0].exists);
+        REQUIRE(lookup.candidates[1].file == base / "Maps/shared.eft");
+        REQUIRE(lookup.candidates[1].exists);
+        REQUIRE(lookup.selected == mod / "Maps/shared.eft");
+        REQUIRE(text_of(content::find_logical(roots, "mod:Maps/shared.eft")) == "mod copy");
+    }
+    SECTION("a file only in the base is found after the first root misses") {
+        const content::Lookup lookup = content::trace_logical(roots, "mod:Maps/base_only.eft");
+        REQUIRE(lookup.candidates.size() == 2);
+        REQUIRE(lookup.candidates[0].file == mod / "Maps/base_only.eft");
+        REQUIRE(!lookup.candidates[0].exists);
+        REQUIRE(lookup.candidates[1].file == base / "Maps/base_only.eft");
+        REQUIRE(lookup.candidates[1].exists);
+        REQUIRE(text_of(lookup.selected) == "base only");
+    }
+    SECTION("backslashes, a leading slash and doubled slashes name the same candidates") {
+        for (const char* logical : {"mod:Maps\\base_only.eft", "mod:/Maps/base_only.eft", "mod:Maps//base_only.eft", "mod:\\Maps\\\\base_only.eft"}) {
+            const content::Lookup lookup = content::trace_logical(roots, logical);
+            REQUIRE(lookup.candidates.size() == 2);
+            REQUIRE(lookup.candidates[0].file == mod / "Maps/base_only.eft");
+            REQUIRE(lookup.candidates[1].file == base / "Maps/base_only.eft");
+            REQUIRE(text_of(lookup.selected) == "base only");
+        }
+    }
+    SECTION("a file in no root names every candidate it tried") {
+        const content::Lookup lookup = content::trace_logical(roots, "mod:Maps/none.eft");
+        REQUIRE(lookup.candidates.size() == 2);
+        REQUIRE(!lookup.candidates[0].exists);
+        REQUIRE(!lookup.candidates[1].exists);
+        REQUIRE(lookup.selected.empty());
+        REQUIRE_THROWS_WITH(content::find_logical(roots, "mod:Maps/none.eft"),
+                            ContainsSubstring("'mod:Maps/none.eft' not found (tried " + (mod / "Maps/none.eft").generic_string() + ", " +
+                                              (base / "Maps/none.eft").generic_string() + ")"));
+    }
+    SECTION("names without a supported prefix or that leave a root are rejected") {
+        for (const char* logical : {"Maps/shared.eft", "shared.eft", "lang:strings.xml", "C:/Windows/win.ini"}) {
+            REQUIRE_THROWS_WITH(content::trace_logical(roots, logical), ContainsSubstring("has no supported prefix"));
+        }
+        for (const char* logical : {"mod:Maps/../../outside.eft", "mod:..\\outside.eft", "mod:./Maps/shared.eft", "mod:C:/Windows/win.ini"}) {
+            REQUIRE_THROWS_WITH(content::trace_logical(roots, logical), ContainsSubstring("leaves the content root"));
+        }
+    }
+}
+
 TEST_CASE("A prototype resolves to its model and texture through logical paths") {
     const TemporaryRoot root;
     root.write("Prototypes/Props/crate.e4p", crate_prototype().data);
@@ -591,7 +651,7 @@ TEST_CASE("A map finds its terrain across content roots in the order given") {
     SECTION("a missing terrain names the map and the reference") {
         std::filesystem::remove(root.path / "base/Maps/shared.eft");
         REQUIRE_THROWS_WITH(content::load_map_terrain(roots, "mod:Maps/yard.e4m"),
-                            ContainsSubstring("mod:Maps/yard.e4m: 'mod:Maps/shared.eft' is in none of the 2 content roots"));
+                            ContainsSubstring("mod:Maps/yard.e4m: 'mod:Maps/shared.eft' not found (tried "));
     }
     SECTION("a damaged terrain names its logical path") {
         root.write("base/Maps/shared.eft", bytes_of("short"));

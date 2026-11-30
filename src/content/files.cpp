@@ -22,12 +22,23 @@ std::filesystem::path resolve_logical(const std::filesystem::path& root, std::st
     return file;
 }
 
-std::filesystem::path find_logical(Roots roots, std::string_view logical) {
+Lookup trace_logical(Roots roots, std::string_view logical) {
+    Lookup lookup;
     for (const std::filesystem::path& root : roots) {
         std::filesystem::path file = resolve_logical(root, logical);
-        if (std::filesystem::is_regular_file(file)) return file;
+        const bool exists = std::filesystem::is_regular_file(file);
+        if (exists && lookup.selected.empty()) lookup.selected = file;
+        lookup.candidates.push_back({std::move(file), exists});
     }
-    throw Error("'" + std::string(logical) + "' is in none of the " + std::to_string(roots.size()) + " content roots");
+    return lookup;
+}
+
+std::filesystem::path find_logical(Roots roots, std::string_view logical) {
+    Lookup lookup = trace_logical(roots, logical);
+    if (!lookup.selected.empty()) return std::move(lookup.selected);
+    std::string tried;
+    for (const Candidate& candidate : lookup.candidates) tried += (tried.empty() ? "" : ", ") + candidate.file.generic_string();
+    throw Error("'" + std::string(logical) + "' not found (tried " + tried + ")");
 }
 
 std::vector<std::byte> read_file(const std::filesystem::path& file) {

@@ -18,7 +18,21 @@ using Roots = std::span<const std::filesystem::path>;
 // would leave the root. Does not check that the file exists.
 std::filesystem::path resolve_logical(const std::filesystem::path& root, std::string_view logical);
 
-// The file in the first root that holds it. Throws Error naming the logical path if none does.
+struct Candidate {
+    std::filesystem::path file;
+    bool exists;
+};
+
+// Where a logical name was looked for: one candidate per root in search order, each checked,
+// and the first that exists. Throws Error for names resolve_logical rejects.
+struct Lookup {
+    std::vector<Candidate> candidates;
+    std::filesystem::path selected;  // Empty if no candidate exists.
+};
+Lookup trace_logical(Roots roots, std::string_view logical);
+
+// The file trace_logical selects. Throws Error naming the logical path and every candidate if
+// none exists.
 std::filesystem::path find_logical(Roots roots, std::string_view logical);
 
 // Reads a whole file. Throws Error if it is larger than 256 MiB.
