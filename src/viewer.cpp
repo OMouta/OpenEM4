@@ -74,10 +74,15 @@ constexpr std::size_t upload_count = 8;
 // frames' worth. The loader waits when it gets this far ahead.
 constexpr std::size_t decoded_limit = 16 << 20;
 
+const SceneSource& scene_at(const ViewerOptions& options, std::size_t index) {
+    return index == 0 ? options.scene : options.switches[index - 1].second;
+}
+
 // The scene being shown, and the thread loading it.
 struct World {
     load::Queue queue{decoded_limit};
     std::thread loader;
+    std::size_t scene = 0;    // 0 for options.scene, then each switch in turn.
     std::size_t uploads = 0;  // Textures and buffers uploaded for it.
     bool loaded = false;
     Uint64 started = 0;
@@ -104,22 +109,41 @@ void log_load(const ModelView& view, const World& world) {
             static_cast<double>(stats.largest_staging) / mib, static_cast<double>(world.queue.peak_bytes()) / mib, world.queue.waits(), memory, peak);
 }
 
-// Starts loading the scene on a thread of its own.
-void start_scene(World& world, const Gpu& gpu, const ViewerOptions& options) {
+// Cancels the scene loading, if any, releases the scene shown and starts loading scene index.
+void start_scene(World& world, ModelView& view, const Gpu& gpu, const ViewerOptions& options, std::size_t index) {
     const Uint64 begin = SDL_GetTicksNS();
     const std::uint64_t generation = world.queue.next_world();
-    load::Request request{.prototype = options.prototype, .map = options.map, .roots = options.roots, .animation = options.animation, .sampled = {}};
+    if (world.loader.joinable()) world.loader.join();
+    const Uint64 stopped = SDL_GetTicksNS();
+    const ModelView::UploadStats released = view.upload_stats();
+    view.clear();
+    if (index > 0) {
+        const auto [memory, peak] = process_memory();
+        SDL_Log("Switching to scene %zu after %zu uploads%s: the load stopped in %.1f ms, %zu buffers and %zu textures released; memory %.0f MiB", index,
+                world.uploads, world.loaded ? ", loaded" : "", static_cast<double>(stopped - begin) / 1e6, released.live_buffers, released.live_textures, memory);
+    }
+
+    const SceneSource& scene = scene_at(options, index);
+    load::Request request{.prototype = scene.prototype, .map = scene.map, .roots = scene.roots, .animation = options.animation, .sampled = {}};
     for (const SDL_GPUTextureFormat format : {SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM, SDL_GPU_TEXTUREFORMAT_BC2_RGBA_UNORM, SDL_GPU_TEXTUREFORMAT_BC3_RGBA_UNORM}) {
         if (SDL_GPUTextureSupportsFormat(gpu.device, format, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_SAMPLER)) request.sampled.push_back(format);
     }
     world.loader = std::thread(load::load_scene, std::move(request), std::ref(world.queue), generation);
+    world.scene = index;
+    world.uploads = 0;
+    world.loaded = false;
     world.started = begin;
-    SDL_SetWindowTitle(gpu.window, ("OpenEM4 - " + (options.map.empty() ? options.prototype : options.map)).c_str());
+    world.frames = 0;
+    world.longest_upload = 0;
+    SDL_SetWindowTitle(gpu.window, ("OpenEM4 - " + (scene.map.empty() ? scene.prototype : scene.map)).c_str());
 }
 
-// One frame's share of loading, recorded on commands before anything else: uploads what the
-// budget allows.
-void load_step(World& world, ModelView& view, SDL_GPUCommandBuffer* commands) {
+// One frame's share of loading, recorded on commands before anything else: first moves to the
+// next scene if the one loading has uploaded enough, then uploads what the budget allows.
+void load_step(World& world, ModelView& view, const Gpu& gpu, const ViewerOptions& options, SDL_GPUCommandBuffer* commands) {
+    if (world.scene < options.switches.size() && (world.loaded || world.uploads >= options.switches[world.scene].first)) {
+        start_scene(world, view, gpu, options, world.scene + 1);
+    }
     const Uint64 begin = SDL_GetTicksNS();
     std::vector<load::Item> items = world.queue.take(upload_budget, upload_count);
     if (items.empty()) return;
@@ -152,8 +176,8 @@ void view_scene(const ViewerOptions& options) {
     Gpu gpu(capture);
     ModelView view(gpu, capture ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM : SDL_GetGPUSwapchainTextureFormat(gpu.device, gpu.window));
     World world;
-    start_scene(world, gpu, options);
-
+    start_scene(world, view, gpu, options, 0);
+    const auto last_scene_loaded = [&] { return world.loaded && world.scene == options.switches.size(); };
     bool first_frame = true;
     const auto log_first_frame = [&] {
         if (first_frame) SDL_Log("First frame after %.2f s", static_cast<double>(SDL_GetTicksNS() - start) / 1e9);
@@ -161,8 +185,8 @@ void view_scene(const ViewerOptions& options) {
     };
 
     if (capture) {
-        // Until the scene has loaded, frames are drawn as a window would draw them, into a target
-        // that is never read.
+        // Until the last scene has loaded, frames are drawn as a window would draw them, into a
+        // target that is never read.
         SDL_GPUTextureCreateInfo info{};
         info.type = SDL_GPU_TEXTURETYPE_2D;
         info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
@@ -172,10 +196,10 @@ void view_scene(const ViewerOptions& options) {
         info.layer_count_or_depth = info.num_levels = 1;
         SDL_GPUTexture* target = SDL_CreateGPUTexture(gpu.device, &info);
         require(target, "Create loading frame target");
-        while (!world.loaded) {
+        while (!last_scene_loaded()) {
             SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(gpu.device);
             require(commands, "Acquire frame command buffer");
-            load_step(world, view, commands);
+            load_step(world, view, gpu, options, commands);
             view.draw(commands, target, options.width, options.height, framed(view, options), options.time, options.lights);
             gpu.submit_frame(commands);
             log_first_frame();
@@ -208,7 +232,7 @@ void view_scene(const ViewerOptions& options) {
         },
         [&](SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* surface, Uint32 width, Uint32 height) {
             log_first_frame();
-            load_step(world, view, cmd);
+            load_step(world, view, gpu, options, cmd);
             if (!moved) camera = framed(view, options);
             const Uint64 now = SDL_GetTicksNS();
             // A long stall, such as a window drag, must not turn into one huge step.

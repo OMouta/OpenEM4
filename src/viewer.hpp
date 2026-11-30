@@ -1,17 +1,27 @@
 #pragma once
 #include "scene/light.hpp"
 #include "scene/math.hpp"
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
-struct ViewerOptions {
+// A prototype or a map to show, and the roots to search for it.
+struct SceneSource {
     std::string prototype;  // Logical path of a prototype to show, or empty.
     std::string map;        // Logical path of a map to show, or empty.
     std::vector<std::filesystem::path> roots;  // Searched in the order given.
-    std::string capture;    // PNG file to write one frame to. Empty opens a window.
+};
+
+struct ViewerOptions {
+    SceneSource scene;
+    // Scenes that replace the one loading, as a profile switch would: each once the scene before it
+    // has uploaded the given number of textures and buffers, or has finished loading.
+    std::vector<std::pair<std::size_t, SceneSource>> switches;
+    std::string capture;    // PNG file to write one frame of the last scene to. Empty opens a window.
     std::uint32_t width = 1280, height = 800;  // Size of a captured frame.
     float yaw = 35, pitch = 25;
     std::optional<scene::Vec3> target;

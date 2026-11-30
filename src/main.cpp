@@ -21,6 +21,7 @@ constexpr const char* usage =
     "          [--capture <file.png>] [--size <width> <height>] [--yaw <degrees>] [--pitch <degrees>]\n"
     "          [--target <x> <y> <z>] [--distance <units>] [--time <seconds>] [--animation <name>]\n"
     "          [--lights <name>[,<name>...]]\n"
+    "          [--switch-after <uploads> (--prototype <logical> | --map <logical>) --root <dir>...]...\n"
     "      Show a prototype such as mod:Prototypes/Vehicles/Ambulance/itw.e4p, or a map such as\n"
     "      mod:Maps/m01.e4m with its terrain and objects. Roots are searched in the order given: a\n"
     "      mod directory first, then the game's Data directory.\n"
@@ -30,8 +31,10 @@ constexpr const char* usage =
     "      would: night, rear, blue, head, special, green, yellow, red, left, right, or all.\n"
     "      In the window: left drag orbits, right or middle drag slides the view over the ground,\n"
     "      the wheel zooms, and WASD or the arrow keys move. Hold Shift to move faster.\n"
-    "      Objects appear as they load. With --capture, write one frame of the whole scene to a PNG\n"
-    "      and exit.\n"
+    "      Objects appear as they load. --switch-after loads another scene in place of the one\n"
+    "      loading once that has uploaded the given number of textures and buffers or finished, as\n"
+    "      a profile switch would. It may repeat.\n"
+    "      With --capture, write one frame of the last scene, once it has loaded, to a PNG and exit.\n"
     "  openem4 --resolve <logical> --root <dir> [--root <dir>...]\n"
     "      Print where a logical name is looked for, in order, and which file is selected.";
 
@@ -77,12 +80,15 @@ ViewerOptions parse_viewer_options(const std::vector<std::string_view>& args) {
             return std::string(args[i]);
         };
         const auto number = [&] { return static_cast<float>(std::atof(text().c_str())); };
+        SceneSource& scene = options.switches.empty() ? options.scene : options.switches.back().second;
         if (name == "--prototype") {
-            options.prototype = text();
+            scene.prototype = text();
         } else if (name == "--map") {
-            options.map = text();
+            scene.map = text();
         } else if (name == "--root") {
-            options.roots.emplace_back(text());
+            scene.roots.emplace_back(text());
+        } else if (name == "--switch-after") {
+            options.switches.push_back({static_cast<std::size_t>(std::atoll(text().c_str())), {}});
         } else if (name == "--capture") {
             options.capture = text();
         } else if (name == "--size") {
@@ -108,9 +114,11 @@ ViewerOptions parse_viewer_options(const std::vector<std::string_view>& args) {
             throw std::runtime_error("Unknown argument " + std::string(name) + "\n" + usage);
         }
     }
-    const bool one_subject = options.prototype.empty() != options.map.empty();
+    const auto complete = [](const SceneSource& scene) { return scene.prototype.empty() != scene.map.empty() && !scene.roots.empty(); };
     const bool sane_size = options.width >= 16 && options.width <= 8192 && options.height >= 16 && options.height <= 8192;
-    if (!one_subject || options.roots.empty() || !sane_size) throw std::runtime_error(usage);
+    if (!complete(options.scene) || !std::ranges::all_of(options.switches, complete, &std::pair<std::size_t, SceneSource>::second) || !sane_size) {
+        throw std::runtime_error(usage);
+    }
     return options;
 }
 }
