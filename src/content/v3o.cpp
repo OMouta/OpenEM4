@@ -42,7 +42,6 @@ public:
         check_count(bones_, model_.bones.size(), "NUMBONES");
         for (std::size_t i = 0; i < model_.bones.size(); ++i) {
             const V3oBone& bone = model_.bones[i];
-            // Every installed model lists a parent before its children, so the links cannot loop.
             if (bone.parent && *bone.parent >= i) {
                 throw Error("V3O bone '" + bone.name + "' names bone " + std::to_string(*bone.parent + 1) + " as its parent, which does not come before it");
             }
@@ -55,6 +54,18 @@ public:
                 if (weight.vertex >= model_.vertices.size()) {
                     throw Error("V3O bone '" + bone.name + "' moves vertex " + std::to_string(weight.vertex + 1) + " of " + std::to_string(model_.vertices.size()));
                 }
+            }
+        }
+        // In every installed model a parent comes before its children, as checked above, a first
+        // child names the bone as its parent, and a next sibling comes later under the same parent.
+        // Each link then points one way, so following links cannot loop.
+        for (std::size_t i = 0; i < model_.bones.size(); ++i) {
+            const V3oBone& bone = model_.bones[i];
+            if (bone.first_child && model_.bones[*bone.first_child].parent != i) {
+                throw Error("V3O bone '" + bone.name + "' names bone " + std::to_string(*bone.first_child + 1) + " as its first child, which does not name it as its parent");
+            }
+            if (bone.next_sibling && (*bone.next_sibling <= i || model_.bones[*bone.next_sibling].parent != bone.parent)) {
+                throw Error("V3O bone '" + bone.name + "' names bone " + std::to_string(*bone.next_sibling + 1) + " as its next sibling, which does not follow it under the same parent");
             }
         }
         for (const V3oBlend& blend : model_.blends) {

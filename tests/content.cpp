@@ -530,6 +530,12 @@ TEST_CASE("A skeletal model keeps its bones, weights and blended vertices as sto
         REQUIRE_THROWS_WITH(read(with("K, lower, 1, 0, 0", "K, lower, 2, 0, 0")), ContainsSubstring("names bone 2 as its parent, which does not come before it"));
         REQUIRE_THROWS_WITH(read(with("K, upper, 0, 0, 2", "K, upper, 0, 0, 3")), ContainsSubstring("bone 'upper' links to bone 3 of 2"));
         REQUIRE_THROWS_WITH(read(with("K, upper, 0, 0, 2", "K, upper, 0, -1, 2")), ContainsSubstring("bone link -1 is below 0"));
+        // Links that could loop.
+        REQUIRE_THROWS_WITH(read(with("K, upper, 0, 0, 2", "K, upper, 0, 0, 1")),
+                            ContainsSubstring("bone 'upper' names bone 1 as its first child, which does not name it as its parent"));
+        REQUIRE_THROWS_WITH(read(with("K, lower, 1, 0, 0", "K, lower, 1, 2, 0")),
+                            ContainsSubstring("bone 'lower' names bone 2 as its next sibling, which does not follow it under the same parent"));
+        REQUIRE_THROWS_WITH(read(with("K, upper, 0, 0, 2", "K, upper, 0, 2, 2")), ContainsSubstring("bone 'upper' names bone 2 as its next sibling"));
         REQUIRE_THROWS_WITH(read(with("256, 3, 2\r\n", "256, 3, 3\r\n")), ContainsSubstring("blend record uses vertex 3 of 4 and bone 3 of 2"));
         REQUIRE_THROWS_WITH(read(with("256, 3, 2\r\n", "256, 0, 2\r\n")), ContainsSubstring("vertex index 0 is below 1"));
     }
