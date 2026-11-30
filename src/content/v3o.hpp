@@ -20,7 +20,7 @@ struct V3oVertex {
     std::array<std::int32_t, 3> position;
     std::array<std::int32_t, 3> normal;
     std::array<std::int32_t, 2> uv;
-    std::array<std::int32_t, 4> rest;
+    std::array<std::int32_t, 4> rest;  // The last is zero for records with 11 values.
 };
 
 struct V3oTriangle {

@@ -152,22 +152,25 @@ private:
         }
         const std::string_view tag = fields.front();
         const std::size_t values = fields.size() - 1;
-        const auto expect = [&](std::size_t count) {
-            if (values != count) {
-                fail(std::string(tag) + " record has " + std::to_string(values) + " values, expected " + std::to_string(count));
-            }
+        const auto expect = [&](std::initializer_list<std::size_t> counts) {
+            if (std::ranges::find(counts, values) != counts.end()) return;
+            std::string allowed;
+            for (const std::size_t count : counts) allowed += (allowed.empty() ? "" : " or ") + std::to_string(count);
+            fail(std::string(tag) + " record has " + std::to_string(values) + " values, expected " + allowed);
         };
 
         if (tag == "D") {
-            expect(12);
-            V3oVertex vertex;
+            // Some mod tools write 11 values. The three after the texture coordinates are zero in
+            // every installed record of that kind, as the first three of four are in all others.
+            expect({11, 12});
+            V3oVertex vertex{};
             for (std::size_t i = 0; i < 3; ++i) vertex.position[i] = integer(fields[1 + i]);
             for (std::size_t i = 0; i < 3; ++i) vertex.normal[i] = integer(fields[4 + i]);
             for (std::size_t i = 0; i < 2; ++i) vertex.uv[i] = integer(fields[7 + i]);
-            for (std::size_t i = 0; i < 4; ++i) vertex.rest[i] = integer(fields[9 + i]);
+            for (std::size_t i = 0; i < values - 8; ++i) vertex.rest[i] = integer(fields[9 + i]);
             model_.vertices.push_back(vertex);
         } else if (tag == "P") {
-            expect(20);
+            expect({20});
             if (integer(fields[1]) != 3) fail("polygon with " + std::string(fields[1]) + " vertices, only triangles are supported");
             V3oTriangle triangle;
             for (std::size_t i = 0; i < 3; ++i) {
@@ -178,24 +181,24 @@ private:
             for (std::size_t i = 0; i < 16; ++i) triangle.rest[i] = integer(fields[5 + i]);
             model_.triangles.push_back(triangle);
         } else if (tag == "SRF") {
-            expect(18);
+            expect({18});
             V3oSurface surface;
             surface.name = fields[1];
             surface.texture = fields[5];
             surface.fields.assign(fields.begin() + 1, fields.end());
             model_.surfaces.push_back(std::move(surface));
         } else if (tag == "BOX") {
-            expect(6);
+            expect({6});
             std::array<std::int32_t, 6> box;
             for (std::size_t i = 0; i < 6; ++i) box[i] = integer(fields[1 + i]);
             model_.box = box;
         } else if (tag == "N" || tag == "CBOX") {
             // Present in every base model. Meaning not established, so not decoded.
         } else if (tag == "M") {
-            expect(2);
+            expect({2});
             model_.muscle_frames.push_back({.name = std::string(fields[1]), .value = integer(fields[2]), .vertices = {}});
         } else if (tag == "A") {
-            expect(7);
+            expect({7});
             if (model_.muscle_frames.empty()) fail("A record before any M record");
             V3oMuscleFrame::Vertex vertex;
             const std::int32_t index = integer(fields[1]);

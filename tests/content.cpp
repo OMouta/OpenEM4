@@ -102,6 +102,19 @@ constexpr std::string_view pyramid_text =
 
 std::span<const std::byte> bytes_of(std::string_view text) { return std::as_bytes(std::span(text)); }
 
+// Drops the last value of every record with this tag, as some mod tools write them.
+std::string without_last_value(std::string_view text, std::string_view tag) {
+    std::string result;
+    for (std::size_t start = 0; start < text.size();) {
+        const std::size_t end = std::min(text.find('\n', start), text.size() - 1);
+        std::string line(text.substr(start, end + 1 - start));
+        start = end + 1;
+        if (line.starts_with(std::string(tag) + ",")) line.erase(line.rfind(','), line.find('\r') - line.rfind(','));
+        result += line;
+    }
+    return result;
+}
+
 // Wraps text in the packed container using one stored deflate block, which needs no compressor.
 Bytes packed(std::string_view text) {
     std::uint32_t a = 1, b = 0;
@@ -261,6 +274,16 @@ TEST_CASE("The model decoder names what it rejects") {
         REQUIRE(model.muscle_frames[1].vertices.empty());
     }
     REQUIRE_THROWS_WITH(read(std::string_view("DDS |\0\0\0", 8)), ContainsSubstring("not a packed or text V3O"));
+
+    SECTION("vertex records with 11 values leave the last value zero") {
+        const content::V3oModel model = read(without_last_value(pyramid_text, "D"));
+        REQUIRE(model.vertices.size() == 5);
+        REQUIRE(model.vertices[4].position == std::array{0, 0, 731});
+        REQUIRE(model.vertices[2].uv == std::array{1024, 1024});
+        REQUIRE(model.vertices[3].rest == std::array{0, 0, 0, 0});
+        REQUIRE_THROWS_WITH(read(without_last_value(without_last_value(pyramid_text, "D"), "D")),
+                            ContainsSubstring("D record has 10 values, expected 11 or 12"));
+    }
 
     SECTION("a tool credit line in brackets is not data") {
         REQUIRE(read(with("// authored test model", "[(C) - somebody 2007]")).vertices.size() == 5);
