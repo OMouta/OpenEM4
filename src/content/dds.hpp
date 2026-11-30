@@ -30,4 +30,9 @@ struct DdsImage {
 // Throws Error for other pixel formats and when the file is too short for its first level.
 // Levels the header promises but the file does not hold are left out.
 DdsImage read_dds(std::span<const std::byte> data);
+
+// The alpha of each texel of the largest level, row by row, from 0 to 255. The image must come
+// from read_dds on the same data. A DXT1 texel is 0
+// where its block uses three colours and the texel takes the fourth entry, and 255 elsewhere.
+std::vector<std::uint8_t> read_dds_alpha(std::span<const std::byte> data, const DdsImage& image);
 }

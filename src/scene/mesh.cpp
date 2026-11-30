@@ -42,6 +42,18 @@ Mesh build_mesh(const content::V3oModel& model) {
     return mesh;
 }
 
+Vec3 group_centre(const Mesh& mesh, const MeshGroup& group) {
+    Vec3 low{1e30f, 1e30f, 1e30f}, high{-1e30f, -1e30f, -1e30f};
+    for (std::uint32_t i = group.first_index; i < group.first_index + group.index_count; ++i) {
+        const Vertex& vertex = mesh.vertices[mesh.indices[i]];
+        for (int axis = 0; axis < 3; ++axis) {
+            low[axis] = std::min(low[axis], vertex.position[axis]);
+            high[axis] = std::max(high[axis], vertex.position[axis]);
+        }
+    }
+    return {(low[0] + high[0]) / 2, (low[1] + high[1]) / 2, (low[2] + high[2]) / 2};
+}
+
 Mat4 placement(const std::array<float, 3>& position, const std::array<float, 9>& rotation) {
     Mat4 transform;
     for (int row = 0; row < 3; ++row) {

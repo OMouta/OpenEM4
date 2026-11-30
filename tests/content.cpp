@@ -4,6 +4,7 @@
 #include "content/prototype.hpp"
 #include "content/vmo.hpp"
 #include "scene/animation.hpp"
+#include "scene/material.hpp"
 #include "scene/mesh.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
@@ -1812,6 +1813,160 @@ TEST_CASE("A block-compressed image lists the mip levels its file holds") {
     const std::vector<std::byte> payload = content::inflate_packed(container.data);
     REQUIRE(payload == good);
     REQUIRE(content::read_dds(payload).levels.size() == 4);
+}
+
+TEST_CASE("Block-compressed alpha decodes texel by texel") {
+    const auto alpha_of = [](const Bytes& file) { return content::read_dds_alpha(file.data, content::read_dds(file.data)); };
+
+    SECTION("DXT1 is transparent only at the fourth entry of a three-colour block") {
+        // Two blocks side by side, every texel of the first and two of the second taking entry 3.
+        Bytes file = dds_header(8, 4, "DXT1");
+        file.u16(0xFFFF).u16(0x0000).u32(0xFFFFFFFF);
+        file.u16(0x0000).u16(0xFFFF).u32(0x0000000F);
+        std::vector<std::uint8_t> expected(32, 255);
+        expected[4] = expected[5] = 0;
+        REQUIRE(alpha_of(file) == expected);
+    }
+    SECTION("DXT3 stores four bits a texel, low bits first") {
+        Bytes file = dds_header(4, 4, "DXT3");
+        for (const std::uint8_t pair : {0x10, 0x32, 0x54, 0x76, 0x98, 0xBA, 0xDC, 0xFE}) file.u8(pair);
+        file.u32(0).u32(0);
+        std::vector<std::uint8_t> expected;
+        for (std::uint8_t k = 0; k < 16; ++k) expected.push_back(static_cast<std::uint8_t>(k * 17));
+        REQUIRE(alpha_of(file) == expected);
+    }
+    SECTION("DXT5 interpolates six values between its ends, or four plus 0 and 255") {
+        // Texel k of each block takes palette entry k modulo 8.
+        Bytes file = dds_header(8, 4, "DXT5");
+        for (const std::uint8_t a0 : {255, 40}) {
+            file.u8(a0).u8(a0 == 255 ? 0 : 200);
+            std::uint64_t indices = 0;
+            for (std::uint64_t k = 0; k < 16; ++k) indices |= (k % 8) << (3 * k);
+            for (int i = 0; i < 6; ++i) file.u8(static_cast<std::uint8_t>(indices >> (8 * i)));
+            file.u32(0).u32(0);
+        }
+        const std::array<std::uint8_t, 8> six_between{255, 0, 218, 182, 145, 109, 72, 36}, four_between{40, 200, 72, 104, 136, 168, 0, 255};
+        const std::vector<std::uint8_t> alpha = alpha_of(file);
+        REQUIRE(alpha.size() == 32);
+        for (std::size_t k = 0; k < 16; ++k) {
+            const std::size_t row = k / 4 * 8, column = k % 4;
+            REQUIRE(alpha[row + column] == six_between[k % 8]);
+            REQUIRE(alpha[row + 4 + column] == four_between[k % 8]);
+        }
+    }
+    SECTION("an image smaller than its block keeps only its own texels") {
+        Bytes file = dds_header(2, 2, "DXT1");
+        file.u16(0x0000).u16(0xFFFF).u32(0x00000C00);  // Texel 5, the second of the second row, takes entry 3.
+        REQUIRE(alpha_of(file) == std::vector<std::uint8_t>{255, 255, 255, 0});
+    }
+}
+
+TEST_CASE("A surface's material comes from its SRF values, its texture's alpha and its prototype") {
+    // The authored pyramid with its surface record replaced. Values from 517 on are given.
+    const auto surface = [](std::string_view values, bool one_fewer = false) {
+        std::string text(pyramid_text);
+        const std::size_t start = text.find("SRF, "), end = text.find("\r\n", start);
+        text.replace(start, end - start, "SRF, skin, 0, 0, 0, skin.dds, 517, " + std::string(values));
+        return content::read_v3o(bytes_of(one_fewer ? without_last_value(text, "SRF") : text)).surfaces.at(0);
+    };
+    const content::V3oSurface plain = surface("0, 0, 0, , 0, 0, 0, 76, 76, 76, 0, 0");
+    const content::V3oSurface alpha = surface("2, 0, 0, , 0, 0, 0, 76, 76, 76, 0, 0");
+    const content::E4pFile prototype;
+    content::E4pFile reflecting, not_reflecting;
+    reflecting.root.attributes.push_back({"AlphaReflection", 1});
+    not_reflecting.root.attributes.push_back({"AlphaReflection", 0});
+    const scene::TextureAlpha glass{.transparent = 0.3f, .partial = 0.5f}, leaves{.transparent = 0.4f, .partial = 0.05f}, solid{};
+    const auto blend = [](const content::V3oSurface& s, const scene::TextureAlpha& t, const content::E4pFile& p) { return scene::surface_material(s, t, p).blend; };
+
+    REQUIRE(blend(plain, glass, prototype) == scene::Blend::opaque);
+    REQUIRE(blend(alpha, glass, prototype) == scene::Blend::alpha_blend);
+    REQUIRE(blend(alpha, leaves, prototype) == scene::Blend::alpha_test);
+    REQUIRE(blend(alpha, solid, prototype) == scene::Blend::opaque);
+    REQUIRE(blend(alpha, {.transparent = 0, .partial = 0.125f}, prototype) == scene::Blend::alpha_blend);
+    REQUIRE(blend(alpha, {.transparent = 0, .partial = 0.12f}, prototype) == scene::Blend::opaque);
+    REQUIRE(blend(alpha, glass, reflecting) == scene::Blend::opaque);
+    REQUIRE(blend(alpha, glass, not_reflecting) == scene::Blend::alpha_blend);
+    REQUIRE(blend(surface("1, 0, 0, , 0, 0, 0, 76, 76, 76, 0, 0"), glass, prototype) == scene::Blend::opaque);
+    REQUIRE(blend(surface(", 0, 0, , 0, 0, 0, 76, 76, 76, 0, 0"), glass, prototype) == scene::Blend::opaque);
+
+    REQUIRE(!scene::surface_material(alpha, glass, prototype).two_sided);
+    REQUIRE(scene::surface_material(surface("2, 0, 0, , 0, 1, 0, 76, 76, 76, 0, 0"), glass, prototype).two_sided);
+    REQUIRE(scene::surface_material(surface("0, 0, 0, , 0, 1, 0, 76, 76, 76, 0, 0"), glass, reflecting).two_sided);
+    // Some mod tools write one value fewer; both values keep their places.
+    const content::V3oSurface short_record = surface("2, 0, 0, , 0, 1, 0, 76, 76, 76, 0, 0", true);
+    REQUIRE(short_record.fields.size() == 17);
+    REQUIRE(scene::surface_material(short_record, glass, prototype).blend == scene::Blend::alpha_blend);
+    REQUIRE(scene::surface_material(short_record, glass, prototype).two_sided);
+}
+
+TEST_CASE("A texture's alpha is measured as the shares cut out and partly transparent") {
+    const std::vector<std::uint8_t> alpha{0, 63, 64, 127, 128, 191, 192, 255};
+    const scene::TextureAlpha measured = scene::measure_alpha(alpha);
+    REQUIRE(measured.transparent == 0.5f);
+    REQUIRE(measured.partial == 0.5f);
+    REQUIRE(scene::measure_alpha(std::vector<std::uint8_t>(4, 255)).transparent == 0);
+    REQUIRE(scene::measure_alpha({}).partial == 0);
+}
+
+namespace {
+// Three upright squares one behind another along X: a pane at x = 2, a wall at x = 0 and a pane
+// at x = -2. All three name the same texture, so only the SRF value tells the wall from the
+// panes. The far pane's triangles come first in the file.
+constexpr std::string_view panes_text =
+    "[VNUM=1.43]\r\n"
+    "[NUMSURFACES=3]\r\n"
+    "[NUMVERTICES=12]\r\n"
+    "[NUMBLENDVERTS=0]\r\n"
+    "[NUMPOLYGONS=6]\r\n"
+    "[NUMBONES=0]\r\n"
+    "SRF, near_pane, 0, 0, 0, glass.dds, 517, 2, 0, 0, , 0, 1, 0, 0, 0, 0, 0, 0\r\n"
+    "SRF, wall, 0, 0, 0, glass.dds, 517, 0, 0, 0, , 0, 0, 0, 0, 0, 0, 0, 0\r\n"
+    "SRF, far_pane, 0, 0, 0, glass.dds, 517, 2, 0, 0, , 0, 1, 0, 0, 0, 0, 0, 0\r\n"
+    "D, 200, -100, 0, 256, 0, 0, 0, 0, 0, 0, 0, 0\r\n"
+    "D, 200, 100, 0, 256, 0, 0, 1024, 0, 0, 0, 0, 0\r\n"
+    "D, 200, 100, 200, 256, 0, 0, 1024, 1024, 0, 0, 0, 0\r\n"
+    "D, 200, -100, 200, 256, 0, 0, 0, 1024, 0, 0, 0, 0\r\n"
+    "D, 0, -100, 0, 256, 0, 0, 0, 0, 0, 0, 0, 0\r\n"
+    "D, 0, 100, 0, 256, 0, 0, 1024, 0, 0, 0, 0, 0\r\n"
+    "D, 0, 100, 200, 256, 0, 0, 1024, 1024, 0, 0, 0, 0\r\n"
+    "D, 0, -100, 200, 256, 0, 0, 0, 1024, 0, 0, 0, 0\r\n"
+    "D, -200, -100, 0, 256, 0, 0, 0, 0, 0, 0, 0, 0\r\n"
+    "D, -200, 100, 0, 256, 0, 0, 1024, 0, 0, 0, 0, 0\r\n"
+    "D, -200, 100, 200, 256, 0, 0, 1024, 1024, 0, 0, 0, 0\r\n"
+    "D, -200, -100, 200, 256, 0, 0, 0, 1024, 0, 0, 0, 0\r\n"
+    "P, 3, 9, 10, 11, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0\r\n"
+    "P, 3, 9, 11, 12, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0\r\n"
+    "P, 3, 5, 6, 7, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0\r\n"
+    "P, 3, 5, 7, 8, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0\r\n"
+    "P, 3, 1, 2, 3, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0\r\n"
+    "P, 3, 1, 3, 4, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0\r\n";
+}
+
+TEST_CASE("Blended surfaces draw after opaque ones, from the farthest to the nearest") {
+    const content::V3oModel model = content::read_v3o(bytes_of(panes_text));
+    const scene::Mesh mesh = scene::build_mesh(model);
+    REQUIRE(mesh.groups.size() == 3);
+    const scene::TextureAlpha glass{.transparent = 0, .partial = 1};
+    std::vector<scene::DrawKey> draws;
+    for (const scene::MeshGroup& group : mesh.groups) {
+        draws.push_back({.blend = scene::surface_material(model.surfaces[group.surface], glass, {}).blend, .centre = scene::group_centre(mesh, group)});
+    }
+    REQUIRE(draws[0].blend == scene::Blend::alpha_blend);
+    REQUIRE(draws[1].blend == scene::Blend::opaque);
+    REQUIRE(draws[2].blend == scene::Blend::alpha_blend);
+    REQUIRE(draws[0].centre == scene::Vec3{2, 0, 1});
+    REQUIRE(draws[2].centre == scene::Vec3{-2, 0, 1});
+
+    // The wall comes first from either side, then the pane behind it, then the pane in front.
+    REQUIRE(scene::draw_order(draws, {10, 0, 1}) == std::vector<std::uint32_t>{1, 2, 0});
+    REQUIRE(scene::draw_order(draws, {-10, 0, 1}) == std::vector<std::uint32_t>{1, 0, 2});
+
+    // Opaque and cut-out draws keep the order given, ahead of every blended draw.
+    const std::vector<scene::DrawKey> mixed{{.blend = scene::Blend::alpha_blend, .centre = {0, 0, 0}},
+                                            {.blend = scene::Blend::alpha_test, .centre = {5, 0, 0}},
+                                            {.blend = scene::Blend::alpha_blend, .centre = {9, 0, 0}},
+                                            {.blend = scene::Blend::opaque, .centre = {1, 0, 0}}};
+    REQUIRE(scene::draw_order(mixed, {10, 0, 0}) == std::vector<std::uint32_t>{1, 3, 0, 2});
 }
 
 // Needs a lawful installation. Set OPENEM4_GAME_DATA to its Data directory to run it.

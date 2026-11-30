@@ -1,6 +1,7 @@
 #include "content/dds.hpp"
 #include "content/error.hpp"
 #include <algorithm>
+#include <array>
 
 namespace content {
 namespace {
@@ -53,5 +54,44 @@ DdsImage read_dds(std::span<const std::byte> data) {
     }
     if (image.levels.empty()) throw Error("DDS file ends inside its first level");
     return image;
+}
+
+std::vector<std::uint8_t> read_dds_alpha(std::span<const std::byte> data, const DdsImage& image) {
+    const DdsImage::Level& level = image.levels.at(0);
+    const std::size_t block_bytes = image.info.four_cc == "DXT1" ? 8 : 16;
+    const std::uint32_t blocks_across = (level.width + 3) / 4;
+    std::vector<std::uint8_t> alpha(std::size_t{level.width} * level.height);
+    for (std::uint32_t block_y = 0; block_y < (level.height + 3) / 4; ++block_y) {
+        for (std::uint32_t block_x = 0; block_x < blocks_across; ++block_x) {
+            const std::span<const std::byte> block = data.subspan(level.offset + (std::size_t{block_y} * blocks_across + block_x) * block_bytes, block_bytes);
+            const auto byte = [&](std::size_t i) { return std::to_integer<std::uint32_t>(block[i]); };
+            std::array<std::uint8_t, 16> texels{};
+            if (image.info.four_cc == "DXT1") {
+                const bool three_colours = (byte(0) | byte(1) << 8) <= (byte(2) | byte(3) << 8);
+                const std::uint32_t indices = u32_at(block, 4);
+                for (std::uint32_t k = 0; k < 16; ++k) texels[k] = three_colours && ((indices >> (2 * k)) & 3) == 3 ? 0 : 255;
+            } else if (image.info.four_cc == "DXT3") {
+                for (std::uint32_t k = 0; k < 16; ++k) texels[k] = static_cast<std::uint8_t>(((byte(k / 2) >> (4 * (k % 2))) & 15) * 17);
+            } else {
+                const std::uint32_t a0 = byte(0), a1 = byte(1);
+                std::array<std::uint32_t, 8> palette{a0, a1};
+                if (a0 > a1) {
+                    for (std::uint32_t j = 1; j < 7; ++j) palette[1 + j] = ((7 - j) * a0 + j * a1) / 7;
+                } else {
+                    for (std::uint32_t j = 1; j < 5; ++j) palette[1 + j] = ((5 - j) * a0 + j * a1) / 5;
+                    palette[6] = 0;
+                    palette[7] = 255;
+                }
+                std::uint64_t indices = 0;
+                for (std::size_t i = 0; i < 6; ++i) indices |= std::uint64_t{byte(2 + i)} << (8 * i);
+                for (std::uint32_t k = 0; k < 16; ++k) texels[k] = static_cast<std::uint8_t>(palette[(indices >> (3 * k)) & 7]);
+            }
+            for (std::uint32_t k = 0; k < 16; ++k) {
+                const std::uint32_t x = block_x * 4 + k % 4, y = block_y * 4 + k / 4;
+                if (x < level.width && y < level.height) alpha[std::size_t{y} * level.width + x] = texels[k];
+            }
+        }
+    }
+    return alpha;
 }
 }

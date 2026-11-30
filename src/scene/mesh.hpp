@@ -31,6 +31,9 @@ struct Mesh {
 // skeletal model's vertices stay in the space of their bones until skin places them.
 Mesh build_mesh(const content::V3oModel& model);
 
+// The centre of the box around the vertices a group's triangles use.
+Vec3 group_centre(const Mesh& mesh, const MeshGroup& group);
+
 // A position and nine rotation values as a transform. The rotation values are the rows of a
 // matrix applied to column vectors. On the base ambulance this closes both doors flush.
 Mat4 placement(const std::array<float, 3>& position, const std::array<float, 9>& rotation);
