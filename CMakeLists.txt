@@ -56,7 +56,7 @@ add_library(openem4_content STATIC src/content/bytes.cpp src/content/dds.cpp src
   src/content/eft.cpp src/content/files.cpp src/content/map.cpp src/content/packed.cpp src/content/prototype.cpp
   src/content/tga.cpp src/content/v3o.cpp src/content/vmo.cpp src/content/xml.cpp src/scene/animation.cpp src/scene/light.cpp src/scene/material.cpp src/scene/mesh.cpp
   src/scene/particles.cpp src/scene/sprite.cpp src/script/host.cpp src/script/lexer.cpp src/script/parser.cpp src/script/runtime.cpp
-  src/game/session.cpp src/game/world.cpp
+  src/game/session.cpp src/game/world.cpp src/jobs/scheduler.cpp
   "${zlib_SOURCE_DIR}/adler32.c" "${zlib_SOURCE_DIR}/crc32.c" "${zlib_SOURCE_DIR}/inffast.c"
   "${zlib_SOURCE_DIR}/inflate.c" "${zlib_SOURCE_DIR}/inftrees.c" "${zlib_SOURCE_DIR}/zutil.c")
 target_include_directories(openem4_content PUBLIC src PRIVATE "${zlib_SOURCE_DIR}")
@@ -75,7 +75,8 @@ target_include_directories(entt SYSTEM INTERFACE "${entt_SOURCE_DIR}/src")
 configure_file("${entt_SOURCE_DIR}/LICENSE" "${output_dir}/licenses/EnTT.txt" COPYONLY)
 
 enable_testing()
-add_executable(openem4_tests tests/camera.cpp tests/content.cpp tests/ecs.cpp tests/game.cpp tests/heap.cpp tests/loading.cpp tests/runtime.cpp tests/script.cpp tests/triangle.cpp)
+add_executable(openem4_tests tests/camera.cpp tests/content.cpp tests/ecs.cpp tests/game.cpp tests/heap.cpp tests/jobs.cpp tests/loading.cpp tests/runtime.cpp tests/script.cpp
+  tests/triangle.cpp)
 target_link_libraries(openem4_tests PRIVATE Catch2::Catch2WithMain openem4_content flecs entt)
 target_include_directories(openem4_tests PRIVATE src)
 target_compile_definitions(openem4_tests PRIVATE OPENEM4_SHADER_FORMAT="${shader_format}")
