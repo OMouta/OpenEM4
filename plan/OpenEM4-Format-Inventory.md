@@ -242,7 +242,7 @@ TGA files are type 2 (uncompressed, 233 with 32 bits and 64 with 24) or type 10 
 
 ## Scripts
 
-`.script`: 631 text files, 620 ASCII and 11 with bytes above 127 (Data 10, SC 1). `.pscript`: 36 packed containers. The payload is 4 bytes followed by length-prefixed fields: a `mod:Scripts/...` path, a short name, then mostly printable text with a few binary values in it. Script semantics are T06's.
+`.script`: 631 text files, 581 ASCII and 50 with bytes above 127 (Data 30, five in each mod); a first count of 11 looked only at each file's first 256 bytes. `.pscript`: 36 packed containers. The payload is 4 bytes followed by length-prefixed fields: a `mod:Scripts/...` path, a short name, then mostly printable text with a few binary values in it. Script semantics are T06's.
 
 ## XML specs, UI, language and saves
 

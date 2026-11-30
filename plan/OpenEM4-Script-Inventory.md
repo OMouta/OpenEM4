@@ -479,10 +479,34 @@ Each probe is a small authored script in a test mod, run on the hashed executabl
 8. **Timers.** Two single timers due at the same time, an interval timer, `StopTimer` inside `OnTimer`, timers while paused and at game speed 2. Decides expiry order and timing.
 9. **Callback order.** One command logging in `CheckPossible`, `CheckTarget`, `PushActions`; a mission logging `OnCheckCommand`, `OnPreCommand`, `OnPostCommand`, `OnPreAction`, `OnPostAction`, `OnAbortAction`. Click once, interrupt a move with another order. Decides the order and which return values the engine reads, including `OnPostCommand` declared `void`.
 10. **Read after write.** In one `PushActions`: `SetPosition` then `GetPosition`; `AssignCommand` then `HasCommand`; `PushActionMove` then `GetNumActions` and `IsCurrentAction`; `SetFlag` then `IsFlagSet`. Decides immediate visibility.
-11. **Errors.** A command whose unexecuted method has a syntax error; a `bool` callback that falls off its end; a call to an undeclared function in a branch taken once. Decides load-time against run-time failure and the value of a missing return.
+11. **Errors.** A command whose unexecuted method has a syntax error; a `bool` callback that falls off its end; a call to an undeclared function in a branch taken once; a `PushActions` that pushes a move and then divides by zero. Decides load-time against run-time failure, the value of a missing return, and whether actions pushed before an error stay.
 12. **Callback parameters.** Log `Parameters[n]` and write one through `pValue` in `OnPreAction` for a lift and a move. Decides what missions 15, 17 and 18 change.
 13. **State after reload.** Mission 01 saved mid-mission and loaded, with a member written by `SerializeTo` and one not. Decides what survives.
 14. **Insertion modes.** A command that pushes a move and two waits; while the move runs, a second command that pushes a short wait with each of `ACTION_NEWLIST`, `ACTION_APPEND`, `ACTION_INSERT`, `ACTION_INSERTAFTERFIRST` and `ACTION_REPLACEFIRST`, logging `GetNumActions` and `IsCurrentAction` before and after and the unit's position until it is idle. Decides whether each mode aborts, suspends or keeps the running action, what happens to the pending ones, and whether a suspended move resumes.
+
+## 9. Headless scenarios and host coverage
+
+T06 items 4 and 5. `openem4 --run` runs scripts on the world in `src/game` and prints its trace, then each host function run with its count; T06 in [the task list](TASKS.md) describes the world. Each scenario below loads every command file of its roots, as the trace in section 6 shows the original did. "Named, unregistered" lists the engine functions of section 4's catalogue that the files whose callbacks ran name and this host does not register; the base class constructors are left out.
+
+| Scenario | Files loaded | Host functions run (calls) | Named, unregistered |
+|---|---|---|---|
+| Base `MoveTo` on mission 01's `worker01`, then a second order at 3 s. Roots: Data | 103 command files from Data | `CommandScript` constructor (104), 18 `CommandScript` set-up methods, `Commands::CheckMoveConditions` (2), `Actor::GetType` (2), `GameObject::GetFirehoseID` (2), `GameObject::PushActionMove(int, Vector, bool)` (2) | 9 of base `move.script`'s 17: `PushActionBasketDown`, `PushActionDeinstall`, `PushActionEnterHouse`, `PushActionLeaveHouse`, `PushActionLightOn`, `PushActionMoveWithHose`, the `Vehicle` constructor, `GetVehicleType`, `IsLightOn` |
+| The same with LA Mod first. Roots: LA, Data | 205 loads: LA's 102 files, then Data's 103 names, 46 of which read LA's file again and 57 Data's | the same, with 347 constructor calls, 19 set-up methods and `Actor::GetType` 4 times, plus `GameObject::HasCommand` (2) | 22 of LA `move.script`'s 32: the 9 above, `StrCompare`, `Game::ExecuteCommand`, `AssignCommand`, `EnableBlinker`, `EnableBlueLights`, `GetPrototypeFileName`, `HasObjectPath`, `IsBlueLightEnabled`, `PushActionExecuteCommand`, `RemoveCommand`, `SetCommandable`, `Input::LShiftPressed`, `Input::RShiftPressed` |
+| Mission 01 loaded and started. Roots: Data | 103 command files and `Mission/1.script` | `MissionScript` constructor (1), and the command constructors | 111 of `1.script`'s 117. Its `Start` stops at its first statement, `Game::CreateAreaLightsAroundTrigger`; the rest of `Start` would next need `Game::GetGameObjects`, `GameObjectList::GetNumObjects` and `GetObject`, `Actor::Hide`, `System::Log`, `PersonList` and `PathList` with their counts and getters, `Path::SetOnFinishDeleteObject`, `Game::GetGameObjectsWithPrefix`, `System::GetTickCount`, `Weather::GetRainIntensity` and `Audio::PlaySoundtrack`, and its first timer, `HelpRTW`, `Game::ShowHelpTextWindow` and two `ScriptInterface` button calls |
+
+Registered: the two base class constructors, the 19 set-up methods that command constructors call, `Actor::GetType`, `GameObject::GetFirehoseID`, `HasCommand`, `PushActionMove(int, Vector, bool)` and `PushActionWait`, `Commands::CheckMoveConditions`, the `Vector` constructor and `Mission::StartSingleTimer`, `StartIntervalTimer` and `StopTimer`; the types `Actor`, `GameObject`, `Person`, `Vehicle`, `Path`, `GameObjectList`, `Vector` and `MoveResult`; and the `ACTION_*` insertion modes, `ACTOR_*`, `MOVE_*`, `RESTRICT_*`, `RESTRICT2_*`, `CPE_*`, `OF_*`, `EQUIP_*`, `CGROUP_*`, `CFN_*` and `NULL`. By name, 1 of the 631 files calls no engine function outside that set: Data's `M19EnterPanelRoom`, whose `CheckTarget` does not parse.
+
+Every `.script` under each root's `Scripts/Game/Command` and `Scripts/Game/Mission`, loaded with this host, each root alone. Data and LA are asserted in a test; BH, MT and SC come from a scratch pass in `build/t06-world`.
+
+| Root | Command files | Objects constructed | Mission files | Objects constructed |
+|---|---:|---:|---:|---:|
+| Data | 103 | 104 of 107 | 25 | 7 of 25 |
+| LA | 102 | 240 of 242 | 15 | 8 of 11 |
+| BH | 150 | 624 of 627 | 4 | none declared |
+| MT | 113 | 351 of 353 | 3 | 0 of 1 |
+| SC | 106 | 271 of 274 | 4 | none declared |
+
+Every object that does not construct declares a field of an unregistered type: `TargetPoint` (`PutInCar`, `MD03PutInCar`) and `VehicleType` (`Install`) in every root's commands; `OpenHouse` (8 Data missions, 2 LA), `PersonList` (6, 1), `ActorList` (3 Data) and `FireObject` (1 Data) in missions; `GameDialog` in MT's.
 
 ## Appendix A. Construct counts
 
