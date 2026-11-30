@@ -53,16 +53,17 @@ A one-off local run of both readers over the installed content:
 
 | Root | E4P read | V3O decoded |
 |---|---:|---:|
-| Data | 4,293 of 4,295 | 3,457 of 3,866 |
-| Los Angeles Mod v2.1 | 818 of 818 | 691 of 800 |
-| Beaverhead County Modification V1.5 | 2,659 of 2,659 | 2,567 of 2,878 |
-| Montana Mod 2.5 Public | 1,413 of 1,413 | 1,205 of 1,312 |
-| LA - South Central | 2,619 of 2,619 | 2,181 of 2,492 |
+| Data | 4,293 of 4,295 | 3,689 of 3,866 |
+| Los Angeles Mod v2.1 | 818 of 818 | 720 of 800 |
+| Beaverhead County Modification V1.5 | 2,659 of 2,659 | 2,643 of 2,878 |
+| Montana Mod 2.5 Public | 1,413 of 1,413 | 1,248 of 1,312 |
+| LA - South Central | 2,619 of 2,619 | 2,250 of 2,492 |
 
 - The two unread base prototypes, PersonPhysics and PersonChildPhysics, are UTF-16 XML text under the `.e4p` extension.
-- 405 base models carry muscle or skeletal animation records, which the decoder rejects by name. Three more animated base models are cut short inside their animation data. One base model has stray bytes before its first header.
+- Vertex animation is read and kept as stored: each `M` record names a frame and the `A` records under it list changed vertices. Whether those values replace or offset the base vertex is open. Mods often declare a frame count their frames do not match, so the count is not checked.
+- 173 base models are skeletal and the decoder rejects them by name. Three more base models are cut short inside their animation data. One has stray bytes before its first header.
 - 130 base packed models, and most of LA Mod's, end without the final deflate block and checksum. The decoder accepts a stream that inflates to exactly the declared size. All 3,866 base models share one 20-byte packed header layout.
-- Most mod models are plain text, some without count headers. Mod variants still rejected: vertex records with 11 values, surface records with 17, empty integer fields, a second binary container starting `c4 20 94 02`, and DDS images saved as `.v3o`.
+- Most mod models are plain text, some without count headers. Mod variants still rejected: vertex records with 11 values, surface records with 17, animation records with other than 7 values, empty integer fields, a second binary container starting `c4 20 94 02`, and DDS images saved as `.v3o`.
 - In the ITW model the BOX record equals the vertex bounds divided by 100 and rounded outward, so its positions are hundredths of a unit. Normals have length 256. Other field units are open.
 
 Maps and terrain, same build. The readers take content roots in a caller-chosen order and use the first root that holds a file. With `OPENEM4_LA_MOD` also set and the order mod then Data, LA freeplay resolves `lamod_freeplay.eft` in the mod, and lamod01, lamod02 and lamod08 resolve `campaign.eft` in Data.

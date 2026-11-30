@@ -84,6 +84,15 @@ public:
         check_count(surfaces_, model_.surfaces.size(), "NUMSURFACES");
         check_count(vertices_, model_.vertices.size(), "NUMVERTICES");
         check_count(polygons_, model_.triangles.size(), "NUMPOLYGONS");
+        // NUMMUSCLEFRAMES is not checked: mods often declare a count their frames do not match.
+        for (const V3oMuscleFrame& frame : model_.muscle_frames) {
+            for (const V3oMuscleFrame::Vertex& vertex : frame.vertices) {
+                if (vertex.vertex >= model_.vertices.size()) {
+                    throw Error("V3O animation frame '" + frame.name + "' uses vertex " + std::to_string(vertex.vertex + 1) +
+                                " of " + std::to_string(model_.vertices.size()));
+                }
+            }
+        }
         for (const V3oTriangle& triangle : model_.triangles) {
             for (const std::uint32_t index : triangle.vertices) {
                 if (index >= model_.vertices.size()) {
@@ -114,8 +123,8 @@ private:
         const std::size_t equals = line.find('=');
         if (line.back() != ']' || equals == std::string_view::npos) {
             const std::string_view flag = line.substr(0, line.find(']'));
-            for (const std::string_view animated : {"[MUSCLE", "[SKELETAL", "[BLENDED"}) {
-                if (flag.starts_with(animated)) fail("animated models are not supported yet, found " + std::string(line));
+            for (const std::string_view skeletal : {"[SKELETAL", "[BLENDED"}) {
+                if (flag.starts_with(skeletal)) fail("skeletal models are not supported yet, found " + std::string(line));
             }
             return;
         }
@@ -129,8 +138,8 @@ private:
             vertices_ = integer(value);
         } else if (key == "NUMPOLYGONS") {
             polygons_ = integer(value);
-        } else if (key == "NUMBLENDVERTS" || key == "NUMBONES" || key == "NUMMUSCLEANIMS" || key == "NUMMUSCLEFRAMES") {
-            if (integer(value) != 0) fail("animated models are not supported yet, found " + std::string(line));
+        } else if (key == "NUMBLENDVERTS" || key == "NUMBONES") {
+            if (integer(value) != 0) fail("skeletal models are not supported yet, found " + std::string(line));
         }
     }
 
@@ -182,8 +191,21 @@ private:
             model_.box = box;
         } else if (tag == "N" || tag == "CBOX") {
             // Present in every base model. Meaning not established, so not decoded.
-        } else if (tag == "A" || tag == "BP" || tag == "M" || tag == "K") {
-            fail("animated models are not supported yet, found a " + std::string(tag) + " record");
+        } else if (tag == "M") {
+            expect(2);
+            model_.muscle_frames.push_back({.name = std::string(fields[1]), .value = integer(fields[2]), .vertices = {}});
+        } else if (tag == "A") {
+            expect(7);
+            if (model_.muscle_frames.empty()) fail("A record before any M record");
+            V3oMuscleFrame::Vertex vertex;
+            const std::int32_t index = integer(fields[1]);
+            if (index < 1) fail("vertex index " + std::to_string(index) + " is below 1");
+            vertex.vertex = static_cast<std::uint32_t>(index - 1);
+            for (std::size_t i = 0; i < 3; ++i) vertex.position[i] = integer(fields[2 + i]);
+            for (std::size_t i = 0; i < 3; ++i) vertex.normal[i] = integer(fields[5 + i]);
+            model_.muscle_frames.back().vertices.push_back(vertex);
+        } else if (tag == "BP" || tag == "K") {
+            fail("skeletal models are not supported yet, found a " + std::string(tag) + " record");
         } else {
             fail("unknown record '" + std::string(tag.substr(0, 24)) + "'");
         }

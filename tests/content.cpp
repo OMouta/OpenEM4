@@ -233,8 +233,22 @@ TEST_CASE("The model decoder names what it rejects") {
     REQUIRE_THROWS_WITH(read(with("P, 3, 4, 1, 5", "P, 4, 4, 1, 5")), ContainsSubstring("only triangles"));
     REQUIRE_THROWS_WITH(read(with("D, 0, 0, 731", "D, 0, 0, 7.31")), ContainsSubstring("'7.31' is not a 32-bit integer"));
     REQUIRE_THROWS_WITH(read(with("N, 0, 0, 0, 9", "Q, 1")), ContainsSubstring("unknown record 'Q'"));
-    REQUIRE_THROWS_WITH(read(with("[NUMBONES=0]", "[NUMBONES=2]")), ContainsSubstring("animated models"));
-    REQUIRE_THROWS_WITH(read(with("N, 0, 0, 0, 9", "A, 1, 2, 3")), ContainsSubstring("animated models"));
+    REQUIRE_THROWS_WITH(read(with("[NUMBONES=0]", "[NUMBONES=2]")), ContainsSubstring("skeletal models"));
+    REQUIRE_THROWS_WITH(read(with("N, 0, 0, 0, 9", "K, 1, 2, 3")), ContainsSubstring("skeletal models"));
+    REQUIRE_THROWS_WITH(read(with("N, 0, 0, 0, 9", "A, 1, 0, 0, 5, 0, 0, 256")), ContainsSubstring("A record before any M record"));
+    REQUIRE_THROWS_WITH(read(with("N, 0, 0, 0, 9", "M, lift0, 1\r\nA, 6, 0, 0, 5, 0, 0, 256")), ContainsSubstring("frame 'lift0' uses vertex 6 of 5"));
+
+    SECTION("vertex animation frames are kept as stored") {
+        const content::V3oModel model = read(with("N, 0, 0, 0, 9", "M, lift0, 30\r\nA, 5, 0, 0, 900, 0, 0, 256\r\nM, lift1, 1"));
+        REQUIRE(model.triangles.size() == 6);
+        REQUIRE(model.muscle_frames.size() == 2);
+        REQUIRE(model.muscle_frames[0].name == "lift0");
+        REQUIRE(model.muscle_frames[0].value == 30);
+        REQUIRE(model.muscle_frames[0].vertices.size() == 1);
+        REQUIRE(model.muscle_frames[0].vertices[0].vertex == 4);
+        REQUIRE(model.muscle_frames[0].vertices[0].position == std::array{0, 0, 900});
+        REQUIRE(model.muscle_frames[1].vertices.empty());
+    }
     REQUIRE_THROWS_WITH(read(std::string_view("DDS |\0\0\0", 8)), ContainsSubstring("not a packed or text V3O"));
 
     SECTION("a tool credit line in brackets is not data") {
