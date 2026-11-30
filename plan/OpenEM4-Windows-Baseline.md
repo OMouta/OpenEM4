@@ -46,6 +46,65 @@ The collector was set for 60 seconds. The player quit about 110 seconds after pr
 
 Over the 110-second process lifetime the peak working set was 396.8 MiB and the highest sampled private memory was 388.3 MiB.
 
-Time to playable is still unmeasured. The script waited for the `M01: state: 2` log line, which appeared 79.0 seconds after process start. The mission script writes those lines when the player opens or clicks the vehicle browser, so they timestamp player input after menu navigation and say nothing about when loading ended. The working set rose from 225.9 MiB at 62.3 seconds to its peak by 73.5 seconds. That fits a mission load of roughly 11 seconds but does not measure one. The game log writes `Load mission mod:Scripts/Game/Mission/1.script` when loading starts. Timestamp that line in the next run and take the end of loading from a screen recording.
+Time to playable is still unmeasured. The script waited for the `M01: state: 2` log line, which appeared 79.0 seconds after process start. The mission script writes those lines when the player opens or clicks the vehicle browser, so they timestamp player input after menu navigation and say nothing about when loading ended. The third capture timestamps the load from the game log and frame intervals.
 
 Raw files are local in `build/t03/run-20261130-021101`. Five independent runs, the two-speed comparison and long-session stability remain open.
+
+## Third mission capture
+
+Same launch and warm caches as the second capture. This time the collector ran from process start to exit, with wall-clock frame times, and the script timestamped each game log line as it appeared, to about 0.1 seconds. The process lived 138.6 seconds. The game window held the foreground from 19 seconds until exit.
+
+| Event | Seconds after process start |
+|---|---|
+| First present | 15.8 |
+| `Load mission mod:Scripts/Game/Mission/1.script` logged | 26.2 |
+| Presents stall, gaps up to 304 ms | 26.4 to 29.5 |
+| Presents resume at about 0.8 ms intervals | 29.5 to 33.4 |
+| Presents settle at about 6 ms intervals | 33.4 |
+| First ambulance selected in the vehicle browser | 75.0 |
+| Second vehicle browser selection | 97.3 |
+| Player quits | 132.0 |
+
+The stall lasted 3.3 seconds and the working set grew from 303.6 to 351.4 MiB across it, so that is the load itself. The 0.8 ms phase that follows is too fast for the mission scene. It is probably a screen waiting for the player, but nothing recorded says which one. Time from mission load start to the mission scene rendering was 7.2 seconds, including that screen.
+
+From 36 seconds to the quit, 15,135 presents over 95.9 seconds:
+
+| Interval | Median | p95 | p99 | Max |
+|---|---|---|---|---|
+| Between presents | 5.81 ms | 9.29 ms | 12.09 ms | 43.39 ms |
+
+That agrees with the second capture. CPU busy time again equalled the present interval and GPU busy time had a 2.11 ms median. Peak working set was 385.0 MiB and the highest sampled private memory was 387.0 MiB.
+
+The two-speed comparison is still open. The plan used screenshots as time markers and the player's keyboard has no PrintScreen key, so the run has dispatch times from the log but no arrival times and no record of when or whether the speed changed. Frame pacing before and after the second dispatch was the same, 5.77 ms and 5.89 ms median.
+
+Raw files are local in `build/t03/run-20261130-022045`. `build/t03/capture.ps1` is the capture script.
+
+## Two-speed capture
+
+Fourth run, same launch, warm caches, same script. Mission 01's script logs a line each time the vehicle browser opens or a vehicle type is picked, so the player used the browser as a marker. They opened it when each ambulance stopped. After the first arrival they clicked Game speed 2, then called a second ambulance of the same type to the same spot.
+
+| Event | Seconds after process start |
+|---|---|
+| `Load mission` logged | 53.6 |
+| Presents stall | 53.6 to 56.5 |
+| Presents at about 0.8 ms intervals | 56.5 to 57.9 |
+| Mission scene rendering | 57.9 |
+| First ambulance picked, speed 1 | 60.8 |
+| Browser opened on arrival | 75.3 |
+| Browser opened for the second call, after the speed change | 77.6 |
+| Second ambulance picked, speed 2 | 78.3 |
+| Browser opened on arrival | 86.2 |
+| Player quits | 89.6 |
+
+Pick to arrival marker took 14.5 seconds at speed 1 and 8.0 seconds at speed 2, a ratio of 1.8. Each interval also holds real-time parts that do not scale with game speed. These are the click that places the vehicle after it is picked and the player's reaction when it stops. With one to one and a half seconds of that in each interval the travel ratio is 1.9 to 2.0, so the result fits a doubled simulation rate and cannot separate it from a nearby factor. The second ambulance also stopped behind the first, not on the same spot.
+
+| Segment | Presents | Median | p95 | p99 |
+|---|---|---|---|---|
+| Speed 1, 60.8 to 75.3 s | 2,282 | 5.89 ms | 9.03 ms | 10.93 ms |
+| Speed 2, 78.3 to 86.2 s | 1,143 | 6.48 ms | 9.97 ms | 12.86 ms |
+
+The frame interval rose by about a tenth at speed 2. That is well short of doubling, in a scene that also had one more vehicle in it, and the speed 2 sample is eight seconds long.
+
+The load stall was 2.9 seconds, against 3.3 in the third capture. Load start to mission scene was 4.3 seconds against 7.2. The difference is all in the fast-presenting phase, which supports reading it as a screen that waits for the player. Peak working set was 354.8 MiB.
+
+What compares exactly between speeds is still unknown. This run gives one timing pair with roughly half a second of human error at each end. It records no discrete outcomes such as route taken or final position. Raw files are local in `build/t03/run-20261130-023650`.
