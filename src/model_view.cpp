@@ -28,7 +28,7 @@ ModelView::ModelView(const Gpu& gpu, SDL_GPUTextureFormat color_format) : device
                         : SDL_GPU_TEXTUREFORMAT_D24_UNORM;
 
     SDL_GPUShader* vertex = gpu.shader("model", SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
-    SDL_GPUShader* fragment = gpu.shader("model", SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0);
+    SDL_GPUShader* fragment = gpu.shader("model", SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
     const SDL_GPUVertexBufferDescription buffer{.slot = 0, .pitch = sizeof(scene::Vertex), .input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX, .instance_step_rate = 0};
     const SDL_GPUVertexAttribute attributes[]{
         {.location = 0, .buffer_slot = 0, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, .offset = offsetof(scene::Vertex, position)},
@@ -37,6 +37,15 @@ ModelView::ModelView(const Gpu& gpu, SDL_GPUTextureFormat color_format) : device
     };
     SDL_GPUColorTargetDescription target{};
     target.format = color_format;
+    target.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
+    target.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+    target.blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
+    target.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ZERO;
+    target.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+    target.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
+    // The target's alpha stays at its cleared 1, so captures are opaque.
+    target.blend_state.enable_color_write_mask = true;
+    target.blend_state.color_write_mask = SDL_GPU_COLORCOMPONENT_R | SDL_GPU_COLORCOMPONENT_G | SDL_GPU_COLORCOMPONENT_B;
     SDL_GPUGraphicsPipelineCreateInfo desc{};
     desc.vertex_shader = vertex;
     desc.fragment_shader = fragment;
@@ -46,19 +55,27 @@ ModelView::ModelView(const Gpu& gpu, SDL_GPUTextureFormat color_format) : device
     desc.vertex_input_state.num_vertex_attributes = 3;
     desc.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
     // Models wind counter-clockwise seen from outside, in the right-handed space the camera uses.
-    desc.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_BACK;
     desc.rasterizer_state.front_face = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
     desc.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_LESS;
     desc.depth_stencil_state.enable_depth_test = true;
-    desc.depth_stencil_state.enable_depth_write = true;
     desc.target_info.color_target_descriptions = &target;
     desc.target_info.num_color_targets = 1;
     desc.target_info.depth_stencil_format = depth_format_;
     desc.target_info.has_depth_stencil_target = true;
-    pipeline_ = SDL_CreateGPUGraphicsPipeline(device_, &desc);
+    for (const scene::Blend blend : {scene::Blend::opaque, scene::Blend::alpha_test, scene::Blend::alpha_blend}) {
+        const bool blended = blend == scene::Blend::alpha_blend;
+        desc.depth_stencil_state.enable_depth_write = !blended;
+        target.blend_state.enable_blend = blended;
+        for (const bool two_sided : {false, true}) {
+            desc.rasterizer_state.cull_mode = two_sided ? SDL_GPU_CULLMODE_NONE : SDL_GPU_CULLMODE_BACK;
+            pipelines_[static_cast<int>(blend)][two_sided] = SDL_CreateGPUGraphicsPipeline(device_, &desc);
+        }
+    }
     SDL_ReleaseGPUShader(device_, vertex);
     SDL_ReleaseGPUShader(device_, fragment);
-    require(pipeline_, "Create model pipeline");
+    for (const auto& by_side : pipelines_) {
+        for (SDL_GPUGraphicsPipeline* pipeline : by_side) require(pipeline, "Create model pipeline");
+    }
 
     SDL_GPUSamplerCreateInfo sampler{};
     sampler.min_filter = sampler.mag_filter = SDL_GPU_FILTER_LINEAR;
@@ -84,14 +101,18 @@ ModelView::~ModelView() {
             SDL_ReleaseGPUBuffer(device_, part.indices);
         }
     }
-    for (const auto& [file, texture] : textures_) SDL_ReleaseGPUTexture(device_, texture);
+    for (const auto& [file, texture] : textures_) SDL_ReleaseGPUTexture(device_, texture.texture);
     for (SDL_GPUTexture* texture : terrain_textures_) SDL_ReleaseGPUTexture(device_, texture);
     if (fallback_texture_) SDL_ReleaseGPUTexture(device_, fallback_texture_);
     if (pose_staging_) SDL_ReleaseGPUTransferBuffer(device_, pose_staging_);
     if (depth_) SDL_ReleaseGPUTexture(device_, depth_);
     if (repeat_sampler_) SDL_ReleaseGPUSampler(device_, repeat_sampler_);
     if (clamp_sampler_) SDL_ReleaseGPUSampler(device_, clamp_sampler_);
-    if (pipeline_) SDL_ReleaseGPUGraphicsPipeline(device_, pipeline_);
+    for (const auto& by_side : pipelines_) {
+        for (SDL_GPUGraphicsPipeline* pipeline : by_side) {
+            if (pipeline) SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
+        }
+    }
 }
 
 std::size_t ModelView::add_model(const content::PrototypeTree& tree, const content::VmoFile* shared, std::string_view animation) {
@@ -117,7 +138,13 @@ std::size_t ModelView::add_model(const content::PrototypeTree& tree, const conte
         }
         std::vector<Group> groups;
         for (const scene::MeshGroup& group : mesh.groups) {
-            groups.push_back({.texture = texture_for(assets.textures[group.surface]), .sampler = repeat_sampler_, .first_index = group.first_index, .index_count = group.index_count});
+            const Texture texture = texture_for(assets.textures[group.surface]);
+            groups.push_back({.texture = texture.texture,
+                              .sampler = repeat_sampler_,
+                              .first_index = group.first_index,
+                              .index_count = group.index_count,
+                              .material = scene::surface_material(assets.model.surfaces[group.surface], texture.alpha, assets.prototype),
+                              .centre = scene::group_centre(mesh, group)});
         }
         add_part(model, mesh, model_from_part, std::move(groups), std::move(animate));
     };
@@ -139,7 +166,8 @@ void ModelView::add_terrain(const content::MapTerrain& map) {
             SDL_GPUTexture* texture = upload_texture(SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM, content::EftLayout::tile_pixels, content::EftLayout::tile_pixels,
                                                      {{file.data() + map.terrain.tile_offset(column, row), static_cast<Uint32>(content::EftLayout::tile_bytes)}});
             terrain_textures_.push_back(texture);
-            add_part(model, mesh, scene::Mat4{}, {{.texture = texture, .sampler = clamp_sampler_, .first_index = 0, .index_count = static_cast<Uint32>(mesh.indices.size())}});
+            add_part(model, mesh, scene::Mat4{},
+                     {{.texture = texture, .sampler = clamp_sampler_, .first_index = 0, .index_count = static_cast<Uint32>(mesh.indices.size()), .material = {}, .centre = {}}});
         }
     }
     models_.push_back(std::move(model));
@@ -262,12 +290,12 @@ SDL_GPUBuffer* ModelView::upload_buffer(SDL_GPUBufferUsageFlags usage, const voi
     return buffer;
 }
 
-SDL_GPUTexture* ModelView::texture_for(const content::TextureFile& file) {
-    if (file.file.empty()) return fallback_texture_;
+ModelView::Texture ModelView::texture_for(const content::TextureFile& file) {
+    Texture texture{.texture = fallback_texture_, .alpha = {}};
+    if (file.file.empty()) return texture;
     const std::string key = file.file.generic_string();
     if (const auto found = textures_.find(key); found != textures_.end()) return found->second;
 
-    SDL_GPUTexture* texture = fallback_texture_;
     try {
         std::vector<std::byte> data = content::read_file(file.file);
         if (content::is_packed(data)) data = content::inflate_packed(data);
@@ -282,7 +310,7 @@ SDL_GPUTexture* ModelView::texture_for(const content::TextureFile& file) {
             if (!levels.empty() && (level.width < 4 || level.height < 4)) break;
             levels.push_back({data.data() + level.offset, static_cast<Uint32>(level.size)});
         }
-        texture = upload_texture(format, image.info.width, image.info.height, levels);
+        texture = {.texture = upload_texture(format, image.info.width, image.info.height, levels), .alpha = scene::measure_alpha(content::read_dds_alpha(data, image))};
         textures_[key] = texture;
     } catch (const content::Error& error) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Drawing %s in grey: %s", key.c_str(), error.what());
@@ -364,6 +392,30 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
                            camera.distance / 50, camera.distance * 20) *
         scene::look_at(camera.eye(), camera.target, {0, 0, 1});
 
+    // One draw per surface of each placed part. Blended ones are sorted by the centre of their
+    // surface, the smallest unit drawn in one call; their triangles keep the file's order.
+    struct PartDraw {
+        const Part* part;
+        DrawUniforms uniforms;
+    };
+    struct Draw {
+        std::size_t part_draw;
+        const Group* group;
+    };
+    std::vector<PartDraw> part_draws;
+    std::vector<Draw> draws;
+    std::vector<scene::DrawKey> keys;
+    for (const Instance& instance : instances_) {
+        for (const Part& part : models_[instance.model].parts) {
+            const scene::Mat4 world_from_part = instance.world_from_model * part.model_from_part;
+            part_draws.push_back({.part = &part, .uniforms = {.clip_from_model = clip_from_world * world_from_part, .world_from_model = world_from_part}});
+            for (const Group& group : part.groups) {
+                draws.push_back({.part_draw = part_draws.size() - 1, .group = &group});
+                keys.push_back({.blend = group.material.blend, .centre = world_from_part.transform_point(group.centre)});
+            }
+        }
+    }
+
     SDL_GPUColorTargetInfo target{};
     target.texture = color;
     target.clear_color = {0.18f, 0.20f, 0.23f, 1};
@@ -377,22 +429,32 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
     depth.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
     depth.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
     SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(commands, &target, 1, &depth);
-    SDL_BindGPUGraphicsPipeline(pass, pipeline_);
-    for (const Instance& instance : instances_) {
-        for (const Part& part : models_[instance.model].parts) {
-            const scene::Mat4 world_from_part = instance.world_from_model * part.model_from_part;
-            const DrawUniforms uniforms{.clip_from_model = clip_from_world * world_from_part, .world_from_model = world_from_part};
-            SDL_PushGPUVertexUniformData(commands, 0, &uniforms, sizeof uniforms);
-            const SDL_GPUBufferBinding vertices{.buffer = part.vertices, .offset = 0};
-            const SDL_GPUBufferBinding indices{.buffer = part.indices, .offset = 0};
+    SDL_GPUGraphicsPipeline* bound_pipeline = nullptr;
+    std::size_t bound_part_draw = part_draws.size();
+    for (const std::uint32_t index : scene::draw_order(keys, camera.eye())) {
+        const Draw& draw = draws[index];
+        const scene::Material& material = draw.group->material;
+        SDL_GPUGraphicsPipeline* pipeline = pipelines_[static_cast<int>(material.blend)][material.two_sided];
+        if (pipeline != bound_pipeline) {
+            SDL_BindGPUGraphicsPipeline(pass, pipeline);
+            // The shader's cut-off, padded to the 16 bytes of its constant buffer.
+            const float cutoff[4]{material.blend == scene::Blend::alpha_test ? 0.5f : 0.0f};
+            SDL_PushGPUFragmentUniformData(commands, 0, cutoff, sizeof cutoff);
+            bound_pipeline = pipeline;
+            bound_part_draw = part_draws.size();
+        }
+        if (draw.part_draw != bound_part_draw) {
+            const PartDraw& part_draw = part_draws[draw.part_draw];
+            SDL_PushGPUVertexUniformData(commands, 0, &part_draw.uniforms, sizeof part_draw.uniforms);
+            const SDL_GPUBufferBinding vertices{.buffer = part_draw.part->vertices, .offset = 0};
+            const SDL_GPUBufferBinding indices{.buffer = part_draw.part->indices, .offset = 0};
             SDL_BindGPUVertexBuffers(pass, 0, &vertices, 1);
             SDL_BindGPUIndexBuffer(pass, &indices, SDL_GPU_INDEXELEMENTSIZE_32BIT);
-            for (const Group& group : part.groups) {
-                const SDL_GPUTextureSamplerBinding binding{.texture = group.texture, .sampler = group.sampler};
-                SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
-                SDL_DrawGPUIndexedPrimitives(pass, group.index_count, 1, group.first_index, 0, 0);
-            }
+            bound_part_draw = draw.part_draw;
         }
+        const SDL_GPUTextureSamplerBinding binding{.texture = draw.group->texture, .sampler = draw.group->sampler};
+        SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
+        SDL_DrawGPUIndexedPrimitives(pass, draw.group->index_count, 1, draw.group->first_index, 0, 0);
     }
     SDL_EndGPURenderPass(pass);
 }

@@ -3,6 +3,7 @@
 #include "content/prototype.hpp"
 #include "gpu.hpp"
 #include "scene/camera.hpp"
+#include "scene/material.hpp"
 #include "scene/math.hpp"
 #include "scene/mesh.hpp"
 #include <cstddef>
@@ -42,6 +43,12 @@ private:
         SDL_GPUSampler* sampler;
         Uint32 first_index;
         Uint32 index_count;
+        scene::Material material;
+        scene::Vec3 centre;  // In the part's space, where blended draws are sorted from.
+    };
+    struct Texture {
+        SDL_GPUTexture* texture;
+        scene::TextureAlpha alpha;
     };
     using Animate = std::function<void(float seconds, std::span<scene::Vertex> vertices)>;
     struct Part {
@@ -64,11 +71,12 @@ private:
     void add_part(Model& model, const scene::Mesh& mesh, const scene::Mat4& model_from_part, std::vector<Group> groups, Animate animate = {});
     void upload_poses(SDL_GPUCommandBuffer* commands, float seconds);
     SDL_GPUBuffer* upload_buffer(SDL_GPUBufferUsageFlags usage, const void* data, Uint32 size);
-    SDL_GPUTexture* texture_for(const content::TextureFile& file);
+    Texture texture_for(const content::TextureFile& file);
     SDL_GPUTexture* upload_texture(SDL_GPUTextureFormat format, Uint32 width, Uint32 height, const std::vector<std::pair<const void*, Uint32>>& levels);
 
     SDL_GPUDevice* device_;
-    SDL_GPUGraphicsPipeline* pipeline_{};
+    // By blend, then whether the surface is two-sided.
+    SDL_GPUGraphicsPipeline* pipelines_[3][2]{};
     SDL_GPUSampler* repeat_sampler_{};
     SDL_GPUSampler* clamp_sampler_{};
     SDL_GPUTexture* fallback_texture_{};
@@ -78,7 +86,7 @@ private:
     SDL_GPUTexture* depth_{};
     SDL_GPUTextureFormat depth_format_{};
     Uint32 depth_width_{}, depth_height_{};
-    std::map<std::string, SDL_GPUTexture*> textures_;  // By file path, shared between parts.
+    std::map<std::string, Texture> textures_;  // By file path, shared between parts.
     std::vector<SDL_GPUTexture*> terrain_textures_;
     std::vector<Model> models_;
     std::vector<Instance> instances_;
