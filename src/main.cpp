@@ -1,4 +1,5 @@
 #include "content/files.hpp"
+#include "script/syntax.hpp"
 #include "triangle.hpp"
 #include "viewer.hpp"
 #include <SDL3/SDL.h>
@@ -36,7 +37,10 @@ constexpr const char* usage =
     "      a profile switch would. It may repeat.\n"
     "      With --capture, write one frame of the last scene, once it has loaded, to a PNG and exit.\n"
     "  openem4 --resolve <logical> --root <dir> [--root <dir>...]\n"
-    "      Print where a logical name is looked for, in order, and which file is selected.";
+    "      Print where a logical name is looked for, in order, and which file is selected.\n"
+    "  openem4 --parse-script <file>\n"
+    "      Print a script's objects, functions with their parameters and globals, and the function\n"
+    "      bodies that do not parse.";
 
 // Prints each candidate as selected, found or missing. Returns 1 if none exists.
 int print_lookup(const std::vector<std::string_view>& args) {
@@ -49,6 +53,46 @@ int print_lookup(const std::vector<std::string_view>& args) {
         std::printf("%-8s %s\n", state, candidate.file.generic_string().c_str());
     }
     return lookup.selected.empty() ? 1 : 0;
+}
+
+std::string where(script::Location location) { return std::to_string(location.line) + ":" + std::to_string(location.column); }
+
+std::string declared(const script::Variable& variable) {
+    std::string text = script::to_string(variable.type) + " " + variable.name;
+    for (std::size_t i = 0; i < variable.dimensions.size(); ++i) text += "[]";
+    return text;
+}
+
+std::string signature(const script::Function& function) {
+    std::string text = function.result ? script::to_string(*function.result) + " " : "";
+    text += (function.kind == script::FunctionKind::destructor ? "~" : "") + function.name + "(";
+    for (const script::Variable& parameter : function.parameters) text += (&parameter == &function.parameters.front() ? "" : ", ") + declared(parameter);
+    return text + ")";
+}
+
+// Prints the declarations, then the function bodies that do not parse.
+void print_script(const std::filesystem::path& file) {
+    const script::Script script = script::parse_script(file.generic_string(), content::read_file(file));
+    std::vector<std::string> unparsable;
+    const auto print_function = [&](const script::Function& function, const char* prefix, const std::string& owner) {
+        std::printf("%s%s %s\n", prefix, signature(function).c_str(), where(function.where).c_str());
+        if (function.error) unparsable.push_back(owner + function.name + " " + where(function.error->where) + ": " + function.error->message);
+    };
+    for (const script::Item& item : script.items) {
+        if (const auto* owner = std::get_if<script::Class>(&item)) {
+            constexpr const char* kinds[]{"object", "class", "struct"};
+            std::printf("%s %s%s%s %s\n", kinds[static_cast<int>(owner->kind)], owner->name.c_str(), owner->base.empty() ? "" : " : ", owner->base.c_str(),
+                        where(owner->where).c_str());
+            for (const script::Function& method : owner->methods) print_function(method, "  ", owner->name + "::");
+        } else if (const auto* function = std::get_if<script::Function>(&item)) {
+            print_function(*function, "function ", "");
+        } else if (const auto* statement = std::get_if<script::Statement>(&item)) {
+            if (const auto* declaration = std::get_if<script::Declaration>(&statement->node)) {
+                for (const script::Variable& variable : declaration->variables) std::printf("global %s %s\n", declared(variable).c_str(), where(variable.where).c_str());
+            }
+        }
+    }
+    for (const std::string& line : unparsable) std::printf("unparsable %s\n", line.c_str());
 }
 
 scene::LightSwitches parse_lights(std::string_view list) {
@@ -132,6 +176,8 @@ int main(int argc, char** argv) {
             triangle::smoke_test();
         } else if (args.size() >= 2 && args[0] == "--resolve") {
             return print_lookup(args);
+        } else if (args.size() == 2 && args[0] == "--parse-script") {
+            print_script(std::string(args[1]));
         } else {
             view_scene(parse_viewer_options(args));
         }
