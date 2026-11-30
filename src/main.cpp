@@ -18,10 +18,12 @@ constexpr const char* usage =
     "  openem4 --smoke-test            verify the triangle offscreen and exit\n"
     "  openem4 (--prototype <logical> | --map <logical>) --root <dir> [--root <dir>...]\n"
     "          [--capture <file.png>] [--size <width> <height>] [--yaw <degrees>] [--pitch <degrees>]\n"
-    "          [--target <x> <y> <z>] [--distance <units>]\n"
+    "          [--target <x> <y> <z>] [--distance <units>] [--time <seconds>] [--animation <name>]\n"
     "      Show a prototype such as mod:Prototypes/Vehicles/Ambulance/itw.e4p, or a map such as\n"
     "      mod:Maps/m01.e4m with its terrain and objects. Roots are searched in the order given: a\n"
     "      mod directory first, then the game's Data directory.\n"
+    "      Animations start --time seconds in, 0 by default, and run on in the window. Each object\n"
+    "      plays its default animation, or the one --animation names.\n"
     "      In the window: left drag orbits, right or middle drag slides the view over the ground,\n"
     "      the wheel zooms, and WASD or the arrow keys move. Hold Shift to move faster.\n"
     "      With --capture, write one frame to a PNG and exit.\n"
@@ -71,6 +73,10 @@ ViewerOptions parse_viewer_options(const std::vector<std::string_view>& args) {
             options.target = target;
         } else if (name == "--distance") {
             options.distance = number();
+        } else if (name == "--time") {
+            options.time = number();
+        } else if (name == "--animation") {
+            options.animation = text();
         } else {
             throw std::runtime_error("Unknown argument " + std::string(name) + "\n" + usage);
         }

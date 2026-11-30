@@ -1,17 +1,28 @@
 #include "viewer.hpp"
 #include "content/error.hpp"
+#include "content/files.hpp"
 #include "gpu.hpp"
 #include "model_view.hpp"
 #include "scene/mesh.hpp"
 #include <algorithm>
 #include <cstddef>
 #include <map>
+#include <optional>
+#include <set>
 #include <string>
 
 namespace {
+// The animations persons with the adult skeleton share, if a root holds them.
+std::optional<content::VmoFile> load_shared_animations(const ViewerOptions& options) {
+    const std::filesystem::path file = content::trace_logical(options.roots, content::adult_animations).selected;
+    if (file.empty()) return std::nullopt;
+    return content::reading(content::adult_animations, [&] { return content::read_vmo(content::read_file(file)); });
+}
+
 // Uploads a map's terrain and every object whose prototype loads. Objects that do not load are
-// counted by reason and reported, so a partial scene is never shown as a whole one.
-void add_map(ModelView& view, const ViewerOptions& options) {
+// counted by reason and reported, so a partial scene is never shown as a whole one. An object
+// plays the animation the map gives it, or its prototype's default where the map gives none.
+void add_map(ModelView& view, const ViewerOptions& options, const content::VmoFile* shared) {
     const content::MapTerrain map = content::load_map_terrain(options.roots, options.map);
     view.add_terrain(map);
 
@@ -21,35 +32,42 @@ void add_map(ModelView& view, const ViewerOptions& options) {
         return colon == std::string::npos ? message : message.substr(colon + 2);
     };
     constexpr std::size_t unavailable = static_cast<std::size_t>(-1);
-    std::map<std::string, std::size_t> models;
+    std::map<std::string, std::size_t> models;  // By prototype and animation.
+    std::set<std::string> prototypes;
     std::map<std::string, std::size_t> skipped, skipped_children;
     std::size_t placed = 0;
     for (const content::E4mObject& object : map.map.objects) {
-        auto found = models.find(object.prototype);
+        const std::string animation = !options.animation.empty() ? options.animation : object.animation == "none" ? std::string() : object.animation;
+        const std::string key = object.prototype + '|' + animation;
+        auto found = models.find(key);
         if (found == models.end()) {
+            // A prototype placed with several animations is loaded for each, and counted once.
+            const bool first = prototypes.insert(object.prototype).second;
             std::size_t model = unavailable;
             try {
                 const content::PrototypeTree tree = content::load_prototype_tree(options.roots, object.prototype);
-                for (const std::string& message : tree.unloaded_children) ++skipped_children[cause(message)];
-                model = view.add_model(tree);
+                if (first) {
+                    for (const std::string& message : tree.unloaded_children) ++skipped_children[cause(message)];
+                }
+                model = view.add_model(tree, shared, animation);
             } catch (const content::Error& error) {
-                ++skipped[cause(error.what())];
+                if (first) ++skipped[cause(error.what())];
                 SDL_LogDebug(SDL_LOG_CATEGORY_APPLICATION, "%s", error.what());
             }
-            found = models.emplace(object.prototype, model).first;
+            found = models.emplace(key, model).first;
         }
         if (found->second == unavailable) continue;
         view.place(found->second, scene::placement(object.position, object.rotation));
         ++placed;
     }
-    SDL_Log("%s: placed %zu of %zu objects from %zu prototypes", options.map.c_str(), placed, map.map.objects.size(), models.size());
+    SDL_Log("%s: placed %zu of %zu objects from %zu prototypes", options.map.c_str(), placed, map.map.objects.size(), prototypes.size());
     for (const auto& [reason, count] : skipped) SDL_Log("  %zu prototypes not drawn: %s", count, reason.c_str());
     for (const auto& [reason, count] : skipped_children) SDL_Log("  %zu attached children not drawn: %s", count, reason.c_str());
 }
 
 void capture_frame(const Gpu& gpu, ModelView& view, const scene::OrbitCamera& camera, const ViewerOptions& options) {
     std::vector<Uint8> pixels = gpu.render_offscreen(options.width, options.height, [&](SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* target) {
-        view.draw(cmd, target, options.width, options.height, camera);
+        view.draw(cmd, target, options.width, options.height, camera, options.time);
     });
     SDL_Surface* surface = SDL_CreateSurfaceFrom(static_cast<int>(options.width), static_cast<int>(options.height), SDL_PIXELFORMAT_RGBA32, pixels.data(),
                                                  static_cast<int>(options.width * 4));
@@ -76,10 +94,11 @@ void view_scene(const ViewerOptions& options) {
     const bool capture = !options.capture.empty();
     const Gpu gpu(capture);
     ModelView view(gpu, capture ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM : SDL_GetGPUSwapchainTextureFormat(gpu.device, gpu.window));
+    const std::optional<content::VmoFile> shared = load_shared_animations(options);
     if (options.map.empty()) {
-        view.place(view.add_model(content::load_prototype_tree(options.roots, options.prototype)), scene::Mat4{});
+        view.place(view.add_model(content::load_prototype_tree(options.roots, options.prototype), shared ? &*shared : nullptr, options.animation), scene::Mat4{});
     } else {
-        add_map(view, options);
+        add_map(view, options, shared ? &*shared : nullptr);
     }
     scene::OrbitCamera camera = view.framing_camera();
     camera.yaw_degrees = options.yaw;
@@ -94,7 +113,8 @@ void view_scene(const ViewerOptions& options) {
 
     SDL_SetWindowTitle(gpu.window, ("OpenEM4 - " + (options.map.empty() ? options.prototype : options.map)).c_str());
     float viewport_height = 800;
-    Uint64 last_frame = SDL_GetTicksNS();
+    const Uint64 start = SDL_GetTicksNS();
+    Uint64 last_frame = start;
     gpu.present_loop(
         [&](const SDL_Event& event) {
             if (event.type == SDL_EVENT_MOUSE_MOTION && (event.motion.state & SDL_BUTTON_LMASK)) {
@@ -113,6 +133,6 @@ void view_scene(const ViewerOptions& options) {
             move_with_keys(camera, std::min(static_cast<float>(now - last_frame) / 1.0e9f, 0.1f));
             last_frame = now;
             viewport_height = static_cast<float>(height);
-            view.draw(cmd, surface, width, height, camera);
+            view.draw(cmd, surface, width, height, camera, options.time + static_cast<float>(static_cast<double>(now - start) / 1.0e9));
         });
 }

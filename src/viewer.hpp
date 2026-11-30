@@ -15,6 +15,8 @@ struct ViewerOptions {
     float yaw = 35, pitch = 25;
     std::optional<scene::Vec3> target;
     std::optional<float> distance;
+    float time = 0;         // Seconds into every animation. In a window, time runs on from here.
+    std::string animation;  // Played instead of each object's default when set.
 };
 
 // Shows a prototype or a map. In a window: drag with the left button to orbit, drag with the

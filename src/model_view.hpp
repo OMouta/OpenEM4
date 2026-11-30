@@ -6,8 +6,12 @@
 #include "scene/math.hpp"
 #include "scene/mesh.hpp"
 #include <cstddef>
+#include <functional>
+#include <limits>
 #include <map>
+#include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -19,15 +23,18 @@ public:
     ModelView(const ModelView&) = delete;
     ModelView& operator=(const ModelView&) = delete;
 
-    // Uploads a prototype with its direct children. Returns a handle for place().
-    std::size_t add_model(const content::PrototypeTree& tree);
+    // Uploads a prototype with its direct children. The prototype plays the named animation, or
+    // its default when the name is empty; each child plays its own default. Skeletal models take
+    // their animations from the .vmo beside them, then from shared. Returns a handle for place().
+    std::size_t add_model(const content::PrototypeTree& tree, const content::VmoFile* shared, std::string_view animation);
     void place(std::size_t model, const scene::Mat4& world_from_model);
     // Uploads every terrain tile of a map, shaped by the map's height grid.
     void add_terrain(const content::MapTerrain& map);
 
     // A camera that frames everything placed so far.
     scene::OrbitCamera framing_camera() const;
-    void draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32 width, Uint32 height, const scene::OrbitCamera& camera);
+    // Draws the scene with every animation at the given time.
+    void draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32 width, Uint32 height, const scene::OrbitCamera& camera, float seconds);
 
 private:
     struct Group {
@@ -36,11 +43,14 @@ private:
         Uint32 first_index;
         Uint32 index_count;
     };
+    using Animate = std::function<void(float seconds, std::span<scene::Vertex> vertices)>;
     struct Part {
         SDL_GPUBuffer* vertices{};
         SDL_GPUBuffer* indices{};
         std::vector<Group> groups;
         scene::Mat4 model_from_part;
+        Animate animate;                    // Set for parts that move. Poses the vertices at a time.
+        std::vector<scene::Vertex> posed;  // The vertices animate writes before they are uploaded.
     };
     struct Model {
         std::vector<Part> parts;
@@ -51,7 +61,8 @@ private:
         scene::Mat4 world_from_model;
     };
 
-    void add_part(Model& model, const scene::Mesh& mesh, const scene::Mat4& model_from_part, std::vector<Group> groups);
+    void add_part(Model& model, const scene::Mesh& mesh, const scene::Mat4& model_from_part, std::vector<Group> groups, Animate animate = {});
+    void upload_poses(SDL_GPUCommandBuffer* commands, float seconds);
     SDL_GPUBuffer* upload_buffer(SDL_GPUBufferUsageFlags usage, const void* data, Uint32 size);
     SDL_GPUTexture* texture_for(const content::TextureFile& file);
     SDL_GPUTexture* upload_texture(SDL_GPUTextureFormat format, Uint32 width, Uint32 height, const std::vector<std::pair<const void*, Uint32>>& levels);
@@ -61,6 +72,9 @@ private:
     SDL_GPUSampler* repeat_sampler_{};
     SDL_GPUSampler* clamp_sampler_{};
     SDL_GPUTexture* fallback_texture_{};
+    SDL_GPUTransferBuffer* pose_staging_{};
+    Uint32 pose_staging_size_{};
+    float posed_seconds_ = std::numeric_limits<float>::quiet_NaN();
     SDL_GPUTexture* depth_{};
     SDL_GPUTextureFormat depth_format_{};
     Uint32 depth_width_{}, depth_height_{};

@@ -114,11 +114,14 @@ void set_normal(Vertex& vertex, Vec3 normal) {
 }
 }
 
-FrameTime frame_at(std::span<const std::uint32_t> times, float seconds) {
+FrameTime frame_at(std::span<const std::uint32_t> times, float seconds, bool repeat) {
     std::uint64_t total = 0;
     for (const std::uint32_t time : times) total += time;
     if (times.size() < 2 || total == 0) return {0, 0, 0};
-    double milliseconds = std::fmod(static_cast<double>(seconds) * 1000, static_cast<double>(total));
+    double milliseconds = static_cast<double>(seconds) * 1000;
+    if (!repeat && milliseconds >= static_cast<double>(total - times.back())) return {times.size() - 1, times.size() - 1, 0};
+    if (!repeat && !(milliseconds > 0)) return {0, 1, 0};
+    milliseconds = std::fmod(milliseconds, static_cast<double>(total));
     if (milliseconds < 0) milliseconds += static_cast<double>(total);
     double start = 0;
     for (std::size_t i = 0; i < times.size(); ++i) {
@@ -137,15 +140,15 @@ const content::VmoAnimation* find_skeletal_animation(const content::V3oModel& mo
             if (const content::VmoAnimation* animation = file ? file->animation(wanted) : nullptr) return animation;
         }
     }
-    return own ? &own->animations.front() : nullptr;
+    return own && !own->animations.empty() ? &own->animations.front() : nullptr;
 }
 
-std::vector<Mat4> pose_bones(const content::V3oModel& model, const content::VmoAnimation& animation, float seconds) {
+std::vector<Mat4> pose_bones(const content::V3oModel& model, const content::VmoAnimation& animation, float seconds, bool repeat) {
     const std::size_t bones = model.bones.size();
     if (animation.times.empty() || animation.transforms.size() != animation.times.size() * bones) {
         throw content::Error("animation '" + animation.name + "' does not move the model's " + std::to_string(bones) + " bones");
     }
-    const FrameTime time = frame_at(animation.times, seconds);
+    const FrameTime time = frame_at(animation.times, seconds, repeat);
     std::vector<Mat4> pose(bones);
     for (std::size_t bone = 0; bone < bones; ++bone) {
         const Mat4 local = interpolate(animation.transforms[time.frame * bones + bone], animation.transforms[time.next * bones + bone], time.blend);
@@ -193,7 +196,7 @@ void skin(std::span<Vertex> vertices, const content::V3oModel& model, std::span<
     }
 }
 
-bool play_vertex_animation(std::span<Vertex> vertices, const content::V3oModel& model, std::string_view name, float seconds) {
+bool play_vertex_animation(std::span<Vertex> vertices, const content::V3oModel& model, std::string_view name, float seconds, bool repeat) {
     if (vertices.size() != model.vertices.size()) throw content::Error("a vertex animation needs one vertex per model vertex");
     std::vector<const content::V3oMuscleFrame*> frames;
     std::vector<std::uint32_t> times;
@@ -210,7 +213,7 @@ bool play_vertex_animation(std::span<Vertex> vertices, const content::V3oModel& 
         std::ranges::copy(position, vertices[i].position);
         std::ranges::copy(normal, vertices[i].normal);
     }
-    const FrameTime time = frame_at(times, seconds);
+    const FrameTime time = frame_at(times, seconds, repeat);
     for (const auto [frame, share] : {std::pair(frames[time.frame], 1 - time.blend), std::pair(frames[time.next], time.blend)}) {
         if (share == 0) continue;
         for (const content::V3oMuscleFrame::Vertex& moved : frame->vertices) {

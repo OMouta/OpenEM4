@@ -18,9 +18,9 @@ struct FrameTime {
 };
 
 // times holds each frame's milliseconds until the next frame, as VMO files and V3O vertex frames
-// store them. The animation repeats, so the last frame leads back to the first. A frame with no
-// time is passed over.
-FrameTime frame_at(std::span<const std::uint32_t> times, float seconds);
+// store them. A repeating animation's last frame leads back to the first; one that plays once
+// holds its last frame. A frame with no time is passed over.
+FrameTime frame_at(std::span<const std::uint32_t> times, float seconds, bool repeat);
 
 // The skeletal animation a model plays under a name: from its own file, else from the shared one.
 // A file is used only if it names the model's bones in the model's order. When neither holds the
@@ -32,7 +32,7 @@ const content::VmoAnimation* find_skeletal_animation(const content::V3oModel& mo
 // The transform from each bone's space to model space at a time of an animation whose bones are
 // the model's, in its order. Between frames, rotations turn along the shorter arc and
 // translations move in a straight line. Throws content::Error if the bone counts differ.
-std::vector<Mat4> pose_bones(const content::V3oModel& model, const content::VmoAnimation& animation, float seconds);
+std::vector<Mat4> pose_bones(const content::V3oModel& model, const content::VmoAnimation& animation, float seconds, bool repeat);
 
 // Places the vertices of a skeletal model, built by build_mesh, with posed bones. A vertex sits
 // at the weighted mean of where its bones put it, from its BP position in a bone that has one and
@@ -44,5 +44,5 @@ void skin(std::span<Vertex> vertices, const content::V3oModel& model, std::span<
 // lists from their base positions and gives their normals; the others keep their base. Positions
 // and normals are interpolated between frames. Returns false and changes nothing if the model has
 // no such frames.
-bool play_vertex_animation(std::span<Vertex> vertices, const content::V3oModel& model, std::string_view name, float seconds);
+bool play_vertex_animation(std::span<Vertex> vertices, const content::V3oModel& model, std::string_view name, float seconds, bool repeat);
 }

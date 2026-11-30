@@ -27,7 +27,8 @@ struct Mesh {
 
 // Converts a model to floating-point vertices: positions in model units (stored value / 100),
 // unit-length normals (/ 256) and texture coordinates (/ 1024). Triangles are grouped by the
-// surface each names. Throws content::Error if a triangle names a surface the model lacks.
+// surface each names. Throws content::Error if a triangle names a surface the model lacks. A
+// skeletal model's vertices stay in the space of their bones until skin places them.
 Mesh build_mesh(const content::V3oModel& model);
 
 // A position and nine rotation values as a transform. The rotation values are the rows of a

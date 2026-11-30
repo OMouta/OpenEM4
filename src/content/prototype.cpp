@@ -58,6 +58,18 @@ PrototypeAssets load_prototype(Roots roots, std::string_view logical) {
             return texture;
         }));
     }
+
+    for (const E4pElement& element : assets.prototype.root.children) {
+        const E4pValue* name = element.name == "defanim" ? element.attribute("name") : nullptr;
+        if (const std::string* text = name ? std::get_if<std::string>(name) : nullptr) assets.default_animation = *text;
+    }
+    if (!assets.model.bones.empty()) {
+        const std::size_t dot = assets.model_reference.rfind('.');
+        const bool extension = dot != std::string::npos && assets.model_reference.find_first_of("/\\:", dot) == std::string::npos;
+        const std::string vmo = assets.model_reference.substr(0, extension ? dot : std::string::npos) + ".vmo";
+        const std::filesystem::path file = reading(logical, [&] { return trace_logical(roots, vmo).selected; });
+        if (!file.empty()) assets.animations = reading(logical, [&] { return reading(vmo, [&] { return read_vmo(read_file(file)); }); });
+    }
     return assets;
 }
 }
@@ -88,6 +100,18 @@ float number_attribute(const E4pElement& element, std::string_view name, std::st
 }
 }
 
+bool plays_once(const E4pFile& prototype, std::string_view animation) {
+    for (const E4pElement& group : prototype.root.children) {
+        if (group.name != "animations") continue;
+        for (const E4pElement& entry : group.children) {
+            const E4pValue* name = entry.attribute("name");
+            const E4pValue* mode = entry.attribute("mode");
+            if (entry.name == "animation" && name && *name == E4pValue(std::string(animation)) && mode && *mode == E4pValue(0)) return true;
+        }
+    }
+    return false;
+}
+
 PrototypeTree load_prototype_tree(Roots roots, std::string_view logical) {
     PrototypeTree tree{.root = load_prototype(roots, logical), .children = {}, .unloaded_children = {}};
     for (const E4pElement& group : tree.root.prototype.root.children) {
@@ -115,16 +139,12 @@ PrototypeTree load_prototype_tree(Roots roots, std::string_view logical) {
             }
             if (count != child.rotation.size()) throw Error(context + " has no Rotation of nine numbers");
 
-            // A child that cannot be loaded, such as a particle effect named without a path or
-            // a skeletal model, is recorded and left out. The parent still loads.
+            // A child that cannot be loaded, such as a particle effect named without a path, is
+            // recorded and left out. The parent still loads.
             try {
                 child.assets = load_prototype(roots, *reference);
             } catch (const Error& error) {
                 tree.unloaded_children.push_back(std::string(logical) + ": " + group.name + " child " + error.what());
-                continue;
-            }
-            if (!child.assets.model.bones.empty()) {
-                tree.unloaded_children.push_back(context + ": skeletal models are not drawn yet");
                 continue;
             }
             tree.children.push_back(std::move(child));

@@ -1,6 +1,7 @@
 #include "model_view.hpp"
 #include "content/error.hpp"
 #include "content/packed.hpp"
+#include "scene/animation.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -86,24 +87,42 @@ ModelView::~ModelView() {
     for (const auto& [file, texture] : textures_) SDL_ReleaseGPUTexture(device_, texture);
     for (SDL_GPUTexture* texture : terrain_textures_) SDL_ReleaseGPUTexture(device_, texture);
     if (fallback_texture_) SDL_ReleaseGPUTexture(device_, fallback_texture_);
+    if (pose_staging_) SDL_ReleaseGPUTransferBuffer(device_, pose_staging_);
     if (depth_) SDL_ReleaseGPUTexture(device_, depth_);
     if (repeat_sampler_) SDL_ReleaseGPUSampler(device_, repeat_sampler_);
     if (clamp_sampler_) SDL_ReleaseGPUSampler(device_, clamp_sampler_);
     if (pipeline_) SDL_ReleaseGPUGraphicsPipeline(device_, pipeline_);
 }
 
-std::size_t ModelView::add_model(const content::PrototypeTree& tree) {
+std::size_t ModelView::add_model(const content::PrototypeTree& tree, const content::VmoFile* shared, std::string_view animation) {
     Model model;
-    const auto add = [&](const content::PrototypeAssets& assets, const scene::Mat4& model_from_part) {
-        const scene::Mesh mesh = scene::build_mesh(assets.model);
+    const auto add = [&](const content::PrototypeAssets& assets, std::string_view name, const scene::Mat4& model_from_part) {
+        scene::Mesh mesh = scene::build_mesh(assets.model);
+        Animate animate;
+        if (!assets.model.bones.empty()) {
+            const content::VmoAnimation* found = scene::find_skeletal_animation(assets.model, assets.animations ? &*assets.animations : nullptr, shared, name);
+            if (!found) throw content::Error(assets.model_reference + ": no animation file names its bones");
+            const bool repeat = !content::plays_once(assets.prototype, found->name);
+            scene::skin(mesh.vertices, assets.model, scene::pose_bones(assets.model, *found, 0, repeat));
+            if (found->times.size() > 1) {
+                animate = [source = assets.model, clip = *found, repeat](float seconds, std::span<scene::Vertex> vertices) {
+                    scene::skin(vertices, source, scene::pose_bones(source, clip, seconds, repeat));
+                };
+            }
+        } else if (const bool repeat = !content::plays_once(assets.prototype, name);
+                   !name.empty() && name != "none" && scene::play_vertex_animation(mesh.vertices, assets.model, name, 0, repeat)) {
+            animate = [source = assets.model, clip = std::string(name), repeat](float seconds, std::span<scene::Vertex> vertices) {
+                scene::play_vertex_animation(vertices, source, clip, seconds, repeat);
+            };
+        }
         std::vector<Group> groups;
         for (const scene::MeshGroup& group : mesh.groups) {
             groups.push_back({.texture = texture_for(assets.textures[group.surface]), .sampler = repeat_sampler_, .first_index = group.first_index, .index_count = group.index_count});
         }
-        add_part(model, mesh, model_from_part, std::move(groups));
+        add_part(model, mesh, model_from_part, std::move(groups), std::move(animate));
     };
-    add(tree.root, scene::Mat4{});
-    for (const content::PrototypeChild& child : tree.children) add(child.assets, scene::placement(child.position, child.rotation));
+    add(tree.root, animation.empty() ? std::string_view(tree.root.default_animation) : animation, scene::Mat4{});
+    for (const content::PrototypeChild& child : tree.children) add(child.assets, child.assets.default_animation, scene::placement(child.position, child.rotation));
     models_.push_back(std::move(model));
     return models_.size() - 1;
 }
@@ -127,7 +146,7 @@ void ModelView::add_terrain(const content::MapTerrain& map) {
     place(models_.size() - 1, scene::Mat4{});
 }
 
-void ModelView::add_part(Model& model, const scene::Mesh& mesh, const scene::Mat4& model_from_part, std::vector<Group> groups) {
+void ModelView::add_part(Model& model, const scene::Mesh& mesh, const scene::Mat4& model_from_part, std::vector<Group> groups, Animate animate) {
     if (mesh.indices.empty()) return;
     for (const scene::Vertex& vertex : mesh.vertices) {
         const scene::Vec3 point = model_from_part.transform_point({vertex.position[0], vertex.position[1], vertex.position[2]});
@@ -141,7 +160,55 @@ void ModelView::add_part(Model& model, const scene::Mesh& mesh, const scene::Mat
     part.vertices = upload_buffer(SDL_GPU_BUFFERUSAGE_VERTEX, mesh.vertices.data(), static_cast<Uint32>(mesh.vertices.size() * sizeof(scene::Vertex)));
     part.indices = upload_buffer(SDL_GPU_BUFFERUSAGE_INDEX, mesh.indices.data(), static_cast<Uint32>(mesh.indices.size() * sizeof(std::uint32_t)));
     part.groups = std::move(groups);
+    if (animate) {
+        part.animate = std::move(animate);
+        part.posed = mesh.vertices;
+    }
     model.parts.push_back(std::move(part));
+}
+
+void ModelView::upload_poses(SDL_GPUCommandBuffer* commands, float seconds) {
+    Uint32 total = 0;
+    for (const Model& model : models_) {
+        for (const Part& part : model.parts) total += static_cast<Uint32>(part.posed.size() * sizeof(scene::Vertex));
+    }
+    if (total == 0) return;
+    if (total > pose_staging_size_) {
+        if (pose_staging_) SDL_ReleaseGPUTransferBuffer(device_, pose_staging_);
+        SDL_GPUTransferBufferCreateInfo info{};
+        info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+        info.size = total;
+        pose_staging_ = SDL_CreateGPUTransferBuffer(device_, &info);
+        require(pose_staging_, "Create pose staging buffer");
+        pose_staging_size_ = total;
+    }
+    // Cycling gives fresh memory and buffers while the GPU may still read the previous frame's.
+    auto* memory = static_cast<Uint8*>(SDL_MapGPUTransferBuffer(device_, pose_staging_, true));
+    require(memory, "Map pose staging buffer");
+    Uint32 offset = 0;
+    for (Model& model : models_) {
+        for (Part& part : model.parts) {
+            if (!part.animate) continue;
+            part.animate(seconds, part.posed);
+            std::memcpy(memory + offset, part.posed.data(), part.posed.size() * sizeof(scene::Vertex));
+            offset += static_cast<Uint32>(part.posed.size() * sizeof(scene::Vertex));
+        }
+    }
+    SDL_UnmapGPUTransferBuffer(device_, pose_staging_);
+
+    SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
+    offset = 0;
+    for (const Model& model : models_) {
+        for (const Part& part : model.parts) {
+            if (!part.animate) continue;
+            const auto size = static_cast<Uint32>(part.posed.size() * sizeof(scene::Vertex));
+            const SDL_GPUTransferBufferLocation source{.transfer_buffer = pose_staging_, .offset = offset};
+            const SDL_GPUBufferRegion destination{.buffer = part.vertices, .offset = 0, .size = size};
+            SDL_UploadToGPUBuffer(copy, &source, &destination, true);
+            offset += size;
+        }
+    }
+    SDL_EndGPUCopyPass(copy);
 }
 
 void ModelView::place(std::size_t model, const scene::Mat4& world_from_model) {
@@ -274,7 +341,11 @@ SDL_GPUTexture* ModelView::upload_texture(SDL_GPUTextureFormat format, Uint32 wi
     return texture;
 }
 
-void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32 width, Uint32 height, const scene::OrbitCamera& camera) {
+void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32 width, Uint32 height, const scene::OrbitCamera& camera, float seconds) {
+    if (seconds != posed_seconds_) {
+        upload_poses(commands, seconds);
+        posed_seconds_ = seconds;
+    }
     if (!depth_ || depth_width_ != width || depth_height_ != height) {
         if (depth_) SDL_ReleaseGPUTexture(device_, depth_);
         SDL_GPUTextureCreateInfo info{};

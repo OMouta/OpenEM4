@@ -506,8 +506,8 @@ TEST_CASE("A skeletal model keeps its bones, weights and blended vertices as sto
     REQUIRE(model.blends[0].position == std::array{-50, 0, 0});
     REQUIRE(model.blends[0].normal == std::array{0, 0, 256});
 
-    // Vertices in bone space cannot be drawn without a pose.
-    REQUIRE_THROWS_WITH(scene::build_mesh(model), ContainsSubstring("skeletal models are not drawn yet"));
+    // The mesh keeps each vertex in its bone's space until skin places it.
+    REQUIRE(scene::build_mesh(model).vertices[3].position[0] == 1.5f);
 
     const auto with = [](std::string_view from, std::string_view to) {
         std::string text(arm_text);
@@ -641,8 +641,8 @@ bool near(scene::Vec3 a, scene::Vec3 b) { return std::abs(a[0] - b[0]) < 1e-4f &
 }
 
 TEST_CASE("A time falls between the two frames whose milliseconds surround it") {
-    const auto is = [](std::vector<std::uint32_t> times, float seconds, std::size_t frame, std::size_t next, float blend) {
-        const scene::FrameTime time = scene::frame_at(times, seconds);
+    const auto is = [](std::vector<std::uint32_t> times, float seconds, std::size_t frame, std::size_t next, float blend, bool repeat = true) {
+        const scene::FrameTime time = scene::frame_at(times, seconds, repeat);
         return time.frame == frame && time.next == next && std::abs(time.blend - blend) < 1e-3f;
     };
     REQUIRE(is({100, 50, 1}, 0, 0, 1, 0));
@@ -655,6 +655,11 @@ TEST_CASE("A time falls between the two frames whose milliseconds surround it") 
     // A frame without time is passed over, so the pose jumps from it to the next.
     REQUIRE(is({100, 0, 50, 1}, 0.1f, 2, 3, 0));
     REQUIRE(is({1}, 5, 0, 0, 0));
+    // An animation that plays once holds its last frame, and its first before it starts.
+    REQUIRE(is({100, 50, 1}, 0.125f, 1, 2, 0.5f, false));
+    REQUIRE(is({100, 50, 1}, 0.1505f, 2, 2, 0, false));
+    REQUIRE(is({100, 50, 1}, 9, 2, 2, 0, false));
+    REQUIRE(is({100, 50, 1}, -1, 0, 1, 0, false));
 }
 
 TEST_CASE("A skeletal model is posed by its bones and placed by their weights as worked out by hand") {
@@ -667,7 +672,7 @@ TEST_CASE("A skeletal model is posed by its bones and placed by their weights as
     REQUIRE(bend == file.animation("bend"));
 
     std::vector<scene::Vertex> vertices(model.vertices.size());
-    const auto pose = [&](float seconds) { scene::skin(vertices, model, scene::pose_bones(model, *bend, seconds)); };
+    const auto pose = [&](float seconds) { scene::skin(vertices, model, scene::pose_bones(model, *bend, seconds, true)); };
 
     // The first frame is the bind pose. Vertex 3 is (2, 0, 0) in the upper bone and (-0.5, 0, 0) in
     // the lower one, whose origin is 2.5 units along the upper, so both put it at the same point.
@@ -709,7 +714,7 @@ TEST_CASE("A skeletal model is posed by its bones and placed by their weights as
     SECTION("an animation of other bones is rejected") {
         content::VmoAnimation fewer = *bend;
         fewer.transforms.pop_back();
-        REQUIRE_THROWS_WITH(scene::pose_bones(model, fewer, 0), ContainsSubstring("animation 'bend' does not move the model's 2 bones"));
+        REQUIRE_THROWS_WITH(scene::pose_bones(model, fewer, 0, true), ContainsSubstring("animation 'bend' does not move the model's 2 bones"));
     }
 }
 
@@ -717,7 +722,7 @@ TEST_CASE("A mirrored bone turns between frames and stays mirrored") {
     content::V3oModel model;
     model.bones.emplace_back().name = "flag";
     const content::VmoAnimation wave{.name = "wave", .times = {100, 1}, .transforms = {{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, 0}, {0, -1, 0, 0, 1, 0, 0, 0, 0, 0, -1, 0}}};
-    REQUIRE(near(scene::pose_bones(model, wave, 0.05f)[0].transform_point({1, 0, 1}), {0.707107f, 0.707107f, -1}));
+    REQUIRE(near(scene::pose_bones(model, wave, 0.05f, true)[0].transform_point({1, 0, 1}), {0.707107f, 0.707107f, -1}));
 }
 
 TEST_CASE("A vertex animation offsets the vertices each frame lists and blends between frames") {
@@ -733,7 +738,7 @@ TEST_CASE("A vertex animation offsets the vertices each frame lists and blends b
                 "A, 2, 0, 0, 900, 0, 0, 256\r\n");
     const content::V3oModel model = content::read_v3o(bytes_of(text));
     scene::Mesh mesh = scene::build_mesh(model);
-    const auto play = [&](float seconds) { REQUIRE(scene::play_vertex_animation(mesh.vertices, model, "lift", seconds)); };
+    const auto play = [&](float seconds, bool repeat = true) { REQUIRE(scene::play_vertex_animation(mesh.vertices, model, "lift", seconds, repeat)); };
 
     // lift0 lists no vertex, so every vertex is at its base.
     play(0);
@@ -753,10 +758,14 @@ TEST_CASE("A vertex animation offsets the vertices each frame lists and blends b
     play(0.3005f);
     REQUIRE(near(vec(mesh.vertices[4].position), {0, 0, 9.31f}));
     REQUIRE(near(vec(mesh.vertices[1].position), {2.5f, -2.5f, 0}));
+    // Played once, it holds lift2.
+    play(0.3005f, false);
+    REQUIRE(near(vec(mesh.vertices[4].position), {0, 0, 11.31f}));
+    REQUIRE(near(vec(mesh.vertices[0].position), {-2, -2.5f, 0}));
 
-    REQUIRE(!scene::play_vertex_animation(mesh.vertices, model, "lif", 0.1f));
-    REQUIRE(!scene::play_vertex_animation(mesh.vertices, model, "open", 0.1f));
-    REQUIRE(near(vec(mesh.vertices[4].position), {0, 0, 9.31f}));
+    REQUIRE(!scene::play_vertex_animation(mesh.vertices, model, "lif", 0.1f, true));
+    REQUIRE(!scene::play_vertex_animation(mesh.vertices, model, "open", 0.1f, true));
+    REQUIRE(near(vec(mesh.vertices[4].position), {0, 0, 11.31f}));
 }
 
 TEST_CASE("A logical name lists every candidate in search order and selects the first that exists") {
@@ -1637,7 +1646,12 @@ namespace {
 Bytes cart_prototype(std::u16string_view door_rotation = u"0.000 1.000 0.000 -1.000 0.000 0.000 0.000 0.000 1.000") {
     Bytes file;
     file.text(u"mod:Prototypes/Props/cart.e4p").u32(1);
-    file.open(u"Prototype", 2);
+    file.open(u"Prototype", 4);
+    file.open(u"defanim", 0).u32(1).string(u"name", u"roll");
+    file.open(u"animations", 2);
+    file.open(u"animation", 0).u32(3).string(u"name", u"roll").integer(u"mode", 1).real(u"speed", 1);
+    file.open(u"animation", 0).u32(3).string(u"name", u"open").integer(u"mode", 0).real(u"speed", 1);
+    file.u32(0);  // attributes of "animations"
     file.open(u"Wheels", 1);
     file.open(u"Child", 0).u32(6);
     file.string(u"Filename", u"mod:Prototypes/Props/crate.e4p").real(u"PosX", 30.5f).real(u"PosY", -12).integer(u"PosZ", 4);
@@ -1709,7 +1723,13 @@ TEST_CASE("A prototype's children load with the placement the ambulance render c
 
     const content::PrototypeTree tree = content::load_prototype_tree(roots, "mod:Prototypes/Props/cart.e4p");
     REQUIRE(tree.root.model.triangles.size() == 6);
+    REQUIRE(tree.root.default_animation == "roll");
+    // Mode 0 plays once; other modes and unlisted names repeat.
+    REQUIRE(content::plays_once(tree.root.prototype, "open"));
+    REQUIRE(!content::plays_once(tree.root.prototype, "roll"));
+    REQUIRE(!content::plays_once(tree.root.prototype, "close"));
     REQUIRE(tree.children.size() == 2);
+    REQUIRE(tree.children[0].assets.default_animation.empty());
     REQUIRE(tree.children[0].group == "Wheels");
     REQUIRE(tree.children[0].reference == "mod:Prototypes/Props/crate.e4p");
     REQUIRE(tree.children[0].position == std::array{30.5f, -12.0f, 4.0f});
@@ -1749,13 +1769,19 @@ TEST_CASE("A prototype's children load with the placement the ambulance render c
         REQUIRE_THAT(bare.unloaded_children[0], ContainsSubstring("mod:Prototypes/Props/cart.e4p: Wheels child mod:Prototypes/Props/crate.e4p: "
                                                                   "'mod:Models/Props/lid.v3o' not found (tried "));
     }
-    SECTION("a skeletal child is reported and left out") {
+    SECTION("a skeletal model loads with the animation file beside it, if there is one") {
         root.write("Models/Props/crate.v3o", bytes_of(arm_text));
+        const content::PrototypeTree bare = content::load_prototype_tree(roots, "mod:Prototypes/Props/cart.e4p");
+        REQUIRE(bare.children.size() == 2);
+        REQUIRE(!bare.root.animations);
+        root.write("Models/Props/crate.vmo", arm_vmo().data);
         const content::PrototypeTree skeletal = content::load_prototype_tree(roots, "mod:Prototypes/Props/cart.e4p");
-        REQUIRE(skeletal.children.empty());
-        REQUIRE(skeletal.unloaded_children.size() == 2);
-        REQUIRE_THAT(skeletal.unloaded_children[0],
-                     ContainsSubstring("mod:Prototypes/Props/cart.e4p: Wheels child mod:Prototypes/Props/crate.e4p: skeletal models are not drawn yet"));
+        REQUIRE(skeletal.unloaded_children.empty());
+        REQUIRE(skeletal.root.animations->animations.size() == 2);
+        REQUIRE(skeletal.children[1].assets.animations->bones.size() == 2);
+        root.write("Models/Props/crate.vmo", bytes_of("VMOT"));
+        REQUIRE_THROWS_WITH(content::load_prototype_tree(roots, "mod:Prototypes/Props/cart.e4p"),
+                            ContainsSubstring("mod:Prototypes/Props/cart.e4p: mod:Models/Props/crate.vmo: VMO offset 4: file ends inside a value"));
     }
 }
 
