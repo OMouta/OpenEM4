@@ -31,6 +31,7 @@ The [technical report, section 8](OpenEM4-Technical-Research.md#8-technology-dec
 | SDL, SDL_shadercross, Recast & Detour | zlib | Build or link the libraries with their notices; use authored shaders, geometry and routing cases. Account separately for shader compiler dependencies. |
 | Flecs, EnTT, Jolt Physics, Dear ImGui | MIT | Use library APIs with authored scenes; retain applicable notices in distributed copies. |
 | miniaudio | Public domain or MIT No Attribution | Use authored or generated audio; track any optional decoder separately. |
+| zlib | zlib | Inflate packed models. Compile only the inflate sources and ship the licence text; test with authored streams. |
 | Catch2 | Boost Software License 1.0 | Run and distribute independently authored tests under the applicable dependency terms. |
 | Tracy, CMake; Ninja | BSD-3-Clause for Tracy and CMake; Apache-2.0 for Ninja | Instrument or build public tests. Record the tools used; preserve applicable terms when bundling them. |
 | Apple Xcode/Metal tools, Microsoft PIX, GitHub Actions | Vendor tools and hosted service under their respective terms | Use native tooling and CI for authored workloads. The project does not need to redistribute profiler binaries, SDKs or hosted runner images for these tests. |

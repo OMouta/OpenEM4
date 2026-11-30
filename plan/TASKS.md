@@ -47,8 +47,26 @@ Partial evidence: [Windows reference machine, scenario definitions and first mis
 
 Requires T00 and T02 for implementation.
 
+**Partial, Windows verified.** `src/content` reads binary E4P trees and static V3O models, packed or plain text. From a logical prototype path it loads the model named by `ModelName` and the header of each texture its surfaces name, all from one content root. Inflate comes from zlib 1.4 (zlib licence), revision `99623ef7097352da7993ba614161fd6a311e046e`. `ctest --preset native` passes on authored fixtures with MSVC 19.50. With `OPENEM4_GAME_DATA` set to the Steam Deluxe Data directory, the same test binary loads `mod:Prototypes/Vehicles/Ambulance/itw.e4p` and reproduces 1 surface, 1,183 vertices, 876 triangles and a 256×256 DXT1 texture. The macOS build has not run.
+
+A one-off local run of both readers over the installed content:
+
+| Root | E4P read | V3O decoded |
+|---|---:|---:|
+| Data | 4,293 of 4,295 | 3,457 of 3,866 |
+| Los Angeles Mod v2.1 | 818 of 818 | 691 of 800 |
+| Beaverhead County Modification V1.5 | 2,659 of 2,659 | 2,567 of 2,878 |
+| Montana Mod 2.5 Public | 1,413 of 1,413 | 1,205 of 1,312 |
+| LA - South Central | 2,619 of 2,619 | 2,181 of 2,492 |
+
+- The two unread base prototypes, PersonPhysics and PersonChildPhysics, are UTF-16 XML text under the `.e4p` extension.
+- 405 base models carry muscle or skeletal animation records, which the decoder rejects by name. Three more animated base models are cut short inside their animation data. One base model has stray bytes before its first header.
+- 130 base packed models, and most of LA Mod's, end without the final deflate block and checksum. The decoder accepts a stream that inflates to exactly the declared size. All 3,866 base models share one 20-byte packed header layout.
+- Most mod models are plain text, some without count headers. Mod variants still rejected: vertex records with 11 values, surface records with 17, empty integer fields, a second binary container starting `c4 20 94 02`, and DDS images saved as `.v3o`.
+- In the ITW model the BOX record equals the vertex bounds divided by 100 and rounded outward, so its positions are hundredths of a unit. Normals have length 256. Other field units are open.
+
 - [ ] Mount a selected base installation and one mod read-only. Trace logical name, candidate roots and selected file. Probe explicit prefixes, relative references, missing overrides, slash direction, case collisions and locale fallback using distinguishable, user-authored inputs. Record original behaviour before fixing search order.
-- [ ] Implement bounded E4P tree reading and V3O model decoding. From a supplied logical prototype path, resolve mesh and material references. Reproduce the ITW counts in T00 and pass an independently authored fixture with different filenames and geometry.
+- [x] Implement bounded E4P tree reading and V3O model decoding. From a supplied logical prototype path, resolve mesh and material references. Reproduce the ITW counts in T00 and pass an independently authored fixture with different filenames and geometry.
 - [ ] Read E4M scene references and EFT terrain. Load LA freeplay's differently named texture and the base campaign texture referenced by LA missions. Determine the original winner for dfreeplay.eft. Test terrain orientation and height with an asymmetric map.
 - [ ] Inventory variants across available editions/mods. Record signatures, sizes, coordinate units, axis order, field meaning and unsupported cases separately. Compare editor outputs after changing one property at a time. Distinguish morph animation, skeletons, named children, collisions, lights and particle definitions.
 - [ ] Validate archive paths, links, input sizes, recursion and decompression bounds. Exercise truncated assets, missing dependencies and collisions. A failed import must identify the logical file and leave source content and previous valid cache entries intact.

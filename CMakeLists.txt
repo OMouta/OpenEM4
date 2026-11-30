@@ -17,7 +17,9 @@ set(SDL_STATIC ON)
 set(SDL_TEST_LIBRARY OFF)
 FetchContent_Declare(SDL URL https://codeload.github.com/libsdl-org/SDL/tar.gz/f00dc919ca35b9756316e86c4777392de442f9b2)
 FetchContent_Declare(Catch2 URL https://codeload.github.com/catchorg/Catch2/tar.gz/5010924c4d8e912e64fd64a11819eecacf572c06)
-FetchContent_MakeAvailable(SDL Catch2)
+# Only the inflate sources are compiled, so zlib's own build files are skipped.
+FetchContent_Declare(zlib URL https://codeload.github.com/madler/zlib/tar.gz/99623ef7097352da7993ba614161fd6a311e046e SOURCE_SUBDIR unused)
+FetchContent_MakeAvailable(SDL Catch2 zlib)
 
 set(OPENEM4_SHADER_DIR "" CACHE PATH "Optional directory of precompiled triangle shaders")
 set(output_dir "${CMAKE_CURRENT_BINARY_DIR}/bin")
@@ -42,11 +44,18 @@ add_executable(openem4 src/main.cpp ${shader_outputs})
 set_target_properties(openem4 PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${output_dir}")
 target_link_libraries(openem4 PRIVATE SDL3::SDL3)
 configure_file("${sdl_SOURCE_DIR}/LICENSE.txt" "${output_dir}/licenses/SDL.txt" COPYONLY)
+
+add_library(openem4_content STATIC src/content/dds.cpp src/content/e4p.cpp src/content/prototype.cpp src/content/v3o.cpp
+  "${zlib_SOURCE_DIR}/adler32.c" "${zlib_SOURCE_DIR}/crc32.c" "${zlib_SOURCE_DIR}/inffast.c"
+  "${zlib_SOURCE_DIR}/inflate.c" "${zlib_SOURCE_DIR}/inftrees.c" "${zlib_SOURCE_DIR}/zutil.c")
+target_include_directories(openem4_content PUBLIC src PRIVATE "${zlib_SOURCE_DIR}")
+configure_file("${zlib_SOURCE_DIR}/LICENSE" "${output_dir}/licenses/zlib.txt" COPYONLY)
+
 enable_testing()
-add_executable(openem4_tests tests/triangle.cpp)
-target_link_libraries(openem4_tests PRIVATE Catch2::Catch2WithMain)
+add_executable(openem4_tests tests/content.cpp tests/triangle.cpp)
+target_link_libraries(openem4_tests PRIVATE Catch2::Catch2WithMain openem4_content)
 target_include_directories(openem4_tests PRIVATE src)
 target_compile_definitions(openem4_tests PRIVATE OPENEM4_SHADER_FORMAT="${shader_format}")
 add_dependencies(openem4_tests openem4)
-add_test(NAME triangle_texture COMMAND openem4_tests)
-set_tests_properties(triangle_texture PROPERTIES WORKING_DIRECTORY "${output_dir}")
+add_test(NAME openem4_tests COMMAND openem4_tests)
+set_tests_properties(openem4_tests PROPERTIES WORKING_DIRECTORY "${output_dir}")
