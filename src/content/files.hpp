@@ -11,11 +11,12 @@
 namespace content {
 // Content roots in the order they are searched, for example a mod directory then the base Data
 // directory. Which one the original picks when both hold a file is not confirmed, so the
-// caller chooses the order.
+// caller chooses the order. The last root is the base installation, the only one searched for
+// "base:" names.
 using Roots = std::span<const std::filesystem::path>;
 
-// Maps "mod:Dir/file.ext" onto one root. Throws Error for other prefixes and for paths that
-// would leave the root. Does not check that the file exists.
+// Maps "mod:Dir/file.ext" or "base:Dir/file.ext" onto one root. Throws Error for other prefixes
+// and for paths that would leave the root. Does not check that the file exists.
 std::filesystem::path resolve_logical(const std::filesystem::path& root, std::string_view logical);
 
 struct Candidate {

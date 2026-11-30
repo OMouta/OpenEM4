@@ -4,11 +4,12 @@
 
 namespace content {
 std::filesystem::path resolve_logical(const std::filesystem::path& root, std::string_view logical) {
-    constexpr std::string_view prefix = "mod:";
-    if (!logical.starts_with(prefix)) throw Error("'" + std::string(logical) + "' has no supported prefix");
+    std::string_view rest;
+    if (logical.starts_with("mod:")) rest = logical.substr(4);
+    else if (logical.starts_with("base:")) rest = logical.substr(5);
+    else throw Error("'" + std::string(logical) + "' has no supported prefix");
 
     std::filesystem::path file = root;
-    std::string_view rest = logical.substr(prefix.size());
     while (!rest.empty()) {
         const std::size_t slash = std::min(rest.find_first_of("/\\"), rest.size());
         const std::string_view part = rest.substr(0, slash);
@@ -24,7 +25,9 @@ std::filesystem::path resolve_logical(const std::filesystem::path& root, std::st
 
 Lookup trace_logical(Roots roots, std::string_view logical) {
     Lookup lookup;
-    for (const std::filesystem::path& root : roots) {
+    // The original game opened Data's copy of a "base:" name even where the mod held one.
+    const Roots searched = logical.starts_with("base:") && !roots.empty() ? roots.last(1) : roots;
+    for (const std::filesystem::path& root : searched) {
         std::filesystem::path file = resolve_logical(root, logical);
         const bool exists = std::filesystem::is_regular_file(file);
         if (exists && lookup.selected.empty()) lookup.selected = file;

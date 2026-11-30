@@ -322,6 +322,18 @@ TEST_CASE("A logical name lists every candidate in search order and selects the 
             REQUIRE(text_of(lookup.selected) == "base only");
         }
     }
+    SECTION("a base: name is looked for only in the last root") {
+        for (const char* logical : {"base:Maps/shared.eft", "base:/Maps/shared.eft"}) {
+            const content::Lookup lookup = content::trace_logical(roots, logical);
+            REQUIRE(lookup.candidates.size() == 1);
+            REQUIRE(lookup.candidates[0].file == base / "Maps/shared.eft");
+            REQUIRE(lookup.candidates[0].exists);
+            REQUIRE(text_of(lookup.selected) == "base copy");
+        }
+        root.write("mod/Maps/mod_only.eft", bytes_of("mod only"));
+        REQUIRE_THROWS_WITH(content::find_logical(roots, "base:Maps/mod_only.eft"),
+                            ContainsSubstring("'base:Maps/mod_only.eft' not found (tried " + (base / "Maps/mod_only.eft").generic_string() + ")"));
+    }
     SECTION("a file in no root names every candidate it tried") {
         const content::Lookup lookup = content::trace_logical(roots, "mod:Maps/none.eft");
         REQUIRE(lookup.candidates.size() == 2);
@@ -336,7 +348,8 @@ TEST_CASE("A logical name lists every candidate in search order and selects the 
         for (const char* logical : {"Maps/shared.eft", "shared.eft", "lang:strings.xml", "C:/Windows/win.ini"}) {
             REQUIRE_THROWS_WITH(content::trace_logical(roots, logical), ContainsSubstring("has no supported prefix"));
         }
-        for (const char* logical : {"mod:Maps/../../outside.eft", "mod:..\\outside.eft", "mod:./Maps/shared.eft", "mod:C:/Windows/win.ini"}) {
+        for (const char* logical : {"mod:Maps/../../outside.eft", "mod:..\\outside.eft", "mod:./Maps/shared.eft", "mod:C:/Windows/win.ini",
+                                    "base:../outside.eft"}) {
             REQUIRE_THROWS_WITH(content::trace_logical(roots, logical), ContainsSubstring("leaves the content root"));
         }
     }
@@ -647,6 +660,13 @@ TEST_CASE("A map finds its terrain across content roots in the order given") {
         const content::MapTerrain map = content::load_map_terrain(roots, "mod:Maps/yard.e4m");
         REQUIRE(map.terrain_file == root.path / "mod/Maps/shared.eft");
         REQUIRE(map.terrain.columns == 1);
+    }
+    SECTION("a base: terrain comes from the last root even when the first holds it") {
+        root.write("mod/Maps/yard.e4m", map_file(292, "base:/Maps/shared.eft").data);
+        root.write("mod/Maps/shared.eft", terrain_file(1, 1).data);
+        const content::MapTerrain map = content::load_map_terrain(roots, "mod:Maps/yard.e4m");
+        REQUIRE(map.terrain_file == root.path / "base/Maps/shared.eft");
+        REQUIRE(map.terrain.columns == 3);
     }
     SECTION("a missing terrain names the map and the reference") {
         std::filesystem::remove(root.path / "base/Maps/shared.eft");
