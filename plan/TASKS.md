@@ -36,8 +36,10 @@ The native workflow builds on Windows x64 and macOS ARM64 using authored content
 
 Requires a lawful working reference. Begin before optimizing the replacement.
 
+Partial evidence: [Windows reference machine, scenario definitions and first mission capture](OpenEM4-Windows-Baseline.md). Mission 01 loaded and memory sampling succeeded. A second run recorded 25 seconds of foreground frame intervals. Time to playable, repeat runs, the two-speed comparison and long-session stability remain open.
+
 - [ ] Record actual Windows CPU, GPU, memory, OS, driver, executable hash, enabled tweaks, profile, game speed, display mode and physical resolution. Identify the M5 Air configuration and access to an older Apple Silicon machine and a Windows integrated GPU.
-- [ ] Define repeatable reference scenarios: dispatch and return, patient treatment and transport, interrupted movement, a spreading fire, a freeplay incident and a mod reload. Record start conditions, player actions, visible outcomes and timing precision. Use ordinary play or editor-authored cases.
+- [x] Define repeatable reference scenarios: dispatch and return, patient treatment and transport, interrupted movement, a spreading fire, a freeplay incident and a mod reload. Record start conditions, player actions, visible outcomes and timing precision. Use ordinary play or editor-authored cases.
 - [ ] Measure original Windows frame intervals, time to playable state, process memory and long-session stability. Separate cold import, warm application cache and OS cache state. Repeat runs to estimate variance. Mark unavailable internal counters as missing.
 - [ ] Capture a mission run at two game speeds or display rates. Establish which observations can be compared exactly, which require timing windows and which vary across original runs. Preserve a reference record another tester can repeat.
 
