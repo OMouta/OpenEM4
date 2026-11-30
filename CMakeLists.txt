@@ -50,7 +50,7 @@ configure_file("${sdl_SOURCE_DIR}/LICENSE.txt" "${output_dir}/licenses/SDL.txt" 
 
 add_library(openem4_content STATIC src/content/bytes.cpp src/content/dds.cpp src/content/e4m.cpp src/content/e4p.cpp
   src/content/eft.cpp src/content/files.cpp src/content/map.cpp src/content/packed.cpp src/content/prototype.cpp
-  src/content/v3o.cpp src/content/vmo.cpp src/scene/mesh.cpp
+  src/content/v3o.cpp src/content/vmo.cpp src/scene/animation.cpp src/scene/mesh.cpp
   "${zlib_SOURCE_DIR}/adler32.c" "${zlib_SOURCE_DIR}/crc32.c" "${zlib_SOURCE_DIR}/inffast.c"
   "${zlib_SOURCE_DIR}/inflate.c" "${zlib_SOURCE_DIR}/inftrees.c" "${zlib_SOURCE_DIR}/zutil.c")
 target_include_directories(openem4_content PUBLIC src PRIVATE "${zlib_SOURCE_DIR}")

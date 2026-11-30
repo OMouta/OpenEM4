@@ -1,0 +1,229 @@
+#include "scene/animation.hpp"
+#include "content/error.hpp"
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <string>
+#include <utility>
+
+namespace scene {
+namespace {
+using Rows = std::array<float, 12>;  // The first three rows of a 4x4 matrix.
+
+struct Quaternion {
+    float w, x, y, z;
+};
+
+// The rotation of a matrix whose upper 3x3 part is orthonormal with determinant 1.
+Quaternion rotation_of(const Rows& m) {
+    const float trace = m[0] + m[5] + m[10];
+    if (trace > 0) {
+        const float s = 2 * std::sqrt(trace + 1);
+        return {s / 4, (m[9] - m[6]) / s, (m[2] - m[8]) / s, (m[4] - m[1]) / s};
+    }
+    if (m[0] > m[5] && m[0] > m[10]) {
+        const float s = 2 * std::sqrt(1 + m[0] - m[5] - m[10]);
+        return {(m[9] - m[6]) / s, s / 4, (m[1] + m[4]) / s, (m[2] + m[8]) / s};
+    }
+    if (m[5] > m[10]) {
+        const float s = 2 * std::sqrt(1 + m[5] - m[0] - m[10]);
+        return {(m[2] - m[8]) / s, (m[1] + m[4]) / s, s / 4, (m[6] + m[9]) / s};
+    }
+    const float s = 2 * std::sqrt(1 + m[10] - m[0] - m[5]);
+    return {(m[4] - m[1]) / s, (m[2] + m[8]) / s, (m[6] + m[9]) / s, s / 4};
+}
+
+Quaternion slerp(Quaternion a, Quaternion b, float t) {
+    float cosine = a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z;
+    if (cosine < 0) {
+        b = {-b.w, -b.x, -b.y, -b.z};
+        cosine = -cosine;
+    }
+    float wa = 1 - t, wb = t;
+    if (cosine < 0.9995f) {
+        const float angle = std::acos(cosine);
+        wa = std::sin(wa * angle) / std::sin(angle);
+        wb = std::sin(wb * angle) / std::sin(angle);
+    }
+    const Quaternion q{wa * a.w + wb * b.w, wa * a.x + wb * b.x, wa * a.y + wb * b.y, wa * a.z + wb * b.z};
+    const float length = std::sqrt(q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z);
+    return {q.w / length, q.x / length, q.y / length, q.z / length};
+}
+
+Mat4 matrix(const Rows& rows) {
+    Mat4 m;
+    for (int row = 0; row < 3; ++row) {
+        for (int column = 0; column < 4; ++column) m.at(row, column) = rows[row * 4 + column];
+    }
+    return m;
+}
+
+float determinant(const Rows& m) {
+    return m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8]) + m[2] * (m[4] * m[9] - m[5] * m[8]);
+}
+
+// Some mod files mirror a bone, the same way in every frame. The mirror is taken out of both
+// rotations before they are blended and put back after.
+Mat4 interpolate(const Rows& from, const Rows& to, float t) {
+    if (t == 0 || from == to) return matrix(from);
+    const bool mirrored = determinant(from) < 0;
+    if (mirrored != (determinant(to) < 0)) return matrix(t < 0.5f ? from : to);
+    const auto unmirrored = [&](Rows m) {
+        if (mirrored) {
+            for (int row = 0; row < 3; ++row) m[row * 4 + 2] = -m[row * 4 + 2];
+        }
+        return m;
+    };
+    const auto [w, x, y, z] = slerp(rotation_of(unmirrored(from)), rotation_of(unmirrored(to)), t);
+    const float sign = mirrored ? -1.0f : 1.0f;
+    Mat4 m;
+    m.at(0, 0) = 1 - 2 * (y * y + z * z);
+    m.at(0, 1) = 2 * (x * y - w * z);
+    m.at(0, 2) = sign * 2 * (x * z + w * y);
+    m.at(1, 0) = 2 * (x * y + w * z);
+    m.at(1, 1) = 1 - 2 * (x * x + z * z);
+    m.at(1, 2) = sign * 2 * (y * z - w * x);
+    m.at(2, 0) = 2 * (x * z - w * y);
+    m.at(2, 1) = 2 * (y * z + w * x);
+    m.at(2, 2) = sign * (1 - 2 * (x * x + y * y));
+    for (int row = 0; row < 3; ++row) m.at(row, 3) = from[row * 4 + 3] + t * (to[row * 4 + 3] - from[row * 4 + 3]);
+    return m;
+}
+
+bool names_bones_of(const content::VmoFile* file, const content::V3oModel& model) {
+    return file && std::ranges::equal(file->bones, model.bones, {}, {}, &content::V3oBone::name);
+}
+
+Vec3 rotate(const Mat4& m, Vec3 v) {
+    return {m.at(0, 0) * v[0] + m.at(0, 1) * v[1] + m.at(0, 2) * v[2], m.at(1, 0) * v[0] + m.at(1, 1) * v[1] + m.at(1, 2) * v[2],
+            m.at(2, 0) * v[0] + m.at(2, 1) * v[1] + m.at(2, 2) * v[2]};
+}
+
+// Stored positions are hundredths of a unit and normals have length 256.
+Vec3 position_of(const std::array<std::int32_t, 3>& stored) {
+    return {static_cast<float>(stored[0]) / 100, static_cast<float>(stored[1]) / 100, static_cast<float>(stored[2]) / 100};
+}
+Vec3 normal_of(const std::array<std::int32_t, 3>& stored) {
+    return {static_cast<float>(stored[0]) / 256, static_cast<float>(stored[1]) / 256, static_cast<float>(stored[2]) / 256};
+}
+
+void set_normal(Vertex& vertex, Vec3 normal) {
+    const float length = std::sqrt(dot(normal, normal));
+    if (length == 0) return;
+    for (int i = 0; i < 3; ++i) vertex.normal[i] = normal[i] / length;
+}
+}
+
+FrameTime frame_at(std::span<const std::uint32_t> times, float seconds) {
+    std::uint64_t total = 0;
+    for (const std::uint32_t time : times) total += time;
+    if (times.size() < 2 || total == 0) return {0, 0, 0};
+    double milliseconds = std::fmod(static_cast<double>(seconds) * 1000, static_cast<double>(total));
+    if (milliseconds < 0) milliseconds += static_cast<double>(total);
+    double start = 0;
+    for (std::size_t i = 0; i < times.size(); ++i) {
+        if (milliseconds < start + times[i]) return {i, (i + 1) % times.size(), static_cast<float>((milliseconds - start) / times[i])};
+        start += times[i];
+    }
+    return {0, 1, 0};
+}
+
+const content::VmoAnimation* find_skeletal_animation(const content::V3oModel& model, const content::VmoFile* own, const content::VmoFile* shared,
+                                                     std::string_view name) {
+    if (!names_bones_of(own, model)) own = nullptr;
+    if (!names_bones_of(shared, model)) shared = nullptr;
+    for (const std::string_view wanted : {name, std::string_view("BindPose")}) {
+        for (const content::VmoFile* file : {own, shared}) {
+            if (const content::VmoAnimation* animation = file ? file->animation(wanted) : nullptr) return animation;
+        }
+    }
+    return own ? &own->animations.front() : nullptr;
+}
+
+std::vector<Mat4> pose_bones(const content::V3oModel& model, const content::VmoAnimation& animation, float seconds) {
+    const std::size_t bones = model.bones.size();
+    if (animation.times.empty() || animation.transforms.size() != animation.times.size() * bones) {
+        throw content::Error("animation '" + animation.name + "' does not move the model's " + std::to_string(bones) + " bones");
+    }
+    const FrameTime time = frame_at(animation.times, seconds);
+    std::vector<Mat4> pose(bones);
+    for (std::size_t bone = 0; bone < bones; ++bone) {
+        const Mat4 local = interpolate(animation.transforms[time.frame * bones + bone], animation.transforms[time.next * bones + bone], time.blend);
+        // A parent comes before its children, as the model reader checks.
+        const std::optional<std::uint32_t> parent = model.bones[bone].parent;
+        pose[bone] = parent ? pose[*parent] * local : local;
+    }
+    return pose;
+}
+
+void skin(std::span<Vertex> vertices, const content::V3oModel& model, std::span<const Mat4> model_from_bone) {
+    if (vertices.size() != model.vertices.size() || model_from_bone.size() != model.bones.size()) {
+        throw content::Error("skinning needs one vertex per model vertex and one transform per bone");
+    }
+    std::map<std::pair<std::uint32_t, std::uint32_t>, const content::V3oBlend*> blends;  // By vertex and bone.
+    for (const content::V3oBlend& blend : model.blends) blends.emplace(std::pair(blend.vertex, blend.bone), &blend);
+
+    struct Sum {
+        Vec3 position{}, normal{};
+        float weight = 0;
+    };
+    std::vector<Sum> sums(vertices.size());
+    for (std::uint32_t bone = 0; bone < model.bones.size(); ++bone) {
+        const Mat4& transform = model_from_bone[bone];
+        for (const content::V3oBone::Weight& weight : model.bones[bone].weights) {
+            const auto blend = blends.find({weight.vertex, bone});
+            const content::V3oVertex& vertex = model.vertices[weight.vertex];
+            const Vec3 position = transform.transform_point(position_of(blend != blends.end() ? blend->second->position : vertex.position));
+            const Vec3 normal = rotate(transform, normal_of(blend != blends.end() ? blend->second->normal : vertex.normal));
+            Sum& sum = sums[weight.vertex];
+            const auto w = static_cast<float>(weight.weight);
+            for (int i = 0; i < 3; ++i) {
+                sum.position[i] += w * position[i];
+                sum.normal[i] += w * normal[i];
+            }
+            sum.weight += w;
+        }
+    }
+    // Every installed skeletal model gives each vertex weights that sum to 1022 to 1024 in the
+    // base game, and above zero everywhere.
+    for (std::size_t i = 0; i < vertices.size(); ++i) {
+        if (sums[i].weight <= 0) continue;
+        for (int axis = 0; axis < 3; ++axis) vertices[i].position[axis] = sums[i].position[axis] / sums[i].weight;
+        set_normal(vertices[i], sums[i].normal);
+    }
+}
+
+bool play_vertex_animation(std::span<Vertex> vertices, const content::V3oModel& model, std::string_view name, float seconds) {
+    if (vertices.size() != model.vertices.size()) throw content::Error("a vertex animation needs one vertex per model vertex");
+    std::vector<const content::V3oMuscleFrame*> frames;
+    std::vector<std::uint32_t> times;
+    for (const content::V3oMuscleFrame& frame : model.muscle_frames) {
+        const std::string_view number = std::string_view(frame.name).substr(std::min(name.size(), frame.name.size()));
+        if (!frame.name.starts_with(name) || number.empty() || !std::ranges::all_of(number, [](char c) { return c >= '0' && c <= '9'; })) continue;
+        frames.push_back(&frame);
+        times.push_back(static_cast<std::uint32_t>(std::max(frame.value, 0)));
+    }
+    if (frames.empty()) return false;
+
+    for (std::size_t i = 0; i < vertices.size(); ++i) {
+        const Vec3 position = position_of(model.vertices[i].position), normal = normal_of(model.vertices[i].normal);
+        std::ranges::copy(position, vertices[i].position);
+        std::ranges::copy(normal, vertices[i].normal);
+    }
+    const FrameTime time = frame_at(times, seconds);
+    for (const auto [frame, share] : {std::pair(frames[time.frame], 1 - time.blend), std::pair(frames[time.next], time.blend)}) {
+        if (share == 0) continue;
+        for (const content::V3oMuscleFrame::Vertex& moved : frame->vertices) {
+            Vertex& vertex = vertices[moved.vertex];
+            const Vec3 offset = position_of(moved.position);
+            for (int i = 0; i < 3; ++i) vertex.position[i] += share * offset[i];
+            // 3% of base frame normals are zero; those vertices keep their base normal.
+            if (!moved.normal || *moved.normal == std::array<std::int32_t, 3>{}) continue;
+            const Vec3 base = normal_of(model.vertices[moved.vertex].normal), normal = normal_of(*moved.normal);
+            for (int i = 0; i < 3; ++i) vertex.normal[i] += share * (normal[i] - base[i]);
+        }
+    }
+    for (Vertex& vertex : vertices) set_normal(vertex, {vertex.normal[0], vertex.normal[1], vertex.normal[2]});
+    return true;
+}
+}

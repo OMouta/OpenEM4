@@ -3,6 +3,7 @@
 #include "content/packed.hpp"
 #include "content/prototype.hpp"
 #include "content/vmo.hpp"
+#include "scene/animation.hpp"
 #include "scene/mesh.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
@@ -632,6 +633,130 @@ TEST_CASE("An authored animation file reads back with its bones, frame times and
     longer.push_back(std::byte{0});
     REQUIRE_THROWS_WITH(read(longer), ContainsSubstring("1 bytes follow the last animation"));
     REQUIRE_THROWS_WITH(read(std::vector<std::byte>(good.begin(), good.end() - 1)), ContainsSubstring("file ends inside a value"));
+}
+
+namespace {
+scene::Vec3 vec(const float (&value)[3]) { return {value[0], value[1], value[2]}; }
+bool near(scene::Vec3 a, scene::Vec3 b) { return std::abs(a[0] - b[0]) < 1e-4f && std::abs(a[1] - b[1]) < 1e-4f && std::abs(a[2] - b[2]) < 1e-4f; }
+}
+
+TEST_CASE("A time falls between the two frames whose milliseconds surround it") {
+    const auto is = [](std::vector<std::uint32_t> times, float seconds, std::size_t frame, std::size_t next, float blend) {
+        const scene::FrameTime time = scene::frame_at(times, seconds);
+        return time.frame == frame && time.next == next && std::abs(time.blend - blend) < 1e-3f;
+    };
+    REQUIRE(is({100, 50, 1}, 0, 0, 1, 0));
+    REQUIRE(is({100, 50, 1}, 0.075f, 0, 1, 0.75f));
+    REQUIRE(is({100, 50, 1}, 0.125f, 1, 2, 0.5f));
+    // The last frame leads back to the first, and the animation repeats.
+    REQUIRE(is({100, 50, 1}, 0.1505f, 2, 0, 0.5f));
+    REQUIRE(is({100, 50, 1}, 0.226f, 0, 1, 0.75f));
+    REQUIRE(is({100, 50, 1}, -0.076f, 0, 1, 0.75f));
+    // A frame without time is passed over, so the pose jumps from it to the next.
+    REQUIRE(is({100, 0, 50, 1}, 0.1f, 2, 3, 0));
+    REQUIRE(is({1}, 5, 0, 0, 0));
+}
+
+TEST_CASE("A skeletal model is posed by its bones and placed by their weights as worked out by hand") {
+    std::string text(arm_text);
+    // Vertex 4's normal points along the lower bone, so turning the bones turns it.
+    text.replace(text.find("D, 150, 0, 0, 0, 0, 256"), 23, "D, 150, 0, 0, 256, 0, 0");
+    const content::V3oModel model = content::read_v3o(bytes_of(text));
+    const content::VmoFile file = content::read_vmo(arm_vmo().data);
+    const content::VmoAnimation* bend = scene::find_skeletal_animation(model, &file, nullptr, "bend");
+    REQUIRE(bend == file.animation("bend"));
+
+    std::vector<scene::Vertex> vertices(model.vertices.size());
+    const auto pose = [&](float seconds) { scene::skin(vertices, model, scene::pose_bones(model, *bend, seconds)); };
+
+    // The first frame is the bind pose. Vertex 3 is (2, 0, 0) in the upper bone and (-0.5, 0, 0) in
+    // the lower one, whose origin is 2.5 units along the upper, so both put it at the same point.
+    // Vertex 4, 1.5 units along the lower bone, is 4 units along the arm.
+    pose(0);
+    REQUIRE(near(vec(vertices[0].position), {0, -0.5f, 1}));
+    REQUIRE(near(vec(vertices[2].position), {2, 0, 1}));
+    REQUIRE(near(vec(vertices[3].position), {4, 0, 1}));
+    REQUIRE(near(vec(vertices[3].normal), {1, 0, 0}));
+
+    // At 100 ms both bones have turned a quarter turn about Z, and the lower one turns with the
+    // upper. Vertex 4 becomes (0, 1.5, 0) in the lower bone's turn, (2.5, 1.5, 0) after its move,
+    // and (-1.5, 2.5, 1) after the upper bone's turn and move. Vertex 3 is the mean of (0, 2, 1)
+    // from the upper bone and (0.5, 2.5, 1) from the lower.
+    pose(0.1f);
+    REQUIRE(near(vec(vertices[0].position), {0.5f, 0, 1}));
+    REQUIRE(near(vec(vertices[2].position), {0.25f, 2.25f, 1}));
+    REQUIRE(near(vec(vertices[3].position), {-1.5f, 2.5f, 1}));
+    REQUIRE(near(vec(vertices[3].normal), {-1, 0, 0}));
+
+    // Halfway each bone has turned an eighth of a turn. Vertex 4 is (3.5607, 1.0607, 0) in the
+    // upper bone, so 2.5 and 4.6213 times the square root of a half along X and Y in the model.
+    pose(0.05f);
+    REQUIRE(near(vec(vertices[0].position), {0.353553f, -0.353553f, 1}));
+    REQUIRE(near(vec(vertices[3].position), {1.767767f, 3.267767f, 1}));
+    REQUIRE(near(vec(vertices[3].normal), {0, 1, 0}));
+
+    SECTION("the model's own file comes first, then the shared one, then the bind pose") {
+        REQUIRE(scene::find_skeletal_animation(model, nullptr, &file, "bend") == bend);
+        REQUIRE(scene::find_skeletal_animation(model, &file, nullptr, "walk") == file.animation("BindPose"));
+        content::VmoFile other = file;
+        other.bones[1] = "forearm";
+        REQUIRE(scene::find_skeletal_animation(model, &other, &file, "bend") == bend);
+        REQUIRE(!scene::find_skeletal_animation(model, &other, nullptr, "bend"));
+        content::VmoFile unbound = file;
+        unbound.animations.erase(unbound.animations.begin());
+        REQUIRE(scene::find_skeletal_animation(model, &unbound, nullptr, "walk") == &unbound.animations.front());
+    }
+    SECTION("an animation of other bones is rejected") {
+        content::VmoAnimation fewer = *bend;
+        fewer.transforms.pop_back();
+        REQUIRE_THROWS_WITH(scene::pose_bones(model, fewer, 0), ContainsSubstring("animation 'bend' does not move the model's 2 bones"));
+    }
+}
+
+TEST_CASE("A mirrored bone turns between frames and stays mirrored") {
+    content::V3oModel model;
+    model.bones.emplace_back().name = "flag";
+    const content::VmoAnimation wave{.name = "wave", .times = {100, 1}, .transforms = {{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, 0}, {0, -1, 0, 0, 1, 0, 0, 0, 0, 0, -1, 0}}};
+    REQUIRE(near(scene::pose_bones(model, wave, 0.05f)[0].transform_point({1, 0, 1}), {0.707107f, 0.707107f, -1}));
+}
+
+TEST_CASE("A vertex animation offsets the vertices each frame lists and blends between frames") {
+    std::string text(pyramid_text);
+    text.insert(text.find("BOX"),
+                "M, lift0, 200\r\n"
+                "M, lift1, 100\r\n"
+                "A, 5, 0, 0, 400, 0, 256, 0\r\n"
+                "M, lift2, 1\r\n"
+                "A, 5, 0, 0, 400, 0, 256, 0\r\n"
+                "A, 1, 50, 0, 0, 0, 0, 0\r\n"
+                "M, tilt0, 50\r\n"
+                "A, 2, 0, 0, 900, 0, 0, 256\r\n");
+    const content::V3oModel model = content::read_v3o(bytes_of(text));
+    scene::Mesh mesh = scene::build_mesh(model);
+    const auto play = [&](float seconds) { REQUIRE(scene::play_vertex_animation(mesh.vertices, model, "lift", seconds)); };
+
+    // lift0 lists no vertex, so every vertex is at its base.
+    play(0);
+    REQUIRE(near(vec(mesh.vertices[4].position), {0, 0, 7.31f}));
+    // Halfway to lift1, the apex has risen half of 4 units and its normal turned halfway to +Y.
+    play(0.1f);
+    REQUIRE(near(vec(mesh.vertices[4].position), {0, 0, 9.31f}));
+    REQUIRE(near(vec(mesh.vertices[4].normal), {0, 0.707107f, 0.707107f}));
+    // Halfway to lift2, vertex 1 has moved half of its 0.5 units. Its frame normal is zero, so it
+    // keeps its base normal.
+    play(0.25f);
+    REQUIRE(near(vec(mesh.vertices[4].position), {0, 0, 11.31f}));
+    REQUIRE(near(vec(mesh.vertices[4].normal), {0, 1, 0}));
+    REQUIRE(near(vec(mesh.vertices[0].position), {-2.25f, -2.5f, 0}));
+    REQUIRE(near(vec(mesh.vertices[0].normal), {0, 0, -1}));
+    // The last frame leads back to the first over its millisecond. Another animation's frames take no part.
+    play(0.3005f);
+    REQUIRE(near(vec(mesh.vertices[4].position), {0, 0, 9.31f}));
+    REQUIRE(near(vec(mesh.vertices[1].position), {2.5f, -2.5f, 0}));
+
+    REQUIRE(!scene::play_vertex_animation(mesh.vertices, model, "lif", 0.1f));
+    REQUIRE(!scene::play_vertex_animation(mesh.vertices, model, "open", 0.1f));
+    REQUIRE(near(vec(mesh.vertices[4].position), {0, 0, 9.31f}));
 }
 
 TEST_CASE("A logical name lists every candidate in search order and selects the first that exists") {
