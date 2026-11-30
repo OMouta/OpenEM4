@@ -1,0 +1,1720 @@
+# Script inventory
+
+T06 item 1, 30 November 2026 · Steam Deluxe, English · evidence for T06 in [the task list](TASKS.md)
+
+## What was inspected and how
+
+Five content roots, as in T04: Data and the mods Los Angeles Mod v2.1 (LA), Beaverhead County Modification V1.5 (BH), Montana Mod 2.5 Public (MT) and LA - South Central (SC). LA - South Central - Copy is left out. Every `.script` and `.pscript` under each root's `Scripts` directory was read.
+
+- A C++ lexer that handles comments and string literals tokenized all 631 scripts. A recursive-descent parser written for this inventory then parsed every file into a syntax tree, and the counts below come from those trees, not from text search. Where the parser had to accept something outside ISO C++, it records that as a named tolerance, and the tolerances are counted below.
+- A second pass resolved names against each file's declarations (locals, parameters, members, globals, enumerators) to separate script code from engine calls. It inferred the result types of engine calls from how scripts use them, so `list.GetObject(i)->...` resolves to a `GameObject` method.
+- A scratch program linked to `openem4_content` dumped the command lists of every prototype and the named content of every map. Python read campaign specs, unit and spec XML, and the length-prefixed strings in every map.
+- The EngineProbe file trace of 27 September 2026 (the copy under `build/t04`) and the game's own `logfile.txt` supplied the runtime evidence.
+- Public sources: the installation's `Editor Manual.pdf` and the community [SDK reference](https://github.com/em4resource/EM4-Modding-Encyclopedia/blob/main/docs/sdk-reference.md) and [SDK deep dive](https://github.com/em4resource/EM4-Modding-Encyclopedia/blob/main/docs/sdk-deep-dive.md). Those pages name classes and about 90 functions but give no signatures.
+
+Scratch scripts and outputs stay in `build/t06`. No script text was copied here. Function, type and command names, signatures and counts are given where they state a fact; code fragments below are written for this document.
+
+Three levels are kept apart throughout:
+
+- **Text occurrence.** A token or name in a file. Comments and string contents are not counted as code.
+- **Loaded.** The original opened and read the file, per the trace. Whether it compiled is not visible.
+- **Executed.** A branch the original ran. Only two scripts have any such evidence, from log lines they write (section 6). Everything else in this document is static.
+
+Plain statements are observations of the files, the trace or the log. Statements marked *inferred* go beyond them.
+
+## Summary for the implementer
+
+- 631 scripts, 7.0 MB, 215,056 lines, plus 36 PSCRIPT files that are the engine's own rewrite of 36 mission scripts.
+- No preprocessor directive occurs in any file. The dialect is a small C++ subset: one `object Name : Base { ... };` form, plain functions, `const` globals, enums, `if`, `for`, `while` and `switch`, the usual operators and C-style casts. Templates, namespaces, `new`, `do`, `goto`, the comma operator, `sizeof`, `this`, char literals and string escapes never occur.
+- All 631 files parse with one grammar (section 2) plus named tolerances. 20 function bodies in 19 files hold outright syntax errors, among them base `M19EnterPanelRoom`, missions 8, 9, 15 and d01, and LA mission 5. The interpreter has to load a file whose unexecuted bodies do not parse.
+- The scripts depend on interpreter behaviour that ISO C++ does not have. In order of reach: locals stay visible after their block closes (1,655 uses in 48 files) and the same name is declared twice in one block (211 times in 81 files); `switch` and `case` on strings (164 switches, 921 labels, 36 files) and `==` on strings (52 in 13 files); class wrappers built from pointers of another class, as in `Vehicle v(Caller)` (4,875 initializations in 581 files); host functions that write through reference out-parameters with no `&` at the call site.
+- 103,410 engine calls: 97,863 calls to 822 functions (4 global functions, the rest in 33 classes) and 5,547 constructions of 16 engine types. 301 engine constants in 37 families. Base move, mission 01 and LA's move need 144 functions and constructors. Adding the next 50 most widely used covers 72 files and 86% of calls; adding 400 covers 514 files.
+- PSCRIPT files are not opaque. Each inflates to its declared size and holds the mission text after the engine's rewrite: a namespace per file, `object` turned into `class CLASS_<Name> : public <Base>`, a base-class constructor call carrying both names, and one global instance named after the object. That rewrite is the clearest description available of how the original turned the dialect into the C++ its interpreter accepted.
+- Which of a `.script`/`.pscript` pair the original runs is still open. The trace never opened a PSCRIPT, but the recorded session loaded no mission that has one. Five LA pairs differ in content, and LA mission 1's PSCRIPT is a 58-line older version, so one traced LA mission 1 start would settle it.
+
+## 1. Corpus
+
+Files by role and root. "p" counts PSCRIPT files.
+
+| Role | Data | LA | BH | MT | SC | Total |
+|---|---:|---:|---:|---:|---:|---:|
+| Command (`Scripts/Game/Command`) | 103 | 102 | 150 | 113 | 106 | 574 |
+| Campaign mission (`Mission/<n>`) | 20 + 20p | 1 + 1p | | | | 21 + 21p |
+| Deluxe bonus mission (`d01` to `d03`) | 3 + 3p | | | | | 3 + 3p |
+| Tutorial | 1 + 1p | | | | | 1 + 1p |
+| Mod mission (`lamod01` to `lamod10`, `mt_missionscript`) | | 10 + 10p | | 1 + 1p | | 11 + 11p |
+| Empty mission (`empty`) | 1 | | | | | 1 |
+| Freeplay (`fp_freeplay`, `fp_challenge`) | | 2 | 2 | 2 | 2 | 8 |
+| Multiplayer (`mp_freeplay`, `mp_challenge`) | | 2 | 2 | | 2 | 6 |
+| Startup (`Scripts/startup`) | 1 | | | | | 1 |
+| Editor (`Scripts/Editor/Terrain`, `Tools`) | 5 | | | | | 5 |
+| **Scripts** | 134 | 117 | 154 | 116 | 110 | 631 |
+| Bytes | 1,394,769 | 1,098,923 | 2,276,295 | 1,334,565 | 929,433 | 7,033,985 |
+| Lines | 45,925 | 35,030 | 67,536 | 38,255 | 28,310 | 215,056 |
+| Smallest, median, largest (bytes) | 314, 1,626, 122,650 | 666, 4,585, 89,730 | 861, 6,245, 183,373 | 873, 6,403, 146,673 | 873, 4,597, 89,888 | |
+
+Encoding. No file has a byte-order mark, a NUL or a control character other than tab, CR and LF. 50 files hold bytes above 127 (Data 30, five in each mod): 0xE4, 0xF6, 0xFC and 0xDF, the German letters ä, ö, ü and ß in Windows-1252. All of them sit in comments except six string literals, all `System::Log` format strings in Data missions 9, 20 and d01. The format inventory's figure of 11 such files came from the first 256 bytes of each file. Line ends are CRLF in 554 files, LF in 19 (BH 17, SC 2) and mixed in 58 (BH 56, LA 1, SC 1). 234 files do not end with a newline.
+
+Overrides. A mod replaces a base script by holding a file at the same relative path, compared without case.
+
+| Mod | Same path as a Data file | Byte-identical | Only in the mod |
+|---|---:|---:|---:|
+| LA | 46 commands, `16.script`, `16.pscript` | 1 (`ScoutArea`) | 56 commands, 20 mission files, 4 freeplay and multiplayer |
+| BH | 41 commands | 0 | 109 commands, 4 freeplay and multiplayer |
+| MT | 56 commands | 1 (`ScoutArea`) | 57 commands, 2 mission files, 2 freeplay |
+| SC | 46 commands | 1 (`ScoutArea`) | 60 commands, 4 freeplay and multiplayer |
+
+- Move, extinguish, enter car, pick up, put in car and arrest are overridden in all four mods. LA, MT and SC spell `AskPerson.script` with capitals where Data has `askperson.script`.
+- A mod can also replace a base command by name from a different file. BH defines 10 base command names in files at other paths (`SendPeople`, `AskPerson`, `CheckVictim`, `DriveAwayPerson`, `EnterBasket`, `LiftWithCrane`, `GoHome`, `ShipAnchor`, `ShipDropWater`, `ShipUpWater`), and MT one (`M11EvacuateStation`). Data's files for those names are still loaded (section 6), so two definitions of each name reach the original. Which one wins is open.
+- SC is built on LA: they share 100 relative paths and 61 of those files are identical.
+- Mission scripts are named in each root's `Specs/campaign.xml`, always with the `.script` extension and paired with a map. Data lists 24, LA 34 (the 24 base missions plus `lamod01` to `lamod10`), MT 2 (`mt_missionscript`, `tutorial`). BH's and SC's lists are LA's, and their 10 `lamod` entries name maps and scripts that exist in neither the mod nor Data. `empty.script` is named nowhere.
+
+## 2. The dialect
+
+### Lexical level
+
+- Comments are `//` and `/* */`. None is unterminated, and no `//` comment continues onto the next line with a backslash.
+- No preprocessor directive appears in any file. Every `#` outside a string is inside a comment, mostly a `#Version n.n#` marker in a file header.
+- Identifiers are ASCII. The keyword set the code uses is `if else for while switch case default break continue return`, `const static`, `bool char short int float double void unsigned`, `true false`, `enum struct class object public protected`, `delete` and `reinterpret_cast`. `object` is the dialect's own keyword; three files write `Object`.
+- Integer literals are decimal (31,984), hexadecimal (38, only `0x0100` and `0x0101`) and `00` (3). No integer suffix occurs. Floats are written with a decimal point and an `f` suffix (8,271) or without a suffix (190). 14 use an exponent, all `1e30f` or `1e38f` standing for a very large distance; `1e38f` is near the largest `float`.
+- 27,512 string literals. None holds a backslash escape, none is wide and no two are concatenated. 71 are empty. No character literal occurs.
+- Operators seen: `= += -= *= /= %= &= |=`, `?:` (11), `|| && | &`, `== != < > <= >=`, `+ - * / %`, unary `! - & * ++ --`, postfix `++ --`, `.`, `->`, `::`, `[]`, `()`. Never seen: `^`, `<<`, `>>`, `~` as an operator, unary `+`, `->*`, `.*`, the comma operator.
+
+### Grammar
+
+This EBNF accepts all 631 files once the tolerances listed after it are added. `Ident` is an identifier, `TypeName` an identifier used as a type.
+
+```
+unit        = { top } ;
+top         = ";" | object | struct | enum ";" | declaration | function | statement ;
+object      = ( "object" | "class" ) Ident ":" TypeName "{" { member } "}" ";" ;
+struct      = "struct" Ident "{" { member } "}" ";" ;
+member      = ";" | ( "public" | "protected" ) ":" | enum ";" | ctor | dtor | declaration | function ;
+ctor        = Ident "(" ")" block ;
+dtor        = "~" Ident "(" ")" block ;
+enum        = "enum" [ Ident ] "{" Ident [ "=" expr ] { "," Ident [ "=" expr ] } [ "," ] "}" ;
+declaration = specifiers declarator { "," declarator } ";" ;
+function    = specifiers { "*" | "&" } Ident "(" [ params ] ")" ( block | ";" ) ;
+specifiers  = { "const" | "static" } type ;
+type        = builtin { builtin } | TypeName [ "::" TypeName ] ;
+builtin     = "void" | "bool" | "char" | "short" | "int" | "float" | "double" | "unsigned" ;
+declarator  = { "*" | "&" } Ident { "[" [ expr ] "]" } [ "=" ( expr | "{" expr { "," expr } [ "," ] "}" ) | "(" [ args ] ")" ] ;
+params      = param { "," param } ;
+param       = specifiers { "*" | "&" } [ Ident ] { "[" [ expr ] "]" } ;
+block       = "{" { statement } "}" ;
+statement   = block | ";" | declaration | expr ";"
+            | "if" "(" expr ")" statement [ "else" statement ]
+            | "for" "(" ( declaration | [ expr ] ";" ) [ expr ] ";" [ expr ] ")" statement
+            | "while" "(" expr ")" statement
+            | "switch" "(" expr ")" block
+            | "case" expr ":" | "default" ":"
+            | "break" ";" | "continue" ";" | "return" [ expr ] ";" ;
+expr        = unary assign-op expr | cond ;              (* assign-op: = += -= *= /= %= &= |= *)
+cond        = binary [ "?" expr ":" expr ] ;
+binary      = unary { binop unary } ;                     (* C precedence: || && | & == != < > <= >= + - * / % *)
+unary       = ( "!" | "-" | "&" | "*" | "++" | "--" ) unary | "(" type { "*" | "&" } ")" unary
+            | "delete" unary | postfix ;
+postfix     = primary { "(" [ args ] ")" | "[" expr "]" | ( "." | "->" ) Ident | "++" | "--" } ;
+primary     = Number | String | "true" | "false" | Ident { "::" Ident }
+            | "reinterpret_cast" "<" type { "*" } ">" "(" expr ")" | "(" expr ")" ;
+args        = expr { "," expr } ;
+```
+
+Notes on the grammar as used:
+
+- Every constructor and destructor takes no parameters, and no constructor has an initializer list. No default argument, out-of-class definition, operator overload, virtual function or multiple inheritance occurs.
+- `type` decides between a declaration and an expression. A statement that starts with two identifiers, or a known type name followed by `*` or `&` and a name, is a declaration. The parser collected type names from the corpus itself; 36 engine type names occur in declarations (section 4).
+- `Vehicle v(Caller);` declares and constructs. The parser tells it from a prototype by whether the parentheses hold a type.
+- Array sizes may be left out when an initializer gives them: 7,955 times, nearly all `const char NAME[] = "..."`.
+
+### Counts
+
+Statements and declarations, all roots: 24,662 `if` (3,243 `else if`, 2,174 `else`), 2,495 `for` (2,477 declaring their variable), 7 `while`, 433 `switch` with 2,918 `case` and 37 `default`, 2,330 `break`, 166 `continue`, 11,680 `return` with a value and 1,353 without. 15,716 local declarations; 4,762 declarations construct from arguments, as in `Person p(Target)`. Appendix A has the full table per root.
+
+Top level: 1,642 `object` declarations, 13 `class X : CommandScript`, 3 `Object`, 6 `struct` without a base, 40 enums (36 at file scope), 8,870 `const` globals, 615 mutable globals (none in Data; LA 41, BH 319, MT 197, SC 58), 65 free function definitions, 20 statements at file scope (one MT file).
+
+Expressions: 101,140 calls, 52,665 `.` and 22,869 `->` member accesses, 279 C-style casts and 17 `reinterpret_cast`, 9,128 subscripts, 4,134 address-of, 199 dereferences.
+
+### Behaviour the scripts need that ISO C++ does not give
+
+Each row is a construct the corpus relies on, how often, and where. "Files" counts files with at least one.
+
+| Behaviour | Occurrences (Data, LA, BH, MT, SC) | Files | Notes |
+|---|---|---:|---|
+| A local stays visible after its block ends | 1,655 (18, 437, 359, 420, 421) | 48 | A wrapper declared in an `if` block, used below it. Works only if a local lives until the function ends. |
+| The same name declared twice in one block | 211 (11, 31, 41, 98, 30) | 81 | Base `EnterHouse`, `DriveAwayPerson`, `FlyTo`. A second declaration with an initializer has to reinitialize. |
+| A name declared again after an earlier block declared it | 5,229 | 257 | Legal C++. Under function scope it is the same variable. |
+| An inner local shadows an outer one | 181 | 65 | Legal C++. Under function scope the outer value changes. Probe in section 8. |
+| `switch` on a `const char*`, `case` on `const char[]` constants | 164 switches (103, 49, 0, 12, 0); 921 labels | 36 | All 24 base missions, in `OnTimer`, `OnTrigger` and `OnPostCommand`. Cases compare text. *Inferred:* a pointer comparison could never match a name the engine passes. |
+| `==` and `!=` between a `const char*` and a literal | 52 (48, 4, 0, 0, 0) | 13 | Mission 1 tests an action name this way. Same inference. |
+| A class wrapper built from a pointer: `Vehicle v(Caller)`, `Person p = list.GetObject(i)` | 4,875 (770, 850, 1,423, 1,036, 796) | 581 | 3,898 from a pointer of another class. The wrapper refers to the same engine object. |
+| A pointer assigned from a wrapper without `&` | 11 (0, 0, 0, 7, 4) | 5 | |
+| `->` on a wrapper, `.` on a pointer | 2 `->` on wrappers, 0 `.` on pointers | 2 | |
+| A C-style cast from `GameObject*` to `Person*` or `Vehicle*` | 69 | 28 | Unchecked downcast between engine wrappers. |
+| Host functions writing through reference parameters, no `&` at the call | `Game::GetTime(h, m, s)`, `ScriptSerializer::Read(x)`, `GetLookatDir(x, y, z)`, `GetRotation` (9 floats), `Camera::GetRotation`, `Camera::GetTransition` | | 210 calls pass a local declared just before without a value. |
+| Arrays passed to host functions as `float*` | `Math::EulerToMatrix`, `Math::RotateVector`, `Math::MultiplyMatrices`: 529 calls | | LA, BH, MT, SC. The host writes into a script array. |
+| printf-style host functions | `System::Log`, `System::Error`, `System::Print`, `snprintf` | | `snprintf` (471 calls) writes into a script `char[]`. |
+| A non-void function can end without `return` | 146 (8, 47, 32, 19, 40) | 86 | 143 `bool`, 3 `ActionCallbackResult`. Base `Shoot::CheckPossible`, `UploadVehicle::CheckGroupVisibility`. |
+| A free function called before its definition, no prototype | 16 | 14 | `OnLoad` calling `start()` in the four mods' freeplay and multiplayer scripts. |
+| A member function without a return type | 2 | 2 | Mission 9 `OnContact`; LA mission 6's constructor, misnamed `Mission06` in `object Mission05`. |
+| A destructor named after another class | 2 | 2 | LA missions 6 and 9. |
+| An uninitialized local counter incremented | 13 | 6 | MT only (`EnterHouse`, `heal`, `LASiren`, `LAPoliceStation`, and `randomSpawnNumber` in `LABattalionChief` and `LACallPatrolCar`). Relies on locals starting at zero. |
+| An array sized by a variable | 6 | 2 | MT only. |
+| A script class's member called as `Class::f()` from another class | 95 (0, 0, 3, 89, 3) | 13 | MT uses helper classes derived from `CommandScript` as namespaces. |
+| Statements at file scope | 20 | 1 | MT `MTVolunteerScript` fills a global array at load time. |
+| `object` written `Object` | 3 | 3 | LA `LARappel`, SC `LARappel`, BH `VehicleCommand_HelicopterRappel`. |
+| `<=` or `>=` written with a space | 6 | 6 | `entercar` in all five roots (`CheckTarget`), base mission 5. |
+| A name used in one file but declared only in another file | 13 names | 7 | BH and MT commands; see section 3. |
+| A name declared nowhere | 13 names | 11 | Including `HINT_M19_ENCLOSEDINTUNNEL` in base mission 19 and `Collider` in mission 10. MT `MTPepperspray` also calls the enumerator `GENDER_FEMALE` as a function. |
+| A statement with no effect | 9 | 7 | Base missions 2, 11, 13, 14, 15, 16 and LA's 16: a bare enumerator, `==` where `=` was meant. |
+
+Syntax errors. These 20 function bodies do not parse under any reading. The interpreter should not reject a whole file for them. *Inferred:* CINT, which the manual credits, interprets a function body a statement at a time, so the original would fail only when a faulty statement runs. Probe 11 in section 8 checks this.
+
+| File | Function | Fault |
+|---|---|---|
+| Data `M19EnterPanelRoom` | `CheckTarget` | `if (a) && b)`: unbalanced parentheses |
+| Data mission 8 | `OnTimer` | `v.!IsCivilCar()` |
+| Data mission 9 | `Start` | `x = (OpenHouse*)obj);` |
+| Data mission 15 | `OnHit` | missing `;` before `}`, and `->` on a wrapper |
+| Data mission d01 | `OnTrigger` | `const char NAME:` written for `case NAME:` |
+| LA `LAWye`, SC `LAWye`, SC `LAHoseExtensions`, BH `PersonCommand_HoseExtensionHydrant`, BH `PersonCommand_WyeHoseSplitter`, MT `MTHoseExtensions`, MT `MTWye`, MT `MTDummyFreeplay` | `PushActions` | `if (a) && b)` |
+| BH `VehicleCommand_RapidDeploymentFireCrew`, MT `LARapidDeployment` (twice), SC `LARapidDeployment` | `PushActions`, `uninstallSupplyLine` | one `)` too many |
+| LA mission 5 | `OnPreAction` | `break; else if` |
+| BH `DispatchCommand_BattalionChiefDispatch` | `PushActions` | a stray `7` before `if` |
+| MT `EnterHouse` | `PushActions` | `case 100` without `:` |
+
+Never used, so they can wait: the preprocessor, templates, namespaces, `typedef`, `union`, `new`, `sizeof`, `this`, `do`, `goto` and labels, the comma operator, exceptions, function pointers, default arguments, overloaded operators, virtual functions, initializer lists, nested or local classes, bit shifts and `^`, character literals, escapes, wide strings, integer suffixes, `static_cast`, `dynamic_cast`, `const_cast` and functional casts.
+
+Rare, each in at most a few files: `delete` (1, the editor's `sprayer`), `reinterpret_cast` (17 in 12 files), `?:` (11 in 7), `while` (7 in 7), struct types (6 in 4 files: Data missions 8 and d01, MT `EnterHouse` and `heal`), member arrays of structs (d01), `static` locals (3 in 1), `&=` and `|=` (7 in 3), class-type arrays (17 in 5 MT files), access specifiers (2 in 1), a `case` falling through to the next (3 in 3).
+
+## 3. Roles and entry points
+
+### Declarations by role
+
+| Role | Declarations | Base |
+|---|---:|---|
+| Command | 1,600 `object`, 13 `class`, 3 `Object` in 574 files | `CommandScript` |
+| Mission | 37 `object` (Data 25, LA 11, MT 1) | `MissionScript` |
+| Editor | 5 `object` | `EditorScript` |
+| Startup, freeplay, multiplayer | free functions only: `bool OnLoad()` in all 15 | none |
+
+Command files hold more than one command: 240 files define more than one `CommandScript` object, up to 51 in BH's `VcmdOpenMDT`. Commands per root: Data 107, LA 242, BH 628, MT 364, SC 275. Of these, 571 are named `Dummy...` (LA 53, BH 313, MT 133, SC 72): commands no player clicks, which scripts assign to an object to mark state or queue with `PushActionExecuteCommand` to run code later.
+
+### Callbacks
+
+The engine calls methods by name. Signatures are exactly as below in every file unless a second form is listed.
+
+`CommandScript`
+
+| Method | Objects | Signature |
+|---|---:|---|
+| constructor | 1,603 | `()`: sets the command's properties (`SetValidTargets`, `SetIcon`, `SetCursor`, `SetGroupID`, `SetRestrictions`, `SetPriority` and others) |
+| `PushActions` | 1,375 | `void (GameObject *Caller, Actor *Target, int childID)` |
+| `CheckTarget` | 1,219 | `bool (GameObject *Caller, Actor *Target, int childID)` |
+| `CheckPossible` | 1,025 | `bool (GameObject *Caller)` |
+| `CheckGroupVisibility` | 359 | `bool (GameObject *Caller)` |
+| `PushActionsWithPosition` | 11 | `void (GameObject*, float, float, float)` |
+
+The SDK page names `CheckPossible`, `CheckTarget` and `PushActions`. *Inferred* from the names: `CheckPossible` decides whether the command shows for the selected unit, `CheckTarget` whether the hovered target is valid, and `PushActions` runs on the click and fills the unit's action queue. `childID` is also the fourth argument of `PushActionExecuteCommand(mode, command, target, childID, bool)`, through which commands pass a number to the dummy command they queue. The other 550 method names on command objects are helpers the scripts call themselves.
+
+`MissionScript` (37 objects)
+
+| Method | Objects | Signature |
+|---|---:|---|
+| `Start` | 37 | `void ()` |
+| constructor, destructor | 36, 35 | `()` |
+| `OnTimer` | 36 | `void (const char *timer, float time)` |
+| `GetMissionState` | 36 | `MissionState ()`: `MISSION_RUNNING`, `MISSION_SUCCEEDED`, `MISSION_FAILED` |
+| `GetFailReason`, `GetFailComment` | 36, 34 | `char* ()` |
+| `GetSuccessComment` | 34 | `char* (Mission::MissionScoring*)` |
+| `SerializeTo`, `SerializeFrom` | 35, 35 | `bool (ScriptSerializer*)` |
+| `OnPreAction`, `OnPostAction`, `OnAbortAction` | 33, 34, 14 | `ActionCallbackResult (const char *action, ActionCallback *data)`: `ACTION_CONTINUE`, `ACTION_SKIP` |
+| `OnPathFinished` | 30 | `PathFinishedAction (const char *path, GameObject*)`: `PATH_DEFAULT`, `PATH_STOP` |
+| `OnTrigger` | 29 | `void (const char *trigger, Actor *collider)` |
+| `OnCameraTransitionFinished` | 24 | `void ()` |
+| `OnSquadVehicleArrived`, `OnSquadArrived` | 21, 14 | `void (Vehicle*)`, `void (Person*)` |
+| `OnMissionLeft` | 19 | `void (GameObject*)` |
+| `Update` | 17 | `void ()` |
+| `OnStartBurning`, `OnStopBurning`, `OnExplode` | 16, 8, 14 | `bool (GameObject*)` |
+| `OnPostCommand` | 14 | `(const char*, GameObject*, Actor*)` returning `bool` in 9, `void` in 5 |
+| `OnCheckCommand`, `OnPreCommand` | 9, 1 | `bool (const char*, GameObject*, Actor*)` |
+| `OnPhysicsEvent` | 12 | `void (GameObject*)` |
+| `OnCheckMoveCollision` | 12 | `MoveCollCheck (GameObject*, Actor*)`: `MCC_*` |
+| `GetRating` | 11 | `float ()` |
+| `OnHit` | 11 | `bool (GameObject*, GameObject*, Vector*)` |
+| `OnCollision` | 8 | `void (GameObject*, GameObject*)` |
+| `OnPersonInjured`, `OnPersonKilled` | 4, 3 | `void (Person*)` |
+| `OnHalt` | 4 | `bool (Person*, GameObject*)` |
+| `OnRedirectVehicle` | 4 | `bool (Person*, Vehicle*)`, once `(Actor*, Vehicle*)` |
+| `OnActionTag` | 3 | `void (const char*)` |
+| `OnCountDownEnded`, `OnJumpToEntryPoint`, `OnLoadSavegame` | 3, 2, 1 | `void ()` |
+| `OnUnitSelected` | 2 | `bool (GameObject*)` |
+| `OnVehicleBrowserOpened`, `OnVehicleBrowserClicked` | 1, 1 | `void (OrderGroupID)`, `void (VehicleType)` |
+| `OnHeliHasReachedFollowTarget`, `OnDummyRifleShoot`, `OnCheckSendToTarget`, `OnObjectFullburned`, `OnClickedElement`, `OnKey0`, `OnKey8` | 1 each | |
+
+The SDK deep dive describes missions only by area. The engine evidently calls `On*`, `Get*` and `Serialize*` methods by name; mission scripts also define 177 other method names. Mission 1's log lines show `OnVehicleBrowserOpened` and `OnVehicleBrowserClicked` running (section 6).
+
+`EditorScript` (5 objects): the four terrain scripts do their work in the constructor and end it with `Process::Kill()`; `sprayer` adds `OnThink`, `OnPlaceObject` returning `ScriptResult` (`CONTINUE`) and `OnObjectPlaced`, and a dialog (`SDialog`).
+
+Startup, freeplay and multiplayer scripts define `bool OnLoad()`, and all 15 call `Process::Kill()` in it. *Inferred:* `Process::Kill` ends the script instance, so these scripts run once at load. `startup.script` sets graphics feature flags; the mods' freeplay scripts execute setup commands on map objects and set `e4_doocclusion` with `System::SetEnv`.
+
+### The engine's rewrite of a script
+
+The PSCRIPT payloads (section 5) show the source the engine produced from each mission script. Compared line by line with the `.script` beside it:
+
+```
+namespace _<file><hex> { const int PROCESS_ID=<n>;      (* added first line *)
+#line <n>
+class CLASS_Mission01 :  public  MissionScript          (* was: object Mission01 : MissionScript *)
+{
+public:
+#line <n+1>
+    CLASS_Mission01()
+ : MissionScript("CLASS_Mission01", "Mission01") { ... } (* constructor renamed, base called with both names *)
+    ~CLASS_Mission01() { ... }
+    ...
+};
+CLASS_Mission01 Mission01;                               (* one global instance, named after the object *)
+#line <n>
+};                                                       (* end of namespace *)
+```
+
+- An object without a constructor named after itself gets `CLASS_X() : Base("CLASS_X", "X") { }` appended. LA mission 6's misnamed `Mission06()` stays an ordinary method, so that mission runs with an empty constructor.
+- In `mt_missionscript` the constructor line ends in a `//` comment and the base call was inserted after it, inside the comment.
+- `PROCESS_ID` is visible to the script: the editor's `sprayer` passes it to `Process::Boost`. *Inferred:* the same rewrite applies to every script, not only missions.
+- Each file lives in its own namespace. *Inferred:* names do not cross files, so the 13 names used in one command file but declared in another (BH `CallPatrolCarDispatch`, `CallTowTruckDispatch`, `BattalionChiefDispatch`; MT `LAChangeClothes`, `LAFireStation`, `LASiren`; SC `LASiren`) fail when that code runs, and MT's two different `class vehicleFunctions` in two files do not collide.
+
+### How scripts refer to each other and to content
+
+Scripts name other scripts only through command names and the campaign spec. String arguments were resolved through file constants such as `const char DUMMY_X[] = "..."`.
+
+| Reference | Calls with a resolvable name | Checked against | Result |
+|---|---:|---|---|
+| Command names (`HasCommand`, `AssignCommand`, `RemoveCommand`, `PushActionExecuteCommand`, `Game::ExecuteCommand`, `EnableCommand`, `IsCommandEnabled`) | 14,554 | command objects in the root and Data | Unresolved names: Data 11, LA 6, BH 52, MT 45, SC 15. Ignoring case resolves 10 of Data's 11 (`putincar`, `extinguish`, `md03PutInTent` and others) and 29 of the other 118. |
+| Prototype command lists (`commands/command` in E4P) | 12,564 entries | the same | Unresolved names: Data 10 (`CrossBridge`, `UseCannon`, `OpenDoor`, `Talk`, `Push`, `Observe`, `RaisePerson`, `CommitSuicide`, `EnterHouseFromDLK`, `UnloadTransEvac`), LA 3, BH 44, MT 13, SC 43. |
+| Object names (`GameObjectList("x")`, `Game::GetGameObjects`, `HasName`) | 2,194 | the mission's map, else any map of the root and Data | Missions: 882 of 1,017 found. Commands: 485 of 1,177. Most misses are objects scripts create by name at run time. |
+| Virtual objects (`GetActors`, `CollectObstaclesOnVirtualObject`, `IsCollidingWithVirtualObject`) | 1,999 | the same | Missions 67 of 85, commands 1,603 of 1,914. |
+| Triggers (`Game::ActivateTrigger`, `DeactivateTrigger`, `IsInTrigger`, `OnTrigger` cases) | 263 | the same | Missions 255 of 257. |
+| Paths (`PathList("x")`, `PushActionUsePath`, `SetEscapePath`) | 572 | the same | Missions 122 of 140, commands 432 of 432. |
+| Cameras (`Camera::StartTransition`), ambient sounds, message groups, waiting points | 150 | the mission's map | 147 found. |
+| Timers and counters (`Mission::StartSingleTimer`, `GetCounter`) | 1,702 | the editor manual's mission conditions table | Timer names are the scripts' own. 22 of the 25 counter names are in the manual's "Name (Script/Editor)" column, such as `Injured Persons`; `Civil Deaths` differs from it only in case, and `Not in car` and `Smoking Vehicles` are not there. |
+| `mod:` and `base:` file names in strings | 4,211 | the root, then Data | 557 prototype names resolve nowhere: BH 278, SC 238, MT 38, LA 3, mostly LA vehicles and persons the mod does not ship. 23 sounds and 9 names without an extension miss as well. |
+
+- Command name lookup and case. If the original compared names exactly, base `HasCommand("putincar")` and the other nine would never match. *Inferred:* command names compare without case. Probe in section 8.
+- 8 of the 10 Data prototype commands with no script object are listed in `Specs/audiocommands.xml` beside scripted ones; `CommitSuicide` and `UnloadTransEvac` are not. *Inferred:* they are engine commands with no script.
+- Command objects no prototype, map, spec or script names: Data 8, LA 1, BH 74, MT 16, SC 3. Data's 8 are mission commands (`M10EnterHouse`, `M14UseShears`, `M18EnterStation`, `M18EvacuateStation`, `M19EnterPanelRoom` and the three `MD03` ones). `M10EnterHouse` and `M19EnterPanelRoom` occur in their missions only inside comments; the `MD03` names occur in mission d03 with other capitalization.
+- No map names a script, and no file names `fp_freeplay`, `fp_challenge`, `mp_freeplay`, `mp_challenge`, `startup`, `empty` or an editor script. The engine loads those by fixed name or by directory; the trace shows `startup` and `fp_freeplay` loading (section 6).
+
+## 4. Host API
+
+Classes, distinct functions and calls per root. A type's constructor counts as one function. A method called on a `Person`, `Vehicle` and `GameObject` is listed under the most general of the receivers seen, in the order `Actor`, `GameObject`, then the others. "SDK pages" counts functions the two community pages name.
+
+| Class | Functions | Data | LA | BH | MT | SC | SDK pages |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GameObject | 217 | 2,481 | 6,302 | 13,312 | 7,679 | 6,467 | 18 |
+| Actor | 14 | 2,882 | 2,701 | 4,668 | 3,009 | 2,271 | 1 |
+| Person | 128 | 1,572 | 1,520 | 2,163 | 1,954 | 1,239 | 15 |
+| CommandScript (unqualified, in command objects) | 20 | 495 | 1,032 | 2,036 | 1,318 | 1,138 | 0 |
+| Vehicle | 94 | 738 | 1,089 | 1,649 | 1,429 | 1,082 | 14 |
+| Game | 88 | 936 | 940 | 1,817 | 1,117 | 781 | 17 |
+| Mission | 35 | 1,993 | 827 | 695 | 652 | 188 | 14 |
+| Global functions (`StrCompare`, `snprintf`, `rand`, `StrFind`) | 4 | 13 | 499 | 2,212 | 962 | 655 | 0 |
+| GameObjectList | 7 | 950 | 630 | 1,181 | 754 | 475 | 1 |
+| ScriptSerializer | 3 | 1,916 | 530 | 0 | 60 | 0 | 0 |
+| PersonList | 3 | 538 | 292 | 439 | 264 | 254 | 1 |
+| ActorList | 3 | 172 | 268 | 582 | 327 | 234 | 0 |
+| Audio | 9 | 352 | 214 | 304 | 240 | 137 | 0 |
+| System | 10 | 602 | 162 | 205 | 172 | 73 | 0 |
+| Math | 13 | 62 | 156 | 379 | 219 | 159 | 0 |
+| VehicleList | 3 | 133 | 106 | 360 | 247 | 97 | 1 |
+| Vector | 4 | 48 | 45 | 286 | 98 | 49 | 0 |
+| Input | 6 | 3 | 121 | 181 | 92 | 123 | 0 |
+| ScriptInterface | 62 | 408 | 52 | 4 | 12 | 4 | 6 |
+| PathList | 3 | 50 | 12 | 185 | 18 | 12 | 1 |
+| OpenHouse | 23 | 118 | 23 | 18 | 42 | 20 | 0 |
+| Camera | 19 | 131 | 69 | 0 | 5 | 0 | 0 |
+| Path | 8 | 37 | 14 | 56 | 17 | 12 | 0 |
+| Weather | 21 | 38 | 6 | 0 | 43 | 0 | 0 |
+| FireObject | 5 | 44 | 2 | 0 | 6 | 0 | 0 |
+| EditorScript (unqualified) | 12 | 45 | | | | | 0 |
+| GameDialog | 3 | | | | 33 | | 0 |
+| Process | 2 | 7 | 4 | 4 | 2 | 4 | 0 |
+| Commands | 2 | 3 | 4 | 5 | 5 | 4 | 0 |
+| OpenHouseList, SDialog, SpawnPointList, FireObjectList, SpawnPoint | 3, 6, 3, 3, 2 | 17 | | | 11 | | 3 |
+
+- Distinct functions per root: Data 724, LA 478, BH 428, MT 522, SC 387; 838 in all, counting construction of each type as one. 231 occur only in Data, 172 of them only in its missions: camera, cutscene, weather and tutorial interface calls.
+- 92 of the 838 are named on the community SDK pages; none has a published signature there. Five functions the pages name are never called: `Arrested`, `BlinkPopupMenuCommand`, `SetCurrentCommand`, `SetSirenFile`, `ShowMessageTickerTextForAll`. Every other function is known only from the scripts.
+- Engine types in declarations: `GameObject` (5,870, as a pointer in 4,830), `Actor` (3,086), `Vehicle` (2,803), `Person` (2,742), `Vector` (2,154), `GameObjectList` (1,489), `ActorList` (1,014), `PersonList` (463), `VehicleList` (334), `Path` (156), `PathList` (127), `OpenHouse` (86), `ActionCallback` and `ActionCallbackResult` (81 each), `ScriptSerializer` (70), `MissionState` (36), `Mission::MissionScoring` (34), `PathFinishedAction` (30), `FireObject` (25), `MoveResult` (20), `TargetPoint` (15), `MoveCollCheck` (12), and 14 more used 10 times or fewer. Builtins: `char` 9,021 (nearly all `const char[]` names), `int` 8,084, `bool` 4,110, `float` 2,304, `void` 2,190, `double` 69.
+- Fields read on engine structures: `MoveResult::Mode`, `Target`, `Intermediate1`, `Intermediate2`, `EnterHouse`, `LeaveHouse`, `UnInstall`, `BasketDown`; `ActionCallback::Owner` and `Parameters[n]` with `.iValue`, `.fValue`, `.bValue` and `.pValue`; `Mission::MissionScoring::Efficiency`, `ThingsResult` and `PersonResult`. `Vector` has public `x`, `y`, `z` and arithmetic operators.
+- Appendix B lists all 301 engine constants. The largest families: `ACTION_*` (7 names, 9,716 uses), `ACTOR_*` (9, 4,127), `VT_*` vehicle types (36, 1,701), `RESTRICT_*` (25), `EQUIP_*` (19), `OF_*` object flags (22), `TARGET_*` (29), `ROLE_*`, `BEHAVIOUR_*` (25), `CGROUP_*` (16), `INJUREREASON_*`, `TYPE_*`, `MISSION_*`, `PT_*` person types, `NULL`.
+- Appendix C is the full catalogue: every function with per-root counts, the argument types seen and how the result is used.
+
+### Action queue insertion modes
+
+T00 counted three modes. The first argument of every `PushAction*` call is one of five:
+
+| Mode | Data | LA | BH | MT | SC | Files |
+|---|---:|---:|---:|---:|---:|---:|
+| `ACTION_NEWLIST` | 312 | 507 | 941 | 820 | 483 | 555 |
+| `ACTION_APPEND` | 312 | 1,139 | 2,459 | 1,437 | 1,130 | 464 |
+| `ACTION_INSERT` | 26 | 9 | 9 | 21 | 9 | 26 |
+| `ACTION_INSERTAFTERFIRST` | 6 | 2 | | | | 4 (missions 5, 8, 20, LA 6) |
+| `ACTION_REPLACEFIRST` | 1 | | | | | 1 (mission 20) |
+
+9,623 `PushAction*` calls to 89 functions use them, always as a named constant in the first position, never a variable or a number, and the constants appear nowhere else. A typical command clears the queue with `ACTION_NEWLIST`, then appends: in base `MoveTo`, `PushActionMove(ACTION_NEWLIST, ...)` is followed by `PushActionEnterHouse(ACTION_APPEND, ...)` and another move, and an `ACTION_INSERT` puts a light switch or deinstall in front of whatever is queued. `ACTION_CONTINUE` and `ACTION_SKIP` are `ActionCallbackResult` values that mission callbacks return.
+
+### What a minimal set of scenarios needs
+
+The scenarios are base `move.script` (`MoveTo`), mission 01 (`1.script`) and LA's `move.script` override.
+
+| File | Engine functions | Dialect beyond plain C++ |
+|---|---:|---|
+| Base `MoveTo` | 17 | `MoveResult` fields, `Vehicle v(Caller)` from a pointer, an `int` switch, redeclared block locals |
+| Mission 01 | 117 | string `switch` and `==`, C casts, `*` on a returned pointer, shadowed and redeclared locals, `ScriptSerializer` |
+| LA `MoveTo` | 32 | as base, plus `StrCompare` on prototype file names, `Input::LShiftPressed`, dummy commands through `PushActionExecuteCommand` and `Game::ExecuteCommand` |
+| Together | 144 | |
+
+Coverage as more functions are added, taking the rest in order of how many files use them. A file counts as covered when every engine function it calls is present.
+
+| Functions | Files fully covered | Calls covered |
+|---:|---:|---:|
+| 144 (the three scenarios) | 4 | |
+| 194 | 72 | 88,678 (86%) |
+| 244 | 98 | 95,296 (92%) |
+| 344 | 212 | 100,260 (97%) |
+| 444 | 375 | 101,709 |
+| 544 | 514 | 102,555 |
+| 744 | 606 | 103,237 |
+| 838 | 631 | 103,410 |
+
+The long tail is Data's missions. At 544 functions, 492 of the 574 command files are covered and 3 of the 21 campaign mission files.
+
+## 5. PSCRIPT
+
+Each of the 36 `.pscript` files is the packed container the models use: the 20-byte header (`d3 c0 37 13`, 1, the inflated size, 0, `2c 3f c8 ec`) and one zlib stream. Every stream inflates to exactly the declared size and stops without the final block and checksum, as 130 base models do. A strict test that demands a complete stream fails on all of them, which is what T00 recorded. `content::inflate_packed` reads all 36.
+
+The payload:
+
+| Offset | Field |
+|---|---|
+| 0 | 4 bytes. Not CRC-32, Adler-32, FNV-1 or a truncated MD5 or SHA-1 of the payload, the text or the `.script` twin. Open. |
+| 4 | 32-bit length, then the logical path of the source followed by a hex string: `mod:Scripts/Game/Mission/1.script` and `622f5`. d01 writes `mod:/scripts/game/mission/d01.script`. |
+| | 32-bit length, then the namespace name: `_`, the file's base name and the same hex string. |
+| | 32-bit length, then the rewritten source text (section 3), CRLF as in the source. |
+
+The three fields fill each payload exactly. `PROCESS_ID` is 98 to 105 in Data's files and 300 to 309 in LA's and MT's.
+
+Relation to the twin. Every PSCRIPT has a `.script` beside it. After undoing the rewrite:
+
+- Data's 24, LA's `16`, `lamod02` to `lamod05`, `lamod07` and MT's `mt_missionscript` match their `.script` line for line, apart from the constructor's brace moving onto the inserted line.
+- LA `lamod01` holds a 58-line mission against the `.script`'s 535 lines. `lamod06`, `lamod09` and `lamod10` lack blocks the `.script` has (the tiller checks in `OnMissionLeft` and `Start`); `lamod08` lacks two lines and carries an older `#Version` header. Those five PSCRIPTs come from older versions of their scripts.
+
+Which file the original runs:
+
+- The trace session loaded no mission that has a PSCRIPT, and no `.pscript` was opened in its 60 minutes, successfully or not. For SC's `fp_freeplay.script`, which has no twin, the original opened the mod's `.script`, failed on Data's, and read the mod's. It never tried a `.pscript` name.
+- Every file the original loaded as a script got the same first read as a model or texture: 20 bytes, the container header. *Inferred:* a packed `.script` would be accepted.
+- `Specs/campaign.xml` names `.script` files, and the game log records `Load mission mod:Scripts/Game/Mission/1.script`. Neither shows which file was opened.
+- *Inferred, weakly:* if the original preferred a PSCRIPT, LA mission 1 would run a 58-line stub and LA's edits to missions 6, 8, 9 and 10 would have no effect. The trace cannot settle it. A traced start of LA mission 1 can: the trace shows which file is opened, and the two versions add different objectives.
+
+T00's note that the PSCRIPT inputs fail inflation is corrected in the task list.
+
+## 6. Loaded and executed
+
+The trace covers one LA - South Central freeplay session with the original executable (not tied to a hash). Script files opened and read in full, in five passes:
+
+| Time after start | Files read in full | What |
+|---|---|---|
+| 0.6 s | 1 | Data `Scripts/startup.script` |
+| 23 to 30 s | 103 | all of Data's commands, in directory order |
+| 281 to 320 s | 106 | SC's commands, in directory order. Each lookup opened the mod's file, then Data's (60 fail), then read the mod's. |
+| 321 to 324 s | 103 | Data's command names again, looked up mod first: 46 read SC's file a second time, 57 read Data's after two failed opens of the mod candidate |
+| 524 s | 1 | SC `Scripts/Game/Mission/fp_freeplay.script`, mod then Data (fails) then mod |
+
+- Opened: 211 distinct script files, Data 104 and SC 107. Present in the two roots: 244 `.script` and 24 `.pscript`. Never opened: Data's 25 mission scripts and 24 PSCRIPTs, its 5 editor scripts, SC's `fp_challenge`, `mp_freeplay` and `mp_challenge`. Data's 46 commands that SC overrides were read in full before the mod was mounted, and after it only their 20-byte header was read.
+- *Inferred:* the engine lists each command directory and loads every file in it, the mod's first, then Data's names through the same mod-first lookup. A command defined at the same path in both is read twice from the mod. What happens to the 46 base versions loaded before mounting, and to a name defined in two different files of the active roots (BH's 10 cases), cannot be seen.
+- 175 opens failed with 0xC0000034 (name not found), all of them candidates the mod-first lookup tries and the file is not there.
+- Paths keep the case the game asked for: commands are opened under `scripts\game\command\`, missions under `Scripts\Game\Mission\`.
+
+Never referenced by any map, spec, prototype or script: `empty.script`; the 10 `lamod` entries in BH's and SC's campaign specs point at files that do not exist; the unreferenced command objects in section 3. Freeplay, multiplayer, startup and editor scripts are named by nothing and load by fixed name.
+
+Executed. The game's `logfile.txt` was last written at 02:43 on 30 November 2026, the day of the T03 mission 01 runs with the executable whose SHA-256 begins `58be7081` (see [the Windows baseline](OpenEM4-Windows-Baseline.md)). It holds output that only scripts write:
+
+- `startup.script` ran `OnLoad`: the `Graphics system:` line its `SetGFXFeatures` logs is there.
+- None of the ten "not found" warnings that mission 01's `Start` logs for missing objects is there. With the callbacks below running, that fits `Start` having found every object, though an absence alone does not show `Start` ran.
+- Mission 01's `OnVehicleBrowserOpened` and `OnVehicleBrowserClicked` ran: the log holds their `M01: state:` lines.
+
+No other branch has evidence. Whether a given `CheckTarget`, `PushActions` or mission callback ran, in what order, and with what result needs the running original; the probes in section 8 are chosen to decide that.
+
+## 7. Unsupported families and risk
+
+Nothing in the corpus loads a native library, opens a file, starts a process or touches the network. No call names `fopen`, `system`, `LoadLibrary` or anything like them; the only C library functions used are `snprintf`, `rand`, `atoi`, `atof`, `sqrt`, `sin`, `cos`, `acos` and `fabs`. What an independent interpreter has to guard:
+
+| Family | Where | Affected |
+|---|---|---|
+| Writes through raw pointers the engine passes | `reinterpret_cast<float*>`, `<int*>`, `<char*>` of `ActionCallback::Parameters[n].pValue`, then `*p = ...`: 17 in 12 files | Data missions 8, 9, 15, 17, 18, d01, d02, tutorial; LA missions 2, 3, 8; MT `mt_missionscript`. The engine's meaning of each parameter must be known before the write can be supported. |
+| Script arrays filled by the engine | `snprintf` into `char[]` (471 calls: BH 293, MT 173); `Math::EulerToMatrix`, `RotateVector`, `MultiplyMatrices` writing `float[9]` (529 calls); reference out-parameters | Mainly BH and MT commands. Sizes must be checked. |
+| Unchecked downcasts | `(Person*)obj`, `(Vehicle*)obj` from `GameObject*`: 69 in 28 files | Data missions 2, 3, 4, 6, 8, 13, 16, 17, 20; LA 16; MT `mt_missionscript`; BH, MT and SC commands. Needs a checked conversion that fails cleanly on a wrong type. |
+| Engine settings from scripts | `System::SetEnv` with `e4_doocclusion` in all 14 mod freeplay and multiplayer scripts, and with `e4_bloom` too in `mt_missionscript`; `System::GetEnvInt("e4_detaillevel")` in mission d01; `System::SetGFXFeatureFlag` (startup); `Process::Boost(PROCESS_ID, PRIORITY_REALTIME)` (editor `sprayer`) | Every mod's freeplay. Needs an allow-list. |
+| Deleting an engine object | `delete` of a dialog pointer, editor `sprayer` | Editor only. |
+| Reading uninitialized locals | 13 counters in 6 MT command files | MT `EnterHouse`, `heal`, `LASiren`, `LAPoliceStation`, `LABattalionChief`, `LACallPatrolCar`. Zero-initializing locals keeps them working. |
+| Missing return values | 146 functions in 86 files | 8 in Data: `Shoot::CheckPossible`, `UploadVehicle::CheckGroupVisibility`, missions 3, 4, 11, 18, 20, tutorial. The value the engine sees is undefined in C++. |
+| Code that cannot run as written | the 20 bodies with syntax errors; 13 names declared nowhere (11 files); 13 names declared only in another file (7 files) | Data `M19EnterPanelRoom`, missions 8, 9, 10, 15, 19, d01; LA missions 4, 5, 7; MT `mt_missionscript`; hose, wye, rapid deployment, dispatch and siren commands in all four mods. Each must fail at the statement, with its location, without stopping the rest. |
+| String identity | 921 string `case` labels, 52 string `==` | Every base mission. Must compare text. |
+| Evaluation order | No binary expression modifies a variable that its other operand reads or modifies. | None found. |
+
+No pointer arithmetic occurs. No script depends on the size or layout of an engine type except through the 17 parameter casts.
+
+## 8. Open questions for T06 item 2
+
+Each probe is a small authored script in a test mod, run on the hashed executable with EngineProbe tracing and `System::Log` output. Nothing here can be settled from files.
+
+1. **Which of a pair runs.** Start LA mission 1 with tracing on; then an authored mission whose `.script` and packed `.pscript` log different lines. Decides SCRIPT against PSCRIPT, and whether the leading 4-byte value or a stale PSCRIPT matters.
+2. **Command names.** An authored command `ProbeCase`; another command calls `HasCommand`, `AssignCommand` and `PushActionExecuteCommand` with `probecase`. Decides case-insensitive lookup, which 39 referenced names depend on.
+3. **Two definitions of one command name.** The same object name in a mod file at a new path and in a Data-style file, each logging its own line. Decides which wins, for BH's 10 names.
+4. **Namespaces and globals.** A command reading a constant declared only in another command file; a mutable global incremented in `PushActions`, logged across invocations, across two objects in one file, across a mission restart, and after save and load. Decides per-file isolation, global lifetime and when the constructor of each global instance runs (once at load, or again when the mod is mounted, since the trace shows commands loaded twice).
+5. **Locals.** A local declared in an inner block and read after it; an inner declaration shadowing an outer one, then the outer one logged; one name declared twice in one block with different initializers; an `int` declared without a value and logged. Decides function scope, redeclaration and zero initialization.
+6. **Strings.** `switch` on a `const char*` parameter with `case` on a `const char[]` constant; `==` between a parameter and a literal; the same with a `char[]` filled by `snprintf`. Decides content comparison.
+7. **Handles to deleted objects.** Keep a `GameObject` wrapper and a `GameObject*`, delete the object (`Game::RemoveGameObject`, `PushActionDeleteOwner`), then call `IsValid`, `GetID` and `HasCommand` on both. Repeat after a new object takes the same ID. Decides handle semantics.
+8. **Timers.** Two single timers due at the same time, an interval timer, `StopTimer` inside `OnTimer`, timers while paused and at game speed 2. Decides expiry order and timing.
+9. **Callback order.** One command logging in `CheckPossible`, `CheckTarget`, `PushActions`; a mission logging `OnCheckCommand`, `OnPreCommand`, `OnPostCommand`, `OnPreAction`, `OnPostAction`, `OnAbortAction`. Click once, interrupt a move with another order. Decides the order and which return values the engine reads, including `OnPostCommand` declared `void`.
+10. **Read after write.** In one `PushActions`: `SetPosition` then `GetPosition`; `AssignCommand` then `HasCommand`; `PushActionMove` then `GetNumActions` and `IsCurrentAction`; `SetFlag` then `IsFlagSet`. Decides immediate visibility.
+11. **Errors.** A command whose unexecuted method has a syntax error; a `bool` callback that falls off its end; a call to an undeclared function in a branch taken once. Decides load-time against run-time failure and the value of a missing return.
+12. **Callback parameters.** Log `Parameters[n]` and write one through `pValue` in `OnPreAction` for a lift and a move. Decides what missions 15, 17 and 18 change.
+13. **State after reload.** Mission 01 saved mid-mission and loaded, with a member written by `SerializeTo` and one not. Decides what survives.
+
+## Appendix A. Construct counts
+
+Counted on the syntax trees, so comments, strings and the 20 bodies with syntax errors are excluded. "Files" is the number of files with at least one.
+
+| Construct | Data | LA | BH | MT | SC | Files |
+|---|---:|---:|---:|---:|---:|---:|
+| decl: '=' initializer | 4,062 | 3,672 | 7,082 | 3,720 | 2,705 | 540 |
+| decl: array (1-D) | 1,635 | 1,758 | 2,947 | 1,245 | 1,152 | 414 |
+| decl: array of builtin | 1 | 98 | 145 | 119 | 104 | 133 |
+| decl: array of class type | 0 | 0 | 0 | 17 | 0 | 5 |
+| decl: array with size from initializer | 1,634 | 1,660 | 2,671 | 945 | 1,045 | 398 |
+| decl: char array | 1,634 | 1,660 | 2,802 | 1,109 | 1,048 | 407 |
+| decl: class-type default construction | 155 | 209 | 412 | 149 | 181 | 172 |
+| decl: const-qualified | 2,246 | 1,846 | 2,872 | 1,004 | 1,055 | 408 |
+| decl: constructor arguments | 651 | 700 | 1,549 | 1,117 | 745 | 584 |
+| decl: no initializer | 257 | 353 | 745 | 531 | 307 | 291 |
+| decl: pointer declarator | 76 | 209 | 514 | 249 | 201 | 161 |
+| decl: static local | 3 | 0 | 0 | 0 | 0 | 1 |
+| expr: -> on an object (not a pointer) | 1 | 0 | 0 | 1 | 0 | 2 |
+| expr: assignment %= | 4 | 0 | 0 | 0 | 0 | 4 |
+| expr: assignment &= | 3 | 0 | 0 | 0 | 0 | 2 |
+| expr: assignment *= | 12 | 3 | 5 | 6 | 3 | 11 |
+| expr: assignment += | 48 | 4 | 35 | 38 | 3 | 41 |
+| expr: assignment -= | 35 | 10 | 28 | 25 | 8 | 37 |
+| expr: assignment /= | 0 | 0 | 4 | 0 | 0 | 1 |
+| expr: assignment = | 3,214 | 954 | 2,122 | 1,339 | 460 | 313 |
+| expr: assignment used as a value | 1 | 0 | 0 | 0 | 0 | 1 |
+| expr: assignment \|= | 4 | 0 | 0 | 0 | 0 | 1 |
+| expr: binary != | 398 | 491 | 1,159 | 701 | 511 | 563 |
+| expr: binary % | 58 | 23 | 211 | 244 | 26 | 78 |
+| expr: binary & | 4 | 0 | 0 | 0 | 0 | 1 |
+| expr: binary && | 1,352 | 1,082 | 1,620 | 1,314 | 989 | 508 |
+| expr: binary * | 198 | 60 | 220 | 90 | 51 | 131 |
+| expr: binary + | 94 | 78 | 433 | 245 | 51 | 168 |
+| expr: binary - | 117 | 33 | 139 | 61 | 25 | 79 |
+| expr: binary / | 47 | 9 | 32 | 10 | 10 | 34 |
+| expr: binary < | 1,099 | 463 | 749 | 585 | 278 | 263 |
+| expr: binary <= | 73 | 17 | 125 | 82 | 17 | 93 |
+| expr: binary == | 1,830 | 1,817 | 4,638 | 2,318 | 1,831 | 577 |
+| expr: binary > | 288 | 238 | 715 | 303 | 214 | 275 |
+| expr: binary >= | 136 | 48 | 87 | 82 | 25 | 118 |
+| expr: binary \| | 110 | 185 | 260 | 218 | 187 | 294 |
+| expr: binary \|\| | 758 | 1,440 | 3,322 | 1,709 | 1,627 | 587 |
+| expr: call | 16,745 | 17,032 | 32,530 | 20,082 | 14,751 | 631 |
+| expr: call of a script function | 612 | 112 | 1,338 | 411 | 18 | 127 |
+| expr: cast c | 118 | 11 | 95 | 46 | 9 | 50 |
+| expr: cast reinterpret_cast | 9 | 4 | 0 | 4 | 0 | 12 |
+| expr: cast to builtin type | 81 | 14 | 78 | 30 | 8 | 40 |
+| expr: cast to class type | 12 | 0 | 0 | 4 | 0 | 9 |
+| expr: cast to class type pointer | 34 | 1 | 17 | 16 | 1 | 28 |
+| expr: comparison operator written with a space | 2 | 1 | 1 | 1 | 1 | 6 |
+| expr: delete | 1 | 0 | 0 | 0 | 0 | 1 |
+| expr: float compared with == or != | 2 | 10 | 30 | 46 | 9 | 25 |
+| expr: integer division or modulo | 73 | 18 | 198 | 30 | 23 | 66 |
+| expr: member -> | 5,085 | 4,394 | 6,166 | 3,975 | 3,249 | 612 |
+| expr: member . | 6,898 | 8,621 | 17,450 | 11,385 | 8,311 | 599 |
+| expr: method call via -> | 4,746 | 4,282 | 6,166 | 3,925 | 3,249 | 612 |
+| expr: method call via . | 6,152 | 8,398 | 16,895 | 10,762 | 8,167 | 599 |
+| expr: parentheses | 321 | 236 | 585 | 419 | 265 | 373 |
+| expr: postfix ++ | 1,006 | 362 | 662 | 509 | 219 | 233 |
+| expr: postfix ++/-- used as a value | 12 | 1 | 0 | 0 | 0 | 6 |
+| expr: postfix -- | 24 | 9 | 4 | 8 | 0 | 18 |
+| expr: qualified call A::f() | 4,535 | 2,555 | 3,597 | 2,648 | 1,476 | 452 |
+| expr: qualified name A::B | 9 | 0 | 0 | 1 | 0 | 7 |
+| expr: string compared with == or != | 48 | 4 | 0 | 0 | 0 | 13 |
+| expr: subscript [] | 2,900 | 1,935 | 1,443 | 1,698 | 1,152 | 173 |
+| expr: temporary of class type T(...) | 147 | 154 | 289 | 144 | 51 | 167 |
+| expr: ternary ?: | 4 | 0 | 5 | 1 | 1 | 7 |
+| expr: unary ! | 1,447 | 1,436 | 2,505 | 1,498 | 1,283 | 603 |
+| expr: unary & | 299 | 534 | 1,451 | 1,383 | 467 | 319 |
+| expr: unary * | 154 | 27 | 1 | 11 | 6 | 40 |
+| expr: unary ++ | 83 | 32 | 0 | 1 | 0 | 27 |
+| expr: unary - | 351 | 179 | 683 | 348 | 184 | 412 |
+| expr: unary -- | 7 | 2 | 0 | 0 | 0 | 3 |
+| expr: unqualified call f() | 1,312 | 1,797 | 5,872 | 2,747 | 1,859 | 621 |
+| function body with syntax error | 5 | 2 | 4 | 6 | 3 | 19 |
+| lit: decimal integer | 4,630 | 5,017 | 11,633 | 6,608 | 4,096 | 615 |
+| lit: empty string | 24 | 2 | 45 | 0 | 0 | 19 |
+| lit: float with f suffix | 1,526 | 1,242 | 3,073 | 1,575 | 855 | 414 |
+| lit: float without suffix | 14 | 21 | 63 | 73 | 19 | 36 |
+| lit: hex integer | 26 | 11 | 0 | 1 | 0 | 35 |
+| lit: octal integer | 2 | 1 | 0 | 0 | 0 | 3 |
+| lit: string | 4,508 | 4,157 | 8,415 | 6,148 | 3,689 | 546 |
+| lit: true/false | 2,980 | 2,895 | 6,182 | 3,715 | 2,692 | 624 |
+| member: access specifier | 2 | 0 | 0 | 0 | 0 | 1 |
+| member: array field | 197 | 37 | 0 | 4 | 0 | 36 |
+| member: const field | 33 | 2 | 0 | 0 | 0 | 9 |
+| member: constructor | 138 | 252 | 627 | 356 | 274 | 615 |
+| member: destructor | 24 | 11 | 0 | 1 | 0 | 36 |
+| member: enum (anonymous) | 1 | 0 | 0 | 0 | 0 | 1 |
+| member: enum (named) | 3 | 0 | 0 | 0 | 0 | 3 |
+| member: field | 1,083 | 296 | 53 | 96 | 40 | 175 |
+| member: field with in-class initializer | 7 | 0 | 2 | 9 | 1 | 6 |
+| member: method definition | 984 | 895 | 2,253 | 898 | 742 | 613 |
+| member: method without return type | 1 | 1 | 0 | 0 | 0 | 2 |
+| member: stray ';' | 1 | 0 | 0 | 0 | 0 | 1 |
+| param: array parameter | 0 | 0 | 6 | 0 | 0 | 1 |
+| param: pointer parameter | 1,021 | 1,357 | 2,556 | 1,345 | 1,254 | 610 |
+| param: reference parameter | 5 | 1 | 254 | 0 | 0 | 14 |
+| scope: local shadows an enclosing local | 47 | 27 | 30 | 39 | 38 | 65 |
+| scope: local used after its block ended | 18 | 437 | 359 | 420 | 421 | 48 |
+| scope: name declared twice in one block | 11 | 31 | 41 | 98 | 30 | 81 |
+| scope: name redeclared after an earlier block's local | 996 | 775 | 1,132 | 833 | 693 | 257 |
+| stmt: block | 5,575 | 3,773 | 6,784 | 4,354 | 2,950 | 631 |
+| stmt: break | 1,320 | 323 | 219 | 450 | 18 | 83 |
+| stmt: case | 1,137 | 351 | 908 | 484 | 38 | 81 |
+| stmt: case falls through from previous case | 3 | 0 | 0 | 0 | 0 | 3 |
+| stmt: case label that is a string | 600 | 248 | 0 | 73 | 0 | 36 |
+| stmt: continue | 29 | 2 | 132 | 3 | 0 | 34 |
+| stmt: declaration directly in a switch body | 12 | 1 | 0 | 15 | 0 | 17 |
+| stmt: default | 1 | 1 | 10 | 24 | 1 | 11 |
+| stmt: else | 288 | 330 | 639 | 602 | 315 | 360 |
+| stmt: else if | 774 | 453 | 1,160 | 551 | 305 | 273 |
+| stmt: empty ';' | 5 | 1 | 1 | 0 | 1 | 7 |
+| stmt: expression | 12,058 | 9,054 | 15,867 | 10,500 | 6,890 | 630 |
+| stmt: expression without effect | 8 | 1 | 0 | 0 | 0 | 7 |
+| stmt: for | 959 | 369 | 548 | 418 | 201 | 234 |
+| stmt: for with declaration | 941 | 369 | 548 | 418 | 201 | 234 |
+| stmt: for without init | 6 | 0 | 0 | 0 | 0 | 2 |
+| stmt: if | 4,303 | 3,857 | 8,719 | 4,603 | 3,180 | 623 |
+| stmt: local declaration | 1,744 | 2,381 | 5,602 | 3,627 | 2,362 | 613 |
+| stmt: return with value | 1,564 | 1,631 | 5,312 | 1,693 | 1,480 | 617 |
+| stmt: return without value | 74 | 136 | 793 | 195 | 155 | 223 |
+| stmt: switch | 164 | 64 | 99 | 103 | 3 | 81 |
+| stmt: switch on a string | 103 | 49 | 0 | 12 | 0 | 36 |
+| stmt: while | 6 | 0 | 0 | 1 | 0 | 7 |
+| top: Object declaration | 0 | 1 | 1 | 0 | 1 | 3 |
+| top: class declaration | 0 | 0 | 1 | 11 | 1 | 13 |
+| top: class with base | 137 | 253 | 628 | 365 | 275 | 616 |
+| top: class without base | 4 | 0 | 0 | 2 | 0 | 4 |
+| top: enum (anonymous) | 14 | 2 | 0 | 0 | 0 | 12 |
+| top: enum (named) | 17 | 0 | 0 | 3 | 0 | 13 |
+| top: function definition | 2 | 8 | 41 | 6 | 8 | 18 |
+| top: global constant | 2,214 | 1,835 | 2,771 | 995 | 1,055 | 403 |
+| top: global variable | 0 | 41 | 319 | 197 | 58 | 175 |
+| top: object declaration | 137 | 252 | 626 | 354 | 273 | 616 |
+| top: statement at file scope | 0 | 0 | 0 | 20 | 0 | 1 |
+| top: stray ';' | 0 | 4 | 4 | 4 | 4 | 14 |
+| top: struct declaration | 4 | 0 | 0 | 2 | 0 | 4 |
+
+## Appendix B. Engine constants
+
+Upper-case names the scripts use without declaring them, after removing the 16 that other scripts declare or that nothing declares (section 2) and the `PROCESS_ID` the rewrite adds. `NULL` is included. Uses per root:
+
+| Family | Names | Data | LA | BH | MT | SC |
+|---|---:|---:|---:|---:|---:|---:|
+| `ACTION_*` | 7 | 719 | 1,685 | 3,409 | 2,281 | 1,622 |
+| `ACTOR_*` | 9 | 633 | 672 | 1,216 | 899 | 707 |
+| `VT_*` | 36 | 302 | 285 | 470 | 335 | 309 |
+| `RESTRICT_*` | 25 | 89 | 200 | 295 | 194 | 213 |
+| `EQUIP_*` | 19 | 158 | 146 | 166 | 162 | 126 |
+| `OF_*` | 22 | 144 | 170 | 103 | 175 | 86 |
+| `TARGET_*` | 29 | 112 | 118 | 163 | 145 | 122 |
+| `ROLE_*` | 5 | 115 | 98 | 90 | 136 | 43 |
+| `BEHAVIOUR_*` | 25 | 60 | 72 | 70 | 84 | 33 |
+| `NULL` | 1 | 19 | 38 | 107 | 108 | 32 |
+| `CGROUP_*` | 16 | 40 | 55 | 84 | 59 | 54 |
+| `INJUREREASON_*` | 8 | 21 | 54 | 66 | 95 | 41 |
+| `TYPE_*` | 5 | 21 | 36 | 46 | 87 | 36 |
+| `MISSION_*` | 3 | 151 | 52 | 0 | 0 | 0 |
+| `BLT_*` | 3 | 0 | 38 | 80 | 34 | 41 |
+| `DAT_*` | 4 | 6 | 28 | 24 | 46 | 22 |
+| `CPE_*` | 17 | 25 | 19 | 21 | 18 | 21 |
+| `PT_*` | 12 | 79 | 3 | 7 | 3 | 0 |
+| `PHYSIC_*` | 7 | 51 | 1 | 0 | 15 | 0 |
+| `PATH_*` | 2 | 31 | 14 | 0 | 2 | 0 |
+| `MOVE_*` | 5 | 7 | 9 | 10 | 10 | 9 |
+| `PLACEMENT_*` | 4 | 2 | 4 | 5 | 24 | 7 |
+| `MCC_*` | 3 | 22 | 0 | 0 | 4 | 0 |
+| `CONTAMINATION_*` | 3 | 14 | 2 | 3 | 7 | 0 |
+| `CFN_*` | 2 | 8 | 3 | 5 | 4 | 4 |
+| `TLT_*` | 3 | 0 | 3 | 7 | 5 | 8 |
+| `TERRAIN_*` | 8 | 6 | 0 | 10 | 6 | 0 |
+| `GENDER_*` | 4 | 6 | 0 | 0 | 16 | 0 |
+| `PERSONSTATE_*` | 1 | 3 | 4 | 5 | 4 | 4 |
+| `OBS_*` | 2 | 10 | 0 | 2 | 2 | 0 |
+| `HALT_*` | 2 | 2 | 2 | 3 | 1 | 2 |
+| `Math::` | 1 | 8 | 0 | 0 | 1 | 0 |
+| `RESTRICT2_*` | 3 | 3 | 2 | 2 | 1 | 1 |
+| `GROUP_*` | 2 | 5 | 0 | 0 | 0 | 0 |
+| `CONTINUE` | 1 | 4 | 0 | 0 | 0 | 0 |
+| `Process::` | 1 | 1 | 0 | 0 | 0 | 0 |
+| `SDE_*` | 1 | 1 | 0 | 0 | 0 | 0 |
+
+- `ACTION_*`: ACTION_APPEND, ACTION_CONTINUE, ACTION_INSERT, ACTION_INSERTAFTERFIRST, ACTION_NEWLIST, ACTION_REPLACEFIRST, ACTION_SKIP
+- `ACTOR_*`: ACTOR_FLOOR, ACTOR_HOUSE, ACTOR_OBJECT, ACTOR_OPEN_HOUSE, ACTOR_PATH, ACTOR_PERSON, ACTOR_SPAWNPOINT, ACTOR_VEHICLE, ACTOR_VIRTUAL
+- `VT_*`: VT_ALL_SQUAD_VEHICLES, VT_AMBULANCE_ITW, VT_AMBULANCE_NEF, VT_AMBULANCE_RHC, VT_AMBULANCE_RHF, VT_AMBULANCE_RTW, VT_AMBULANCE_TRANSEVAC, VT_BUS, VT_DRIVERCAR, VT_FIREFIGHTERS_ASF, VT_FIREFIGHTERS_DEKONP, VT_FIREFIGHTERS_DLK, VT_FIREFIGHTERS_FLB, VT_FIREFIGHTERS_FMB, VT_FIREFIGHTERS_GTF, VT_FIREFIGHTERS_LF, VT_FIREFIGHTERS_LPF, VT_FIREFIGHTERS_RW, VT_FIREFIGHTERS_TFMB, VT_FIREFIGHTERS_TLF, VT_GANGSTER_GETAWAY, VT_NOSQUAD, VT_POLICE_GETAWAY, VT_POLICE_GTW, VT_POLICE_MTW, VT_POLICE_PHC, VT_POLICE_STW, VT_POLICE_SW, VT_POLICE_WAW, VT_TAXI, VT_THW_FGRB_BLF, VT_THW_FGRI_EKW, VT_THW_FGRR_BKF, VT_THW_FGRR_RL, VT_THW_FGRR_TRL, VT_THW_FGRT_BH
+- `RESTRICT_*`: RESTRICT_BULLDOZABLE, RESTRICT_BURNING, RESTRICT_COOLABLE, RESTRICT_CUTABLE, RESTRICT_FLOTSAM, RESTRICT_HASCHAINSAW, RESTRICT_HASFIREAXE, RESTRICT_HASFIREEXT, RESTRICT_HASFIREHOSE, RESTRICT_HASFLASHGRENADE, RESTRICT_HASJUMPPAD, RESTRICT_HASROADBLOCK, RESTRICT_HASSHEARS, RESTRICT_IDLE, RESTRICT_NOTARRESTED, RESTRICT_NOTBURNING, RESTRICT_NOTDESTROYED, RESTRICT_NOTINJURED, RESTRICT_NOTLINKED, RESTRICT_PULLABLE, RESTRICT_RECOVERABLE, RESTRICT_SELFEXECUTE, RESTRICT_SHOOTABLE, RESTRICT_TRANSPORTABLE, RESTRICT_USABLE
+- `EQUIP_*`: EQUIP_BOTTLE, EQUIP_CHAINSAW, EQUIP_DEALERCASE, EQUIP_DUMMYRIFLE, EQUIP_EMERGENCY_CASE, EQUIP_FIREAXE, EQUIP_FIREHOSE, EQUIP_FIRE_EXTINGUISHER, EQUIP_FLASHGRENADE, EQUIP_JUMPPAD, EQUIP_NONE, EQUIP_PISTOL, EQUIP_REDIRECTSIGN, EQUIP_RIFLE, EQUIP_ROADBLOCK, EQUIP_SHEARS, EQUIP_STARTERFLAG, EQUIP_THW_CASE, EQUIP_TVCAMERA
+- `OF_*`: OF_ACCESSIBLE, OF_BLOCKED, OF_CARRYABLE_BY_BULLDOZER, OF_COOLABLE, OF_CUTABLE, OF_FLOTSAM, OF_HAS_CHAINSAW, OF_HAS_FIREAXE, OF_HAS_FIRE_EXTINGUISHER, OF_HAS_FLASHGRENADE, OF_HAS_HOSE, OF_HAS_JUMPPAD, OF_HAS_ROADBLOCK, OF_HAS_SHEARS, OF_HIDDEN, OF_PERSON_ENCLOSED, OF_PULLABLE, OF_RECOVERABLE, OF_SHOOTABLE, OF_TRANSPORTABLE, OF_USABLE, OF_USABLE_WITH_MEGAPHONE
+- `TARGET_*`: TARGET_ANY, TARGET_AXE, TARGET_CHAINSAW, TARGET_DLK_BASKET_BASE, TARGET_ENGINE, TARGET_ENGINE_EXTINGUISH, TARGET_ENTRANCEDOOR, TARGET_ENTRY_WINDOW_PARKING, TARGET_EQUIPMENTDOOR, TARGET_EXTINGUISH, TARGET_EXTINGUISH_PERSON, TARGET_FIREHOSE_HOOKUP, TARGET_FLAME_EFFECT, TARGET_FOLLOW, TARGET_FREE_CONNECTOR, TARGET_INSTALL_FGRB, TARGET_LOADUP, TARGET_MEGAPHONE_DISTANCE, TARGET_OBJECTSURFACE, TARGET_PASSENGERDOOR, TARGET_RANDOM, TARGET_REARDOOR, TARGET_SHEARSDOOR, TARGET_SHOOT, TARGET_TOUCHPERSON, TARGET_TREATMENT, TARGET_UNLOAD, TARGET_UNLOAD_TFMB, TARGET_USE
+- `ROLE_*`: ROLE_ANIMAL, ROLE_CIVILIAN, ROLE_DROWNING, ROLE_GANGSTER, ROLE_SQUAD
+- `BEHAVIOUR_*`: BEHAVIOUR_ANIMAL_ATTACKINGWOLF, BEHAVIOUR_ANIMAL_COW, BEHAVIOUR_ANIMAL_DEER, BEHAVIOUR_ANIMAL_HORSE, BEHAVIOUR_ANIMAL_POLARBEAR, BEHAVIOUR_ANIMAL_SHEEP, BEHAVIOUR_ANIMAL_WOLF, BEHAVIOUR_CIVILIAN_GAZER, BEHAVIOUR_CIVILIAN_HOSTAGE, BEHAVIOUR_CIVILIAN_NORMAL, BEHAVIOUR_CIVILIAN_PANIC, BEHAVIOUR_GANGSTER_ATTACKALL, BEHAVIOUR_GANGSTER_ATTACKSQUAD, BEHAVIOUR_GANGSTER_ATTACKSQUAD_SMART, BEHAVIOUR_GANGSTER_CIVILARMED, BEHAVIOUR_GANGSTER_CIVILUNARMED, BEHAVIOUR_GANGSTER_FISTFIGHT, BEHAVIOUR_GANGSTER_GUARDHOSTAGE, BEHAVIOUR_GANGSTER_GUARDPASSAGE, BEHAVIOUR_GANGSTER_THROWMOLOTOV, BEHAVIOUR_GANGSTER_THROWSTONES, BEHAVIOUR_SQUAD_FIREFIGHTER, BEHAVIOUR_SQUAD_POLICE, BEHAVIOUR_SQUAD_RESCUE, BEHAVIOUR_SQUAD_THW
+- `NULL`: NULL
+- `CGROUP_*`: CGROUP_ARREST, CGROUP_CANNON_WAW, CGROUP_CARRY_PERSON, CGROUP_CRANE, CGROUP_DLK_BASKET, CGROUP_DOG, CGROUP_DRAW_WEAPON, CGROUP_FIREHOSE, CGROUP_GETEQUIPMENT, CGROUP_INSTALL, CGROUP_LIGHT, CGROUP_PICKUP, CGROUP_PULLING, CGROUP_SEARCHLIGHT, CGROUP_SHIPDROP, CGROUP_UNLOADVEHICLE
+- `INJUREREASON_*`: INJUREREASON_CONTAM_ATOM, INJUREREASON_CONTAM_BIO, INJUREREASON_CONTAM_CHEM, INJUREREASON_DROWN, INJUREREASON_ENERGY, INJUREREASON_FIRE, INJUREREASON_SHOT, INJUREREASON_UNKNOWN
+- `TYPE_*`: TYPE_HOUSE, TYPE_OBJECT, TYPE_OPEN_HOUSE, TYPE_PERSON, TYPE_VEHICLE
+- `MISSION_*`: MISSION_FAILED, MISSION_RUNNING, MISSION_SUCCEEDED
+- `BLT_*`: BLT_BOTH, BLT_NONE, BLT_RIGHT
+- `DAT_*`: DAT_EQUIPMENT, DAT_NONE, DAT_PERSON, DAT_SPECIAL
+- `CPE_*`: CPE_ACCESSIBLE_HOUSE, CPE_ASKABLE_PERSON, CPE_CAR_W_ENCLOSED_PERSON, CPE_COOLABLE_OBJECTS, CPE_CUTABLE_OBJECTS, CPE_DROWNING_PERSONS, CPE_EXTINGUISHABLE_OBJECTS, CPE_FREE_DLK, CPE_FREE_HOSE_CONNECTION, CPE_HOUSE_FOR_JUMPPAD, CPE_INJURED_PERSON, CPE_LOCKED_HOUSE, CPE_NONIJURED_PERSON, CPE_OBJECTS_PULLABLE, CPE_REPAIRABLE_CAR, CPE_USABLE_WM_OBJECTS, CPE_WOUNDED_SQUAD
+- `PT_*`: PT_DOCTOR, PT_ENGINEER, PT_FIREFIGHTER_ABC, PT_FIREFIGHTER_MASK, PT_FIREFIGHTER_NORMAL, PT_NOSQUAD, PT_PARAMEDIC, PT_POLICEMEN, PT_PSYCHOLOGIST, PT_SCOUT, PT_SHARPSHOOTER, PT_SHOOTER
+- `PHYSIC_*`: PHYSIC_COLLISION_ALL, PHYSIC_COLLISION_NOEXTERNALBODIES, PHYSIC_COLLISION_NOINTERNALBODIES, PHYSIC_COLLISION_NONE, PHYSIC_COLLISION_NORESPONSE, PHYSIC_COLLISION_NOTRACELINE, PHYSIC_COLLISION_NOWORLD
+- `PATH_*`: PATH_DEFAULT, PATH_STOP
+- `MOVE_*`: MOVE_ABORT, MOVE_HOUSE_TO_HOUSE, MOVE_HOUSE_TO_POSITION, MOVE_INTO_HOUSE, MOVE_TO_POSITION
+- `PLACEMENT_*`: PLACEMENT_AXISALIGNED, PLACEMENT_BOXALIGNED, PLACEMENT_CUSTOM_PLACEMENT, PLACEMENT_NONE
+- `MCC_*`: MCC_HALT_CONTINUE, MCC_HALT_DONE, MCC_IGNORE_CONTINUE
+- `CONTAMINATION_*`: CONTAMINATION_ATOMIC, CONTAMINATION_BIOLOGICAL, CONTAMINATION_CHEMICAL
+- `CFN_*`: CFN_FAIL, CFN_NEEDED
+- `TLT_*`: TLT_GREEN, TLT_NONE, TLT_RED
+- `TERRAIN_*`: TERRAIN_ANYTHING, TERRAIN_BOAT, TERRAIN_CAR, TERRAIN_OFFROAD, TERRAIN_RAISE, TERRAIN_SOFTEN, TERRAIN_TRACKVEHICLE, TERRAIN_TRAFFIC
+- `GENDER_*`: GENDER_ANIMAL, GENDER_CHILD, GENDER_FEMALE, GENDER_MALE
+- `PERSONSTATE_*`: PERSONSTATE_NORMAL
+- `OBS_*`: OBS_FULLBURNED, OBS_HALFBURNED
+- `HALT_*`: HALT_PERSONS, HALT_VEHICLES
+- `Math::`: Math::RANDMAX
+- `RESTRICT2_*`: RESTRICT2_CANBEPICKEDUP, RESTRICT2_ISHYDRANT, RESTRICT2_ISHYDRANTORSELF
+- `GROUP_*`: GROUP_AMBULANCE, GROUP_FIREDEPT
+- `CONTINUE`: CONTINUE
+- `Process::`: Process::PRIORITY_REALTIME
+- `SDE_*`: SDE_CLICKED
+
+## Appendix C. Host API catalogue
+
+Every engine function the scripts call, with calls per root. A method called on `Person`, `Vehicle`, `GameObject` or `Actor` receivers is listed once, under the most general receiver seen. "(constructor)" counts declarations and temporaries of the type built from arguments, such as `Vehicle v(Caller)` or `Vector(0, 0, 0)`. ◆ marks a function the community SDK pages name. The one call of an enumerator as a function (`GENDER_FEMALE()` in MT) is left out.
+
+Argument types: `str` a string literal or `char` array, `int`, `float` and `bool` a literal or variable of that type, `T*` a pointer variable, `&T` the address of a `T`, `T` a wrapper or value of that type, `ACTION_*` and similar a constant of that family, `bitor` flags combined with `|`, `arith` an arithmetic expression, `?` a type the analysis could not infer. The two most common argument lists are shown with their share; "+n" counts the other forms. A call with several arities shows each as a separate form.
+
+Result use: discarded (an expression statement), condition (`if`, loop, `!`, `&&`, `||`), operand (arithmetic or comparison), argument (passed to another call), initializer or assigned (stored in a variable), receiver (`.` or `->` applied to the result), returned, dereferenced, construct (a constructor in a declaration).
+### GameObject
+
+| Method | Data | LA | BH | MT | SC | Arguments seen (most common) | Result used as |
+|---|---:|---:|---:|---:|---:|---|---|
+| HasCommand ◆ | 95 | 799 | 1,919 | 1,109 | 832 | `(str)` | condition 97%, operand 2% |
+| GetPrototypeFileName | 1 | 491 | 1,853 | 551 | 650 | `()` | argument 100%, initializer 0% |
+| RemoveCommand ◆ | 14 | 742 | 1,194 | 620 | 786 | `(str)` | discarded |
+| AssignCommand ◆ | 24 | 614 | 1,207 | 631 | 725 | `(str)` | discarded |
+| PushActionExecuteCommand ◆ | 1 | 466 | 994 | 735 | 482 | `(ACTION_*, str, GameObject*, int, bool)` 42%; `(ACTION_*, str, &Vehicle, int, bool)` 21%; +13 | discarded |
+| PushActionWait ◆ | 65 | 341 | 835 | 370 | 306 | `(ACTION_*, float)` 99%; `(ACTION_*, int)` 1%; +1 | discarded |
+| PushActionMove ◆ | 162 | 226 | 375 | 262 | 221 | `(ACTION_*, Vector)` 55%; `(ACTION_*, Actor*, TARGET_*)` 14%; +13 | discarded |
+| PushActionTurnTo | 76 | 128 | 253 | 228 | 133 | `(ACTION_*, Actor*)` 41%; `(ACTION_*, Vector)` 37%; +9 | discarded |
+| PushActionSwitchAnim | 31 | 152 | 269 | 199 | 155 | `(ACTION_*, str)` | discarded 100%, address taken 0% |
+| SetPosition ◆ | 44 | 96 | 200 | 203 | 98 | `(Vector)` 96%; `(&GameObject)` 3%; +5 | discarded |
+| IsCollidingWithVirtualObject |  | 61 | 302 | 96 | 75 | `(str)` | condition 59%, returned 37% |
+| GetFirehoseID | 34 | 80 | 177 | 76 | 92 | `()` | operand 100%, condition 0% |
+| IsEquipped | 21 | 67 | 176 | 84 | 75 | `()` | condition 97%, operand 3% |
+| PushActionDeleteOwner | 24 | 64 | 132 | 140 | 63 | `(ACTION_*)` | discarded 100%, address taken 0% |
+| (constructor) | 59 | 53 | 107 | 138 | 63 | `(Actor*)` 75%; `(GameObject*)` 15%; +4 | construct 89%, receiver 4% |
+| IsPulling | 18 | 70 | 175 | 68 | 76 | `()` | condition 98%, operand 2% |
+| SetCommandable ◆ | 7 | 52 | 137 | 153 | 57 | `(bool)` | discarded |
+| GetEquipment | 96 | 68 | 88 | 78 | 71 | `()` | operand |
+| GetPlayerMP |  | 83 | 201 | 24 | 87 | `()` | argument 65%, operand 24% |
+| IsCurrentAction | 28 | 52 | 148 | 68 | 66 | `(str)` | condition 98%, operand 2% |
+| SetAnimation | 48 | 79 | 118 | 39 | 78 | `(str)` | discarded |
+| UpdatePlacement | 5 | 48 | 127 | 118 | 51 | `()` | discarded |
+| SetPlayerMP |  | 68 | 152 | 24 | 72 | `(int)` | discarded |
+| SetRotation ◆ | 20 | 74 | 90 | 57 | 74 | `(float, float, float, float, float, float, float, float, float)` 77%; `(GameObject*)` 14%; +4 | discarded |
+| GetRotation |  | 59 | 87 | 71 | 64 | `(float, float, float, float, float, float, float, float, float)` | discarded |
+| SetObjectPath | 74 | 45 | 134 | 4 | 16 | `(str, float, bool)` 63%; `(str)` 22%; +4 | discarded |
+| SetSpeed | 4 | 40 | 111 | 73 | 44 | `(float)` | discarded |
+| SetChildEnabled | 15 | 43 | 54 | 94 | 42 | `(str, bool)` | discarded |
+| EnableSpecialLights ◆ | 34 | 50 | 93 | 13 | 39 | `(bool)` | discarded |
+| IsFlagSet ◆ | 41 | 61 | 38 | 52 | 31 | `(OF_*)` | condition |
+| EnableBlueLights ◆ |  | 52 | 68 | 45 | 50 | `(bool)` | discarded |
+| GetObjectType | 19 | 36 | 42 | 77 | 36 | `()` | operand |
+| PushActionUsePath | 12 | 13 | 164 | 7 | 2 | `(ACTION_*, str, float, bool)` 83%; `(ACTION_*, str, float)` 8%; +4 | discarded |
+| GetBoundingRadiusDistXYToObject | 1 | 46 | 54 | 43 | 46 | `(&Person)` 59%; `(&Vehicle)` 20%; +3 | operand 99%, initializer 1% |
+| HasObjectPath | 8 | 28 | 79 | 39 | 27 | `(NULL)` 88%; `(str)` 12% | condition 99%, operand 1% |
+| EnableBlinker |  | 38 | 79 | 20 | 40 | `(BLT_*)` | discarded |
+| SetFlag ◆ | 47 | 40 | 17 | 62 | 6 | `(OF_*)` | discarded |
+| PushActionShowHide | 2 | 27 | 68 | 45 | 28 | `(ACTION_*, bool)` | discarded |
+| StopParticleEffect | 119 | 50 |  |  |  | `()` | discarded |
+| SetSelectable | 43 | 16 | 69 | 17 | 18 | `(bool)` | discarded |
+| IsChildEnabled |  | 26 | 55 | 48 | 32 | `(str)` | condition 97%, address taken 1% |
+| SetEquipment ◆ | 31 | 38 | 32 | 41 | 13 | `(EQUIP_*)` | discarded |
+| PushActionGetEquipment | 8 | 28 | 33 | 26 | 28 | `(ACTION_*, Actor*, EQUIP_*)` 90%; `(ACTION_*, &Vehicle, EQUIP_*)` 7%; +1 | discarded |
+| ClearActions | 20 | 13 | 61 | 13 | 16 | `()` | discarded |
+| EnableHeadLights |  |  | 66 | 35 | 15 | `(bool)` | discarded |
+| IsBlueLightEnabled |  | 33 | 19 | 21 | 31 | `()` | condition |
+| IsSelected | 70 | 3 | 9 | 11 | 8 | `()` | condition |
+| ClearFlag ◆ | 43 | 22 | 6 | 26 | 3 | `(OF_*)` | discarded |
+| IsAiming | 6 | 21 | 28 | 21 | 21 | `()` | condition 89%, returned 11% |
+| IsCarried | 30 | 16 | 18 | 13 | 16 | `()` | condition 96%, operand 4% |
+| GetChildPosition | 1 | 13 | 23 | 31 | 21 | `(str)` 99%; `(int)` 1% | initializer 66%, argument 29% |
+| PushActionReturnToBase | 4 | 16 | 36 | 5 | 27 | `(ACTION_*)` | discarded |
+| Burn ◆ | 25 | 47 | 5 | 10 |  | `()` | discarded |
+| IsCurrentAnimation |  | 18 | 20 | 26 | 23 | `(str)` | condition |
+| StartParticleEffect | 74 | 9 |  |  |  | `()` | discarded |
+| RemoveObjectPath | 3 | 21 | 28 | 16 | 10 | `()` | discarded |
+| IsBurning | 29 | 10 | 17 | 10 | 4 | `()` | condition 99%, operand 1% |
+| SetCollisionMode | 51 | 1 |  | 15 |  | `(PHYSIC_*)` | discarded |
+| PushActionShoot | 24 | 9 | 10 | 15 | 8 | `(ACTION_*, &Person)` 53%; `(ACTION_*, Actor*)` 24%; +1 | discarded |
+| EnablePhysicsSimulation | 57 | 3 |  | 1 |  | `()` 87%; `(bool, bool, bool)` 5%; +2 | discarded |
+| PushActionEquipWeapon | 5 | 11 | 23 | 9 | 10 | `(ACTION_*, bool)` | discarded |
+| SetLookatDir |  |  | 24 | 22 | 10 | `(float, float, float)` 68%; `(arith, arith, float)` 18%; +2 | discarded |
+| GetCarriedObjects | 15 | 9 | 9 | 12 | 9 | `()` | initializer 67%, receiver 33% |
+| PushActionFlyTo | 13 | 12 | 11 | 6 | 12 | `(ACTION_*, Vector, bool, float)` 93%; `(ACTION_*, &Path, ?, ?)` 4%; +1 | discarded |
+| PushActionEnterHouse | 16 | 8 | 9 | 12 | 8 | `(ACTION_*, Actor*)` 34%; `(ACTION_*, int)` 25%; +4 | discarded |
+| PushActionDeinstall | 10 | 12 | 10 | 9 | 11 | `(ACTION_*)` | discarded |
+| PushActionEnterCar | 8 | 8 | 18 | 12 | 6 | `(ACTION_*, &Vehicle)` 67%; `(ACTION_*, Actor*)` 33% | discarded |
+| PushActionUseEquipment | 11 | 11 | 10 | 12 | 7 | `(ACTION_*, Actor*, int, float)` 51%; `(ACTION_*, &GameObject, int, float)` 20%; +2 | discarded |
+| GetObjectsInRange | 4 | 1 | 18 | 22 | 6 | `(float, ACTOR_*)` 94%; `(float, bitor)` 6% | initializer |
+| IsCommandEnabled | 2 | 2 | 18 | 9 | 18 | `(str)` | condition |
+| PushActionArrest | 4 | 11 | 13 | 11 | 9 | `(ACTION_*, &Person, bool)` 71%; `(ACTION_*, Actor*, bool)` 10%; +4 | discarded |
+| GetFireChild | 39 | 3 |  | 6 |  | `(int)` 65%; `(str)` 35% | receiver 44%, initializer 38% |
+| IsPhysicsSimulationEnabled | 12 | 6 | 9 | 11 | 6 | `()` | condition |
+| GetHydrant | 1 | 6 | 14 | 11 | 12 | `()` | initializer |
+| IsHidden | 27 |  |  | 17 |  | `()` | condition |
+| SetPlacement | 2 | 4 | 5 | 24 | 7 | `(PLACEMENT_*)` | discarded |
+| GetEntrancePosition | 16 | 3 | 3 | 15 | 3 | `(bool)` 72%; `(bool, float)` 28% | initializer 65%, assigned 22% |
+| UnfreezePhysics | 35 | 1 |  |  |  | `()` | discarded |
+| SetHighlighted | 36 |  |  |  |  | `(bool)` | discarded |
+| PushActionBasketDown | 7 | 7 | 6 | 8 | 7 | `(ACTION_*, Vector)` | discarded |
+| AttachSound |  | 8 | 17 | 3 | 7 | `(int)` | discarded |
+| IsCarryingAnything | 8 | 6 | 6 | 7 | 6 | `()` | operand 61%, condition 36% |
+| PushActionMoveToPoint | 17 | 5 | 2 | 5 | 2 | `(ACTION_*, &GameObject, float)` 74%; `(ACTION_*, &Person, float)` 10%; +2 | discarded |
+| IsSpecialLightEnabled |  | 7 | 16 | 1 | 7 | `()` | condition |
+| SetParticleEffectStrength | 11 | 19 |  |  |  | `(float)` | discarded |
+| GetNumFireChilds | 16 | 2 |  | 11 |  | `()` | operand 66%, initializer 28% |
+| Deselect | 4 | 2 | 6 | 10 | 6 | `()` | discarded |
+| HasChild |  |  | 8 | 14 | 6 | `(str)` | condition |
+| UnattachSound |  | 5 | 10 | 6 | 5 | `(int)` | discarded |
+| PushActionPrepareAim | 1 | 5 | 7 | 7 | 5 | `(ACTION_*)` | discarded |
+| SetPausePath | 2 | 21 |  | 2 |  | `(bool)` | discarded |
+| IsMoving | 10 | 4 | 3 | 7 | 1 | `()` | condition |
+| IsIdle | 20 | 1 | 1 | 2 | 1 | `()` | condition |
+| Explode | 17 | 8 |  |  |  | `()` | discarded |
+| EnableTrafficLight |  | 3 | 7 | 5 | 8 | `(TLT_*)` | discarded |
+| PushActionFistFight | 6 | 2 | 4 | 8 | 2 | `(ACTION_*, &Person, bool)` 68%; `(ACTION_*, Actor*)` 27%; +1 | discarded |
+| PushActionRemoveEquipment | 1 | 2 | 14 | 3 | 2 | `(ACTION_*)` | discarded |
+| PushActionAimEnd | 1 | 4 | 6 | 6 | 4 | `(ACTION_*)` | discarded |
+| IsHydrant | 2 | 2 | 9 | 6 | 2 | `()` | condition |
+| HasAnimation | 7 | 4 | 4 | 2 | 4 | `(str)` | condition 95%, operand 5% |
+| PushActionLeaveHouse | 5 | 3 | 3 | 7 | 3 | `(ACTION_*, &?)` 48%; `(ACTION_*, &Actor)` 33%; +1 | discarded |
+| PushActionInstall | 3 | 5 | 4 | 3 | 5 | `(ACTION_*, Actor*)` 60%; `(ACTION_*, int)` 25%; +2 | discarded |
+| PushActionExtinguish | 3 | 3 | 4 | 4 | 5 | `(ACTION_*, Actor*, float)` | discarded |
+| PushActionLoadUp | 5 | 3 | 3 | 5 | 3 | `(ACTION_*, Actor*)` 63%; `(ACTION_*, GameObject*)` 37% | discarded |
+| GetNumActiveFireChilds | 4 | 2 | 4 | 4 | 4 | `()` | operand |
+| PushActionCannonExtinguish | 4 | 2 | 4 | 4 | 4 | `(ACTION_*, Actor*, float, bool)` | discarded |
+| PushActionLiftWithCrane | 3 | 4 | 4 | 3 | 4 | `(ACTION_*, Actor*)` | discarded |
+| PushActionPutInCar | 3 | 4 | 3 | 3 | 4 | `(ACTION_*, Actor*)` 94%; `(ACTION_*, &Person)` 6% | discarded |
+| GetLookatDir | 5 |  | 4 | 4 | 4 | `(float, float, float)` 53%; `()` 47% | discarded 53%, argument 35% |
+| IsInsideMap | 4 | 2 | 4 | 6 |  | `()` | condition |
+| RemoveEquipment ◆ | 2 | 3 | 4 | 4 | 3 | `()` | discarded |
+| GetObjectPath | 2 | 2 | 7 | 3 | 2 | `()` | initializer |
+| GetPrototypeName | 1 |  |  | 15 |  | `()` | argument |
+| GetBlinkerStatus |  |  | 1 | 14 | 1 | `()` | operand |
+| PushActionCool | 3 |  | 4 | 4 | 4 | `(ACTION_*, Actor*)` | discarded |
+| PushActionEnterBasket | 3 | 3 | 3 | 3 | 3 | `(ACTION_*, Actor*)` | discarded |
+| ApplyForce | 15 |  |  |  |  | `(int, Vector, Vector)` 73%; `(int, Vector, float)` 27% | discarded |
+| IsHydrantInUse | 3 | 2 | 4 | 3 | 2 | `()` | condition |
+| IsPathPaused | 4 | 10 |  |  |  | `()` | condition 43%, returned 29% |
+| GetNumActions | 6 | 1 | 2 | 4 | 1 | `()` | operand |
+| StartPhysicsEvent | 14 |  |  |  |  | `(int)` | discarded |
+| GetBurningStatus | 10 |  | 2 | 2 |  | `()` | operand |
+| DisablePhysicsSimulation | 7 | 2 | 1 | 3 | 1 | `()` 93%; `(bool)` 7% | discarded |
+| PushActionDisappear | 12 |  |  | 2 |  | `(ACTION_*, float)` 50%; `(ACTION_*, float, float, bool)` 43%; +1 | discarded |
+| IsCommandable | 2 |  |  | 12 |  | `()` | condition |
+| GetPhysicsLinearVelocity | 5 | 2 | 2 | 2 | 2 | `(int, Vector)` | discarded |
+| PushActionUse | 3 | 3 | 2 | 3 | 2 | `(ACTION_*, Actor*)` 77%; `(ACTION_*, &GameObject)` 23% | discarded |
+| PushActionMoveWithHose | 2 | 4 | 2 | 3 | 2 | `(ACTION_*, Vector)` 62%; `(ACTION_*, ?)` 38% | discarded |
+| SetLightEnabled |  |  | 10 | 3 |  | `(int, bool)` | discarded |
+| GetSpeed |  |  | 1 | 12 |  | `()` | operand 77%, argument 15% |
+| PushActionLightOn | 4 | 2 | 2 | 2 | 2 | `(ACTION_*, bool)` | discarded |
+| PushActionMoveBucket | 4 | 2 | 2 | 2 | 2 | `(ACTION_*, Actor*, bool)` | discarded |
+| IsInsideWater | 6 |  | 1 | 4 | 1 | `()` | condition |
+| IsWaterCannonActive | 4 | 4 | 4 |  |  | `()` | returned 50%, operand 50% |
+| PushActionLift | 3 | 2 | 3 | 1 | 2 | `(ACTION_*, Actor*)` 73%; `(ACTION_*, &GameObject)` 18%; +1 | discarded |
+| IsBridge | 1 | 1 | 1 | 7 | 1 | `()` | condition |
+| GetParentHouseID | 3 | 2 | 2 |  | 3 | `()` | operand |
+| PushActionBasketUp | 2 | 2 | 1 | 3 | 2 | `(ACTION_*)` | discarded |
+| IsBurningOutside | 2 | 1 | 2 | 3 | 2 | `()` | condition |
+| PushActionHalt | 2 | 2 | 3 | 1 | 2 | `(ACTION_*, int, HALT_*)` | discarded |
+| IsPhysicsFreezed | 6 | 1 | 1 | 1 | 1 | `()` | condition |
+| PushActionInterruptAnim | 6 | 2 |  | 2 |  | `(ACTION_*, str)` 80%; `(ACTION_*, str, float, bool)` 20% | discarded |
+| IsJumppad | 2 | 2 | 2 | 2 | 2 | `()` | condition |
+| HasAnyAction | 5 | 1 | 1 | 2 | 1 | `()` | condition |
+| FreezePhysics | 8 |  |  | 2 |  | `()` | discarded |
+| ChangeModel | 2 | 1 | 1 | 5 | 1 | `(str)` | discarded |
+| PushActionCheckFreeConnector | 1 | 2 | 2 | 2 | 2 | `(ACTION_*, Actor*)` 56%; `(ACTION_*, &Vehicle)` 44% | discarded |
+| PushActionTurnBase | 2 | 1 | 2 | 2 | 2 | `(ACTION_*, Actor*)` | discarded |
+| PushActionDrop | 5 | 1 | 1 | 1 | 1 | `(ACTION_*)` | discarded |
+| PushActionPickUp | 2 | 2 | 2 | 2 | 1 | `(ACTION_*, Actor*)` | discarded |
+| PushActionRedirect | 1 | 2 | 2 | 2 | 2 | `(ACTION_*)` | discarded |
+| PushActionUnload | 3 | 1 | 1 | 3 | 1 | `(ACTION_*, int)` 67%; `(ACTION_*)` 33% | discarded |
+| GetClosestObjectInRange | 2 | 2 |  | 5 |  | `(float, ACTOR_*)` 56%; `(float, bitor)` 22%; +2 | initializer 78%, assigned 22% |
+| PushActionRelease | 4 |  | 2 | 2 |  | `(ACTION_*)` | discarded |
+| PushActionTag | 6 |  |  | 1 |  | `(ACTION_*, str)` | discarded |
+| SetPhysicsStatic | 7 |  |  |  |  | `(bool)` | discarded |
+| GetPhysicsPosition | 7 |  |  |  |  | `(Vector)` | discarded |
+| PushActionLinkPerson | 3 | 1 | 1 | 1 | 1 | `(ACTION_*, &Person)` | discarded |
+| PushActionPull | 1 | 1 | 1 | 2 | 1 | `(ACTION_*, Actor*)` | discarded |
+| PushActionRepair | 1 | 1 | 1 | 2 | 1 | `(ACTION_*, &Vehicle)` 83%; `(ACTION_*, Actor*)` 17% | discarded |
+| PushActionThrow | 2 | 1 | 1 | 1 | 1 | `(ACTION_*, Vector)` | discarded |
+| SetTraceAccuracy_NoCollision | 6 |  |  |  |  | `()` | discarded |
+| SetPlacementNone | 2 |  |  | 4 |  | `()` | discarded |
+| PushActionAskPerson | 1 | 1 | 1 | 1 | 1 | `(ACTION_*, Actor*)` | discarded |
+| PushActionCheckVictim | 1 | 1 | 1 | 1 | 1 | `(ACTION_*, &Person, float)` | discarded |
+| PushActionEvacuate | 3 |  |  | 2 |  | `(ACTION_*, Actor*)` 60%; `(ACTION_*, NULL)` 40% | discarded |
+| IsBurningInside | 1 | 1 | 1 | 1 | 1 | `()` | condition |
+| PushActionNegotiate | 1 | 1 | 1 | 1 | 1 | `(ACTION_*, Actor*)` | discarded |
+| IsRoadblock | 1 | 1 | 1 | 1 | 1 | `()` | condition |
+| PushActionScoutArea | 1 | 1 | 1 | 1 | 1 | `(ACTION_*)` | discarded |
+| PushActionSendPeople | 1 | 1 | 1 | 1 | 1 | `(ACTION_*, float, Vector)` | discarded |
+| PushActionEmptyBoat | 1 | 1 | 1 | 1 | 1 | `(ACTION_*)` | discarded |
+| SetFloatage | 5 |  |  |  |  | `(float)` | discarded |
+| IsForwardOnPath | 1 |  | 1 | 3 |  | `()` | condition 40%, initializer 40% |
+| PushActionHeal | 1 | 1 |  | 1 | 1 | `(ACTION_*, Actor*)` | discarded |
+| SetCollisionResponseByForces | 4 |  |  |  |  | `(float)` | discarded |
+| ActivateOBBCollision | 4 |  |  |  |  | `()` | discarded |
+| DisablePhysics | 1 |  |  | 3 |  | `()` | discarded |
+| StopBurning ◆ | 2 |  | 1 | 1 |  | `()` | discarded |
+| PushActionNOP | 2 |  |  | 2 |  | `(ACTION_*)` | discarded |
+| PushActionStopPulling | 1 |  |  | 2 |  | `(ACTION_*)` | discarded |
+| PushActionStopUseCannon | 1 |  |  | 1 | 1 | `(ACTION_*)` | discarded |
+| PushActionUnloadPerson | 2 |  |  | 1 |  | `(ACTION_*)` | discarded |
+| PushActionWaterOff | 1 | 1 | 1 |  |  | `(ACTION_*)` | discarded |
+| PushActionWaterOn | 1 | 1 | 1 |  |  | `(ACTION_*)` | discarded |
+| HasParticleEffectEnded | 3 |  |  |  |  | `()` | condition |
+| SetPhysicsPosition | 3 |  |  |  |  | `(Vector)` | discarded |
+| IsPhysicsObjectFloating | 3 |  |  |  |  | `()` | condition |
+| PushActionExamineVehicle |  | 1 | 1 |  | 1 | `(ACTION_*, Actor*)` | discarded |
+| PushActionDropWithCrane | 2 |  |  |  |  | `(ACTION_*, Vector)` | discarded |
+| PushActionLiftWithRope | 2 |  |  |  |  | `(ACTION_*, Actor*)` | discarded |
+| PushActionScoutHouse | 2 |  |  |  |  | `(ACTION_*, Actor*)` | discarded |
+| CanStopAction | 1 |  |  | 1 |  | `()` | initializer |
+| SetPhysicsFriction | 2 |  |  |  |  | `(float)` | discarded |
+| SetContaminationArea | 1 |  | 1 |  |  | `(CONTAMINATION_*, float)` | discarded |
+| HasBlockedPerson | 2 |  |  |  |  | `()` | condition |
+| EnableBrakeLights | 2 |  |  |  |  | `(bool)` | discarded |
+| EnableOnContactCallback | 2 |  |  |  |  | `(bool)` | discarded |
+| IsInSight | 1 |  |  | 1 |  | `(int)` 50%; `()` 50% | condition |
+| RemoveContaminationArea |  |  | 2 |  |  | `()` | discarded |
+| PushActionCallDog | 1 |  |  |  |  | `(ACTION_*, Actor*)` | discarded |
+| PushActionDive | 1 |  |  |  |  | `(ACTION_*, int)` | discarded |
+| IsCarryingObjects | 1 |  |  |  |  | `()` | returned |
+| PushActionEvacuatePerson | 1 |  |  |  |  | `(ACTION_*, Actor*)` | discarded |
+| PushActionHeliFollow | 1 |  |  |  |  | `(ACTION_*, Actor*)` | discarded |
+| PushActionLetDownEngineer | 1 |  |  |  |  | `(ACTION_*)` | discarded |
+| PushActionPlanate | 1 |  |  |  |  | `(ACTION_*, Actor*)` | discarded |
+| PushActionUnfastenPerson | 1 |  |  |  |  | `(ACTION_*)` | discarded |
+| EnablePhysics | 1 |  |  |  |  | `()` | discarded |
+| RelativeToWorldPosition | 1 |  |  |  |  | `(Vector)` | assigned |
+| GetPhysicsMass | 1 |  |  |  |  | `()` | operand |
+| SetPhysicsVelocity | 1 |  |  |  |  | `(float, float, float)` | discarded |
+| GetOBBCollision | 1 |  |  |  |  | `()` | condition |
+| AddExplosionForceField | 1 |  |  |  |  | `(str)` | discarded |
+| SetEffect | 1 |  |  |  |  | `(str, str)` | discarded |
+| PauseParticleEffectChild | 1 |  |  |  |  | `(str)` | discarded |
+| GetModelFileName |  |  |  | 1 |  | `()` | argument |
+
+### Actor
+
+| Method | Data | LA | BH | MT | SC | Arguments seen (most common) | Result used as |
+|---|---:|---:|---:|---:|---:|---|---|
+| IsValid | 644 | 709 | 1,609 | 780 | 710 | `()` | condition 98%, operand 2% |
+| GetID | 726 | 557 | 786 | 656 | 403 | `()` | operand 80%, argument 13% |
+| GetPosition ◆ | 203 | 347 | 677 | 507 | 321 | `()` 100%; `(float, float, float)` 0% | initializer 47%, argument 23% |
+| GetType | 376 | 300 | 585 | 436 | 332 | `()` | operand 100%, switch 0% |
+| HasName | 503 | 314 | 256 | 115 | 60 | `(str)` | condition 100%, operand 0% |
+| SetUserData | 5 | 108 | 258 | 151 | 123 | `(int)` 100%; `(?)` 0%; +1 | discarded |
+| GetUserData | 4 | 134 | 168 | 153 | 144 | `()` | operand 83%, initializer 11% |
+| Hide | 216 | 67 | 117 | 51 | 35 | `()` | discarded |
+| GetTargetPoint | 28 | 48 | 70 | 59 | 56 | `(GameObject*, TARGET_*)` 84%; `(&Person, TARGET_*)` 11%; +2 | initializer 86%, assigned 11% |
+| SetVirtualObjectTerrain | 20 | 65 | 98 | 14 | 56 | `(str)` | discarded |
+| Show | 115 | 27 | 15 | 18 | 4 | `()` | discarded |
+| GetName | 11 | 18 | 15 | 50 | 27 | `()` | argument 93%, initializer 7% |
+| HasNamePrefix | 30 | 6 | 14 | 19 |  | `(str)` | condition |
+| IsInsideVirtualObject | 1 | 1 |  |  |  | `(Vector)` | condition |
+
+### Person
+
+| Method | Data | LA | BH | MT | SC | Arguments seen (most common) | Result used as |
+|---|---:|---:|---:|---:|---:|---|---|
+| (constructor) | 303 | 354 | 569 | 435 | 304 | `(GameObject*)` 79%; `(Actor*)` 15%; +5 | construct 93%, assigned 7% |
+| GetEnteredCarID | 101 | 102 | 246 | 130 | 112 | `()` | operand 99%, argument 1% |
+| IsLinkedWithPerson | 71 | 105 | 227 | 146 | 112 | `()` | condition 89%, operand 10% |
+| IsCarryingPerson | 49 | 106 | 227 | 132 | 112 | `()` | condition 96%, operand 4% |
+| GetRole | 79 | 54 | 40 | 96 | 35 | `()` | operand 98%, initializer 2% |
+| GetEnteredHouseID | 57 | 42 | 59 | 69 | 45 | `()` | operand 85%, argument 12% |
+| IsInjured ◆ | 109 | 47 | 30 | 52 | 26 | `()` | condition 97%, operand 3% |
+| SetUpgradeLevel |  | 53 | 92 | 59 | 45 | `(int)` | discarded |
+| IsDead ◆ | 24 | 56 | 46 | 65 | 38 | `()` | condition 96%, operand 4% |
+| SetBehaviour ◆ | 56 | 55 | 28 | 51 | 13 | `(BEHAVIOUR_*)` 100%; `(int)` 0% | discarded |
+| PlaceObjectInRightHand ◆ | 4 | 32 | 37 | 39 | 29 | `(str)` | discarded |
+| SetRole | 33 | 40 | 20 | 19 | 3 | `(ROLE_*)` 99%; `(BEHAVIOUR_*)` 1% | discarded |
+| IsArrested ◆ | 50 | 21 | 23 | 13 | 4 | `()` | condition 95%, operand 5% |
+| GetBehaviour | 4 | 17 | 36 | 31 | 20 | `()` | operand |
+| EnableCommand | 15 |  | 30 | 20 | 30 | `(str, bool)` | discarded |
+| SetFleeing ◆ | 46 | 33 | 2 | 8 | 2 | `(bool)` 85%; `(bool, bool)` 15% | discarded |
+| PushActionLeaveCar | 10 | 19 | 32 | 17 | 11 | `(ACTION_*, &Vehicle)` 53%; `(ACTION_*, Actor*)` 28%; +1 | discarded |
+| GetPersonType | 66 | 3 | 7 | 3 |  | `()` | operand 87%, initializer 13% |
+| GetEnteredCarTargetID | 16 | 10 | 17 | 18 | 15 | `()` | operand 95%, argument 5% |
+| Hurt | 3 | 20 | 21 | 16 | 16 | `(INJUREREASON_*, float)` | discarded |
+| IsContaminated | 16 | 11 | 15 | 19 | 12 | `()` | condition |
+| SetResistance | 5 | 10 | 10 | 38 | 10 | `(INJUREREASON_*, float)` | discarded |
+| Injure ◆ | 12 | 12 | 15 | 23 | 7 | `(INJUREREASON_*)` 71%; `(INJUREREASON_*, bool)` 28%; +1 | discarded |
+| IsClassified | 4 | 19 | 17 | 6 | 21 | `()` | condition 94%, operand 6% |
+| IsInDLKBasket | 4 | 10 | 15 | 22 | 15 | `()` | condition 70%, operand 26% |
+| Kill ◆ | 25 | 13 | 11 | 10 | 7 | `(INJUREREASON_*)` 58%; `()` 39%; +1 | discarded |
+| ChangePrototype |  |  | 34 | 27 | 1 | `(str)` 95%; `(?)` 5% | discarded |
+| SetAutoHealDistance | 1 | 12 | 15 | 18 | 12 | `(float)` | discarded |
+| RemoveObjectInRightHand ◆ | 1 | 14 | 16 | 14 | 12 | `()` | discarded |
+| EnableAutoTarget | 2 | 2 | 20 | 18 | 15 | `(bool)` | discarded |
+| GetLife ◆ | 9 | 10 | 10 | 11 | 11 | `()` | operand 94%, initializer 6% |
+| IsDrowning | 10 | 9 | 11 | 10 | 10 | `()` | condition |
+| GetMaxLife | 6 | 10 | 16 | 6 | 11 | `()` | operand |
+| SetEnteredHouseID | 30 | 7 | 2 | 8 | 2 | `(int)` | discarded |
+| IsParamedicTeam | 6 | 13 | 9 | 9 | 10 | `()` | condition |
+| SetNeverResort | 27 | 2 |  | 16 |  | `(bool)` | discarded |
+| SetDisableGangsterSymbol | 7 | 5 | 12 | 11 | 5 | `(bool)` | discarded |
+| SetLife ◆ | 6 | 4 | 6 | 23 |  | `(float)` | discarded |
+| IsInHouseWithGroundEntrance | 7 | 6 | 8 | 10 | 6 | `()` | condition |
+| GetMaxHealth | 2 | 14 | 6 | 9 | 5 | `()` | operand |
+| Select | 4 | 4 | 8 | 11 | 9 | `()` | discarded |
+| SetInjuredLifeDrain | 3 | 16 | 5 | 6 | 5 | `(float)` | discarded |
+| IsComatose ◆ |  | 6 | 4 | 16 | 7 | `()` | condition |
+| IsRescueDog | 7 | 6 | 8 | 5 | 6 | `()` | condition |
+| GetArrested | 8 | 1 | 7 | 13 | 1 | `()` | initializer 97%, assigned 3% |
+| GetHealth | 2 | 9 | 4 | 10 | 5 | `()` | operand 80%, argument 13% |
+| IsHealing | 19 | 1 | 2 | 4 | 1 | `()` | condition |
+| SetClassified | 1 | 5 | 8 | 8 | 5 | `(bool)` | discarded |
+| GetCarried | 12 | 3 | 3 | 5 | 3 | `()` | initializer 96%, receiver 4% |
+| SetHealth | 1 | 7 | 3 | 10 | 4 | `(float)` | discarded |
+| SetPrimaryTarget | 6 | 7 | 4 | 3 | 4 | `(&Person)` 79%; `(&Vehicle)` 12%; +2 | discarded |
+| GetGender | 6 |  |  | 17 |  | `()` | operand |
+| SetCivilsFleeRange | 17 | 5 |  |  |  | `(float)` | discarded |
+| SetMessageGroup | 3 | 3 |  | 15 |  | `(str)` | discarded |
+| GetState | 3 | 4 | 5 | 4 | 4 | `()` | operand |
+| GetAimTargetID | 19 |  |  |  |  | `()` | operand 84%, returned 16% |
+| Heal ◆ |  | 6 | 6 | 1 | 6 | `(float)` | discarded |
+| IsCollidingWithTrigger | 5 | 12 |  | 1 |  | `(str)` | condition |
+| SetIdleAnimation | 6 |  | 3 | 9 |  | `()` | discarded |
+| GetMedicalLifeGain |  | 6 | 6 |  | 6 | `()` | operand |
+| SetEscapePath | 8 | 9 |  |  |  | `(str)` | discarded |
+| StopMovement | 16 | 1 |  |  |  | `()` | discarded |
+| SetShootRange | 8 | 9 |  |  |  | `(float)` | discarded |
+| GetInjuryReason |  |  | 10 | 6 | 1 | `()` | operand 88%, discarded 6% |
+| CanLeaveDLK | 4 | 3 | 1 | 4 | 3 | `()` | operand 53%, condition 27% |
+| IsResorting | 15 |  |  |  |  | `()` | condition 67%, operand 33% |
+| SetBloodPuddle ◆ | 1 | 4 | 3 | 7 |  | `(bool)` | discarded |
+| SetShootPower | 6 | 9 |  |  |  | `(float)` | discarded |
+| Decontaminate | 9 |  |  | 6 |  | `(CONTAMINATION_*)` | discarded |
+| GetArrestedID | 4 | 2 | 4 | 2 | 2 | `()` | operand |
+| SetMedicalLifeGain | 1 | 6 |  | 7 |  | `(float)` 93%; `(?)` 7% | discarded |
+| GetThrowPosition | 2 | 2 | 3 | 4 | 2 | `(Vector)` | condition |
+| IsFleeing | 2 | 3 | 3 | 2 | 3 | `()` | condition |
+| CanUseDLKCannon | 2 | 1 | 3 | 2 | 3 | `()` | condition |
+| IsWoundedSquad | 1 | 2 | 3 | 2 | 2 | `()` | condition 90%, operand 10% |
+| SetStandardPath | 8 | 2 |  |  |  | `(str)` 90%; `(?)` 10% | discarded |
+| SetCivilsFleeing |  |  | 1 | 9 |  | `(bool)` | discarded |
+| PushActionPutInBase |  | 1 | 1 | 6 | 1 | `(ACTION_*)` | discarded |
+| IsCarWithPrefixInRange | 8 |  |  |  |  | `(float, str, int)` | condition |
+| GetInjuredLifeDrain |  |  | 2 | 6 |  | `()` | operand 88%, argument 12% |
+| IsVictim | 1 | 2 | 2 |  | 2 | `()` | condition |
+| ExposeContamination | 4 | 2 |  | 1 |  | `(CONTAMINATION_*)` | discarded |
+| IsSquadInRange | 7 |  |  |  |  | `(float)` | condition |
+| CheckDLKExtinguishDistance | 2 | 1 | 1 |  | 2 | `(Actor*)` | condition |
+| GetEnteredHouseEntrancePosition | 2 | 1 | 1 | 1 | 1 | `(bool)` | assigned 83%, initializer 17% |
+| CanStopUseDLKCannon | 2 |  |  | 2 | 2 | `()` | returned |
+| SetShootAtPsychologist | 6 |  |  |  |  | `(bool)` | discarded |
+| SetShootFrequency | 5 | 1 |  |  |  | `(float)` | discarded |
+| Revive ◆ |  |  | 1 | 4 | 1 | `()` | discarded |
+| CanEnterDekonP | 1 | 1 | 1 | 1 | 1 | `()` | condition |
+| CanEnterHouseFromDLK | 2 | 1 | 1 |  | 1 | `(&OpenHouse)` | condition |
+| IsCommandInRange | 1 | 1 | 1 | 1 | 1 | `(float)` | condition |
+| IsEngineer | 3 |  |  | 2 |  | `()` | condition |
+| PopIgnoreEnergy | 5 |  |  |  |  | `()` | discarded |
+| CanBeAsked | 1 | 1 | 1 |  | 1 | `()` | condition |
+| PushIgnoreEnergy | 4 |  |  |  |  | `()` | discarded |
+| HasArrived | 4 |  |  |  |  | `(str)` 50%; `(str, float)` 50% | condition |
+| SetObjectToEquipmentLocation | 4 |  |  |  |  | `(GameObject)` 50%; `(GameObject, bool)` 50% | condition |
+| SetInjuredAnimation |  |  |  | 4 |  | `()` | discarded |
+| IsWaiting | 3 |  |  |  |  | `()` | condition |
+| SetFoundByDog |  |  | 3 |  |  | `(bool)` | discarded |
+| SetMaxLife |  |  |  | 3 |  | `(float)` | discarded |
+| PushActionDogSearch | 1 |  | 1 |  |  | `(ACTION_*)` | discarded |
+| IsPoliceSquadInRange | 2 |  |  |  |  | `(float)` | condition |
+| PushActionJump | 1 |  |  | 1 |  | `(ACTION_*, Vector)` 50%; `(ACTION_*, Vector, bool)` 50% | discarded |
+| IsFireFighterABC | 1 |  | 1 |  |  | `()` | condition |
+| PushActionThrowMolotov | 1 |  |  | 1 |  | `(ACTION_*, Vector, float)` 50%; `(ACTION_*, Vector, float, float)` 50% | discarded |
+| SetSightAngle | 1 | 1 |  |  |  | `(float)` | discarded |
+| SetDogPerceptionRange | 1 | 1 |  |  |  | `(float)` | discarded |
+| Contaminate |  |  | 2 |  |  | `(CONTAMINATION_*)` | discarded |
+| GetMessageGroup |  |  |  | 2 |  | `()` | argument |
+| IsLinkedWithContaminatedPerson | 1 |  |  |  |  | `()` | operand |
+| IsCarryingContaminatedPerson | 1 |  |  |  |  | `()` | operand |
+| ClearReceivedEnergies | 1 |  |  |  |  | `()` | discarded |
+| SetMaxHealth | 1 |  |  |  |  | `(float)` | discarded |
+| IsDoctor | 1 |  |  |  |  | `()` | condition |
+| IsPolarBear | 1 |  |  |  |  | `()` | condition |
+| SetAnimationTime | 1 |  |  |  |  | `(float)` | discarded |
+| StopAnimation | 1 |  |  |  |  | `()` | discarded |
+| RemoveRouterObject | 1 |  |  |  |  | `()` | discarded |
+| IsSquadCarInRange | 1 |  |  |  |  | `(float)` | condition |
+| SetStoneThrowLifeDuration | 1 |  |  |  |  | `(float)` | discarded |
+| PushActionThrowStone | 1 |  |  |  |  | `(ACTION_*, Vector, float)` | discarded |
+| IsAnimationFinished | 1 |  |  |  |  | `()` | condition |
+| Carried | 1 |  |  |  |  | `(bool, bool, &Person)` | discarded |
+| IsGazing |  |  |  | 1 |  | `()` | condition |
+| SetDefaultMessageGroup |  |  |  | 1 |  | `()` | discarded |
+| IsBeingHealed |  |  |  | 1 |  | `()` | condition |
+
+### CommandScript (called unqualified inside command objects)
+
+| Method | Data | LA | BH | MT | SC | Arguments seen (most common) | Result used as |
+|---|---:|---:|---:|---:|---:|---|---|
+| SetGroupID | 40 | 146 | 434 | 227 | 173 | `(int)` 71%; `(CGROUP_*)` 29% | discarded |
+| SetIcon | 39 | 146 | 271 | 169 | 169 | `(str)` | discarded |
+| SetCursor | 42 | 140 | 260 | 168 | 162 | `(str)` | discarded |
+| SetValidTargets | 92 | 122 | 212 | 156 | 125 | `(bitor)` 55%; `(ACTOR_*)` 45% | discarded |
+| SetRestrictions | 59 | 118 | 198 | 117 | 128 | `(RESTRICT_*)` 64%; `(bitor)` 36% | discarded |
+| SetPriority | 50 | 83 | 160 | 104 | 89 | `(int)` | discarded |
+| SetPossibleCallers | 34 | 58 | 114 | 88 | 65 | `(ACTOR_*)` 97%; `(bitor)` 3% | discarded |
+| SetGroupLeader | 16 | 62 | 107 | 81 | 69 | `(bool)` | discarded |
+| SetDeselectCaller | 25 | 28 | 73 | 46 | 27 | `(bool)` | discarded |
+| SetSelfClickActivation | 10 | 25 | 58 | 37 | 24 | `(bool)` | discarded |
+| SetHighlightingEnabled | 10 | 20 | 57 | 37 | 20 | `(bool)` | discarded |
+| SetNeedsCarWithFlagSet | 8 | 32 | 28 | 24 | 32 | `(OF_*)` | discarded |
+| SetDoubleClickable | 21 | 15 | 16 | 22 | 14 | `(bool)` | discarded |
+| SetPossibleExists | 21 | 15 | 17 | 16 | 17 | `(CPE_*)` 79%; `(bitor)` 21% | discarded |
+| SetPossibleEquipment | 14 | 11 | 11 | 15 | 12 | `(EQUIP_*)` 86%; `(bitor)` 14% | discarded |
+| SetKeepAsCurrentCommand | 3 | 5 | 7 | 5 | 6 | `(bool)` | discarded |
+| SetNeedsConnectedHose | 8 | 3 | 5 | 4 | 4 | `(CFN_*)` | discarded |
+| SetRestrictions2 | 3 | 2 | 2 | 1 | 1 | `(RESTRICT2_*)` | discarded |
+| SetCommandName |  |  | 5 |  |  | `(str)` | discarded |
+| SetActivationByLeftClick |  | 1 | 1 | 1 | 1 | `(bool)` | discarded |
+
+### Vehicle
+
+| Method | Data | LA | BH | MT | SC | Arguments seen (most common) | Result used as |
+|---|---:|---:|---:|---:|---:|---|---|
+| (constructor) | 202 | 334 | 440 | 350 | 325 | `(GameObject*)` 53%; `(Actor*)` 40%; +5 | construct 95%, assigned 3% |
+| GetVehicleType ◆ | 160 | 211 | 287 | 221 | 242 | `()` | operand 98%, switch 1% |
+| IsDestroyed | 26 | 75 | 131 | 59 | 81 | `()` | condition 99%, operand 1% |
+| AddPassenger ◆ |  | 46 | 80 | 63 | 34 | `(&Person)` 97%; `(&Person*)` 3%; +1 | discarded |
+| SetMaxPassengers | 2 | 39 | 83 | 65 | 26 | `(int)` 99%; `(int, bool)` 0%; +1 | discarded |
+| GetPassengers ◆ | 13 | 44 | 84 | 22 | 45 | `()` | initializer 96%, assigned 3% |
+| GetNumPassengers | 10 | 20 | 55 | 72 | 26 | `()` | operand 99%, argument 1% |
+| SetMaxTransports | 1 | 27 | 45 | 49 | 17 | `(int)` 99%; `(?)` 1% | discarded |
+| IsOnGround | 21 | 25 | 30 | 19 | 26 | `()` | condition 89%, operand 11% |
+| IsInstalled | 11 | 21 | 32 | 26 | 27 | `()` | condition 91%, returned 4% |
+| SetSmokeLevelDuration | 4 | 1 | 27 | 72 | 1 | `(float)` 98%; `(int)` 1%; +1 | discarded |
+| IsSmoking | 10 | 17 | 41 | 18 | 13 | `()` | condition |
+| GetNumTransported | 10 | 15 | 28 | 25 | 19 | `()` | operand 98%, condition 1% |
+| GetEnergy | 13 | 9 | 17 | 47 | 9 | `()` | operand 99%, argument 1% |
+| GetMaxEnergy | 11 | 9 | 17 | 47 | 9 | `()` | operand |
+| GetTransports ◆ | 22 | 10 | 24 | 10 | 11 | `()` | initializer 91%, assigned 6% |
+| IsUplifted | 13 | 15 | 13 | 17 | 16 | `()` | condition 89%, returned 5% |
+| GetFreePassengers ◆ | 3 | 3 | 27 | 25 | 9 | `()` | operand 99%, argument 1% |
+| PlayAnimCloseDoor ◆ | 3 | 14 | 12 | 24 | 11 | `(DAT_*, float, GameObject*)` 66%; `(DAT_*, float, &Vehicle)` 20%; +2 | discarded |
+| PlayAnimOpenDoor ◆ | 3 | 14 | 12 | 22 | 11 | `(DAT_*, float, GameObject*)` 68%; `(DAT_*, float, &Vehicle)` 18%; +2 | discarded |
+| GetFreeTransports ◆ | 11 | 7 | 14 | 10 | 11 | `()` | operand 98%, argument 2% |
+| GetInstallTargetID | 14 | 9 | 3 | 11 | 7 | `()` | operand 98%, argument 2% |
+| IsParking | 2 | 9 | 15 | 13 | 5 | `()` | condition 95%, argument 2% |
+| Damage | 2 | 9 | 14 | 10 | 9 | `(float)` | discarded |
+| RemovePassenger ◆ |  | 13 | 14 | 3 | 12 | `(&Person*)` 60%; `(&Person)` 38%; +1 | discarded |
+| IsUplifting | 8 | 9 | 5 | 6 | 9 | `()` | condition |
+| IsCivilCar | 16 | 4 | 7 | 7 | 3 | `()` | condition |
+| HasBoatUploaded | 5 | 5 | 5 | 6 | 5 | `()` | condition 62%, returned 19% |
+| GetValidLandingAngle | 1 | 7 | 6 | 2 | 7 | `(&GameObject, Vector)` | initializer 78%, assigned 22% |
+| SetVehicleRole ◆ | 9 | 3 | 6 | 5 |  | `(VT_*)` | discarded |
+| SetParking | 1 | 8 | 5 | 5 | 2 | `(bool)` | discarded |
+| PushActionRotateTarget |  |  | 1 | 19 | 1 | `(ACTION_*, &Vehicle, int, int, int, float)` 52%; `(ACTION_*, &Person, int, int, int, float)` 48% | discarded |
+| IsInLandingStage | 4 | 4 | 4 | 4 | 4 | `(bool, Vector, float)` | operand 50%, assigned 50% |
+| WasStoppedByRoadblock | 3 | 4 | 3 | 5 | 3 | `()` | condition |
+| SetTerrain | 2 |  | 10 | 6 |  | `(TERRAIN_*)` | discarded |
+| AddTrainWaggon | 6 | 4 | 1 | 3 | 4 | `(&GameObject)` 61%; `(&Vehicle)` 28%; +2 | discarded |
+| CheckExtinguishDistance | 2 | 1 | 4 | 4 | 5 | `(GameObject)` | condition |
+| IsBasketEmpty | 2 | 3 | 4 | 2 | 5 | `()` | condition |
+| IsReady | 3 | 3 | 3 | 3 | 3 | `()` | condition |
+| SetSmoking | 8 | 1 | 2 | 3 | 1 | `(bool)` | discarded |
+| IsLightOn | 6 | 2 | 2 | 2 | 2 | `()` | condition 86%, returned 7% |
+| HasTransportOnStretcher | 9 | 1 | 1 | 1 | 1 | `()` | condition 77%, operand 23% |
+| IsDecontaminating | 2 | 3 | 2 | 2 | 3 | `()` | condition |
+| RemoveTrainWaggon |  | 4 | 1 | 2 | 4 | `(&GameObject)` | discarded |
+| SetAutoShoot | 9 |  |  | 1 |  | `(bool)` | discarded |
+| AddTransport ◆ | 1 |  | 5 | 3 | 1 | `(&Person)` 90%; `(Person*)` 10% | discarded 90%, condition 10% |
+| IsCannonInUse | 2 | 2 | 1 | 1 | 3 | `()` | condition |
+| HasEngineerOnBoard | 9 |  |  |  |  | `()` | condition 67%, operand 33% |
+| CanBeTaken | 1 | 2 | 2 | 2 | 2 | `(&GameObject)` | condition |
+| Distance |  |  | 9 |  |  | `(?, ?, ?)` | initializer |
+| HasEnclosedPerson | 6 |  |  | 2 |  | `()` | condition |
+| GetUsedConnectorPosition ◆ | 1 | 3 | 1 | 2 | 1 | `(GameObject*, Vector)` 62%; `(&Person, Vector)` 38% | condition |
+| SetMaxEnergy | 5 | 3 |  |  |  | `(float)` | discarded |
+| IsConnectorFree ◆ | 1 | 1 | 2 | 2 | 1 | `()` | condition |
+| IsBucketUp | 3 | 1 | 1 | 1 | 1 | `()` | condition |
+| IsSearchlightOn | 6 |  |  |  |  | `()` | condition 50%, operand 33% |
+| FindLandingStage | 1 | 1 | 1 | 2 | 1 | `(bool, Vector, float)` | assigned |
+| IsFGRBEmpty | 1 | 1 | 1 | 1 | 1 | `()` | condition |
+| GetBridgeInstallPoint | 1 | 1 | 1 | 1 | 1 | `(?, ?, ?)` | assigned |
+| FindReachablePosition | 1 | 1 | 1 | 1 | 1 | `(&GameObject, Vector)` | discarded |
+| IsUsingConnector | 1 | 1 | 1 | 1 | 1 | `(GameObject*)` | condition |
+| FindLandingStageFMB | 1 | 1 | 1 | 1 | 1 | `(Vector, float)` | condition |
+| HasVehicleUploaded | 5 |  |  |  |  | `()` | condition 60%, returned 20% |
+| RemoveTransport ◆ | 1 |  | 1 | 2 | 1 | `(&Person)` 80%; `(Person)` 20% | discarded |
+| SetCurrentPathSpeed |  | 3 |  | 2 |  | `(float)` 40%; `(float, float)` 40%; +1 | discarded |
+| GetCurrentPathSpeed |  | 1 | 1 | 3 |  | `()` | initializer |
+| CheckUnloadPossible | 2 |  |  | 2 |  | `(GameObject*, Vector)` | condition |
+| IsAmbulance | 1 |  | 2 |  | 1 | `()` | condition |
+| IsDriveByShooting |  | 1 | 1 | 1 | 1 | `()` | condition |
+| Destroy | 3 |  |  |  |  | `()` | discarded |
+| IsFirefighter | 1 |  |  | 2 |  | `()` | condition |
+| IsPolice | 1 |  |  | 2 |  | `()` | condition |
+| GetNumUsedConnectors |  | 3 |  |  |  | `()` | operand |
+| PushActionAppear |  |  |  | 3 |  | `(ACTION_*, float)` | discarded |
+| GetBoundingRadiusXY | 2 |  |  |  |  | `()` | operand |
+| SetIgnoreUserData | 1 | 1 |  |  |  | `(int)` | discarded |
+| SetEnclosedPerson | 1 |  |  | 1 |  | `(?)` | discarded |
+| GetHeliSound | 2 |  |  |  |  | `()` | argument |
+| AddRifleToGetawayCar | 1 |  |  | 1 |  | `()` | discarded |
+| CanBeDropped | 1 |  |  |  |  | `(Vector)` | condition |
+| IsValidEngineerDropPosition | 1 |  |  |  |  | `(&GameObject, Vector)` | returned |
+| RemoveEnclosedPerson | 1 |  |  |  |  | `()` | discarded |
+| IsThw | 1 |  |  |  |  | `()` | condition |
+| SetEnergy | 1 |  |  |  |  | `(?)` | discarded |
+| GetSmokeLevelDuration | 1 |  |  |  |  | `()` | argument |
+| GetDestination | 1 |  |  |  |  | `(?, ?, ?)` | discarded |
+| CheckCollision | 1 |  |  |  |  | `(Vector)` | condition |
+| PushActionRedirectCar | 1 |  |  |  |  | `(ACTION_*, bool, bool)` | discarded |
+| GetFollowTarget | 1 |  |  |  |  | `()` | initializer |
+| DistanceXY | 1 |  |  |  |  | `(GameObject)` | operand |
+| AddSquad | 1 |  |  |  |  | `(Person*)` | discarded |
+| PushActionUnloadTransEvac | 1 |  |  |  |  | `(ACTION_*)` | discarded |
+| GetNumTrainWaggons |  |  |  | 1 |  | `()` | operand |
+| SetInsideWater |  |  |  | 1 |  | `(bool)` | discarded |
+
+### Game
+
+| Method | Data | LA | BH | MT | SC | Arguments seen (most common) | Result used as |
+|---|---:|---:|---:|---:|---:|---|---|
+| GetActors | 28 | 202 | 488 | 199 | 199 | `(str)` 99%; `(ACTOR_*)` 1%; +2 | initializer 79%, assigned 21% |
+| GetGameObjects ◆ | 165 | 155 | 121 | 63 | 90 | `(str)` 91%; `()` 6%; +2 | initializer 68%, assigned 27% |
+| ShowHelpTextWindow | 226 |  | 167 | 28 | 6 | `(str, float)` 47%; `(str, int)` 47%; +2 | discarded |
+| ExecuteCommand ◆ |  | 88 | 138 | 117 | 76 | `(str, &Vehicle, &Vehicle)` 69%; `(str, Vehicle*, Vehicle*)` 11%; +10 | discarded |
+| CreatePerson ◆ |  | 81 | 131 | 99 | 81 | `(str, str)` 97%; `(?, str)` 2%; +3 | assigned 51%, initializer 49% |
+| CollectObstaclesOnVirtualObject ◆ | 20 | 80 | 120 | 49 | 82 | `(str, GameObjectList, ACTOR_*)` 97%; `(str, GameObjectList)` 2%; +2 | discarded |
+| CreateVehicle ◆ |  | 43 | 132 | 104 | 47 | `(str, str)` 100%; `(?, str)` 0% | initializer 62%, assigned 38% |
+| FindFreePosition ◆ | 3 | 40 | 121 | 59 | 33 | `(&Vehicle, Vector, float)` 22%; `(&Person, Vector)` 21%; +13 | discarded 73%, condition 26% |
+| GetActor | 52 | 12 | 28 | 92 | 7 | `(int)` 66%; `(?)` 34% | initializer 73%, assigned 26% |
+| GetCommandPos | 16 | 25 | 62 | 48 | 26 | `()` | initializer 61%, assigned 29% |
+| CreateObject ◆ | 4 | 13 | 51 | 78 | 15 | `(str, str)` 98%; `(?, str)` 2% | initializer 81%, assigned 19% |
+| GetSelectedGameObjects | 29 | 20 | 56 | 16 | 23 | `()` | initializer |
+| DeactivateTrigger | 65 | 35 |  |  |  | `(str)` | discarded |
+| GetNumSelectedGameObjects | 54 |  | 1 | 40 |  | `()` | operand |
+| GetGameObjectsWithPrefix ◆ | 1 |  | 24 | 34 | 6 | `(str)` | initializer 98%, assigned 2% |
+| IsMission ◆ |  | 12 | 29 | 1 | 12 | `()` | condition |
+| IsFreeplay ◆ |  | 22 | 17 |  | 15 | `()` | condition |
+| IsMultiplayer |  | 19 | 14 | 1 | 12 | `()` | condition |
+| ExistsNormalObjectWithFlagSet | 2 | 10 | 10 | 7 | 10 | `(OF_*)` | condition 72%, operand 28% |
+| IsSquadInVirtualObject ◆ |  | 20 | 1 | 10 | 8 | `(str)` | condition |
+| ActivateSceneLens | 3 | 9 | 11 | 6 | 9 | `(bool)` | discarded |
+| ShowEvent |  |  | 36 |  | 1 | `(str, Vector)` | assigned 51%, discarded 46% |
+| IsWater | 7 | 5 | 5 | 12 | 5 | `(Vector)` 94%; `(Vector, bool)` 6% | condition 82%, operand 18% |
+| SetAmbientSoundVolumeByName | 21 | 6 | 2 | 4 |  | `(str, float)` | discarded |
+| SetObjectsSelectable | 32 |  |  |  |  | `(bool)` | discarded |
+| CollectObstaclesOnTrigger | 17 | 11 |  |  |  | `(str, GameObjectList, bitor)` 57%; `(str, GameObjectList, ACTOR_*)` 43% | discarded 79%, condition 21% |
+| GetParamedics | 24 |  |  |  |  | `()` | initializer |
+| GetTime ◆ | 10 | 4 | 4 | 6 |  | `(int, int, int)` 88%; `()` 12% | discarded 88%, assigned 8% |
+| ExistsObjectWithFlagSet | 2 | 5 | 4 | 4 | 4 | `(OF_*)` | returned 53%, operand 47% |
+| SetEventFinished |  |  | 18 |  | 1 | `(int, bool, int)` | discarded |
+| ExistsFreeLandingStage | 3 | 3 | 3 | 4 | 3 | `(bool)` | operand 62%, returned 38% |
+| GetDoctors | 16 |  |  |  |  | `()` | initializer |
+| CloseHelpTextWindow | 13 |  |  | 1 |  | `()` | discarded |
+| GetFirefighters | 12 |  |  |  |  | `()` | initializer |
+| SetTimeSpeed | 7 | 4 |  | 1 |  | `(int)` | discarded |
+| ExistsDrowningPerson | 2 | 2 | 2 | 3 | 2 | `()` | operand 55%, returned 45% |
+| IsSquadInTrigger | 10 | 1 |  |  |  | `(str)` 45%; `(str, ACTOR_*)` 36%; +1 | condition 64%, initializer 18% |
+| IsInTrigger | 9 |  |  |  |  | `(str, Vector)` | condition |
+| CreateAreaLightsAroundTrigger | 4 | 3 |  | 2 |  | `(str, str, float)` | discarded |
+| SetDefaultMessageGroup | 8 |  |  |  |  | `(str)` | discarded |
+| AddToGroup |  |  |  | 8 |  | `(GameObject*, int)` 62%; `(&Person, int)` 25%; +1 | discarded |
+| ExistsInjuredPerson | 3 | 1 | 1 | 1 | 1 | `()` | returned 71%, operand 29% |
+| EnableUpdateMissionOnPause | 7 |  |  |  |  | `(bool)` | discarded |
+| IsBurningObjectInVirtualObject ◆ |  |  | 5 |  | 2 | `(str)` | condition 86%, initializer 14% |
+| SetGameSpeed | 5 | 1 |  |  |  | `(float)` | discarded |
+| ActivateTrigger | 6 |  |  |  |  | `(str)` | discarded |
+| GetPotentialCollisions |  |  | 1 | 4 | 1 | `(GameObject*, ActorList, float, ACTOR_*)` 33%; `(&Vehicle, ActorList, float, bitor)` 17%; +3 | discarded |
+| ExistsNonInjuredPerson | 1 | 1 | 1 | 1 | 1 | `()` | operand 80%, condition 20% |
+| ExistsFreeBridgeInstallPoint | 1 | 1 | 1 | 1 | 1 | `()` | returned |
+| ExistsFreeFMB | 1 | 1 | 1 | 1 | 1 | `()` | returned |
+| ExistsFreeTFMB | 1 | 1 | 1 | 1 | 1 | `()` | returned |
+| ExistsPickableAnimal | 1 | 1 | 1 | 1 |  | `()` | operand 75%, returned 25% |
+| StopAmbientSound | 4 |  |  |  |  | `(str)` | discarded |
+| GetNumInjuredPersonNotOnTransport | 4 |  |  |  |  | `()` 50%; `(bool)` 50% | operand 75%, initializer 25% |
+| RemoveGameObject ◆ | 1 |  | 3 |  |  | `(GameObject*)` 50%; `(&GameObject)` 50% | discarded |
+| SetAmbientSoundVolumeBySound |  |  | 4 |  |  | `(str, float)` | discarded |
+| SetTime ◆ |  |  |  | 4 |  | `(int, int, int)` | discarded |
+| IsSubmergible | 1 |  |  | 2 |  | `(Vector)` | condition 67%, returned 33% |
+| ExistsInstalledJumppad | 1 | 1 | 1 |  |  | `()` | operand |
+| HasNamePrefix | 2 | 1 |  |  |  | `(str, str)` | condition |
+| DeactivateWaitingPoint | 2 | 1 |  |  |  | `(str)` | discarded |
+| DeactivateLiquid | 1 |  |  | 2 |  | `(str)` | discarded |
+| SetMapBoundsBlockCamera | 3 |  |  |  |  | `(bool)` | discarded |
+| GetNumActors | 1 |  |  | 1 |  | `(ACTOR_*)` | operand |
+| GetFloorHeight | 2 |  |  |  |  | `(?, ?)` | assigned 50%, operand 50% |
+| FindAvailablePosition ◆ | 2 |  |  |  |  | `(&Person, Vector)` 50%; `(&Person, Vector, float, bool)` 50% | discarded 50%, condition 50% |
+| ActivateLiquid | 1 |  |  | 1 |  | `(str)` | discarded |
+| EnableMultiSelection | 2 |  |  |  |  | `(bool)` | discarded |
+| ExistsFreeRescueDog | 1 |  |  |  |  | `()` | operand |
+| IsHomicideEventRunning | 1 |  |  |  |  | `()` | returned |
+| ExistsDiveArea | 1 |  |  |  |  | `()` | condition |
+| IsParamedicWithInjuredInSelection | 1 |  |  |  |  | `(GameObject*)` | condition |
+| GetGroundHeight | 1 |  |  |  |  | `(?, ?)` | operand |
+| ExistsCarWithEnclosedPerson | 1 |  |  |  |  | `()` | returned |
+| ExistsInstalledRoadblock | 1 |  |  |  |  | `()` | returned |
+| ExistsEmptyFGRR_RL | 1 |  |  |  |  | `()` | returned |
+| ExistsEmptyFGRR_TRL | 1 |  |  |  |  | `()` | returned |
+| ExistsFreeVehicle | 1 |  |  |  |  | `(VT_*, int, int)` | initializer |
+| IsCivilianInTrigger | 1 |  |  |  |  | `(str, ACTOR_*, bool)` | condition |
+| GetLastTickDuration | 1 |  |  |  |  | `()` | assigned |
+| PlayEmitter | 1 |  |  |  |  | `(str, Vector)` | discarded |
+| ActivateWaitingPoint | 1 |  |  |  |  | `(str)` | discarded |
+| GetNrObjectsWithFlagSet | 1 |  |  |  |  | `(OF_*)` | initializer |
+| SetNavigatorCounter | 1 |  |  |  |  | `(str)` | discarded |
+| GetGameString | 1 |  |  |  |  | `(str, str, int)` | discarded |
+| ScheduleMissionStart | 1 |  |  |  |  | `(int, bool)` | discarded |
+| IsCivilianInVirtualObject ◆ |  |  | 1 |  |  | `(str)` | condition |
+| GetTimeSpeed |  |  |  | 1 |  | `()` | argument |
+
+### Mission
+
+| Method | Data | LA | BH | MT | SC | Arguments seen (most common) | Result used as |
+|---|---:|---:|---:|---:|---:|---|---|
+| PlayHint ◆ | 189 | 181 | 395 | 249 | 134 | `(str)` 100%; `(HINT_*)` 0% | discarded |
+| StartSingleTimer ◆ | 332 | 112 |  | 49 |  | `(str, float)` 91%; `(str, script-enum)` 4%; +4 | discarded |
+| SetObjectiveAccomplished ◆ | 231 | 72 | 24 | 44 | 2 | `(str, bool)` 100%; `(TASK_*, bool)` 0% | discarded |
+| GetCounter ◆ | 223 | 80 |  | 27 |  | `(str)` | operand 98%, initializer 2% |
+| StopTimer ◆ | 151 | 65 |  | 23 |  | `(str)` | discarded |
+| IsObjectiveAccomplished | 128 | 66 |  | 18 |  | `(str)` | condition 100%, initializer 0% |
+| AddObjective ◆ | 126 | 45 | 12 | 27 | 1 | `(str)` 97%; `(str, str, str)` 3% | discarded |
+| HasObjective | 42 | 25 | 46 | 73 | 2 | `(str)` 99%; `(TASK_*)` 1% | condition |
+| GetMoneyLeft |  | 26 | 47 | 63 | 26 | `()` | initializer 62%, operand 38% |
+| PlayComment ◆ | 126 | 6 |  |  |  | `(str)` | discarded |
+| SetMoney |  | 22 | 46 | 35 | 22 | `(int)` | discarded |
+| ShowMessageTickerText ◆ |  |  | 101 |  |  | `(str, float, float, float)` | discarded |
+| StartIntervalTimer ◆ | 66 | 20 |  | 10 |  | `(str, float)` 95%; `(str, script-enum)` 5% | discarded |
+| StartCutScene ◆ | 49 | 13 |  | 1 |  | `()` 94%; `(bool)` 6% | discarded |
+| EndCutScene ◆ | 43 | 12 |  | 3 |  | `()` 71%; `(bool, float)` 28%; +1 | discarded |
+| ShowBlackBars | 45 | 12 |  |  |  | `()` 79%; `(float)` 21% | discarded |
+| HideBlackBars | 36 | 11 |  |  |  | `()` 85%; `(float)` 15% | discarded |
+| RemoveObjective | 15 | 5 | 14 | 11 | 1 | `(str)` | discarded |
+| TimerIsStarted | 21 | 9 |  | 10 |  | `(str)` | condition |
+| IsCutSceneRunning | 33 | 3 |  | 2 |  | `()` | condition |
+| IsDefaultLogicPositive | 24 | 11 |  |  |  | `()` | condition |
+| AllObjectivesAccomplished ◆ | 23 | 11 |  | 1 |  | `()` | condition |
+| GetDefaultCommentForEfficiency | 24 | 11 |  |  |  | `(?)` | returned |
+| IsDefaultLogicNegative | 24 | 3 |  |  |  | `()` | condition |
+| RemoveAllObjectives | 18 |  |  | 2 |  | `()` | discarded |
+| IncCounter ◆ | 8 | 1 |  |  |  | `(str, int)` 89%; `(str)` 11% | discarded |
+| GetNumObjectivesNotAccomplished |  |  | 6 |  |  | `()` | operand |
+| PauseTimer | 2 | 1 |  | 2 |  | `(str)` | discarded |
+| ResumeTimer | 1 | 1 |  | 2 |  | `(str)` | discarded |
+| SetCounter ◆ | 4 |  |  |  |  | `(str, int)` | discarded |
+| GetMissionTime |  |  | 4 |  |  | `()` | operand |
+| CloseBlackBars | 3 |  |  |  |  | `(float, float)` | discarded |
+| StartCountDown | 2 | 1 |  |  |  | `(float)` 67%; `(script-enum)` 33% | discarded |
+| SetCountDownColor | 1 | 2 |  |  |  | `(float, float, float)` | discarded |
+| IsCommentPlaying | 3 |  |  |  |  | `()` | condition |
+
+### Global functions
+
+| Method | Data | LA | BH | MT | SC | Arguments seen (most common) | Result used as |
+|---|---:|---:|---:|---:|---:|---|---|
+| StrCompare | 6 | 491 | 1,898 | 569 | 644 | `(str, str)` 63%; `(?, str)` 36%; +6 | operand 100%, condition 0% |
+| snprintf | 2 |  | 293 | 173 | 3 | `(str, int, str, str)` 34%; `(str, int, str, int)` 33%; +13 | discarded |
+| rand |  | 8 | 21 | 220 | 8 | `()` | operand |
+| StrFind | 5 |  |  |  |  | `(str, str)` | condition |
+
+### GameObjectList
+
+| Method | Data | LA | BH | MT | SC | Arguments seen (most common) | Result used as |
+|---|---:|---:|---:|---:|---:|---|---|
+| GetNumObjects | 361 | 317 | 591 | 293 | 247 | `()` | operand 98%, argument 1% |
+| GetObject | 531 | 290 | 418 | 343 | 210 | `(int)` | initializer 51%, receiver 36% |
+| (constructor) ◆ | 49 | 10 | 169 | 97 | 13 | `(str)` | construct 96%, assigned 4% |
+| ContainsSquad | 1 | 8 | 3 | 21 | 5 | `()` | condition |
+| GetNumBurningObjects | 5 | 5 |  |  |  | `()` | operand |
+| ContainsPoliceSquad | 2 |  |  |  |  | `()` | condition |
+| ContainsNonSquad | 1 |  |  |  |  | `()` | assigned |
+
+### ScriptSerializer
+
+| Method | Data | LA | BH | MT | SC | Arguments seen (most common) | Result used as |
+|---|---:|---:|---:|---:|---:|---|---|
+| Write | 958 | 265 |  | 30 |  | `(bool)` 25%; `(int)` 20%; +15 | discarded |
+| Read | 726 | 233 |  | 26 |  | `(int)` 26%; `(GameObject)` 26%; +15 | discarded |
+| ReadBool | 232 | 32 |  | 4 |  | `()` | assigned |
+
+### PersonList
+
+| Method | Data | LA | BH | MT | SC | Arguments seen (most common) | Result used as |
+|---|---:|---:|---:|---:|---:|---|---|
+| GetPerson | 313 | 200 | 256 | 155 | 179 | `(int)` | receiver 77%, initializer 13% |
+| GetNumPersons | 192 | 83 | 154 | 78 | 71 | `()` | operand 97%, argument 1% |
+| (constructor) ◆ | 33 | 9 | 29 | 31 | 4 | `(ROLE_*)` 57%; `(str)` 43% | construct 95%, assigned 4% |
+
+### ActorList
+
+| Method | Data | LA | BH | MT | SC | Arguments seen (most common) | Result used as |
+|---|---:|---:|---:|---:|---:|---|---|
+| GetActor | 76 | 169 | 303 | 189 | 153 | `(int)` | receiver 70%, initializer 15% |
+| GetNumActors | 63 | 97 | 275 | 135 | 81 | `()` | operand 98%, condition 1% |
+| (constructor) | 33 | 2 | 4 | 3 |  | `(str)` 95%; `(ACTOR_*)` 5% | construct |
+
+### Audio
+
+| Method | Data | LA | BH | MT | SC | Arguments seen (most common) | Result used as |
+|---|---:|---:|---:|---:|---:|---|---|
+| PlaySample3D | 28 | 128 | 177 | 162 | 130 | `(str, Vector)` 65%; `(str, Vector, bool)` 33%; +1 | discarded 72%, assigned 23% |
+| SetMusicLevel | 221 | 52 |  | 17 |  | `(float)` | discarded |
+| PlaySample | 50 | 9 | 109 | 48 | 2 | `(str)` | discarded 95%, argument 4% |
+| StopSample | 21 | 13 | 18 | 6 | 5 | `(int)` | discarded |
+| PlaySoundtrack | 23 | 11 |  | 7 |  | `(str, float)` 98%; `(str)` 2% | discarded |
+| UpdatePos | 2 | 1 |  |  |  | `(int, Vector, bool)` 67%; `(int, Vector)` 33% | discarded |
+| SetVolume | 3 |  |  |  |  | `(?, int)` 67%; `(int, float)` 33% | discarded |
+| PlayTextureVideo | 3 |  |  |  |  | `(str, str, bool)` | discarded |
+| PlayVideo | 1 |  |  |  |  | `(str)` | discarded |
+
+### System
+
+| Method | Data | LA | BH | MT | SC | Arguments seen (most common) | Result used as |
+|---|---:|---:|---:|---:|---:|---|---|
+| Log | 545 | 141 | 184 | 160 | 59 | `(str)` 67%; `(str, int)` 17%; +36 | discarded |
+| Error | 36 | 17 | 17 | 8 | 10 | `(str)` 83%; `(str, ?, int)` 11%; +1 | discarded |
+| SetEnv |  | 4 | 4 | 4 | 4 | `(str, int)` | discarded |
+| SetGFXFeatureFlag | 8 |  |  |  |  | `(str, bool)` | discarded |
+| Print | 7 |  |  |  |  | `(str, int)` | discarded |
+| GetTickCount | 2 |  |  |  |  | `()` | operand |
+| GetEnvInt | 1 |  |  |  |  | `(str)` | operand |
+| GetGFXVendorString | 1 |  |  |  |  | `()` | initializer |
+| GetGFXExtensionsString | 1 |  |  |  |  | `()` | initializer |
+| GetGFXRendererString | 1 |  |  |  |  | `()` | initializer |
+
+### Math
+
+| Method | Data | LA | BH | MT | SC | Arguments seen (most common) | Result used as |
+|---|---:|---:|---:|---:|---:|---|---|
+| rand | 46 | 15 | 134 | 25 | 18 | `()` | operand 97%, initializer 3% |
+| EulerToMatrix |  | 41 | 51 | 50 | 42 | `(float, float, float, float*)` | discarded |
+| MultiplyMatrices |  | 38 | 51 | 46 | 39 | `(float*, float*)` | discarded |
+| RotateVector |  | 33 | 60 | 44 | 34 | `(float, float, float, float*)` 98%; `(?, ?, ?, float*)` 2% | discarded |
+| dist | 12 | 26 | 54 | 47 | 22 | `(?, ?, ?, ?)` 96%; `(?, ?, ?, int, int, int)` 3%; +1 | initializer 75%, operand 25% |
+| sqrt |  | 2 | 23 |  | 2 | `(float)` | initializer 70%, returned 26% |
+| atoi |  |  | 3 | 5 | 1 | `(str)` 89%; `(?)` 11% | initializer |
+| atof | 1 |  |  | 2 |  | `(str)` | initializer 67%, operand 33% |
+| acos |  | 1 | 1 |  | 1 | `(float)` | initializer |
+| fabs | 2 |  |  |  |  | `(float)` 50%; `(arith)` 50% | operand |
+| VectorLen | 1 |  |  |  |  | `(arith, arith, float)` | operand |
+| sin |  |  | 1 |  |  | `(float)` | operand |
+| cos |  |  | 1 |  |  | `(float)` | operand |
+
+### VehicleList
+
+| Method | Data | LA | BH | MT | SC | Arguments seen (most common) | Result used as |
+|---|---:|---:|---:|---:|---:|---|---|
+| GetNumVehicles | 53 | 31 | 135 | 92 | 27 | `()` | operand 99%, condition 1% |
+| (constructor) ◆ | 45 | 31 | 141 | 89 | 28 | `(VT_*, VT_*)` 51%; `(str)` 49% | construct 100%, assigned 0% |
+| GetVehicle | 35 | 44 | 84 | 66 | 42 | `(int)` | initializer 53%, receiver 33% |
+
+### Vector
+
+| Method | Data | LA | BH | MT | SC | Arguments seen (most common) | Result used as |
+|---|---:|---:|---:|---:|---:|---|---|
+| (constructor) | 11 | 43 | 281 | 87 | 45 | `(float, float, float)` 65%; `(float, float, int)` 27%; +3 | operand 87%, argument 7% |
+| GetLen | 21 | 2 | 2 | 2 | 2 | `()` | operand 83%, initializer 14% |
+| Set | 9 |  | 3 | 9 | 2 | `(float, float, float)` 87%; `(int, int, int)` 9%; +1 | discarded |
+| GetNormal | 7 |  |  |  |  | `()` | operand 57%, assigned 29% |
+
+### Input
+
+| Method | Data | LA | BH | MT | SC | Arguments seen (most common) | Result used as |
+|---|---:|---:|---:|---:|---:|---|---|
+| LShiftPressed |  | 58 | 81 | 23 | 57 | `()` | condition 99%, operand 1% |
+| RShiftPressed |  | 58 | 81 | 23 | 57 | `()` | condition 99%, operand 1% |
+| LCtrlPressed |  | 2 | 7 | 19 | 3 | `()` | condition 90%, operand 10% |
+| RCtrlPressed |  | 2 | 7 | 19 | 3 | `()` | condition 90%, operand 10% |
+| PriorityKeyPressed | 2 | 1 | 5 | 8 | 3 | `()` | condition |
+| GetFloorPos | 1 |  |  |  |  | `(float, float, float)` | discarded |
+
+### ScriptInterface
+
+| Method | Data | LA | BH | MT | SC | Arguments seen (most common) | Result used as |
+|---|---:|---:|---:|---:|---:|---|---|
+| BlinkActionButton | 118 |  |  |  |  | `(int)` 58%; `(str)` 42% | discarded |
+| ShowTutorialInstruction | 56 |  |  |  |  | `(str, int, int, float)` 82%; `(str, int)` 12%; +2 | assigned 82%, discarded 18% |
+| BlinkNavigatorAmbulanceButton | 34 |  |  |  |  | `(bool)` | discarded |
+| BlinkNavigatorFireDepartmentButton | 34 |  |  |  |  | `(bool)` | discarded |
+| CloseTutorialInstruction | 20 |  |  |  |  | `()` | discarded |
+| ShowMessageTickerTextForSinglePlayer ◆ | 4 | 4 | 4 | 3 | 4 | `(GameObject*, str)` 95%; `(&Vehicle, str)` 5% | discarded |
+| IsCurrentCommand | 12 |  |  |  |  | `(str)` | condition |
+| BlinkEquipmentButton | 12 |  |  |  |  | `(str)` 58%; `(int)` 42% | discarded |
+| BlinkSendVehicleTargetButton | 11 |  |  |  |  | `(bool)` | discarded |
+| IsEquipmentMenuOpen | 9 |  |  |  |  | `()` | condition 56%, operand 22% |
+| HideMouseCursor | 1 | 8 |  |  |  | `(bool)` | discarded |
+| BlinkFireDepartmentVehicle | 8 |  |  |  |  | `(str, bool)` | discarded |
+| BlinkAmbulanceVehicle | 7 |  |  |  |  | `(str, bool)` | discarded |
+| BlinkCrewButton | 6 |  |  |  |  | `(str, bool)` | discarded |
+| HideNavigator | 1 | 4 |  | 1 |  | `()` | discarded |
+| UnlockObjectivesWindow | 6 |  |  |  |  | `()` | discarded |
+| ShowNavigator | 1 | 4 |  | 1 |  | `()` | discarded |
+| ShowInfoBar | 1 | 4 |  | 1 |  | `()` | discarded |
+| EnableNavigatorFireDepartmentButton | 5 |  |  |  |  | `(bool)` | discarded |
+| LockObjectivesWindow | 5 |  |  |  |  | `()` | discarded |
+| HideRadar ◆ |  | 4 |  | 1 |  | `()` | discarded |
+| HideInfoBar |  | 4 |  | 1 |  | `()` | discarded |
+| ShowRadar ◆ |  | 4 |  | 1 |  | `()` | discarded |
+| IsFireDepartmentVehicleSelected | 4 |  |  |  |  | `(str)` | condition |
+| EnableNavigatorAmbulanceButton | 4 |  |  |  |  | `(bool)` | discarded |
+| HideMap |  | 4 |  |  |  | `()` | discarded |
+| HideVehicleBrowser ◆ |  | 4 |  |  |  | `()` | discarded |
+| ShowMap |  | 4 |  |  |  | `()` | discarded |
+| ShowVehicleBrowser ◆ |  | 4 |  |  |  | `()` | discarded |
+| GetNumVehicleCrewMembersAdded | 3 |  |  |  |  | `()` | operand |
+| HideTutorialOverlay | 3 |  |  |  |  | `()` | discarded |
+| BlinkNavigatorObjectivesButton | 3 |  |  |  |  | `(bool)` | discarded |
+| IsNavigatorWindowOpen |  |  |  | 3 |  | `()` | condition |
+| IsFireDepartmentWindowOpen | 2 |  |  |  |  | `()` | condition |
+| SetMission | 2 |  |  |  |  | `(str)` | discarded |
+| SetRadarTexture ◆ | 2 |  |  |  |  | `(str)` | discarded |
+| HideInterface | 2 |  |  |  |  | `()` | discarded |
+| SetEnableActionButtonsBlinking | 2 |  |  |  |  | `(bool)` | discarded |
+| SetVehicleBrowserAutohide | 2 |  |  |  |  | `(bool)` | discarded |
+| DisableTutorialMode | 2 |  |  |  |  | `()` | discarded |
+| EnableOpenCloseBaseWindow | 2 |  |  |  |  | `()` | discarded |
+| SetBaseWindowKeepOpen | 2 |  |  |  |  | `(bool)` | discarded |
+| IsObjectivesWindowOpen | 2 |  |  |  |  | `()` | condition |
+| CloseAllVehicleBrowsers | 2 |  |  |  |  | `()` | discarded |
+| ShowBriefing | 1 |  |  |  |  | `()` | discarded |
+| EnableTutorialMode | 1 |  |  |  |  | `()` | discarded |
+| UnlockExit | 1 |  |  |  |  | `()` | discarded |
+| HideActionBar | 1 |  |  |  |  | `()` | discarded |
+| SetMessageTickerSpeed | 1 |  |  |  |  | `(float)` | discarded |
+| ShowNotice | 1 |  |  |  |  | `(str)` | discarded |
+| NoticeIsHidden | 1 |  |  |  |  | `()` | condition |
+| DidUserHitOK | 1 |  |  |  |  | `()` | condition |
+| OpenNavigator | 1 |  |  |  |  | `()` | discarded |
+| ShowActionBar | 1 |  |  |  |  | `()` | discarded |
+| OpenActionBar | 1 |  |  |  |  | `()` | discarded |
+| BlinkSendVehicleButton | 1 |  |  |  |  | `(bool)` | discarded |
+| OpenInfoBar | 1 |  |  |  |  | `()` | discarded |
+| IsAmbulanceWindowOpen | 1 |  |  |  |  | `()` | condition |
+| IsAmbulanceVehicleSelected | 1 |  |  |  |  | `(str)` | condition |
+| SetShowVehiclePageAfterOrder | 1 |  |  |  |  | `(bool)` | discarded |
+| GetOrderTargetMode | 1 |  |  |  |  | `()` | condition |
+| IsTutorialMessageOpen | 1 |  |  |  |  | `()` | condition |
+
+### PathList
+
+| Method | Data | LA | BH | MT | SC | Arguments seen (most common) | Result used as |
+|---|---:|---:|---:|---:|---:|---|---|
+| GetPath | 19 | 6 | 91 | 6 | 6 | `(int)` | initializer 83%, assigned 10% |
+| (constructor) ◆ | 17 | 6 | 91 | 7 | 6 | `(str)` | construct |
+| GetNumPaths | 14 |  | 3 | 5 |  | `()` | operand 55%, condition 45% |
+
+### OpenHouse
+
+| Method | Data | LA | BH | MT | SC | Arguments seen (most common) | Result used as |
+|---|---:|---:|---:|---:|---:|---|---|
+| (constructor) | 31 | 11 | 7 | 20 | 8 | `(Actor*)` 47%; `(GameObject*)` 27%; +2 | construct 74%, assigned 26% |
+| HasGroundEntrance | 8 | 6 | 5 | 8 | 6 | `()` | condition |
+| GetNonSquadPersonsInside | 14 |  |  | 5 |  | `()` | receiver 63%, initializer 32% |
+| GetEntranceDoorID | 9 | 2 | 2 | 2 | 2 | `()` | operand 76%, argument 24% |
+| ShowCeiling | 14 |  |  |  |  | `(bool)` 50%; `(bool, bool, bool)` 50% | discarded |
+| GetSquadPersonsInside | 9 |  |  | 1 |  | `()` | receiver 80%, initializer 20% |
+| IsLocked | 4 | 1 | 1 | 1 | 1 | `()` | condition |
+| IsOpen | 3 | 1 | 1 | 1 | 1 | `()` | condition |
+| GetJumppadTarget | 1 | 1 | 1 | 2 | 1 | `()` | initializer |
+| HasJumppadTarget | 1 | 1 | 1 | 1 | 1 | `()` | condition |
+| OpenDoor | 3 |  |  |  |  | `(?)` | discarded |
+| NumSquadPersonsInside | 2 |  |  | 1 |  | `()` | operand |
+| SetTraceAccuracy_Polygons | 3 |  |  |  |  | `()` | discarded |
+| IsDoor | 2 |  |  |  |  | `(int)` | condition |
+| IsDoorLocked | 2 |  |  |  |  | `(int)` | condition |
+| SetDoorCollision | 2 |  |  |  |  | `(?, bool)` | discarded |
+| IsCeilingOpen | 2 |  |  |  |  | `()` | operand 50%, condition 50% |
+| SetFireObjectBurning | 2 |  |  |  |  | `(str)` | discarded |
+| GetChildID | 2 |  |  |  |  | `(int)` | argument |
+| GetDoorPosition | 1 |  |  |  |  | `(int, bool)` | assigned |
+| SetCeilingCollision | 1 |  |  |  |  | `(bool)` | discarded |
+| NumNonSquadPersonsInside | 1 |  |  |  |  | `()` | operand |
+| CloseDoor | 1 |  |  |  |  | `(?)` | discarded |
+
+### Camera
+
+| Method | Data | LA | BH | MT | SC | Arguments seen (most common) | Result used as |
+|---|---:|---:|---:|---:|---:|---|---|
+| StartTransition | 72 | 19 |  | 1 |  | `(str, float)` 75%; `(Vector, ?, float, float, float, float)` 14%; +2 | discarded |
+| Get | 14 | 4 |  | 1 |  | `()` | assigned 95%, initializer 5% |
+| GetRotation | 10 | 4 |  | 1 |  | `(float, float, float)` | discarded |
+| FollowTarget | 2 | 8 |  | 1 |  | `(&Vehicle, Vector, bool)` 64%; `(&GameObject, Vector, bool)` 18%; +2 | discarded |
+| LookAtTarget | 1 | 8 |  | 1 |  | `(&Vehicle, bool, float, float)` 70%; `(&GameObject, bool, float, float)` 10%; +2 | discarded |
+| DisableCameraXYMovement | 7 | 3 |  |  |  | `()` | discarded |
+| Rotate | 2 | 7 |  |  |  | `(int, int, int, int)` | discarded |
+| EnableCameraXYMovement | 6 | 3 |  |  |  | `()` | discarded |
+| GetTransition | 5 | 1 |  |  |  | `(str, Vector, float, float, float)` | discarded |
+| EnableCameraRotation | 2 | 3 |  |  |  | `()` | discarded |
+| DisableCameraZMovement | 1 | 3 |  |  |  | `()` | discarded |
+| DisableCameraRotation | 1 | 3 |  |  |  | `()` | discarded |
+| EnableCameraZMovement | 1 | 3 |  |  |  | `()` | discarded |
+| SetShakingEnabled | 2 |  |  |  |  | `(bool)` | discarded |
+| GetDirection | 1 |  |  |  |  | `(?, ?, ?)` | discarded |
+| LookAtPoint | 1 |  |  |  |  | `(Vector, bool, float, float)` | discarded |
+| SetCameraToLocation | 1 |  |  |  |  | `(str)` | discarded |
+| StartCamShake | 1 |  |  |  |  | `(float, float)` | discarded |
+| EnableEntryPoint | 1 |  |  |  |  | `()` | discarded |
+
+### Path
+
+| Method | Data | LA | BH | MT | SC | Arguments seen (most common) | Result used as |
+|---|---:|---:|---:|---:|---:|---|---|
+| GetPoint | 7 | 6 | 39 | 7 | 6 | `(int)` | initializer 97%, argument 2% |
+| GetNearestPointIndex | 3 | 6 | 17 | 7 | 6 | `(Vector)` | initializer 87%, assigned 13% |
+| SetOnFinishDeleteObject | 12 |  |  | 1 |  | `(bool)` | discarded |
+| (constructor) | 6 | 1 |  |  |  | `(Actor*)` | assigned |
+| GetNumPoints | 4 |  |  |  |  | `()` | operand |
+| GetPointID | 4 |  |  |  |  | `(int)` | argument |
+| GetDistance | 1 | 1 |  |  |  | `(Vector)` | initializer |
+| GetStartPosition |  |  |  | 2 |  | `()` | argument |
+
+### Weather
+
+| Method | Data | LA | BH | MT | SC | Arguments seen (most common) | Result used as |
+|---|---:|---:|---:|---:|---:|---|---|
+| GetFogIntensity | 8 |  |  | 1 |  | `()` | initializer 56%, assigned 22% |
+| GetRainIntensity | 5 | 1 |  | 1 |  | `()` | initializer 57%, assigned 43% |
+| SetFogIntensity | 6 |  |  | 1 |  | `(float)` 86%; `(int)` 14% | discarded |
+| IsRainVisible |  |  |  | 7 |  | `()` | condition |
+| SetRainVisible | 2 | 1 |  | 3 |  | `(bool)` | discarded |
+| IsFogVisible |  |  |  | 6 |  | `()` | condition |
+| IsStormVisible |  |  |  | 6 |  | `()` | condition |
+| IsFlashVisible |  |  |  | 6 |  | `()` | condition |
+| SetRainIntensity | 2 | 2 |  | 1 |  | `(float)` | discarded |
+| SetFogVisible | 3 |  |  | 2 |  | `(bool)` | discarded |
+| GetFlashIntensity | 2 |  |  | 1 |  | `()` | initializer 67%, assigned 33% |
+| GetStormIntensity | 2 |  |  | 1 |  | `()` | initializer 67%, assigned 33% |
+| SetFogColor | 3 |  |  |  |  | `(int, int)` | discarded |
+| SetFlashVisible |  | 1 |  | 2 |  | `(bool)` | discarded |
+| SetStormIntensity | 1 |  |  | 1 |  | `(float)` | discarded |
+| GetSnowIntensity | 2 |  |  |  |  | `()` | assigned 50%, initializer 50% |
+| SetFlashIntensity |  | 1 |  | 1 |  | `(float)` | discarded |
+| SetStormVisible |  |  |  | 2 |  | `(bool)` | discarded |
+| SetSnowVisible | 1 |  |  |  |  | `(bool)` | discarded |
+| SetSnowIntensity | 1 |  |  |  |  | `(float)` | discarded |
+| SetStormSpeed |  |  |  | 1 |  | `(float)` | discarded |
+
+### FireObject
+
+| Method | Data | LA | BH | MT | SC | Arguments seen (most common) | Result used as |
+|---|---:|---:|---:|---:|---:|---|---|
+| SetActive | 21 |  |  |  |  | `(bool)` | discarded |
+| GetMaxMaterialTemperature | 8 | 1 |  | 3 |  | `()` | argument 92%, operand 8% |
+| SetTemperature | 8 | 1 |  | 3 |  | `(?)` 92%; `(float)` 8% | discarded |
+| (constructor) | 6 |  |  |  |  | `(Actor*)` 67%; `()` 33% | assigned 83%, construct 17% |
+| Restart | 1 |  |  |  |  | `()` | discarded |
+
+### EditorScript (called unqualified inside editor objects)
+
+| Method | Data | LA | BH | MT | SC | Arguments seen (most common) | Result used as |
+|---|---:|---:|---:|---:|---:|---|---|
+| TerrainPaint | 10 |  |  |  |  | `(int, int)` | discarded |
+| SetTerrainBrush | 7 |  |  |  |  | `(str)` | discarded |
+| BeginTerrainPaint | 5 |  |  |  |  | `()` | discarded |
+| EndTerrainPaint | 5 |  |  |  |  | `()` | discarded |
+| SetTerrainBrushSize | 5 |  |  |  |  | `(int)` | discarded |
+| ChangeTerrainMode | 4 |  |  |  |  | `(TERRAIN_*)` 75%; `(ETEditMode)` 25% | discarded |
+| SetTerrainBrushStrength | 4 |  |  |  |  | `(int)` | discarded |
+| AddTerrainBitmap | 1 |  |  |  |  | `(int, int, int, int, unsigned short*)` | discarded |
+| LoadDialog | 1 |  |  |  |  | `(str, str)` | assigned |
+| GetMousePrototype | 1 |  |  |  |  | `()` | initializer |
+| GetMouseObject | 1 |  |  |  |  | `()` | initializer |
+| PlaceObject | 1 |  |  |  |  | `(void*, float, float, float, float, int, int)` | discarded |
+
+### GameDialog
+
+| Method | Data | LA | BH | MT | SC | Arguments seen (most common) | Result used as |
+|---|---:|---:|---:|---:|---:|---|---|
+| StaticText_SetText |  |  |  | 17 |  | `(str, str)` | discarded |
+| Load |  |  |  | 15 |  | `(str)` | discarded |
+| Show |  |  |  | 1 |  | `(str, bool)` | discarded |
+
+### Process
+
+| Method | Data | LA | BH | MT | SC | Arguments seen (most common) | Result used as |
+|---|---:|---:|---:|---:|---:|---|---|
+| Kill | 6 | 4 | 4 | 2 | 4 | `()` | discarded |
+| Boost | 1 |  |  |  |  | `(PROCESS_*, Process::PRIORITY_*)` | discarded |
+
+### Commands
+
+| Method | Data | LA | BH | MT | SC | Arguments seen (most common) | Result used as |
+|---|---:|---:|---:|---:|---:|---|---|
+| CheckMoveConditions | 2 | 4 | 5 | 5 | 4 | `(GameObject*, Actor*, int)` | assigned |
+| IsEnterCarPossible | 1 |  |  |  |  | `(GameObject*)` | returned |
+
+### OpenHouseList
+
+| Method | Data | LA | BH | MT | SC | Arguments seen (most common) | Result used as |
+|---|---:|---:|---:|---:|---:|---|---|
+| (constructor) ◆ | 2 |  |  | 2 |  | `(str)` | construct |
+| GetOpenHouse | 2 |  |  | 2 |  | `(int)` | assigned 50%, initializer 50% |
+| GetNumOpenHouses | 2 |  |  | 1 |  | `()` | condition 67%, initializer 33% |
+
+### SDialog
+
+| Method | Data | LA | BH | MT | SC | Arguments seen (most common) | Result used as |
+|---|---:|---:|---:|---:|---:|---|---|
+| CheckboxIsChecked | 3 |  |  |  |  | `(str)` | condition |
+| CheckboxSetChecked | 1 |  |  |  |  | `(str, bool)` | discarded |
+| Show | 1 |  |  |  |  | `(bool)` | discarded |
+| GetEvent | 1 |  |  |  |  | `(SDialogEvent)` | condition |
+| GetControl | 1 |  |  |  |  | `(str)` | operand |
+| GetCaption | 1 |  |  |  |  | `(str)` | initializer |
+
+### SpawnPointList
+
+| Method | Data | LA | BH | MT | SC | Arguments seen (most common) | Result used as |
+|---|---:|---:|---:|---:|---:|---|---|
+| GetNumSpawnPoints |  |  |  | 2 |  | `()` | operand |
+| (constructor) ◆ |  |  |  | 1 |  | `(str)` | construct |
+| GetSpawnPoint |  |  |  | 1 |  | `(int)` | assigned |
+
+### FireObjectList
+
+| Method | Data | LA | BH | MT | SC | Arguments seen (most common) | Result used as |
+|---|---:|---:|---:|---:|---:|---|---|
+| (constructor) ◆ | 1 |  |  |  |  | `(str)` | construct |
+| GetNumFireObjects | 1 |  |  |  |  | `()` | condition |
+| GetFireObject | 1 |  |  |  |  | `(int)` | dereferenced |
+
+### SpawnPoint
+
+| Method | Data | LA | BH | MT | SC | Arguments seen (most common) | Result used as |
+|---|---:|---:|---:|---:|---:|---|---|
+| SetEnabled |  |  |  | 1 |  | `(bool)` | discarded |
+| (constructor) |  |  |  | 1 |  | `(Actor*)` | assigned |

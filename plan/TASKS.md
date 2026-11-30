@@ -349,6 +349,8 @@ Still open:
 
 Research can start from T00. Use the T02 harness for execution; full map rendering is unnecessary.
 
+**Item 1 partial, from files, the EngineProbe trace and the game log.** The [script inventory](OpenEM4-Script-Inventory.md) covers the 631 scripts and 36 PSCRIPT files of Data and the four mods by role: a grammar that parses all of them, the interpreter behaviour they rely on beyond ISO C++, 20 function bodies with syntax errors, callbacks by base class, 822 engine functions and 301 constants with call counts per root, the PSCRIPT layout and the engine rewrite it records, and which files the original opened in the traced session. Still open, because they need the running original: executed branches beyond the startup script and two mission 01 callbacks seen in the game log, and whether the original runs a `.script` or its `.pscript`. Section 8 of the inventory lists the probes for item 2.
+
 - [ ] Inventory syntax and host calls by edition, mod and script role. Distinguish text occurrence, loaded script and executed branch. Determine when the original selects SCRIPT versus PSCRIPT using permitted observations. Record any unsupported family and the affected missions.
 - [ ] Probe handles, null/deleted targets, global initialization, type conversions, timers, callback order, immediate read-after-write and state after reload. Use small independent scripts where reference behaviour is ambiguous.
 - [ ] Implement the custom runtime with source locations, stable handles, bounded execution and scoped host calls. Report unsupported constructs or APIs explicitly. Confirm that an invalid script can neither escape its permitted filesystem access nor silently complete a gameplay action.
