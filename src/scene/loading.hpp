@@ -11,7 +11,9 @@
 namespace scene {
 // Decoded resources on their way from a loading thread to the thread that uploads them. Each
 // loaded world has a generation; starting the next one makes the earlier one's work stale, and
-// the queue never holds or hands out stale work.
+// the queue never holds or hands out stale work. Frames take what has arrived, so what a frame
+// gets depends on thread timing: the queue is for presentation only. Work the simulation can
+// observe is applied at a tick boundary instead (jobs/scheduler.hpp).
 //
 // The queue holds items of at most limit bytes in all, or one item if it alone is larger. A
 // loader that gets that far ahead of uploading waits in push until take makes room.

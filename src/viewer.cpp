@@ -1,13 +1,13 @@
 #include "viewer.hpp"
 #include "gpu.hpp"
+#include "jobs/scheduler.hpp"
 #include "loader.hpp"
 #include "model_view.hpp"
 #include <algorithm>
 #include <cstddef>
-#include <functional>
+#include <cstdint>
 #include <stdexcept>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 #ifdef _WIN32
@@ -78,10 +78,11 @@ const SceneSource& scene_at(const ViewerOptions& options, std::size_t index) {
     return index == 0 ? options.scene : options.switches[index - 1].second;
 }
 
-// The scene being shown, and the thread loading it.
+// The scene being shown, and the job loading it.
 struct World {
+    jobs::Scheduler& scheduler;
     load::Queue queue{decoded_limit};
-    std::thread loader;
+    jobs::Job loader;
     std::size_t scene = 0;    // 0 for options.scene, then each switch in turn.
     std::size_t uploads = 0;  // Textures and buffers uploaded for it.
     bool loaded = false;
@@ -89,12 +90,12 @@ struct World {
     std::size_t frames = 0;  // Frames that uploaded something.
     Uint64 longest_upload = 0;
 
-    World() = default;
+    explicit World(jobs::Scheduler& scheduler) : scheduler(scheduler) {}
     World(const World&) = delete;
     World& operator=(const World&) = delete;
     ~World() {
         queue.next_world();
-        if (loader.joinable()) loader.join();
+        if (loader) scheduler.wait(loader);
     }
 };
 
@@ -113,7 +114,7 @@ void log_load(const ModelView& view, const World& world) {
 void start_scene(World& world, ModelView& view, const Gpu& gpu, const ViewerOptions& options, std::size_t index) {
     const Uint64 begin = SDL_GetTicksNS();
     const std::uint64_t generation = world.queue.next_world();
-    if (world.loader.joinable()) world.loader.join();
+    if (world.loader) world.scheduler.wait(world.loader);
     const Uint64 stopped = SDL_GetTicksNS();
     const ModelView::UploadStats released = view.upload_stats();
     view.clear();
@@ -128,7 +129,8 @@ void start_scene(World& world, ModelView& view, const Gpu& gpu, const ViewerOpti
     for (const SDL_GPUTextureFormat format : {SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM, SDL_GPU_TEXTUREFORMAT_BC2_RGBA_UNORM, SDL_GPU_TEXTUREFORMAT_BC3_RGBA_UNORM}) {
         if (SDL_GPUTextureSupportsFormat(gpu.device, format, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_SAMPLER)) request.sampled.push_back(format);
     }
-    world.loader = std::thread(load::load_scene, std::move(request), std::ref(world.queue), generation);
+    // Its results are for presentation only, so frames take them as they arrive.
+    world.loader = world.scheduler.submit([request = std::move(request), &queue = world.queue, generation] { load::load_scene(request, queue, generation); });
     world.scene = index;
     world.uploads = 0;
     world.loaded = false;
@@ -175,7 +177,10 @@ void view_scene(const ViewerOptions& options) {
     const bool capture = !options.capture.empty();
     Gpu gpu(capture);
     ModelView view(gpu, capture ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM : SDL_GetGPUSwapchainTextureFormat(gpu.device, gpu.window));
-    World world;
+    // The load is the viewer's only job, and it waits for frames to take what it decoded, so one
+    // worker serves; serial mode would leave it waiting on the frames' own thread.
+    jobs::Scheduler scheduler(1);
+    World world(scheduler);
     start_scene(world, view, gpu, options, 0);
     const auto last_scene_loaded = [&] { return world.loaded && world.scene == options.switches.size(); };
     bool first_frame = true;

@@ -16,7 +16,7 @@
 #include <variant>
 #include <vector>
 
-// Reading and decoding a scene on a thread of its own. What it decodes reaches the thread that
+// Reading and decoding a scene in a job on a worker. What it decodes reaches the thread that
 // uploads it as a sequence of items, applied in order. Textures, buffers and models are numbered
 // in the order they arrive, from 0 in each world, and later items refer to them by number.
 namespace load {
