@@ -2,6 +2,7 @@
 #include "content/map.hpp"
 #include "content/packed.hpp"
 #include "content/prototype.hpp"
+#include "content/vmo.hpp"
 #include "scene/mesh.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
@@ -540,6 +541,97 @@ TEST_CASE("A skeletal model keeps its bones, weights and blended vertices as sto
         REQUIRE_THROWS_WITH(read(with("256, 3, 2\r\n", "256, 3, 3\r\n")), ContainsSubstring("blend record uses vertex 3 of 4 and bone 3 of 2"));
         REQUIRE_THROWS_WITH(read(with("256, 3, 2\r\n", "256, 0, 2\r\n")), ContainsSubstring("vertex index 0 is below 1"));
     }
+}
+
+namespace {
+using Matrix = std::array<float, 16>;
+
+// A turn about +Z by a number of quarter turns, then a move, as the rows of a 4x4 matrix.
+Matrix quarter_turns(int turns, float x, float y, float z) {
+    constexpr float cosines[]{1, 0, -1, 0}, sines[]{0, 1, 0, -1};
+    const float c = cosines[turns % 4], s = sines[turns % 4];
+    return {c, -s, 0, x, s, c, 0, y, 0, 0, 1, z, 0, 0, 0, 1};
+}
+
+// Animations for the two bones of arm_text. The bind pose lifts the upper bone one unit and puts
+// the lower bone's origin 2.5 units along it, where both positions of vertex 3 meet. "bend" turns
+// each bone a quarter turn about Z over 100 milliseconds.
+Bytes arm_vmo(std::uint16_t version = 0x143) {
+    struct Animation {
+        std::string_view name;
+        std::vector<std::uint32_t> times;
+        std::vector<std::array<Matrix, 2>> frames;
+    };
+    const Matrix upper = quarter_turns(0, 0, 0, 1), lower = quarter_turns(0, 2.5f, 0, 0);
+    const std::vector<Animation> animations{
+        {"BindPose", {1}, {{upper, lower}}},
+        {"bend", {100, 1}, {{upper, lower}, {quarter_turns(1, 0, 0, 1), quarter_turns(1, 2.5f, 0, 0)}}},
+    };
+    Bytes file;
+    file.raw("VMOT").u16(version).u16(2).u32(3).u32(2);
+    for (const Animation& animation : animations) {
+        const std::size_t frames = animation.frames.size();
+        file.raw(animation.name).u8(0);
+        for (int i = 0; i < 17; ++i) file.u8(0);
+        file.u16(static_cast<std::uint16_t>(frames)).u16(2);
+        for (std::size_t i = 0; i < 6 * frames; ++i) version == 0x143 ? file.u32(7) : file.u16(7);  // Bounds, not read.
+        for (const std::uint32_t time : animation.times) file.u32(time);
+        for (std::size_t i = 0; i < 24 * frames; ++i) file.u8(0);
+        for (std::size_t bone = 0; bone < 2; ++bone) {
+            file.raw(bone == 0 ? "upper" : "lower").u8(0);
+            for (const std::array<Matrix, 2>& frame : animation.frames) {
+                for (const float value : frame[bone]) file.f32(value);
+            }
+        }
+    }
+    return file;
+}
+}
+
+TEST_CASE("An authored animation file reads back with its bones, frame times and transforms") {
+    const std::vector<std::byte> good = arm_vmo().data;
+    const content::VmoFile file = content::read_vmo(good);
+    REQUIRE(file.bones == std::vector<std::string>{"upper", "lower"});
+    REQUIRE(file.animations.size() == 2);
+    REQUIRE(file.animations[0].name == "BindPose");
+    const content::VmoAnimation* bend = file.animation("bend");
+    REQUIRE(bend == &file.animations[1]);
+    REQUIRE(!file.animation("walk"));
+    REQUIRE(bend->times == std::vector<std::uint32_t>{100, 1});
+    // Frame by frame, bone by bone, each as three rows with the move in the last column.
+    REQUIRE(bend->transforms.size() == 4);
+    REQUIRE(bend->transforms[1] == std::array<float, 12>{1, 0, 0, 2.5f, 0, 1, 0, 0, 0, 0, 1, 0});
+    REQUIRE(bend->transforms[2] == std::array<float, 12>{0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1});
+    // Version 0x141 stores frame bounds in 16 bits.
+    REQUIRE(content::read_vmo(arm_vmo(0x141).data).animations[1].transforms == bend->transforms);
+
+    const auto read = [](std::vector<std::byte> data) { return content::read_vmo(data); };
+    const auto at = [&](std::string_view text, std::size_t occurrence) {
+        const auto bytes = std::as_bytes(std::span(text));
+        auto found = good.begin();
+        for (std::size_t i = 0; i <= occurrence; ++i) found = std::search(i == 0 ? good.begin() : found + 1, good.end(), bytes.begin(), bytes.end());
+        return static_cast<std::size_t>(found - good.begin());
+    };
+    const auto changed = [&](std::size_t offset, std::initializer_list<std::uint8_t> bytes) {
+        std::vector<std::byte> data = good;
+        for (const std::uint8_t byte : bytes) data[offset++] = static_cast<std::byte>(byte);
+        return data;
+    };
+    REQUIRE_THROWS_WITH(read(changed(0, {'V', 'M', 'O', 'X'})), ContainsSubstring("does not start with VMOT"));
+    REQUIRE_THROWS_WITH(read(changed(4, {0x42, 0x01})), ContainsSubstring("version 0x142 is not 0x141 or 0x143"));
+    REQUIRE_THROWS_WITH(read(changed(8, {4})), ContainsSubstring("VMO declares 4 frames and holds 3"));
+    REQUIRE_THROWS_WITH(read(changed(12, {3})), ContainsSubstring("animation 'BindPose' has 2 bones, the file 3"));
+    REQUIRE_THROWS_WITH(read(changed(16 + 9 + 17, {0})), ContainsSubstring("animation 'BindPose' has no frames"));
+    REQUIRE_THROWS_WITH(read(changed(16 + 9 + 17, {200})), ContainsSubstring("animation 'BindPose' with 200 frames of 2 bones needs"));
+    REQUIRE_THROWS_WITH(read(changed(at("lower", 1), {'l', 'o', 'w', 'a'})), ContainsSubstring("animation 'bend' names bone 2 'lowar', the first animation 'lower'"));
+    REQUIRE_THROWS_WITH(read(changed(at("upper", 0), {'u', 0x01})), ContainsSubstring("byte 1 in a name"));
+    // The last value of the last matrix, then its first value.
+    REQUIRE_THROWS_WITH(read(changed(good.size() - 4, {0, 0, 0, 0x40})), ContainsSubstring("bone 'lower' of animation 'bend' has a matrix whose last row is not 0, 0, 0, 1"));
+    REQUIRE_THROWS_WITH(read(changed(good.size() - 64, {0, 0, 0xC0, 0x7F})), ContainsSubstring("bone 'lower' of animation 'bend' holds a value that is not finite"));
+    std::vector<std::byte> longer = good;
+    longer.push_back(std::byte{0});
+    REQUIRE_THROWS_WITH(read(longer), ContainsSubstring("1 bytes follow the last animation"));
+    REQUIRE_THROWS_WITH(read(std::vector<std::byte>(good.begin(), good.end() - 1)), ContainsSubstring("file ends inside a value"));
 }
 
 TEST_CASE("A logical name lists every candidate in search order and selects the first that exists") {
@@ -1709,6 +1801,11 @@ TEST_CASE("Every reader returns or rejects each truncated or altered fixture wit
             REQUIRE(sweep(bytes_of(text), heap_for(bytes_of(text), text_heap), model) == "");
             const Bytes container = packed(text);
             REQUIRE(sweep(container.data, heap_for(container.data, packed_heap), model) == "");
+        }
+    }
+    SECTION("VMO") {
+        for (const Bytes& fixture : {arm_vmo(), arm_vmo(0x141)}) {
+            REQUIRE(sweep(fixture.data, heap_for(fixture.data, text_heap), [](std::span<const std::byte> data) { content::read_vmo(data); }) == "");
         }
     }
     SECTION("E4M") {
