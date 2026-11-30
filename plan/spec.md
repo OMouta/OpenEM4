@@ -301,14 +301,8 @@ Native nightly builds identify the revision and known limitations. Stable builds
 
 Document supported platforms, game editions, mod compatibility, development requirements, troubleshooting, contribution policies and measured performance. Keep reproducible build information and dependency versions. Public issue reports SHOULD include reproducible steps, engine version, platform and content version without requiring uploads of proprietary files.
 
-## 17. Intellectual property and confidential source access
+## 17. Intellectual property and distribution
 
-OpenEM4 is independent and unofficial unless the relevant rights holders explicitly authorize another description. The initiator intends to contact Sixteen Tons Entertainment. No permission, endorsement or source access is currently established.
+OpenEM4 is an independent, unofficial project. The engine uses independently authored code, public technical references and observations from user-owned installations. Players supply their own game data. Original executables, assets and confidential source stay outside the repository, CI and releases. DRM circumvention is outside the project scope.
 
-Any rights-holder agreement must identify the permitted use and publication of documentation or confidential reference material.
-
-Original confidential source MUST NOT enter the project, public repository, Git history, releases, CI, public issues, external AI coding tools or public documentation. Any permitted inspection MUST occur in a separate access-controlled environment with agreed retention, deletion and provenance rules. An NDA alone is not sufficient permission to publish implementations derived from confidential knowledge. Confirm third-party middleware rights and any restrictions on contributors before accepting access.
-
-If source access is denied or unavailable, consider authorized documentation and independently developed compatibility methods. If permission is denied or unanswered, do not interpret silence as authorization; obtain qualified legal review of applicable license terms and interoperability rights before proceeding with affected work. No DRM circumvention or leaked source use is in scope.
-
-GPL-3.0 is a preferred licensing candidate, not a final decision. Review alternatives, dependency obligations, contributor rights and any agreement with rights holders before selecting a license. Maintain code provenance and third-party notices. Original game assets, executable files and proprietary source MUST NOT be distributed. Trademark and naming issues require review; game and mod assets retain their respective ownership and licenses.
+GPL-3.0 is the preferred licence candidate. The final choice must account for contributor rights and third-party dependencies. Distributed builds include the required notices.

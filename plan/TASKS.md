@@ -2,7 +2,7 @@
 
 Work from [the product specification](spec.md). The [research brief](OpenEM4-Research-Brief.md) defines the questions, the [technical report](OpenEM4-Technical-Research.md) covers public evidence, and the [local installation study](OpenEM4-Local-Installation-Study.md) records what was actually inspected. The order below follows dependencies. Section numbers refer to the spec.
 
-**Start here:** use the existing Steam Deluxe evidence in T00. Open T01 for reference and rights work, T02 for the native build, and T03 for the Windows baseline. The first playable-content work is T04–T05. Start the script investigation in T06 alongside it. A working model viewer alone tells us little about whether a mission will run.
+**Start here:** use the existing Steam Deluxe evidence in T00. Open T01 to identify reference editions, T02 for the native build, and T03 for the Windows baseline. The first playable-content work is T04–T05. Start the script investigation in T06 alongside it. A working model viewer alone tells us little about whether a mission will run.
 
 Check off an item when its stated outcome has evidence. For an original-game observation, record edition, executable hash, mod/profile, setup, action, expected and observed result, and repeatability. For an engine result, also record revision, platform and test command or replay. Keep proprietary inputs local. If a result varies, record the range and what remains unexplained.
 
@@ -15,14 +15,12 @@ Check off an item when its stated outcome has evidence. For an original-game obs
 
 These checks establish historical observations. Native rendering, command execution, mission parity and performance are still unverified.
 
-## T01. Establish rights and reference scope · §§1–5, 17
+## T01. Identify reference editions and sources · §§1–5, 17
 
 Depends on T00 for the local edition. Synthetic engine work can proceed independently.
 
 - [ ] Inventory the terms supplied with each available edition, public manuals, editor, mod documentation and candidate dependencies. For each source, record who published it, the permitted use and what may enter public tests. Track missing retail, 911 and localized references separately.
-- [ ] Prepare the studio inquiry for Tiago's review. Ask who controls each edition and third-party middleware, then request an independent implementation/publication grant and shareable format or scripting documentation. Record any response against the exact materials and acts covered.
-- [ ] Resolve the applicable route for each disputed activity. With documentation permission, record publication limits. With confidential access, require explicit usage rights, segregated readers/storage and approved handoffs. With silence or refusal, obtain qualified review of the specific independent work before relying on a legal exception. Keep restricted material out of AI tools, Git and CI.
-- [ ] Identify the supported-edition candidates and remaining trademark, project licence and redistribution questions. Record who can resolve each one. A record of an unanswered inquiry establishes permission status only.
+- [ ] List candidate editions and identify which have a working reference installation.
 
 ## T02. Bring up both native builds · §§3, 7, 14–16
 
@@ -35,13 +33,13 @@ Depends on T00 for the local edition. Synthetic engine work can proceed independ
 Requires a lawful working reference. Begin before optimizing the replacement.
 
 - [ ] Record actual Windows CPU, GPU, memory, OS, driver, executable hash, enabled tweaks, profile, game speed, display mode and physical resolution. Identify the M5 Air configuration and access to an older Apple Silicon machine and a Windows integrated GPU.
-- [ ] Define repeatable reference scenarios: dispatch and return, patient treatment and transport, interrupted movement, a spreading fire, a freeplay incident and a mod reload. Record start conditions, player actions, visible outcomes and timing precision. Use ordinary play or editor-authored cases with explicit permission for any real desktop interaction.
+- [ ] Define repeatable reference scenarios: dispatch and return, patient treatment and transport, interrupted movement, a spreading fire, a freeplay incident and a mod reload. Record start conditions, player actions, visible outcomes and timing precision. Use ordinary play or editor-authored cases.
 - [ ] Measure original Windows frame intervals, time to playable state, process memory and long-session stability. Separate cold import, warm application cache and OS cache state. Repeat runs to estimate variance. Mark unavailable internal counters as missing.
 - [ ] Capture a mission run at two game speeds or display rates. Establish which observations can be compared exactly, which require timing windows and which vary across original runs. Preserve a reference record another tester can repeat.
 
 ## T04. Resolve and read original content · §§4–6, 15
 
-Requires T00 and T02 for implementation. Use T01's evidence boundary for local assets.
+Requires T00 and T02 for implementation.
 
 - [ ] Mount a selected base installation and one mod read-only. Trace logical name, candidate roots and selected file. Probe explicit prefixes, relative references, missing overrides, slash direction, case collisions and locale fallback using distinguishable, user-authored inputs. Record original behaviour before fixing search order.
 - [ ] Implement bounded E4P tree reading and V3O model decoding. From a supplied logical prototype path, resolve mesh and material references. Reproduce the ITW counts in T00 and pass an independently authored fixture with different filenames and geometry.
@@ -120,10 +118,10 @@ Instrumentation begins with T02. Speedup comparisons require the matched T03 and
 
 ## T13. Qualify distribution and close the research · §§1–5, 12–17
 
-- [ ] Confirm the project name, licence, contributor provenance and rights basis for the supported editions. Inventory shipped components, notices and corresponding-source obligations. Inspect final packages for game data, personal paths, secrets and restricted fixtures.
+- [ ] Confirm the project name, licence and contributor provenance. Inventory shipped components, notices and corresponding-source obligations. Inspect final packages for game data, personal paths, secrets and restricted fixtures.
 - [ ] Build native Windows packages and macOS app bundles through CI. Verify signing/notarization as applicable, clean installation, update, rollback and uninstall with user saves intact. Check optional crash reporting and consent. Keep symbols matched to build IDs.
 - [ ] Prepare native nightly builds with revision, supported scope and known limitations. Verify physical GPU, input, long-session behaviour and performance on the declared minimum configurations. Record hardware still unqualified.
 - [ ] Reconcile every claim in the spec and research brief with evidence. For each outstanding question, record the source or experiment, observed result, affected edition, confidence and consequence. A failed hypothesis is a valid research outcome. An unsupported required behaviour remains open implementation work.
-- [ ] Complete release review against the declared platform, edition, mission, freeplay and mod matrix. Publish reproducible benchmark results, troubleshooting and precise exclusions with the release **when Tiago authorizes publication**. Expand support only when the corresponding evidence exists.
+- [ ] Complete release review against the declared platform, edition, mission, freeplay and mod matrix. Publish reproducible benchmark results, troubleshooting and precise exclusions with the release. Expand support only when the corresponding evidence exists.
 
 **Research completion:** each material question has a cited or repeatable answer, or a documented limit explaining which claim cannot be made. **Product completion:** each required behaviour in the declared scope runs on both native targets, with compatibility results, performance measurements and distributable packages to support that claim.
