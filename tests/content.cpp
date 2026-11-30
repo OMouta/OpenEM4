@@ -300,6 +300,16 @@ TEST_CASE("The model decoder names what it rejects") {
         REQUIRE(scene::build_mesh(model).groups.size() == 1);
     }
 
+    SECTION("an animation record with 8 values has a zero before its normal") {
+        const content::V3oModel model = read(with("N, 0, 0, 0, 9", "M, lift0, 30\r\nA, 5, 0, 0, 900, 0, 0, 0, 256\r\nA, 4, 0, 0, 900, 0, 0, -256"));
+        REQUIRE(model.muscle_frames[0].vertices[0].position == std::array{0, 0, 900});
+        REQUIRE(model.muscle_frames[0].vertices[0].normal == std::array{0, 0, 256});
+        REQUIRE(model.muscle_frames[0].vertices[1].normal == std::array{0, 0, -256});
+        REQUIRE_THROWS_WITH(read(with("N, 0, 0, 0, 9", "M, lift0, 30\r\nA, 5, 0, 0, 900, 7, 0, 0, 256")),
+                            ContainsSubstring("A record with 8 values has 7 where a zero was expected"));
+        REQUIRE_THROWS_WITH(read(with("N, 0, 0, 0, 9", "M, lift0, 30\r\nA, 5, 0, 0, 900, 0, 0, 0, 0, 256")),
+                            ContainsSubstring("A record has 9 values, expected 7 or 8"));
+    }
     SECTION("an empty integer field reads as zero") {
         const content::V3oModel model = read(with("D, 250, 250, 0, 0, 0, -256, 1024, 1024, 0, 0, 0, 2", "D, 250, 250, , 0, 0, -256, 1024, 1024, 0, 0,,"));
         REQUIRE(model.vertices[2].position == std::array{250, 250, 0});
