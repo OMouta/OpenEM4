@@ -35,9 +35,13 @@ struct Command {
 // and mission loaded from the content roots, and the loop that advances simulated time. Every
 // callback, state change and script error goes to the world's trace.
 //
-// A callback that fails leaves the world as it was before the callback: actions it pushed and
-// timers it started or stopped are undone, and the trace records the error and the undo. Script
-// variables it changed keep their values. The original's behaviour is unknown (probe 11).
+// A callback that fails leaves the world as it was before the callback: actions it pushed, timers
+// it started or stopped, objects it created or deleted and commands it issued are undone, and the
+// trace records the error and the undo. Script variables it changed keep their values. The
+// original's behaviour is unknown (probe 11).
+//
+// What scripts can set off at one tick boundary is bounded: at most 1,024 commands issued and
+// 1,024 objects created by scripts. The call past a bound fails, naming it.
 class Session {
 public:
     // Registers the host functions and loads a world. Roots are in search order, the last being
@@ -74,6 +78,8 @@ public:
     // std::runtime_error if no single object has the caller's name, and std::invalid_argument for
     // a time already passed.
     void issue(std::string_view command, std::string_view caller, float x, float y, std::optional<std::int64_t> at_ms = {});
+    // Issues a command as a click on an object would, named as caller is.
+    void issue(std::string_view command, std::string_view caller, std::string_view target, std::optional<std::int64_t> at_ms = {});
     // Runs ticks until the given simulated time, and the commands stamped for it.
     void run_until(std::int64_t ms);
     // The frame driver: runs the ticks that the real time elapsed since the last frame makes
@@ -100,9 +106,9 @@ public:
     // Whether a callback or a load has failed.
     bool failed() const;
 
-    // The world's state as scripts can observe it, as text: simulated time; entities in spawn
-    // order with their components and action queues; timers in start order; commands not yet
-    // run; the command and mission parts; and each loaded file's variables. Floats are written as
+    // The world's state as scripts can observe it, as text: simulated time and the next numbers;
+    // entities in spawn order with their components and action queues; timers in start order;
+    // commands not yet run; the command and mission parts; and each loaded file's variables. Floats are written as
     // their bits. Handles are written as the spawn number of what they name, so the bytes hold
     // no address, identifier slot, hash order or wall-clock time. For comparing runs and
     // platforms; it is not a save. What a pointer points at is not written, only its element.

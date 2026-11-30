@@ -49,9 +49,17 @@ void unindex(World& world, Entity entity) {
 }
 
 std::string describe(const Action& action) {
-    if (action.type == Action::Type::move) return "move to " + text(action.target) + (action.flag ? " flag true" : " flag false");
-    return "wait " + seconds(action.remaining_ms) + " s";
+    switch (action.type) {
+    case Action::Type::move: return "move to " + text(action.target) + (action.flag ? " flag true" : " flag false");
+    case Action::Type::wait: return "wait " + seconds(action.remaining_ms) + " s";
+    case Action::Type::execute:
+        return "execute " + action.command + " on " + action.object_label + " child " + std::to_string(action.child) + (action.flag ? " flag true" : " flag false");
+    case Action::Type::delete_owner: break;
+    }
+    return "delete owner";
 }
+
+constexpr const char* type_names[]{"move", "wait", "execute", "delete owner"};
 
 std::string queue(const std::deque<Action>& actions) {
     std::string text = "[";
@@ -62,7 +70,7 @@ std::string queue(const std::deque<Action>& actions) {
 }
 
 std::string removal(World& world, Entity entity, const Action& action) {
-    std::string line = "remove " + label(world, entity) + " action " + std::to_string(action.id) + " " + (action.type == Action::Type::move ? "move" : "wait");
+    std::string line = "remove " + label(world, entity) + " action " + std::to_string(action.id) + " " + type_names[static_cast<int>(action.type)];
     if (!action.started) return line + ": never started";
     if (action.type == Action::Type::wait) return line + ": aborted with " + seconds(action.remaining_ms - (world.now_ms - action.started_ms)) + " s left";
     return line + ": aborted at " + text(world.registry.get<Position>(entity).value);
@@ -82,6 +90,11 @@ Action* asking(World& world, Entity entity) {
     auto* actions = world.registry.try_get<Actions>(entity);
     return actions && actions->queue.front().requested ? &actions->queue.front() : nullptr;
 }
+
+// Frees an entity's slot. Its version moves on, so every handle to it fails from now on.
+void destroy(World& world, Entity entity) { world.registry.destroy(entity); }
+
+bool made_by(const Journal& journal, Entity entity) { return std::ranges::find(journal.created, entity) != journal.created.end(); }
 }
 
 Route straight_route(const RouteQuery& query) {
@@ -117,6 +130,7 @@ void clear(World& world) {
     std::vector<Entity>().swap(world.spawned);
     world.names.clear();
     world.next_spawn = 0;
+    world.next_id = 1;
     world.now_ms = 0;
     std::vector<Timer>().swap(world.timers);
     world.next_action = 1;
@@ -133,17 +147,37 @@ Entity spawn(World& world, Identity identity, Vec3 position, std::vector<std::st
     if (!commands.empty()) world.registry.emplace<Commands>(entity, std::move(commands));
     index(world, entity);
     ++world.topology;
+    if (world.journal) {
+        world.journal->created.push_back(entity);
+        changed(world);
+    }
     return entity;
 }
 
 void remove_object(World& world, Entity entity) {
-    touch(world, entity);
     changed(world);
     note(world, "delete " + label(world, entity));
+    if (const auto* actions = world.registry.try_get<Actions>(entity)) {
+        for (const Action& action : actions->queue) {
+            note(world, removal(world, entity, action));
+            if (!action.requested) continue;
+            // An undo that brings the entity back changes the topology again, so this request is
+            // asked for again at the boundary, not waited for.
+            world.jobs->cancel(action.requested->job);
+            note(world, "discard route for " + label(world, entity) + " action " + std::to_string(action.id) + ": the object was deleted");
+        }
+    }
     unindex(world, entity);
-    world.registry.destroy(entity);
     ++world.topology;
+    if (world.journal) {
+        world.registry.emplace<Removed>(entity);
+        world.journal->deleted.push_back(entity);
+    } else {
+        destroy(world, entity);
+    }
 }
+
+bool alive(const World& world, Entity entity) { return world.registry.valid(entity) && !world.registry.all_of<Removed>(entity); }
 
 std::string label(const World& world, Entity entity) {
     const Identity& identity = world.registry.get<Identity>(entity);
@@ -201,18 +235,36 @@ void push(World& world, Entity entity, Insert mode, Action action) {
 }
 
 void settle(World& world) {
-    for (const Entity entity : world.spawned) {
-        auto* actions = world.registry.try_get<Actions>(entity);
-        if (!actions || actions->queue.front().started) continue;
-        Action& action = actions->queue.front();
-        action.started = true;
-        action.started_ms = world.now_ms;
-        action.from = world.registry.get<Position>(entity).value;
-        std::string line = "start " + label(world, entity) + " action " + std::to_string(action.id) + " ";
-        if (action.type == Action::Type::move) line += "move from " + text(action.from) + " to " + text(action.target);
-        else line += describe(action);
-        note(world, line);
-        if (action.type == Action::Type::move) action.requested = ask_route(world, action);
+    // Starting an action can delete its owner, so the pass runs over a copy of the list.
+    const std::vector<Entity> pass = world.spawned;
+    for (const Entity entity : pass) {
+        if (!alive(world, entity)) continue;
+        while (auto* actions = world.registry.try_get<Actions>(entity)) {
+            Action& action = actions->queue.front();
+            if (action.started) break;
+            action.started = true;
+            action.started_ms = world.now_ms;
+            action.from = world.registry.get<Position>(entity).value;
+            std::string line = "start " + label(world, entity) + " action " + std::to_string(action.id) + " ";
+            if (action.type == Action::Type::move) line += "move from " + text(action.from) + " to " + text(action.target);
+            else line += describe(action);
+            note(world, line);
+            if (action.type == Action::Type::move) {
+                action.requested = ask_route(world, action);
+                break;
+            }
+            if (action.type == Action::Type::wait) break;
+            // An execute or delete_owner ends here; the next action starts after it.
+            const Action done = std::move(action);
+            actions->queue.pop_front();
+            if (actions->queue.empty()) world.registry.erase<Actions>(entity);
+            if (done.type == Action::Type::delete_owner) {
+                remove_object(world, entity);
+                break;
+            }
+            if (!world.execute) throw std::logic_error("an execute action started in a world without a session to issue its command");
+            world.execute(entity, done);
+        }
     }
 }
 
@@ -313,32 +365,43 @@ std::optional<Timer> fire_timer(World& world, std::uint64_t started_before) {
 }
 
 void begin(World& world) {
-    // No registered host function starts a callback from inside another yet, so journals do not nest.
+    // No host function starts a callback from inside another: commands that scripts issue run
+    // later, with the commands of the tick boundary. So journals do not nest.
     if (world.journal) throw std::logic_error("a callback began while another's changes were being recorded");
-    world.journal = Journal{.entities = {}, .timers = world.timers, .changes = 0};
+    world.journal = Journal{.entities = {}, .timers = world.timers, .created = {}, .deleted = {}, .changes = 0};
 }
 
-void commit(World& world) { world.journal.reset(); }
+void commit(World& world) {
+    Journal journal = std::move(*world.journal);
+    world.journal.reset();
+    for (const Entity entity : journal.deleted) destroy(world, entity);
+}
 
 std::size_t rollback(World& world) {
     Journal journal = std::move(*world.journal);
     world.journal.reset();
     Registry& registry = world.registry;
     for (auto& [entity, saved] : journal.entities) {
-        // A deleted entity comes back under its own identifier, so handles kept before the
-        // callback name it again.
-        const bool deleted = !registry.valid(entity);
-        if (deleted && registry.create(entity) != entity) throw std::logic_error("a deleted entity's slot was reused within one callback");
+        if (made_by(journal, entity)) continue;
         registry.emplace_or_replace<Identity>(entity, std::move(saved.identity));
         registry.emplace_or_replace<Position>(entity, saved.position);
         if (saved.commands) registry.emplace_or_replace<Commands>(entity, std::move(*saved.commands));
         else registry.remove<Commands>(entity);
         if (saved.actions) registry.emplace_or_replace<Actions>(entity, std::move(*saved.actions));
         else registry.remove<Actions>(entity);
-        if (deleted) {
-            index(world, entity);
-            ++world.topology;
-        }
+    }
+    // A deleted entity kept its slot and components, so it comes back under its own identifier
+    // and handles kept before the callback name it again.
+    for (const Entity entity : journal.deleted) {
+        if (made_by(journal, entity)) continue;
+        registry.remove<Removed>(entity);
+        index(world, entity);
+        ++world.topology;
+    }
+    for (const Entity entity : journal.created) {
+        if (!registry.all_of<Removed>(entity)) unindex(world, entity);
+        destroy(world, entity);
+        ++world.topology;
     }
     world.timers = std::move(journal.timers);
     return journal.changes;

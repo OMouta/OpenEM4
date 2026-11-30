@@ -100,6 +100,10 @@ void issue_now(game::Session& session, std::string_view command, std::string_vie
     session.issue(command, caller, x, y);
     session.run_until(session.world().now_ms);
 }
+void issue_now(game::Session& session, std::string_view command, std::string_view caller, std::string_view target) {
+    session.issue(command, caller, target);
+    session.run_until(session.world().now_ms);
+}
 
 // The trace lines from index start on, each without its time stamp when stamps is false.
 std::vector<std::string> lines_from(const game::World& world, std::size_t start, bool stamps = true) {
@@ -834,7 +838,7 @@ object Keep : CommandScript { Keep() { SetValidTargets(ACTOR_FLOOR); } void Push
     }
     // 100 and 400 units a second; the walker 100 units along its errand to (1000, 0, -782).
     CHECK(lines[0] == "time 1000 step 50 speeds 42c80000 43c80000");
-    CHECK(lines[1] == "next spawn 4 action 4 timer 4");
+    CHECK(lines[1] == "next spawn 4 id 104 action 4 timer 4");
     CHECK(lines[2] == "entity 0 floor #0 '' '' at 00000000 00000000 00000000");
     CHECK(lines[3] == "entity 1 person #101 'walker' 'mod:Prototypes/walker.e4p' at 42c80000 00000000 c4438000 commands 'Walk' 'Errand'");
     CHECK(lines[4] == "  action 1 move to 447a0000 00000000 c4438000 flag false started 0 from 00000000 00000000 c4438000");
@@ -1075,6 +1079,239 @@ TEST_CASE("Scripts load only through the content resolver") {
     REQUIRE(session.loads().empty());
     session.load_mission("mod:Scripts/Game/Mission/story.script");
     REQUIRE(session.loads().size() == 1);
+}
+
+namespace {
+// Written for these tests: commands that delete, create and command objects through the engine
+// functions. Rest sets no valid targets, as the Dummy commands that scripts issue set none.
+constexpr std::string_view rules = R"(
+GameObject *gKept;
+GameObject gMade;
+object Keep : CommandScript { Keep() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { gKept = Caller; } };
+object KeepTarget : CommandScript { KeepTarget() { SetValidTargets(ACTOR_OBJECT | ACTOR_VEHICLE | ACTOR_PERSON); } void PushActions(GameObject *Caller, Actor *Target, int childID) { gKept = (GameObject*)Target; } };
+object Use : CommandScript { Use() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { gKept->PushActionWait(ACTION_APPEND, 1.f); } };
+object UseMade : CommandScript { UseMade() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { gMade.PushActionWait(ACTION_APPEND, 1.f); } };
+object Take : CommandScript { Take() { SetValidTargets(ACTOR_OBJECT | ACTOR_VEHICLE | ACTOR_PERSON); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Game::RemoveGameObject((GameObject*)Target); } };
+object Vanish : CommandScript { Vanish() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Game::RemoveGameObject(Caller); } };
+object Make : CommandScript { Make() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { gMade = Game::CreateObject("mod:Prototypes/box.e4p", "box"); } };
+object Rest : CommandScript { void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionWait(ACTION_NEWLIST, 2.f); } };
+object Send : CommandScript { Send() { SetValidTargets(ACTOR_VEHICLE | ACTOR_PERSON); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Game::ExecuteCommand("Rest", (GameObject*)Target, Caller); } };
+object Fetch : CommandScript
+{
+	Fetch() { SetValidTargets(ACTOR_OBJECT); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Caller->PushActionWait(ACTION_NEWLIST, 1.f);
+		Caller->PushActionExecuteCommand(ACTION_APPEND, "Take", Target, 3, false);
+		Caller->PushActionWait(ACTION_APPEND, 1.f);
+	}
+};
+object Leave : CommandScript
+{
+	Leave() { SetValidTargets(ACTOR_FLOOR); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Caller->PushActionWait(ACTION_NEWLIST, 1.f);
+		Caller->PushActionDeleteOwner(ACTION_APPEND);
+		Caller->PushActionWait(ACTION_APPEND, 1.f);
+	}
+};
+)";
+
+std::size_t count_lines(const std::vector<std::string>& lines, std::string_view word) {
+    return static_cast<std::size_t>(std::ranges::count_if(lines, [&](const std::string& line) { return line.find(word) != std::string::npos; }));
+}
+
+// text with its one occurrence of from replaced by to.
+std::string replaced(std::string text, std::string_view from, std::string_view to) {
+    const std::size_t at = text.find(from);
+    REQUIRE(at != std::string::npos);
+    return text.replace(at, from.size(), to);
+}
+}
+
+TEST_CASE("Scripts delete, create and command objects, and a command a script issues runs only its PushActions, after the callback issuing it") {
+    const Root root("openem4-game-rules");
+    root.write("Game/Command/rules.script", rules);
+    game::Session session({root.path}, yard(), "yard");
+    session.load_commands();
+    game::World& world = session.world();
+    const std::size_t before = world.trace.size();
+    const std::string from = " [load 1 mod:Scripts/Game/Command/rules.script from root 0] to ";
+    session.issue("Fetch", "walker", "crate", 0);
+    session.issue("Send", "walker", "van", 0);
+    session.run_until(2000);
+    REQUIRE(lines_from(world, before) == std::vector<std::string>{
+                "0.000 issue Fetch" + from + "#101 'walker' at #103 'crate', which it does not hold",
+                "0.000 enter Fetch::PushActions(#101 'walker', #103 'crate', 0) [load 1]",
+                "0.000 push #101 'walker' action 1 wait 1.000 s newlist queue [1]",
+                "0.000 push #101 'walker' action 2 execute Take on #103 'crate' child 3 flag false append queue [1 2]",
+                "0.000 push #101 'walker' action 3 wait 1.000 s append queue [1 2 3]",
+                "0.000 return Fetch::PushActions",
+                "0.000 start #101 'walker' action 1 wait 1.000 s",
+                "0.000 issue Send" + from + "#101 'walker' at #102 'van', which it does not hold",
+                "0.000 enter Send::PushActions(#101 'walker', #102 'van', 0) [load 1]",
+                "0.000 queue Rest for #102 'van' at #101 'walker' child 0",
+                "0.000 return Send::PushActions",
+                // Rest sets no valid targets and runs anyway: a script issued it.
+                "0.000 issue Rest" + from + "#102 'van' at #101 'walker' child 0 from a script, which it does not hold",
+                "0.000 enter Rest::PushActions(#102 'van', #101 'walker', 0) [load 1]",
+                "0.000 push #102 'van' action 4 wait 2.000 s newlist queue [4]",
+                "0.000 return Rest::PushActions",
+                "0.000 start #102 'van' action 4 wait 2.000 s",
+                "1.000 finish #101 'walker' action 1 wait",
+                // The execute action ends as it starts, and the wait behind it starts at once.
+                "1.000 start #101 'walker' action 2 execute Take on #103 'crate' child 3 flag false",
+                "1.000 queue Take for #101 'walker' at #103 'crate' child 3",
+                "1.000 start #101 'walker' action 3 wait 1.000 s",
+                "1.000 issue Take" + from + "#101 'walker' at #103 'crate' child 3 from a script, which it does not hold",
+                "1.000 enter Take::PushActions(#101 'walker', #103 'crate', 3) [load 1]",
+                "1.000 delete #103 'crate'",
+                "1.000 return Take::PushActions",
+                "2.000 finish #101 'walker' action 3 wait",
+                "2.000 finish #102 'van' action 4 wait",
+            });
+
+    // The van keeps itself, queues its own deletion, and goes at 3 s with the wait behind it.
+    const game::Entity van = session.find_object("van");
+    session.issue("Keep", "van", 0, 0);
+    session.issue("Leave", "van", 0, 0);
+    session.issue("Make", "walker", 0, 0, 3000);
+    session.issue("Use", "walker", 0, 0, 3000);
+    const std::size_t middle = world.trace.size();
+    session.run_until(3000);
+    std::vector<std::string> lines = lines_from(world, middle, false);
+    REQUIRE(lines[16].starts_with("prototype mod:Prototypes/box.e4p gives no commands: 'mod:Prototypes/box.e4p' not found"));
+    lines.erase(lines.begin() + 16);
+    REQUIRE(std::vector(lines.begin() + 9, lines.end()) == std::vector<std::string>{
+                "start #102 'van' action 5 wait 1.000 s",
+                "finish #102 'van' action 5 wait",
+                "start #102 'van' action 6 delete owner",
+                "delete #102 'van'",
+                "remove #102 'van' action 7 wait: never started",
+                "issue Make" + from + "#101 'walker' at floor (0.00, 0.00, -782.00), which it does not hold",
+                "enter Make::PushActions(#101 'walker', floor (0.00, 0.00, -782.00), 0) [load 1]",
+                "create #104 'box' from mod:Prototypes/box.e4p at (0.00, 0.00, 0.00)",
+                "return Make::PushActions",
+                "issue Use" + from + "#101 'walker' at floor (0.00, 0.00, -782.00), which it does not hold",
+                "enter Use::PushActions(#101 'walker', floor (0.00, 0.00, -782.00), 0) [load 1]",
+                // The box took the van's slot; the van's handle names nothing.
+                "error mod:Scripts/Game/Command/rules.script:6:158: a Vehicle handle (slot 2, generation 0) no longer names an object",
+                "error   in Use::PushActions at mod:Scripts/Game/Command/rules.script:6:158",
+                "error   in (host) at mod:Scripts/Game/Command/rules.script:6:75",
+                "rollback 0 changes",
+            });
+    const game::Entity box = session.find_object("box");
+    REQUIRE(entt::to_entity(box) == entt::to_entity(van));
+    REQUIRE(entt::to_version(box) == entt::to_version(van) + 1);
+    REQUIRE(session.executed().at("void GameObject::PushActionDeleteOwner(int)") == 1);
+    REQUIRE(session.executed().at("void GameObject::PushActionExecuteCommand(int, const char*, Actor*, int, bool)") == 1);
+    REQUIRE(session.executed().at("void Game::ExecuteCommand(const char*, GameObject*, Actor*)") == 1);
+    REQUIRE(session.executed().at("void Game::RemoveGameObject(GameObject*)") == 1);
+    REQUIRE(session.executed().at("GameObject Game::CreateObject(const char*, const char*)") == 1);
+}
+
+TEST_CASE("A failed callback undoes the objects it deleted and created and the commands it issued, and the deleted come back under their handles") {
+    const Root root("openem4-game-rules-undo");
+    root.write("Game/Command/rules.script", std::string(rules) + R"(
+object Undone : CommandScript
+{
+	Undone() { SetValidTargets(ACTOR_FLOOR); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Game::RemoveGameObject(gKept);
+		gMade = Game::CreateObject("mod:Prototypes/box.e4p", "box");
+		Game::ExecuteCommand("Rest", Caller, Caller);
+		Caller->PushActionDeleteOwner(ACTION_APPEND);
+		gMade.PushActionWait(ACTION_NEWLIST, 1.f);
+		gKept->PushActionWait(ACTION_NEWLIST, 1.f);
+	}
+};
+)");
+    game::Session session({root.path}, yard(), "yard");
+    session.load_commands();
+    game::World& world = session.world();
+    const game::Entity crate = session.find_object("crate");
+    issue_now(session, "KeepTarget", "walker", "crate");
+    const std::string capture = session.capture();
+
+    const std::size_t before = world.trace.size();
+    issue_now(session, "Undone", "walker", 0, 0);
+    std::vector<std::string> lines = lines_from(world, before, false);
+    REQUIRE(lines[3].starts_with("prototype mod:Prototypes/box.e4p gives no commands: "));
+    lines.erase(lines.begin() + 3);
+    REQUIRE(std::vector(lines.begin() + 2, lines.end()) == std::vector<std::string>{
+                "delete #103 'crate'",
+                "create #104 'box' from mod:Prototypes/box.e4p at (0.00, 0.00, 0.00)",
+                "queue Rest for #101 'walker' at #101 'walker' child 0",
+                "push #101 'walker' action 1 delete owner append queue [1]",
+                "push #104 'box' action 2 wait 1.000 s newlist queue [2]",
+                // The crate's slot stays taken until the callback is kept, so the box took another.
+                "error mod:Scripts/Game/Command/rules.script:44:24: a GameObject handle (slot 3, generation 0) no longer names an object",
+                "error   in Undone::PushActions at mod:Scripts/Game/Command/rules.script:44:24",
+                "error   in (host) at mod:Scripts/Game/Command/rules.script:37:7",
+                "rollback 5 changes",
+            });
+    // As before the callback, but for the numbers it used, which are not used again, and the
+    // script variable it wrote, which keeps a handle that now names nothing.
+    REQUIRE(session.capture() == replaced(replaced(capture, "next spawn 4 id 104 action 1", "next spawn 5 id 105 action 3"), "  gMade = GameObject null\n",
+                                          "  gMade = GameObject stale\n"));
+    REQUIRE(session.find_object("crate") == crate);
+
+    // The handle kept to the crate names it again; the box's names nothing.
+    const std::size_t again = world.trace.size();
+    issue_now(session, "Use", "walker", 0, 0);
+    issue_now(session, "UseMade", "walker", 0, 0);
+    const std::vector<std::string> used = lines_from(world, again, false);
+    REQUIRE(used[2] == "push #103 'crate' action 3 wait 1.000 s append queue [3]");
+    REQUIRE(used[7] == "error mod:Scripts/Game/Command/rules.script:7:165: a GameObject handle (slot 4, generation 0) no longer names an object");
+}
+
+TEST_CASE("Scripts issue at most 1,024 commands and create at most 1,024 objects at one tick boundary") {
+    const Root root("openem4-game-bounds");
+    root.write("Game/Command/bounds.script", R"(
+object Echo : CommandScript { void PushActions(GameObject *Caller, Actor *Target, int childID) { Game::ExecuteCommand("Echo", Caller, Caller); } };
+object Begin : CommandScript { Begin() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Game::ExecuteCommand("Echo", Caller, Caller); } };
+object Spread : CommandScript { Spread() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { int i; for (i = 0; i < 1025; i++) Caller->PushActionExecuteCommand(ACTION_APPEND, "Idle", Caller, i, false); } };
+object Idle : CommandScript { };
+object Flood : CommandScript { Flood() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { int i; for (i = 0; i < 2000; i++) Game::CreateObject("mod:Prototypes/box.e4p", "box"); } };
+)");
+    game::Session session({root.path}, yard(), "yard");
+    session.load_commands();
+    game::World& world = session.world();
+
+    SECTION("a command that issues itself runs 1,024 times at a boundary, then fails") {
+        for (const std::int64_t at : {0, 50}) {
+            const std::size_t before = world.trace.size();
+            session.issue("Begin", "walker", 0, 0, at);
+            session.run_until(at);
+            const std::vector<std::string> lines = lines_from(world, before, false);
+            CHECK(count_lines(lines, "enter Echo::PushActions") == 1024);
+            CHECK(count_lines(lines, "error ") == 3);
+            CHECK(lines[lines.size() - 4] == "error mod:Scripts/Game/Command/bounds.script:2:118: more than 1024 commands issued by scripts at one tick boundary in 'Game::ExecuteCommand'");
+            CHECK(lines.back() == "rollback 0 changes");
+        }
+    }
+    SECTION("an execute action past the bound ends without its command") {
+        const std::size_t before = world.trace.size();
+        issue_now(session, "Spread", "walker", 0, 0);
+        const std::vector<std::string> lines = lines_from(world, before, false);
+        CHECK(count_lines(lines, "queue Idle for") == 1024);
+        CHECK(count_lines(lines, "issue Idle") == 1024);
+        CHECK(std::ranges::count(lines, std::string("error #101 'walker' action 1025: more than 1024 commands issued by scripts at one tick boundary")) == 1);
+        CHECK(session.failed());
+        CHECK(queue(session, "walker").empty());
+    }
+    SECTION("a callback that creates past the bound is undone whole") {
+        const std::size_t before = world.trace.size();
+        issue_now(session, "Flood", "walker", 0, 0);
+        const std::vector<std::string> lines = lines_from(world, before, false);
+        CHECK(count_lines(lines, "create #") == 1024);
+        CHECK(lines[lines.size() - 4] == "error mod:Scripts/Game/Command/bounds.script:6:193: more than 1024 objects created by scripts at one tick boundary in 'Game::CreateObject'");
+        CHECK(lines.back() == "rollback 1024 changes");
+        CHECK_THROWS_WITH(session.find_object("box"), "0 objects are named 'box'");
+        CHECK(world.spawned.size() == 4);
+    }
 }
 
 namespace {

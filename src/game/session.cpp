@@ -10,6 +10,8 @@
 #include <initializer_list>
 #include <iterator>
 #include <stdexcept>
+#include <tuple>
+#include <utility>
 
 namespace game {
 namespace {
@@ -97,6 +99,12 @@ std::string bits(Vec3 point) { return bits(point[0]) + " " + bits(point[1]) + " 
 // so after a stall simulated time falls behind real time, and no tick is skipped or lengthened.
 // The original's behaviour after a stall is not measured (T03); the bound is chosen.
 constexpr std::chrono::nanoseconds catch_up = std::chrono::milliseconds(250);
+
+// What scripts may set off at one tick boundary: commands issued, which run at that boundary and
+// may issue more, and objects created. Without them a command that issues itself would hold the
+// boundary forever. Chosen without evidence; work undone with a failed callback does not count.
+constexpr std::size_t commands_per_tick = 1024;
+constexpr std::size_t objects_per_tick = 1024;
 }
 
 struct Session::State {
@@ -120,16 +128,28 @@ struct Session::State {
     std::optional<Vec3> click;  // The floor point of the command being issued.
     std::map<std::string, std::size_t> executed;
     bool failed = false;
+    std::map<std::string, std::vector<std::string>> prototype_commands;  // By logical path.
 
-    // A command issued and not yet run.
+    // A command issued and not yet run: a click on the floor or an object, or a command a script
+    // issued with Game::ExecuteCommand or an execute action.
     struct Order {
         std::int64_t due_ms = 0;  // The tick boundary it runs at.
+        std::uint64_t number = 0;  // In the order issued.
         std::string command;
         Entity caller{};
-        std::string caller_label;  // For the trace, should the caller be deleted first.
-        Vec3 point{};
+        std::string caller_label;  // For the trace, should the caller or target be deleted first.
+        Entity target{};
+        std::string target_label;
+        std::optional<Vec3> point;  // Where the floor was clicked.
+        std::int32_t child = 0;
+        bool scripted = false;
     };
     std::vector<Order> pending;  // By due time, then in the order issued.
+    std::uint64_t next_order = 0;
+    // What scripts have set off at the boundary counted_ms, toward commands_per_tick and
+    // objects_per_tick.
+    std::int64_t counted_ms = -1;
+    std::size_t issued = 0, created = 0;
     bool paused = false;
     int speed = 1;  // Ticks per tick of real time.
     std::chrono::nanoseconds owed{};  // Simulated time due that no tick has run yet.
@@ -139,6 +159,7 @@ struct Session::State {
     void register_host();
     void load_world(std::vector<std::filesystem::path> search, const content::E4mMap& map, std::string_view map_name);
     void unload_world();
+    void queue(Order order);
     void run(const Order& order);
     void run_commands();
     void tick();
@@ -172,7 +193,7 @@ struct Session::State {
     }
     static Entity entity_of(const Handle& handle) { return entt::entt_traits<Entity>::construct(handle.index, handle.generation); }
     // The world object a handle names. The runtime has checked that a non-null one is alive.
-    Entity object_at(const Handle& handle, const char* what) const {
+    Entity object_at(const Handle& handle, std::string_view what) const {
         if (handle.type == 0) throw HostError(std::string(what) + " is null");
         if (handle.type == command_script || handle.type == mission_script) throw HostError(std::string(what) + " is a script object, not a world object");
         return entity_of(handle);
@@ -233,11 +254,21 @@ struct Session::State {
         return " = (value)";
     }
 
+    // Undoes what the callback that began at begin(world) changed, also the commands it issued.
+    std::size_t undo(std::uint64_t first_order, std::tuple<std::int64_t, std::size_t, std::size_t> counts) {
+        std::size_t undone = rollback(world);
+        undone += std::erase_if(pending, [&](const Order& order) { return order.number >= first_order; });
+        std::tie(counted_ms, issued, created) = counts;
+        return undone;
+    }
+
     // Runs one callback. A failure is traced and undone, and the run goes on.
     std::optional<Value> callback(std::size_t load, const std::string& object, const std::string& method, std::vector<Value> arguments, const std::string& shown) {
         const std::string name = object + "::" + method;
         note(world, "enter " + name + "(" + shown + ") [load " + std::to_string(load + 1) + "]");
         begin(world);
+        const std::uint64_t first_order = next_order;
+        const auto counts = std::tuple(counted_ms, issued, created);
         try {
             const Value result = runtime->call(*loads[load].module, object, method, arguments);
             commit(world);
@@ -245,16 +276,49 @@ struct Session::State {
             settle(world);
             return result;
         } catch (const script::RuntimeError& error) {
-            const std::size_t undone = rollback(world);
+            const std::size_t undone = undo(first_order, counts);
             report(error);
             note(world, "rollback " + std::to_string(undone) + " changes");
             failed = true;
             settle(world);
             return std::nullopt;
         } catch (...) {
-            rollback(world);
+            undo(first_order, counts);
             throw;
         }
+    }
+
+    // Counts one more of what scripts set off at this boundary, or fails the call past the bound.
+    void count(std::size_t& counter, std::size_t bound, const char* what) {
+        if (counted_ms != world.now_ms) {
+            counted_ms = world.now_ms;
+            issued = created = 0;
+        }
+        if (counter == bound) throw HostError("more than " + std::to_string(bound) + " " + what + " by scripts at one tick boundary");
+        ++counter;
+    }
+
+    // A command a script issues runs at this tick boundary, after the commands already waiting
+    // for it, so after the callback issuing it has returned. Whether the original runs it at once,
+    // inside the call, is not known (probe 16).
+    void issue_scripted(std::string_view command, Entity caller, Entity target, std::int32_t child) {
+        count(issued, commands_per_tick, "commands issued");
+        note(world, "queue " + std::string(command) + " for " + label(world, caller) + " at " + label(world, target) + " child " + std::to_string(child));
+        queue({.due_ms = world.now_ms, .number = 0, .command = std::string(command), .caller = caller, .caller_label = label(world, caller), .target = target,
+               .target_label = label(world, target), .point = {}, .child = child, .scripted = true});
+    }
+
+    // What an object made from a prototype holds: the prototype's E4P commands.
+    const std::vector<std::string>& commands_of(const std::string& prototype) {
+        auto [found, added] = prototype_commands.try_emplace(prototype);
+        if (added) {
+            try {
+                collect_commands(content::read_e4p(content::read_file(content::find_logical(roots, prototype))).root, "", found->second);
+            } catch (const content::Error& error) {
+                note(world, "prototype " + prototype + " gives no commands: " + error.what());
+            }
+        }
+        return found->second;
     }
 
     Load& load(std::string_view logical) {
@@ -328,25 +392,14 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
     // An object's commands are the map's list, or its prototype's when the map's is empty. In the
     // 12 placed objects of the base maps that have a list, the list replaces the prototype's;
     // whether an empty one means none or the prototype's is not known.
-    std::map<std::string, std::vector<std::string>> prototype_commands;
     std::size_t counts[6]{};
     floor = spawn(world, Identity{.kind = Kind::floor}, {}, {});
     for (const content::E4mObject& placed : map.objects) {
-        std::vector<std::string> commands = placed.commands;
-        if (commands.empty()) {
-            auto [found, added] = prototype_commands.try_emplace(placed.prototype);
-            if (added) {
-                try {
-                    collect_commands(content::read_e4p(content::read_file(content::find_logical(roots, placed.prototype))).root, "", found->second);
-                } catch (const content::Error& error) {
-                    note(world, "prototype " + placed.prototype + " gives no commands: " + error.what());
-                }
-            }
-            commands = found->second;
-        }
+        std::vector<std::string> commands = placed.commands.empty() ? commands_of(placed.prototype) : placed.commands;
         const Kind kind = kind_of(placed.type);
         ++counts[static_cast<int>(kind)];
         spawn(world, Identity{.kind = kind, .map_id = placed.id, .name = placed.name, .prototype = placed.prototype}, placed.position, std::move(commands));
+        world.next_id = std::max(world.next_id, placed.id + 1);
     }
     note(world, "map " + std::string(map_name) + ": " + std::to_string(map.objects.size()) + " objects, " + std::to_string(counts[static_cast<int>(Kind::person)]) +
                     " persons, " + std::to_string(counts[static_cast<int>(Kind::vehicle)]) + " vehicles, " + std::to_string(counts[static_cast<int>(Kind::house)]) + " houses");
@@ -378,6 +431,11 @@ void Session::State::unload_world() {
     height_columns = height_rows = 0;
     floor = {};
     std::vector<Order>().swap(pending);
+    next_order = 0;
+    counted_ms = -1;
+    issued = created = 0;
+    prototype_commands.clear();
+    click.reset();
     paused = false;
     speed = 1;
     owed = {};
@@ -436,7 +494,7 @@ void Session::State::register_host() {
         if (handle.type == command_script) return handle.index < commands.size() && handle.generation == part_generation();
         if (handle.type == mission_script) return handle.index < missions.size() && handle.generation == part_generation();
         const Entity entity = entity_of(handle);
-        return world.registry.valid(entity) && type_of(kind(entity)) == handle.type;
+        return alive(world, entity) && type_of(kind(entity)) == handle.type;
     };
 
     // The engine's rewrite gives each object's base constructor the class's and the object's
@@ -513,6 +571,45 @@ void Session::State::register_host() {
         push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::wait, .remaining_ms = static_cast<std::int64_t>(std::llround(seconds * 1000))});
         return {};
     });
+    // Deletes the object when the action starts, with the actions queued behind it.
+    add("void GameObject::PushActionDeleteOwner(int)", [this](HostCall& call) -> Value {
+        push(world, self(call), insertion(call.integer(0)), Action{.type = Action::Type::delete_owner});
+        return {};
+    });
+    // Issues the command when the action starts, with the object as caller, the given target and
+    // childID. Scripts use it to run a command after the actions queued before it. Its last
+    // argument is kept and printed; its meaning is unknown.
+    add("void GameObject::PushActionExecuteCommand(int, const char*, Actor*, int, bool)", [this](HostCall& call) -> Value {
+        const Entity entity = self(call);
+        const Entity target = object_at(call.handle(2), "the target");
+        push(world, entity, insertion(call.integer(0)),
+             Action{.type = Action::Type::execute, .flag = call.boolean(4), .command = std::string(call.text(1)), .object = target, .object_label = label(world, target),
+                    .child = call.integer(3)});
+        return {};
+    });
+    // A command a script issues runs PushActions alone, with childID 0: neither the valid
+    // targets nor CheckPossible or CheckTarget gate it. LA's MoveTo issues DummyPatrol to end a
+    // patrol, and DummyPatrol's CheckPossible and CheckTarget return false; 52 LA Dummy commands
+    // that scripts issue set no valid targets.
+    add("void Game::ExecuteCommand(const char*, GameObject*, Actor*)", [this](HostCall& call) -> Value {
+        issue_scripted(call.text(0), object_at(call.handle(1), "the caller"), object_at(call.handle(2), "the target"), 0);
+        return {};
+    });
+    add("void Game::RemoveGameObject(GameObject*)", [this](HostCall& call) -> Value {
+        remove_object(world, object_at(call.handle(0), "the object"));
+        return {};
+    });
+    // An object of the prototype, holding the prototype's commands, under the name given and the
+    // next free ID. Where the original puts it before a script moves it, and which IDs it gives,
+    // are not known (probe 15); here it stands at the origin.
+    add("GameObject Game::CreateObject(const char*, const char*)", [this](HostCall& call) -> Value {
+        count(created, objects_per_tick, "objects created");
+        const std::string prototype(call.text(0));
+        std::vector<std::string> held = commands_of(prototype);
+        const Entity entity = spawn(world, Identity{.kind = Kind::object, .map_id = world.next_id++, .name = std::string(call.text(1)), .prototype = prototype}, {}, std::move(held));
+        note(world, "create " + label(world, entity) + " from " + prototype + " at " + text(world.registry.get<Position>(entity).value));
+        return handle_of(entity);
+    });
 
     // Decides how a unit reaches the target of a move. This world has no houses to enter or
     // leave and nothing in the way, so a person or vehicle goes straight to the clicked point.
@@ -550,8 +647,19 @@ void Session::State::register_host() {
 
 Session::Session(std::vector<std::filesystem::path> roots, const content::E4mMap& map, std::string_view map_name, jobs::Scheduler* jobs)
     : state_(std::make_unique<State>()) {
-    state_->world.jobs = jobs ? jobs : &state_->serial;
-    state_->register_host();
+    State& state = *state_;
+    state.world.jobs = jobs ? jobs : &state.serial;
+    // An execute action issues its command as it starts, outside any callback. One past the
+    // bound is traced as an error and the action ends without it.
+    state.world.execute = [&state](Entity owner, const Action& action) {
+        try {
+            state.issue_scripted(action.command, owner, action.object, action.child);
+        } catch (const HostError& error) {
+            note(state.world, "error " + label(state.world, owner) + " action " + std::to_string(action.id) + ": " + error.what());
+            state.failed = true;
+        }
+    };
+    state.register_host();
     state_->load_world(std::move(roots), map, map_name);
 }
 
@@ -609,10 +717,21 @@ void Session::load_mission(std::string_view logical) {
     if (loaded.module->defines(found->name, "Start")) state.callback(*state.mission, found->name, "Start", {}, "");
 }
 
+void Session::State::queue(Order order) {
+    order.number = next_order++;
+    const auto after = std::ranges::upper_bound(pending, order.due_ms, {}, &Order::due_ms);
+    pending.insert(after, std::move(order));
+}
+
 void Session::State::run(const Order& order) {
-    // A caller deleted between the click and its tick drops the command (chosen without evidence).
-    if (!world.registry.valid(order.caller)) {
+    // A caller or target deleted between the issue and its tick drops the command (chosen
+    // without evidence; probe 7).
+    if (!alive(world, order.caller)) {
         note(world, "issue " + order.command + " to " + order.caller_label + ": deleted before the command ran");
+        return;
+    }
+    if (!alive(world, order.target)) {
+        note(world, "issue " + order.command + " to " + label(world, order.caller) + ": its target " + order.target_label + " was deleted before the command ran");
         return;
     }
     const auto found = by_name.find(lower(order.command));
@@ -625,31 +744,40 @@ void Session::State::run(const Order& order) {
     const Load& load = loads[command.load];
     const auto* held = world.registry.try_get<Commands>(order.caller);
     const bool holds = held && std::ranges::any_of(held->names, [&](const std::string& name) { return lower(name) == lower(command.name); });
+    const std::string caller_text = label(world, order.caller);
+    const std::string target_text = order.point ? "floor " + text(*order.point) : label(world, order.target);
     note(world, "issue " + command.name + " [load " + std::to_string(command.load + 1) + " " + load.logical + " from root " + std::to_string(load.root) + "] to " +
-                    label(world, order.caller) + " at floor " + text(order.point) + (holds ? "" : ", which it does not hold"));
-    // A command takes a click on the floor only if its constructor named the floor a valid
-    // target (chosen without evidence; probe 9).
-    if (!(command.valid_targets & actor_flag(Kind::floor))) {
-        note(world, "refused: the floor is not one of " + command.name + "'s valid targets");
+                    caller_text + " at " + target_text + (order.scripted ? " child " + std::to_string(order.child) + " from a script" : "") +
+                    (holds ? "" : ", which it does not hold"));
+    const Value caller_value = handle_of(order.caller);
+    const Value target_value = handle_of(order.target);
+    const std::vector<Value> arguments{caller_value, target_value, order.child};
+    const std::string shown = caller_text + ", " + target_text + ", " + std::to_string(order.child);
+    if (order.scripted) {
+        if (load.module->defines(command.name, "PushActions")) callback(command.load, command.name, "PushActions", arguments, shown);
+        return;
+    }
+    // A command takes a click only on a kind its constructor named a valid target (chosen without
+    // evidence; probe 9).
+    if (!(command.valid_targets & actor_flag(kind(order.target)))) {
+        note(world, "refused: " + (order.target == floor ? std::string("the floor") : target_text) + " is not one of " + command.name + "'s valid targets");
         return;
     }
 
     // CheckPossible, then CheckTarget, then PushActions, each with the click (probe 9). Base
     // MoveTo's PushActions reads what its CheckTarget stored, so CheckTarget runs first.
     click = order.point;
-    const Value caller_value = handle_of(order.caller);
-    const Value target_value = handle_of(floor);
-    const std::string caller_text = label(world, order.caller);
-    const std::string target_text = "floor " + text(order.point);
-    const auto passes = [&](const char* method, std::vector<Value> arguments, const std::string& shown) {
+    const auto passes = [&](const char* method, std::vector<Value> values, const std::string& text) {
         if (!load.module->defines(command.name, method)) return true;
-        const std::optional<Value> result = callback(command.load, command.name, method, std::move(arguments), shown);
+        const std::optional<Value> result = callback(command.load, command.name, method, std::move(values), text);
         if (!result) return false;
         if (const auto* yes = std::get_if<bool>(&*result)) return *yes;
         return std::holds_alternative<std::int32_t>(*result) && std::get<std::int32_t>(*result) != 0;
     };
-    if (passes("CheckPossible", {caller_value}, caller_text) && passes("CheckTarget", {caller_value, target_value, std::int32_t{0}}, caller_text + ", " + target_text + ", 0")) {
-        callback(command.load, command.name, "PushActions", {caller_value, target_value, std::int32_t{0}}, caller_text + ", " + target_text + ", 0");
+    // A callback may delete the caller or the target; the command stops there.
+    const auto still = [&] { return alive(world, order.caller) && alive(world, order.target); };
+    if (passes("CheckPossible", {caller_value}, caller_text) && still() && passes("CheckTarget", arguments, shown) && still()) {
+        callback(command.load, command.name, "PushActions", arguments, shown);
     }
     click.reset();
 }
@@ -687,18 +815,34 @@ void Session::State::tick() {
     run_commands();
 }
 
+namespace {
+// The first tick boundary at or after the time asked for. When the original applies a click
+// within its step is not known; this is chosen.
+std::int64_t boundary(const World& world, std::optional<std::int64_t> at_ms) {
+    const std::int64_t step = world.step_ms;
+    const std::int64_t due = at_ms ? (*at_ms + step - 1) / step * step : world.now_ms;
+    if (due < world.now_ms) throw std::invalid_argument("a command for " + number(static_cast<double>(*at_ms) / 1000) + " s cannot be issued at " + number(static_cast<double>(world.now_ms) / 1000) + " s");
+    return due;
+}
+}
+
 void Session::issue(std::string_view command, std::string_view caller_name, float x, float y, std::optional<std::int64_t> at_ms) {
     State& state = *state_;
     const World& world = state.world;
-    const std::int64_t step = world.step_ms;
-    // The first tick boundary at or after the time asked for. When the original applies a click
-    // within its step is not known; this is chosen.
-    const std::int64_t due = at_ms ? (*at_ms + step - 1) / step * step : world.now_ms;
-    if (due < world.now_ms) throw std::invalid_argument("a command for " + number(static_cast<double>(*at_ms) / 1000) + " s cannot be issued at " + number(static_cast<double>(world.now_ms) / 1000) + " s");
+    const std::int64_t due = boundary(world, at_ms);
     const Entity caller = find_object(caller_name);
-    State::Order order{due, std::string(command), caller, label(world, caller), Vec3{x, y, state.ground(x, y)}};
-    const auto after = std::ranges::upper_bound(state.pending, due, {}, &State::Order::due_ms);
-    state.pending.insert(after, std::move(order));
+    state.queue({.due_ms = due, .number = 0, .command = std::string(command), .caller = caller, .caller_label = label(world, caller), .target = state.floor,
+                 .target_label = "floor", .point = Vec3{x, y, state.ground(x, y)}, .child = 0, .scripted = false});
+}
+
+void Session::issue(std::string_view command, std::string_view caller_name, std::string_view target_name, std::optional<std::int64_t> at_ms) {
+    State& state = *state_;
+    const World& world = state.world;
+    const std::int64_t due = boundary(world, at_ms);
+    const Entity caller = find_object(caller_name);
+    const Entity target = find_object(target_name);
+    state.queue({.due_ms = due, .number = 0, .command = std::string(command), .caller = caller, .caller_label = label(world, caller), .target = target,
+                 .target_label = label(world, target), .point = {}, .child = 0, .scripted = false});
 }
 
 void Session::run_until(std::int64_t ms) {
@@ -794,7 +938,9 @@ std::string Session::capture() const {
     const Registry& registry = world.registry;
     constexpr const char* kinds[]{"floor", "object", "house", "open_house", "vehicle", "person"};
     std::string out = "time " + std::to_string(world.now_ms) + " step " + std::to_string(world.step_ms) + " speeds " + bits(world.person_speed) + " " + bits(world.vehicle_speed) + "\n";
-    out += "next spawn " + std::to_string(world.next_spawn) + " action " + std::to_string(world.next_action) + " timer " + std::to_string(world.next_timer) + "\n";
+    out += "next spawn " + std::to_string(world.next_spawn) + " id " + std::to_string(world.next_id) + " action " + std::to_string(world.next_action) + " timer " +
+           std::to_string(world.next_timer) + "\n";
+    const auto spawn_of = [&](Entity entity) { return registry.valid(entity) ? std::to_string(registry.get<Identity>(entity).spawn) : std::string("deleted"); };
     for (const Entity entity : world.spawned) {
         const Identity& identity = registry.get<Identity>(entity);
         out += "entity " + std::to_string(identity.spawn) + " " + kinds[static_cast<int>(identity.kind)] + " #" + std::to_string(identity.map_id) + " '" + identity.name + "' '" +
@@ -807,8 +953,14 @@ std::string Session::capture() const {
         if (const auto* actions = registry.try_get<Actions>(entity)) {
             for (const Action& action : actions->queue) {
                 out += "  action " + std::to_string(action.id);
-                if (action.type == Action::Type::move) out += " move to " + bits(action.target) + (action.flag ? " flag true" : " flag false");
-                else out += " wait " + std::to_string(action.remaining_ms);
+                switch (action.type) {
+                case Action::Type::move: out += " move to " + bits(action.target) + (action.flag ? " flag true" : " flag false"); break;
+                case Action::Type::wait: out += " wait " + std::to_string(action.remaining_ms); break;
+                case Action::Type::execute:
+                    out += " execute '" + action.command + "' target " + spawn_of(action.object) + " child " + std::to_string(action.child) + (action.flag ? " flag true" : " flag false");
+                    break;
+                case Action::Type::delete_owner: out += " delete owner"; break;
+                }
                 if (action.started) out += " started " + std::to_string(action.started_ms) + " from " + bits(action.from);
                 out += "\n";
             }
@@ -822,8 +974,9 @@ std::string Session::capture() const {
                (timer->repeat ? " interval\n" : " single\n");
     }
     for (const State::Order& order : state.pending) {
-        const std::string caller = registry.valid(order.caller) ? std::to_string(registry.get<Identity>(order.caller).spawn) : "deleted";
-        out += "pending " + std::to_string(order.due_ms) + " '" + order.command + "' caller " + caller + " at " + bits(order.point) + "\n";
+        out += "pending " + std::to_string(order.due_ms) + " '" + order.command + "' caller " + spawn_of(order.caller);
+        out += order.point ? " at " + bits(*order.point) : " target " + spawn_of(order.target);
+        out += order.scripted ? " child " + std::to_string(order.child) + " from a script\n" : "\n";
     }
     for (std::size_t i = 0; i < state.commands.size(); ++i) {
         const Command& command = state.commands[i];

@@ -52,13 +52,25 @@ enum class Kind : std::uint8_t { floor, object, house, open_house, vehicle, pers
 // ACTION_INSERTAFTERFIRST and ACTION_REPLACEFIRST.
 enum class Insert : std::uint8_t { newlist, append, insert, insert_after_first, replace_first };
 
+// A 32-bit slot and a 32-bit version. The identifier is the script handle: deleting an entity
+// makes it invalid at once, and it stays so for 2^32 - 1 reuses of its slot.
+enum class Entity : std::uint64_t {};
+using Registry = entt::basic_registry<Entity>;
+
 struct Action {
-    enum class Type : std::uint8_t { move, wait };
+    // execute and delete_owner end as they start: execute issues its command, which runs with the
+    // commands of that tick boundary, and delete_owner deletes the object.
+    enum class Type : std::uint8_t { move, wait, execute, delete_owner };
     std::uint32_t id = 0;  // In push order, from 1.
     Type type = Type::wait;
     Vec3 target{};                 // A move's destination.
-    bool flag = false;             // A move's third argument, whose meaning is unknown.
+    bool flag = false;             // A move's third argument or an execute's fifth, whose meanings are unknown.
     std::int64_t remaining_ms = 0;  // What a wait has left to run.
+    // What an execute runs: the command, its target and childID.
+    std::string command;
+    Entity object{};
+    std::string object_label;  // For the trace, should the target be deleted first.
+    std::int32_t child = 0;
     bool started = false;
     std::int64_t started_ms = 0;
     Vec3 from{};  // Where a move started.
@@ -67,17 +79,12 @@ struct Action {
     std::shared_ptr<const Route> route;
 };
 
-// A 32-bit slot and a 32-bit version. The identifier is the script handle: deleting an entity
-// makes it invalid at once, and it stays so for 2^32 - 1 reuses of its slot.
-enum class Entity : std::uint64_t {};
-using Registry = entt::basic_registry<Entity>;
-
 // Components. Every entity has Identity and Position, Commands if it holds any, and Actions while
-// its queue is not empty.
+// its queue is not empty. Removed marks an entity a callback has deleted while the callback runs.
 struct Identity {
     std::uint64_t spawn = 0;  // Spawn sequence in its world, from 0: the order scripts observe.
     Kind kind = Kind::object;
-    std::uint32_t map_id = 0;  // The ID the map gives it.
+    std::uint32_t map_id = 0;  // The ID the map gives it, or the world for an object a script creates.
     std::string name;
     std::string prototype;
 };
@@ -90,6 +97,10 @@ struct Commands {
 struct Actions {
     std::deque<Action> queue;  // The first is the current action once it has started.
 };
+// Deleted by a callback that has not returned. Its handle fails at once, and it has left the
+// world's lists and passes, but its slot stays taken until the callback is kept, so that an undo
+// brings it back under the same identifier and no object made meanwhile can take the slot.
+struct Removed {};
 
 struct Timer {
     std::string name;
@@ -107,11 +118,12 @@ struct Saved {
     std::optional<Actions> actions;
 };
 
-// What a script callback changed, so that a callback that fails can be undone. Action and timer
-// numbers are not reused after an undo, so that each number in a trace names one action.
+// What a script callback changed, so that a callback that fails can be undone. Spawn, action and
+// timer numbers and object IDs are not reused after an undo, so that each names one thing.
 struct Journal {
     std::map<Entity, Saved> entities;
     std::vector<Timer> timers;
+    std::vector<Entity> created, deleted;  // In the order made and deleted.
     std::size_t changes = 0;
 };
 
@@ -126,6 +138,8 @@ struct World {
     // Live entities by lower-case name, each list in spawn order. Map names repeat.
     std::map<std::string, std::vector<Entity>> names;
     std::uint64_t next_spawn = 0;
+    // The ID the next object a script creates gets. The session starts it after the map's largest.
+    std::uint32_t next_id = 1;
     std::int64_t now_ms = 0;
     // The tick. The baseline gives the original's frame intervals, not its step; 50 ms is chosen
     // (probe 8).
@@ -146,6 +160,8 @@ struct World {
     std::uint64_t topology = 0;
     // Computes a route from its query on a worker. Tests replace it to hold jobs back.
     std::function<Route(const RouteQuery&)> router = straight_route;
+    // Issues the command of an execute action as it starts; the session sets it.
+    std::function<void(Entity owner, const Action& execute)> execute;
 };
 
 std::string lower(std::string_view text);
@@ -157,8 +173,12 @@ std::string lower(std::string_view text);
 void clear(World& world);
 
 Entity spawn(World& world, Identity identity, Vec3 position, std::vector<std::string> commands);
-// Deletes an entity. Its handle is invalid from then on.
+// Deletes an entity with its actions, each traced as removed, and discards its route if one is
+// asked for. Its handle fails from then on. Inside a callback its slot stays taken until the
+// callback is kept (Removed).
 void remove_object(World& world, Entity entity);
+// Whether an entity is in the world: valid, and not deleted by the callback running.
+bool alive(const World& world, Entity entity);
 
 // "#1711 'worker01'", or "floor".
 std::string label(const World& world, Entity entity);
@@ -170,7 +190,8 @@ void note(World& world, std::string_view line);
 // inserting in front of one suspends it until it is first again.
 void push(World& world, Entity entity, Insert mode, Action action);
 // Starts the first action of each entity that has one waiting, in spawn order. A move asks for
-// its route.
+// its route. An execute or delete_owner ends as it starts, and the next action starts after it.
+// The pass covers the entities alive when it begins; one deleted during it is skipped.
 void settle(World& world);
 // Applies the routes asked for at the last tick boundary, entities in spawn order, waiting for
 // each job that has not finished. A route asked for before the topology changed is discarded with
@@ -190,8 +211,10 @@ void stop_timer(World& world, std::string_view name);
 // restarts its own timer cannot hold time still.
 std::optional<Timer> fire_timer(World& world, std::uint64_t started_before);
 
-// A callback's changes: begin records, commit keeps them, rollback restores the world as it was
-// at begin and returns how many changes it undid.
+// A callback's changes: begin records, commit keeps them and frees the slots of the entities it
+// deleted, rollback restores the world as it was at begin and returns how many changes it undid:
+// entities it deleted come back under their identifiers, entities it created are deleted, and
+// queues and timers are as they were.
 void begin(World& world);
 void commit(World& world);
 std::size_t rollback(World& world);
