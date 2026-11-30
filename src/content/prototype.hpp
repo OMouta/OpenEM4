@@ -26,7 +26,8 @@ struct PrototypeAssets {
 // Loads a prototype, the model it names and the header of each texture the model's surfaces name.
 // A texture is looked up in the model's directory in each root in search order, then at the top
 // of each root, then in the last root's basedata directory, the order the original game opened
-// them. One found nowhere leaves its TextureFile empty. Errors name the logical file that failed.
+// them. One found nowhere leaves its TextureFile empty. Errors name the logical file that failed
+// and the file that named it.
 PrototypeAssets load_prototype(Roots roots, std::string_view logical);
 
 // A prototype attached to another, such as a wheel or a door.

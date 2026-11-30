@@ -593,6 +593,12 @@ TEST_CASE("A logical name lists every candidate in search order and selects the 
         REQUIRE_THROWS_WITH(content::find_logical(roots, "base:Maps/mod_only.eft"),
                             ContainsSubstring("'base:Maps/mod_only.eft' not found (tried " + (base / "Maps/mod_only.eft").generic_string() + ")"));
     }
+    SECTION("a directory with the file's name does not hide the next root's file") {
+        std::filesystem::create_directories(mod / "Maps/base_only.eft");
+        const content::Lookup lookup = content::trace_logical(roots, "mod:Maps/base_only.eft");
+        REQUIRE(!lookup.candidates[0].exists);
+        REQUIRE(text_of(lookup.selected) == "base only");
+    }
     SECTION("a file in no root names every candidate it tried") {
         const content::Lookup lookup = content::trace_logical(roots, "mod:Maps/none.eft");
         REQUIRE(lookup.candidates.size() == 2);
@@ -658,10 +664,20 @@ TEST_CASE("A prototype resolves to its model and texture through logical paths")
         REQUIRE(bare.textures[0].file.empty());
         REQUIRE(!bare.textures[0].dds);
     }
-    SECTION("a damaged model names its logical path") {
+    SECTION("a damaged model names the prototype and the model") {
         root.write("Models/Props/crate.v3o", bytes_of("D, 1, 2\r\n"));
         REQUIRE_THROWS_WITH(content::load_prototype(roots, "mod:Prototypes/Props/crate.e4p"),
-                            ContainsSubstring("mod:Models/Props/crate.v3o: V3O line 1"));
+                            ContainsSubstring("mod:Prototypes/Props/crate.e4p: mod:Models/Props/crate.v3o: V3O line 1"));
+    }
+    SECTION("a missing model names the prototype and the model") {
+        std::filesystem::remove(root.path / "Models/Props/crate.v3o");
+        REQUIRE_THROWS_WITH(content::load_prototype(roots, "mod:Prototypes/Props/crate.e4p"),
+                            ContainsSubstring("mod:Prototypes/Props/crate.e4p: 'mod:Models/Props/crate.v3o' not found (tried "));
+    }
+    SECTION("a texture that is found but cannot be read names the model, surface and texture") {
+        root.write("Models/Props/crate_skin.dds", {});
+        REQUIRE_THROWS_WITH(content::load_prototype(roots, "mod:Prototypes/Props/crate.e4p"),
+                            ContainsSubstring("mod:Models/Props/crate.v3o surface 'crate_skin' texture 'crate_skin.dds': not a DDS header"));
     }
     SECTION("references cannot leave the root") {
         root.write("Prototypes/Props/crate.e4p", crate_prototype(u"mod:Models/../../outside.v3o").data);
@@ -1288,9 +1304,16 @@ TEST_CASE("A map finds its terrain across content roots in the order given") {
         REQUIRE_THROWS_WITH(content::load_map_terrain(roots, "mod:Maps/yard.e4m"),
                             ContainsSubstring("mod:Maps/yard.e4m: 'mod:Maps/shared.eft' not found (tried "));
     }
-    SECTION("a damaged terrain names its logical path") {
+    SECTION("a damaged terrain names the map and the terrain") {
         root.write("base/Maps/shared.eft", bytes_of("short"));
-        REQUIRE_THROWS_WITH(content::load_map_terrain(roots, "mod:Maps/yard.e4m"), ContainsSubstring("mod:Maps/shared.eft: EFT is shorter"));
+        REQUIRE_THROWS_WITH(content::load_map_terrain(roots, "mod:Maps/yard.e4m"), ContainsSubstring("mod:Maps/yard.e4m: mod:Maps/shared.eft: EFT is shorter"));
+    }
+    SECTION("a terrain shorter than its header claims names the map and the terrain") {
+        std::vector<std::byte> short_terrain = terrain_file(3, 2).data;
+        short_terrain.resize(short_terrain.size() - content::EftLayout::tile_bytes);
+        root.write("base/Maps/shared.eft", short_terrain);
+        REQUIRE_THROWS_WITH(content::load_map_terrain(roots, "mod:Maps/yard.e4m"),
+                            ContainsSubstring("mod:Maps/yard.e4m: mod:Maps/shared.eft: EFT of 3 by 2 tiles should be 787472 bytes, file is 656400"));
     }
 }
 
@@ -1457,15 +1480,24 @@ TEST_CASE("A prototype's children load with the placement the ambulance render c
         REQUIRE(bare.root.model.triangles.size() == 6);
         REQUIRE(bare.children.empty());
         REQUIRE(bare.unloaded_children.size() == 2);
-        REQUIRE_THAT(bare.unloaded_children[0], ContainsSubstring("Wheels child ") && ContainsSubstring("mod:Prototypes/Props/crate.e4p"));
-        REQUIRE_THAT(bare.unloaded_children[1], ContainsSubstring("Doors child "));
+        REQUIRE_THAT(bare.unloaded_children[0], ContainsSubstring("mod:Prototypes/Props/cart.e4p: Wheels child mod:Prototypes/Props/crate.e4p: "
+                                                                  "'mod:Prototypes/Props/crate.e4p' not found (tried "));
+        REQUIRE_THAT(bare.unloaded_children[1], ContainsSubstring("mod:Prototypes/Props/cart.e4p: Doors child "));
+    }
+    SECTION("a child whose model is missing names the parent, the child and the model") {
+        root.write("Prototypes/Props/crate.e4p", crate_prototype(u"mod:Models/Props/lid.v3o").data);
+        const content::PrototypeTree bare = content::load_prototype_tree(roots, "mod:Prototypes/Props/cart.e4p");
+        REQUIRE(bare.unloaded_children.size() == 2);
+        REQUIRE_THAT(bare.unloaded_children[0], ContainsSubstring("mod:Prototypes/Props/cart.e4p: Wheels child mod:Prototypes/Props/crate.e4p: "
+                                                                  "'mod:Models/Props/lid.v3o' not found (tried "));
     }
     SECTION("a skeletal child is reported and left out") {
         root.write("Models/Props/crate.v3o", bytes_of(arm_text));
         const content::PrototypeTree skeletal = content::load_prototype_tree(roots, "mod:Prototypes/Props/cart.e4p");
         REQUIRE(skeletal.children.empty());
         REQUIRE(skeletal.unloaded_children.size() == 2);
-        REQUIRE_THAT(skeletal.unloaded_children[0], ContainsSubstring("skeletal models are not drawn yet"));
+        REQUIRE_THAT(skeletal.unloaded_children[0],
+                     ContainsSubstring("mod:Prototypes/Props/cart.e4p: Wheels child mod:Prototypes/Props/crate.e4p: skeletal models are not drawn yet"));
     }
 }
 

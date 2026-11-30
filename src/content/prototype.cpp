@@ -23,7 +23,7 @@ PrototypeAssets load_prototype(Roots roots, std::string_view logical) {
     assets.model_reference = *reference;
 
     const std::filesystem::path model_file = reading(logical, [&] { return find_logical(roots, assets.model_reference); });
-    assets.model = reading(assets.model_reference, [&] { return read_v3o(read_file(model_file)); });
+    assets.model = reading(logical, [&] { return reading(assets.model_reference, [&] { return read_v3o(read_file(model_file)); }); });
     const std::vector<Candidate> model_candidates = trace_logical(roots, assets.model_reference).candidates;
 
     for (const V3oSurface& surface : assets.model.surfaces) {
@@ -120,11 +120,11 @@ PrototypeTree load_prototype_tree(Roots roots, std::string_view logical) {
             try {
                 child.assets = load_prototype(roots, *reference);
             } catch (const Error& error) {
-                tree.unloaded_children.push_back(group.name + " child " + error.what());
+                tree.unloaded_children.push_back(std::string(logical) + ": " + group.name + " child " + error.what());
                 continue;
             }
             if (!child.assets.model.bones.empty()) {
-                tree.unloaded_children.push_back(group.name + " child " + *reference + ": skeletal models are not drawn yet");
+                tree.unloaded_children.push_back(context + ": skeletal models are not drawn yet");
                 continue;
             }
             tree.children.push_back(std::move(child));
