@@ -32,8 +32,11 @@ PrototypeAssets load_prototype(Roots roots, std::string_view logical) {
         const std::string texture_logical = assets.model_reference + " surface '" + surface.name + "' texture '" + surface.texture + "'";
         assets.textures.push_back(reading(texture_logical, [&] {
             TextureFile texture;
+            // 13 mod models name a texture with bytes above 127, such as 0xE4 for an a-umlaut. Model
+            // text has no established encoding, so such a name is not looked for.
             const bool plain_name = !surface.texture.empty() && surface.texture != "." && surface.texture != ".." &&
-                                    surface.texture.find_first_of(std::string_view("/\\:\0", 4)) == std::string::npos;
+                                    surface.texture.find_first_of(std::string_view("/\\:\0", 4)) == std::string::npos &&
+                                    std::ranges::all_of(surface.texture, [](unsigned char c) { return c < 0x80; });
             if (!plain_name) return texture;
 
             const std::filesystem::path name(std::u8string(surface.texture.begin(), surface.texture.end()));

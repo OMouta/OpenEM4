@@ -564,6 +564,12 @@ TEST_CASE("A prototype resolves to its model and texture through logical paths")
         REQUIRE(unpacked.textures[0].dds->height == 32);
         REQUIRE(unpacked.textures[0].dds->four_cc == "DXT3");
     }
+    SECTION("a texture name with bytes above 127 is not looked for") {
+        std::string text(pyramid_text);
+        text.replace(text.find("crate_skin.dds"), 14, "crate_sk\xE4n.dds");
+        root.write("Models/Props/crate.v3o", bytes_of(text));
+        REQUIRE(content::load_prototype(roots, "mod:Prototypes/Props/crate.e4p").textures[0].file.empty());
+    }
     SECTION("a texture found nowhere leaves the surface without a file") {
         std::filesystem::remove(root.path / "Models/Props/crate_skin.dds");
         const content::PrototypeAssets bare = content::load_prototype(roots, "mod:Prototypes/Props/crate.e4p");
