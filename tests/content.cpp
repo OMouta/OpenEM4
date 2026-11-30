@@ -711,6 +711,46 @@ TEST_CASE("A model texture is looked for in the order the original game opened c
     REQUIRE(found().empty());
 }
 
+TEST_CASE("A file reached through a link must stay inside its content root") {
+    const TemporaryRoot root;
+    const std::filesystem::path mod = root.path / "mod", outside = root.path / "outside";
+    root.write("outside/Maps/secret.eft", bytes_of("outside"));
+    root.write("outside/Models/Props/crate_skin.dds", dds_header(8, 8, "DXT1").data);
+    root.write("mod/Maps/inside.eft", bytes_of("inside"));
+    root.write("mod/Prototypes/Props/crate.e4p", crate_prototype().data);
+    root.write("mod/Models/Props/crate.v3o", packed(pyramid_text).data);
+    std::filesystem::create_directories(mod / "Links");
+
+    // Windows lets only administrators and developer mode create symbolic links.
+    std::error_code error;
+    std::filesystem::create_symlink(outside / "Maps/secret.eft", mod / "Maps/secret.eft", error);
+    if (!error) std::filesystem::create_directory_symlink(outside / "Maps", mod / "Links/Maps", error);
+    if (!error) std::filesystem::create_symlink(mod / "Maps/inside.eft", mod / "Links/inside.eft", error);
+    if (!error) std::filesystem::create_symlink(outside / "Models/Props/crate_skin.dds", mod / "Models/Props/crate_skin.dds", error);
+    if (!error) std::filesystem::create_directory_symlink(mod, root.path / "mod_link", error);
+    if (error) SKIP("cannot create symbolic links here: " << error.message());
+    const std::array roots{mod};
+
+    SECTION("a file or directory link that leaves the root is rejected and named") {
+        REQUIRE_THROWS_WITH(content::find_logical(roots, "mod:Maps/secret.eft"),
+                            ContainsSubstring("'mod:Maps/secret.eft' links to " + (outside / "Maps/secret.eft").generic_string() + ", outside the content root"));
+        REQUIRE_THROWS_WITH(content::find_logical(roots, "mod:Links/Maps/secret.eft"),
+                            ContainsSubstring("'mod:Links/Maps/secret.eft' links to " + (outside / "Maps/secret.eft").generic_string()));
+    }
+    SECTION("a link that stays inside the root is followed") {
+        REQUIRE(content::find_logical(roots, "mod:Links/inside.eft") == mod / "Links/inside.eft");
+    }
+    SECTION("a root reached through a link holds its own files and no others") {
+        const std::array linked{root.path / "mod_link"};
+        REQUIRE(content::find_logical(linked, "mod:Maps/inside.eft") == root.path / "mod_link/Maps/inside.eft");
+        REQUIRE_THROWS_WITH(content::find_logical(linked, "mod:Maps/secret.eft"), ContainsSubstring("outside the content root"));
+    }
+    SECTION("a texture link that leaves the root names the model and the texture") {
+        REQUIRE_THROWS_WITH(content::load_prototype(roots, "mod:Prototypes/Props/crate.e4p"),
+                            ContainsSubstring("mod:Models/Props/crate.v3o surface 'crate_skin' texture 'crate_skin.dds': 'crate_skin.dds' links to "));
+    }
+}
+
 // Needs a lawful installation. Set OPENEM4_GAME_DATA to its Data directory to run it.
 TEST_CASE("The installed ambulance prototype reproduces the recorded model and texture facts") {
     const char* data_directory = std::getenv("OPENEM4_GAME_DATA");

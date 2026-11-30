@@ -23,15 +23,30 @@ std::filesystem::path resolve_logical(const std::filesystem::path& root, std::st
     return file;
 }
 
+bool is_file_in_root(const std::filesystem::path& root, const std::filesystem::path& file, std::string_view logical) {
+    if (!std::filesystem::is_regular_file(file)) return false;
+    // Both sides are compared with every link followed, so a root reached through a link still
+    // holds its own files.
+    std::error_code error;
+    const std::filesystem::path real_root = std::filesystem::canonical(root, error);
+    const std::filesystem::path real_file = error ? std::filesystem::path() : std::filesystem::canonical(file, error);
+    if (error) throw Error("'" + std::string(logical) + "': cannot follow the links to " + file.generic_string());
+    if (std::mismatch(real_root.begin(), real_root.end(), real_file.begin(), real_file.end()).first != real_root.end()) {
+        throw Error("'" + std::string(logical) + "' links to " + real_file.generic_string() + ", outside the content root " +
+                    real_root.generic_string());
+    }
+    return true;
+}
+
 Lookup trace_logical(Roots roots, std::string_view logical) {
     Lookup lookup;
     // The original game opened Data's copy of a "base:" name even where the mod held one.
     const Roots searched = logical.starts_with("base:") && !roots.empty() ? roots.last(1) : roots;
     for (const std::filesystem::path& root : searched) {
         std::filesystem::path file = resolve_logical(root, logical);
-        const bool exists = std::filesystem::is_regular_file(file);
+        const bool exists = is_file_in_root(root, file, logical);
         if (exists && lookup.selected.empty()) lookup.selected = file;
-        lookup.candidates.push_back({std::move(file), exists});
+        lookup.candidates.push_back({root, std::move(file), exists});
     }
     return lookup;
 }

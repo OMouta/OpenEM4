@@ -19,13 +19,19 @@ using Roots = std::span<const std::filesystem::path>;
 // and for paths that would leave the root. Does not check that the file exists.
 std::filesystem::path resolve_logical(const std::filesystem::path& root, std::string_view logical);
 
+// Whether file, looked for under root, is a regular file. Throws Error naming the logical file if
+// symbolic links or junctions take it outside the root.
+bool is_file_in_root(const std::filesystem::path& root, const std::filesystem::path& file, std::string_view logical);
+
 struct Candidate {
+    std::filesystem::path root;
     std::filesystem::path file;
     bool exists;
 };
 
 // Where a logical name was looked for: one candidate per root in search order, each checked,
-// and the first that exists. Throws Error for names resolve_logical rejects.
+// and the first that exists. Throws Error for names resolve_logical rejects and for a candidate
+// that links outside its root.
 struct Lookup {
     std::vector<Candidate> candidates;
     std::filesystem::path selected;  // Empty if no candidate exists.

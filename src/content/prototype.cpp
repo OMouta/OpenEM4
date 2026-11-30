@@ -40,12 +40,12 @@ PrototypeAssets load_prototype(Roots roots, std::string_view logical) {
             if (!plain_name) return texture;
 
             const std::filesystem::path name(std::u8string(surface.texture.begin(), surface.texture.end()));
-            std::vector<std::filesystem::path> candidates;
-            for (const Candidate& model : model_candidates) candidates.push_back(model.file.parent_path() / name);
-            for (const std::filesystem::path& root : roots) candidates.push_back(root / name);
-            candidates.push_back(roots.back() / "basedata" / name);
-            for (const std::filesystem::path& candidate : candidates) {
-                if (!std::filesystem::is_regular_file(candidate)) continue;
+            std::vector<std::pair<std::filesystem::path, std::filesystem::path>> candidates;  // Root and file.
+            for (const Candidate& model : model_candidates) candidates.emplace_back(model.root, model.file.parent_path() / name);
+            for (const std::filesystem::path& root : roots) candidates.emplace_back(root, root / name);
+            candidates.emplace_back(roots.back(), roots.back() / "basedata" / name);
+            for (const auto& [root, candidate] : candidates) {
+                if (!is_file_in_root(root, candidate, surface.texture)) continue;
                 texture.file = candidate;
                 if (has_dds_extension(surface.texture)) {
                     // Mods store some images in the packed container that models use.
