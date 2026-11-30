@@ -19,7 +19,11 @@ FetchContent_Declare(SDL URL https://codeload.github.com/libsdl-org/SDL/tar.gz/f
 FetchContent_Declare(Catch2 URL https://codeload.github.com/catchorg/Catch2/tar.gz/5010924c4d8e912e64fd64a11819eecacf572c06)
 # Only the inflate sources are compiled, so zlib's own build files are skipped.
 FetchContent_Declare(zlib URL https://codeload.github.com/madler/zlib/tar.gz/99623ef7097352da7993ba614161fd6a311e046e SOURCE_SUBDIR unused)
-FetchContent_MakeAvailable(SDL Catch2 zlib)
+# Flecs 4.2.0 and EnTT 4.0.0, compared for the entity store (T07). Only the tests and the ECS
+# benchmark use them, not the player.
+FetchContent_Declare(flecs URL https://codeload.github.com/SanderMertens/flecs/tar.gz/6566d4b7bdc597d0b74d5e0a4104d4ae6ac49402 SOURCE_SUBDIR unused)
+FetchContent_Declare(entt URL https://codeload.github.com/skypjack/entt/tar.gz/85c6bba014049b5de8fad49d25424df2f1f6a8c1 SOURCE_SUBDIR unused)
+FetchContent_MakeAvailable(SDL Catch2 zlib flecs entt)
 
 set(OPENEM4_SHADER_DIR "" CACHE PATH "Optional directory of precompiled shaders")
 set(output_dir "${CMAKE_CURRENT_BINARY_DIR}/bin")
@@ -58,9 +62,20 @@ add_library(openem4_content STATIC src/content/bytes.cpp src/content/dds.cpp src
 target_include_directories(openem4_content PUBLIC src PRIVATE "${zlib_SOURCE_DIR}")
 configure_file("${zlib_SOURCE_DIR}/LICENSE" "${output_dir}/licenses/zlib.txt" COPYONLY)
 
+# The core, the C++ API and cached queries; no systems, pipeline, reflection, scripting or REST.
+# Without query plans, 4.2.0's sorted queries return whole tables where they should return
+# slices, repeating entities that span tables.
+add_library(flecs STATIC "${flecs_SOURCE_DIR}/distr/flecs.c")
+target_include_directories(flecs SYSTEM PUBLIC "${flecs_SOURCE_DIR}/distr")
+target_compile_definitions(flecs PUBLIC FLECS_CUSTOM_BUILD FLECS_CPP FLECS_CACHED_QUERIES FLECS_QUERY_PLANS FLECS_OS_API_IMPL)
+configure_file("${flecs_SOURCE_DIR}/LICENSE" "${output_dir}/licenses/Flecs.txt" COPYONLY)
+add_library(entt INTERFACE)
+target_include_directories(entt SYSTEM INTERFACE "${entt_SOURCE_DIR}/src")
+configure_file("${entt_SOURCE_DIR}/LICENSE" "${output_dir}/licenses/EnTT.txt" COPYONLY)
+
 enable_testing()
-add_executable(openem4_tests tests/camera.cpp tests/content.cpp tests/game.cpp tests/heap.cpp tests/loading.cpp tests/runtime.cpp tests/script.cpp tests/triangle.cpp)
-target_link_libraries(openem4_tests PRIVATE Catch2::Catch2WithMain openem4_content)
+add_executable(openem4_tests tests/camera.cpp tests/content.cpp tests/ecs.cpp tests/game.cpp tests/heap.cpp tests/loading.cpp tests/runtime.cpp tests/script.cpp tests/triangle.cpp)
+target_link_libraries(openem4_tests PRIVATE Catch2::Catch2WithMain openem4_content flecs entt)
 target_include_directories(openem4_tests PRIVATE src)
 target_compile_definitions(openem4_tests PRIVATE OPENEM4_SHADER_FORMAT="${shader_format}")
 add_dependencies(openem4_tests openem4)
