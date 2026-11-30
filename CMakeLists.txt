@@ -81,3 +81,8 @@ target_compile_definitions(openem4_tests PRIVATE OPENEM4_SHADER_FORMAT="${shader
 add_dependencies(openem4_tests openem4)
 add_test(NAME openem4_tests COMMAND openem4_tests)
 set_tests_properties(openem4_tests PROPERTIES WORKING_DIRECTORY "${output_dir}")
+
+# The T07 entity-store benchmark. The test runs its smallest tier, failing on a check, never on a time.
+add_executable(openem4_ecs bench/ecs.cpp bench/ecs_entt.cpp bench/ecs_flecs.cpp)
+target_link_libraries(openem4_ecs PRIVATE flecs entt)
+add_test(NAME openem4_ecs COMMAND openem4_ecs 1000 --ticks 100 --repetitions 3)

@@ -22,7 +22,8 @@
       "name": "native",
       "configurePreset": "native",
       "output": {
-        "outputOnFailure": true
+        "outputOnFailure": true,
+        "verbosity": "verbose"
       }
     }
   ]
