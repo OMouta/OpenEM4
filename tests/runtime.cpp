@@ -575,6 +575,37 @@ void Kill() { Process::Kill(); }
     }
 }
 
+TEST_CASE("Constructs the runtime does not implement fail as unsupported") {
+    Fixture fixture;
+    fixture.load(R"(
+object Helper : CommandScript { };
+void Delete(GameObject* obj) { delete obj; }
+void Poke() { char name[4]; name[0] = 0; }
+float Add() { Vector a(1, 2, 3); Vector b = a + a; return b.x; }
+void Reinterpret(GameObject* obj) { int* p = reinterpret_cast<int*>(obj); }
+void Local() { Helper copy; }
+)");
+    const Value object = script::Object{fixture.test.game_object, fixture.test.world.make(fixture.test.vehicle, "car")};
+    struct Case {
+        const char* function;
+        std::string message;
+    };
+    const std::vector<Case> cases{
+        {"Delete", "delete is not supported"},
+        {"Poke", "writing one character of a string is not supported"},
+        {"Add", "operators on 'Vector' are not supported"},
+        {"Reinterpret", "reinterpret_cast<int*> of a GameObject* is not supported"},
+        {"Local", "an instance of 'Helper' other than the one its file makes is not supported"},
+    };
+    for (const Case& expected : cases) {
+        INFO(expected.function);
+        const std::vector<Value> arguments = expected.function == std::string_view("Delete") || expected.function == std::string_view("Reinterpret") ? std::vector<Value>{object} : std::vector<Value>{};
+        const script::RuntimeError error = failure([&] { fixture.call(expected.function, arguments); });
+        CHECK(error.fault == Fault::unsupported);
+        CHECK(error.message == expected.message);
+    }
+}
+
 TEST_CASE("A function whose body did not parse fails when called, and the rest of its file runs") {
     Fixture fixture;
     fixture.load(R"(

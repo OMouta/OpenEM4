@@ -1077,11 +1077,23 @@ struct Runtime::State {
         if (p && q) return p->null == q->null && (p->null || (!p->store.owner_before(q->store) && !q->store.owner_before(p->store) && p->index == q->index));
         if (p && is_zero_integer(right)) return p->null;
         if (q && is_zero_integer(left)) return q->null;
+        refuse_operator(left, right, where);
         fail(Fault::script, where, [&] { return std::string() + "a " + spell_value(left) + " cannot be compared with a " + spell_value(right); });
     }
 
+    // Vector has arithmetic operators in the engine (inventory section 4). No host registers
+    // operators yet, so an operator on a struct is reported as not implemented.
+    OPENEM4_NOINLINE void refuse_operator(const Value& left, const Value& right, Location where) {
+        const Value& record = std::holds_alternative<Record>(left) ? left : right;
+        if (!std::holds_alternative<Record>(record)) return;
+        fail(Fault::unsupported, where, [&] { return "operators on '" + std::get<Record>(record).store->layout->name + "' are not supported"; });
+    }
+
     OPENEM4_NOINLINE Value arithmetic(BinaryOp op, const Value& left, const Value& right, Location where) {
-        if (!is_arithmetic(left) || !is_arithmetic(right)) fail(Fault::script, where, [&] { return std::string() + "no arithmetic on a " + spell_value(left) + " and a " + spell_value(right); });
+        if (!is_arithmetic(left) || !is_arithmetic(right)) {
+            refuse_operator(left, right, where);
+            fail(Fault::script, where, [&] { return std::string() + "no arithmetic on a " + spell_value(left) + " and a " + spell_value(right); });
+        }
         const bool is_double = std::holds_alternative<double>(left) || std::holds_alternative<double>(right);
         const bool is_float = !is_double && (std::holds_alternative<float>(left) || std::holds_alternative<float>(right));
         if (is_double || is_float) {
