@@ -1,5 +1,6 @@
 #pragma once
 #include <SDL3/SDL.h>
+#include <deque>
 #include <functional>
 #include <vector>
 
@@ -31,8 +32,17 @@ struct Gpu {
     // Draws into an offscreen RGBA target and returns its pixels, top row first.
     std::vector<Uint8> render_offscreen(Uint32 width, Uint32 height, const std::function<void(SDL_GPUCommandBuffer*, SDL_GPUTexture*)>& draw) const;
 
+    // Submits a frame's commands, then waits until at most frames_in_flight submitted frames are
+    // unfinished, so that what frames hold until they finish, such as staging memory, stays
+    // bounded with or without a swapchain to pace them.
+    static constexpr std::size_t frames_in_flight = 2;
+    void submit_frame(SDL_GPUCommandBuffer* commands);
+
     // Presents frames until the window closes or Escape is pressed. on_event sees every other
     // event. draw gets the swapchain texture and its size in pixels.
     void present_loop(const std::function<void(const SDL_Event&)>& on_event,
-                      const std::function<void(SDL_GPUCommandBuffer*, SDL_GPUTexture*, Uint32, Uint32)>& draw) const;
+                      const std::function<void(SDL_GPUCommandBuffer*, SDL_GPUTexture*, Uint32, Uint32)>& draw);
+
+private:
+    std::deque<SDL_GPUFence*> fences_;  // Of submitted frames, oldest first.
 };

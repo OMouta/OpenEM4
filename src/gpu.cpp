@@ -25,6 +25,7 @@ Gpu::Gpu(bool hidden_window) {
 Gpu::~Gpu() {
     if (device) {
         SDL_WaitForGPUIdle(device);
+        for (SDL_GPUFence* fence : fences_) SDL_ReleaseGPUFence(device, fence);
         if (claimed) SDL_ReleaseWindowFromGPUDevice(device, window);
         SDL_DestroyGPUDevice(device);
     }
@@ -94,8 +95,19 @@ std::vector<Uint8> Gpu::render_offscreen(Uint32 width, Uint32 height, const std:
     return pixels;
 }
 
+void Gpu::submit_frame(SDL_GPUCommandBuffer* commands) {
+    SDL_GPUFence* fence = SDL_SubmitGPUCommandBufferAndAcquireFence(commands);
+    require(fence, "Submit frame");
+    fences_.push_back(fence);
+    while (fences_.size() > frames_in_flight) {
+        require(SDL_WaitForGPUFences(device, true, &fences_.front(), 1), "Wait for frame");
+        SDL_ReleaseGPUFence(device, fences_.front());
+        fences_.pop_front();
+    }
+}
+
 void Gpu::present_loop(const std::function<void(const SDL_Event&)>& on_event,
-                       const std::function<void(SDL_GPUCommandBuffer*, SDL_GPUTexture*, Uint32, Uint32)>& draw) const {
+                       const std::function<void(SDL_GPUCommandBuffer*, SDL_GPUTexture*, Uint32, Uint32)>& draw) {
     for (;;) {
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
@@ -109,7 +121,7 @@ void Gpu::present_loop(const std::function<void(const SDL_Event&)>& on_event,
         Uint32 width{}, height{};
         require(SDL_WaitAndAcquireGPUSwapchainTexture(cmd, window, &surface, &width, &height), "Acquire swapchain");
         if (surface) draw(cmd, surface, width, height);
-        require(SDL_SubmitGPUCommandBuffer(cmd), "Present");
+        submit_frame(cmd);
         if (!surface) SDL_Delay(16);
     }
 }

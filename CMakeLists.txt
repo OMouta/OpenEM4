@@ -42,7 +42,7 @@ foreach(shader triangle model sprite)
   endforeach()
 endforeach()
 
-add_executable(openem4 src/main.cpp src/gpu.cpp src/model_view.cpp src/triangle.cpp src/viewer.cpp ${shader_outputs})
+add_executable(openem4 src/main.cpp src/gpu.cpp src/loader.cpp src/model_view.cpp src/triangle.cpp src/viewer.cpp ${shader_outputs})
 set_target_properties(openem4 PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${output_dir}")
 target_include_directories(openem4 PRIVATE src)
 target_link_libraries(openem4 PRIVATE SDL3::SDL3 openem4_content)
@@ -58,7 +58,7 @@ target_include_directories(openem4_content PUBLIC src PRIVATE "${zlib_SOURCE_DIR
 configure_file("${zlib_SOURCE_DIR}/LICENSE" "${output_dir}/licenses/zlib.txt" COPYONLY)
 
 enable_testing()
-add_executable(openem4_tests tests/camera.cpp tests/content.cpp tests/triangle.cpp)
+add_executable(openem4_tests tests/camera.cpp tests/content.cpp tests/loading.cpp tests/triangle.cpp)
 target_link_libraries(openem4_tests PRIVATE Catch2::Catch2WithMain openem4_content)
 target_include_directories(openem4_tests PRIVATE src)
 target_compile_definitions(openem4_tests PRIVATE OPENEM4_SHADER_FORMAT="${shader_format}")

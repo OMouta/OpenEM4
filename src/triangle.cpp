@@ -106,7 +106,7 @@ void check_triangle(const Gpu& gpu, const Triangle& scene, Uint32 width, Uint32 
 
 namespace triangle {
 void show() {
-    const Gpu gpu(false);
+    Gpu gpu(false);
     const Triangle scene(gpu, SDL_GetGPUSwapchainTextureFormat(gpu.device, gpu.window));
     gpu.present_loop([](const SDL_Event&) {}, [&](SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* surface, Uint32, Uint32) { scene.draw(cmd, surface); });
 }

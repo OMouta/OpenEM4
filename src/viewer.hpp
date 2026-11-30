@@ -21,7 +21,8 @@ struct ViewerOptions {
     scene::LightSwitches lights;  // Which lights the scene has switched on, and whether it is night.
 };
 
-// Shows a prototype or a map. In a window: drag with the left button to orbit, drag with the
-// right or middle button to slide the view over the ground, scroll to zoom, and move with WASD
-// or the arrow keys. Shift moves faster.
+// Shows a prototype or a map, loading it while frames are drawn: objects appear as their
+// resources arrive. A capture waits for the whole scene. In a window: drag with the left button
+// to orbit, drag with the right or middle button to slide the view over the ground, scroll to
+// zoom, and move with WASD or the arrow keys. Shift moves faster.
 void view_scene(const ViewerOptions& options);

@@ -1,8 +1,4 @@
 #include "model_view.hpp"
-#include "content/error.hpp"
-#include "content/packed.hpp"
-#include "content/tga.hpp"
-#include "scene/animation.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -11,6 +7,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <variant>
 #include <vector>
 
 namespace {
@@ -18,36 +15,8 @@ struct DrawUniforms {
     scene::Mat4 clip_from_model;
     scene::Mat4 world_from_model;
 };
-
-SDL_GPUTextureFormat block_format(const std::string& four_cc) {
-    if (four_cc == "DXT1") return SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM;
-    if (four_cc == "DXT3") return SDL_GPU_TEXTUREFORMAT_BC2_RGBA_UNORM;
-    return SDL_GPU_TEXTUREFORMAT_BC3_RGBA_UNORM;
 }
 
-struct Image {
-    Uint32 width, height;
-    std::vector<Uint8> pixels;  // RGBA, row by row.
-};
-
-// A PNG or BMP image, the formats SDL reads.
-Image read_image(std::span<const std::byte> data) {
-    SDL_Surface* loaded = SDL_LoadSurface_IO(SDL_IOFromConstMem(data.data(), data.size()), true);
-    SDL_Surface* rgba = loaded ? SDL_ConvertSurface(loaded, SDL_PIXELFORMAT_RGBA32) : nullptr;
-    if (loaded) SDL_DestroySurface(loaded);
-    if (!rgba) throw content::Error(std::string("not a DDS, PNG or BMP image SDL can read: ") + SDL_GetError());
-    Image image{.width = static_cast<Uint32>(rgba->w), .height = static_cast<Uint32>(rgba->h), .pixels = {}};
-    if (image.width > 16384 || image.height > 16384) {
-        SDL_DestroySurface(rgba);
-        throw content::Error("image of " + std::to_string(image.width) + " by " + std::to_string(image.height) + " pixels is larger than 16384");
-    }
-    const std::size_t row = std::size_t{image.width} * 4;
-    image.pixels.resize(row * image.height);
-    for (Uint32 y = 0; y < image.height; ++y) std::memcpy(image.pixels.data() + y * row, static_cast<const Uint8*>(rgba->pixels) + y * rgba->pitch, row);
-    SDL_DestroySurface(rgba);
-    return image;
-}
-}
 
 ModelView::ModelView(const Gpu& gpu, SDL_GPUTextureFormat color_format) : device_(gpu.device) {
     depth_format_ = SDL_GPUTextureSupportsFormat(device_, SDL_GPU_TEXTUREFORMAT_D32_FLOAT, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET)
@@ -141,15 +110,15 @@ ModelView::ModelView(const Gpu& gpu, SDL_GPUTextureFormat color_format) : device
     require(clamp_sampler_, "Create terrain sampler");
 
     const Uint8 grey[4]{160, 160, 160, 255}, white[4]{255, 255, 255, 255};
-    fallback_texture_ = upload_texture(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, 1, 1, {{grey, 4}});
-    white_texture_ = upload_texture(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, 1, 1, {{white, 4}});
+    fallback_texture_ = solid_texture(grey);
+    white_texture_ = solid_texture(white);
 }
 
 ModelView::~ModelView() {
+    clear();
+    // On Metal SDL frees samplers and pipelines at once, without counting the command buffers that
+    // use them, so they are released only after the GPU has finished every frame.
     SDL_WaitForGPUIdle(device_);
-    for (SDL_GPUBuffer* buffer : buffers_) SDL_ReleaseGPUBuffer(device_, buffer);
-    for (const auto& [file, texture] : textures_) SDL_ReleaseGPUTexture(device_, texture.texture);
-    for (SDL_GPUTexture* texture : terrain_textures_) SDL_ReleaseGPUTexture(device_, texture);
     if (fallback_texture_) SDL_ReleaseGPUTexture(device_, fallback_texture_);
     if (white_texture_) SDL_ReleaseGPUTexture(device_, white_texture_);
     if (sprite_vertices_) SDL_ReleaseGPUBuffer(device_, sprite_vertices_);
@@ -168,129 +137,141 @@ ModelView::~ModelView() {
     }
 }
 
-std::size_t ModelView::add_model(const content::PrototypeTree& tree, const content::VmoFile* shared, std::string_view animation) {
-    Model model;
-    const auto add = [&](const content::PrototypeAssets& assets, std::string_view name, const scene::Mat4& model_from_part) {
-        if (assets.effect) {
-            Part part;
-            part.model_from_part = model_from_part;
-            part.effect = assets.effect;
-            for (std::size_t i = 0; i < assets.effect->layers.size(); ++i) {
-                const content::EffectLayer& layer = assets.effect->layers[i];
-                part.effect_textures.push_back(assets.effect_textures[i].file.empty() ? nullptr : texture_for(assets.effect_textures[i]).texture);
-                // For framing: the box particles start in, widened by their largest size.
-                const float reach = std::ranges::max(layer.size.values);
-                for (const float side : {-1.0f, 1.0f}) {
-                    const scene::Vec3 corner = model_from_part.transform_point(
-                        {layer.centre[0] + side * (layer.radius[0] + reach), layer.centre[1] + side * (layer.radius[1] + reach), layer.centre[2] + side * (layer.radius[2] + reach)});
-                    for (int axis = 0; axis < 3; ++axis) {
-                        model.low[axis] = std::min(model.low[axis], corner[axis]);
-                        model.high[axis] = std::max(model.high[axis], corner[axis]);
-                    }
-                }
-            }
-            model.parts.push_back(std::move(part));
-            return;
-        }
-        scene::Mesh mesh = scene::build_mesh(assets.model);
-        if (mesh.indices.empty()) return;
-        Animate animate;
-        // Parts that do not move share their vertices with every part drawn from the same file in
-        // the same pose.
-        std::string pose = assets.model_file.generic_string();
-        if (!assets.model.bones.empty()) {
-            const content::VmoAnimation* found = scene::find_skeletal_animation(assets.model, assets.animations ? &*assets.animations : nullptr, shared, name);
-            if (!found) throw content::Error(assets.model_reference + ": no animation file names its bones");
-            const bool repeat = !content::plays_once(assets.prototype, found->name);
-            pose += '|' + found->name;
-            scene::skin(mesh.vertices, assets.model, scene::pose_bones(assets.model, *found, 0, repeat));
-            if (found->times.size() > 1) {
-                animate = [source = assets.model, clip = *found, repeat](float seconds, std::span<scene::Vertex> vertices) {
-                    scene::skin(vertices, source, scene::pose_bones(source, clip, seconds, repeat));
-                };
-            }
-        } else if (const bool repeat = !content::plays_once(assets.prototype, name);
-                   !name.empty() && name != "none" && scene::play_vertex_animation(mesh.vertices, assets.model, name, 0, repeat)) {
-            animate = [source = assets.model, clip = std::string(name), repeat](float seconds, std::span<scene::Vertex> vertices) {
-                scene::play_vertex_animation(vertices, source, clip, seconds, repeat);
-            };
-        }
-        std::vector<Group> groups;
-        for (const scene::MeshGroup& group : mesh.groups) {
-            const Texture texture = texture_for(assets.textures[group.surface]);
-            groups.push_back({.texture = texture.texture,
-                              .sampler = repeat_sampler_,
-                              .first_index = group.first_index,
-                              .index_count = group.index_count,
-                              .material = scene::surface_material(assets.model.surfaces[group.surface], texture.alpha, assets.prototype),
-                              .centre = scene::group_centre(mesh, group)});
-        }
-        std::vector<Light> lights;
-        for (const content::PrototypeLight& light : assets.lights) {
-            lights.push_back({.light = light, .corona = light.corona && !light.corona_file.empty() ? tga_texture(light.corona_file) : nullptr});
-        }
-        SDL_GPUBuffer* vertices = animate ? upload_buffer(SDL_GPU_BUFFERUSAGE_VERTEX, std::as_bytes(std::span(mesh.vertices)))
-                                          : shared_buffer(vertex_buffers_, pose, SDL_GPU_BUFFERUSAGE_VERTEX, std::as_bytes(std::span(mesh.vertices)));
-        SDL_GPUBuffer* indices = shared_buffer(index_buffers_, assets.model_file.generic_string(), SDL_GPU_BUFFERUSAGE_INDEX, std::as_bytes(std::span(mesh.indices)));
-        add_part(model, mesh, vertices, indices, model_from_part, std::move(groups), std::move(animate), std::move(lights));
-    };
-    add(tree.root, animation.empty() ? std::string_view(tree.root.default_animation) : animation, scene::Mat4{});
-    for (const content::PrototypeChild& child : tree.children) add(child.assets, child.assets.default_animation, scene::placement(child.position, child.rotation));
-    models_.push_back(std::move(model));
-    return models_.size() - 1;
+SDL_GPUTexture* ModelView::solid_texture(const Uint8 (&rgba)[4]) {
+    const auto* bytes = reinterpret_cast<const std::byte*>(rgba);
+    std::vector<load::Item> items{
+        load::Texture{.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, .width = 1, .height = 1, .level_sizes = {4}, .data = {bytes, bytes + 4}}};
+    SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device_);
+    require(commands, "Acquire texture upload commands");
+    upload(commands, items);
+    require(SDL_SubmitGPUCommandBuffer(commands), "Submit texture upload");
+    SDL_GPUTexture* texture = textures_.back();
+    textures_.pop_back();
+    stats_ = {};
+    return texture;
 }
 
-void ModelView::add_terrain(const content::MapTerrain& map) {
-    const std::vector<std::byte> file = content::read_file(map.terrain_file);
-    if (!SDL_GPUTextureSupportsFormat(device_, SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_SAMPLER)) {
-        throw content::Error("this GPU cannot sample DXT1 terrain");
+ModelView::Uploaded ModelView::upload(SDL_GPUCommandBuffer* commands, std::vector<load::Item>& items) {
+    Uploaded uploaded;
+    // Where each item's data starts in the transfer buffer. A texture starts on 512 bytes, where
+    // Direct3D 12 copies from without an extra copy of its own, a multiple of every texel and
+    // block size as Metal requires.
+    std::vector<std::size_t> offsets;
+    std::size_t total = 0;
+    for (const load::Item& item : items) {
+        if (std::holds_alternative<load::Texture>(item)) total = (total + 511) / 512 * 512;
+        offsets.push_back(total);
+        total += load::upload_bytes(item);
     }
-    Model model;
-    // Tiles with the same triangles share an index buffer; on the installed maps that is every tile.
-    std::map<std::vector<std::uint32_t>, SDL_GPUBuffer*> index_buffers;
-    for (std::uint32_t row = 0; row < map.terrain.rows; ++row) {
-        for (std::uint32_t column = 0; column < map.terrain.columns; ++column) {
-            const scene::Mesh mesh = scene::build_terrain_tile(map.map, map.terrain, column, row);
-            if (mesh.indices.empty()) continue;
-            SDL_GPUTexture* texture = upload_texture(SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM, content::EftLayout::tile_pixels, content::EftLayout::tile_pixels,
-                                                     {{file.data() + map.terrain.tile_offset(column, row), static_cast<Uint32>(content::EftLayout::tile_bytes)}});
-            terrain_textures_.push_back(texture);
-            SDL_GPUBuffer*& indices = index_buffers[mesh.indices];
-            if (!indices) indices = upload_buffer(SDL_GPU_BUFFERUSAGE_INDEX, std::as_bytes(std::span(mesh.indices)));
-            add_part(model, mesh, upload_buffer(SDL_GPU_BUFFERUSAGE_VERTEX, std::as_bytes(std::span(mesh.vertices))), indices, scene::Mat4{},
-                     {{.texture = texture, .sampler = clamp_sampler_, .first_index = 0, .index_count = static_cast<Uint32>(mesh.indices.size()), .material = {}, .centre = {}}});
+    SDL_GPUTransferBuffer* staging = nullptr;
+    SDL_GPUCopyPass* copy = nullptr;
+    if (total > 0) {
+        if (total > 0xFFFFFFFFu) throw std::runtime_error("One frame of uploads is larger than 4 GiB");
+        SDL_GPUTransferBufferCreateInfo info{};
+        info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+        info.size = static_cast<Uint32>(total);
+        staging = SDL_CreateGPUTransferBuffer(device_, &info);
+        require(staging, "Create staging buffer");
+        auto* memory = static_cast<std::byte*>(SDL_MapGPUTransferBuffer(device_, staging, false));
+        require(memory, "Map staging buffer");
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            if (const auto* texture = std::get_if<load::Texture>(&items[i])) std::memcpy(memory + offsets[i], texture->data.data(), texture->data.size());
+            if (const auto* buffer = std::get_if<load::Buffer>(&items[i])) std::memcpy(memory + offsets[i], buffer->data.data(), buffer->data.size());
+        }
+        SDL_UnmapGPUTransferBuffer(device_, staging);
+        copy = SDL_BeginGPUCopyPass(commands);
+        ++stats_.frames;
+        stats_.staging_bytes += total;
+        stats_.largest_staging = std::max(stats_.largest_staging, total);
+    }
+
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        load::Item& item = items[i];
+        std::size_t offset = offsets[i];
+        if (auto* texture = std::get_if<load::Texture>(&item)) {
+            SDL_GPUTextureCreateInfo info{};
+            info.type = SDL_GPU_TEXTURETYPE_2D;
+            info.format = texture->format;
+            info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+            info.width = texture->width;
+            info.height = texture->height;
+            info.layer_count_or_depth = 1;
+            info.num_levels = static_cast<Uint32>(texture->level_sizes.size());
+            SDL_GPUTexture* created = SDL_CreateGPUTexture(device_, &info);
+            require(created, "Create texture");
+            textures_.push_back(created);
+            for (Uint32 level = 0; level < texture->level_sizes.size(); ++level) {
+                SDL_GPUTextureTransferInfo source{};
+                source.transfer_buffer = staging;
+                source.offset = static_cast<Uint32>(offset);
+                SDL_GPUTextureRegion destination{};
+                destination.texture = created;
+                destination.mip_level = level;
+                destination.w = std::max<Uint32>(1, texture->width >> level);
+                destination.h = std::max<Uint32>(1, texture->height >> level);
+                destination.d = 1;
+                SDL_UploadToGPUTexture(copy, &source, &destination, false);
+                offset += texture->level_sizes[level];
+            }
+            ++uploaded.resources;
+            ++stats_.textures;
+            stats_.texture_bytes += texture->data.size();
+        } else if (auto* buffer = std::get_if<load::Buffer>(&item)) {
+            SDL_GPUBufferCreateInfo info{};
+            info.usage = buffer->usage;
+            info.size = static_cast<Uint32>(buffer->data.size());
+            SDL_GPUBuffer* created = SDL_CreateGPUBuffer(device_, &info);
+            require(created, "Create mesh buffer");
+            buffers_.push_back(created);
+            const SDL_GPUTransferBufferLocation source{.transfer_buffer = staging, .offset = static_cast<Uint32>(offset)};
+            const SDL_GPUBufferRegion destination{.buffer = created, .offset = 0, .size = info.size};
+            SDL_UploadToGPUBuffer(copy, &source, &destination, false);
+            ++uploaded.resources;
+            ++stats_.buffers;
+            stats_.buffer_bytes += buffer->data.size();
+        } else if (auto* model = std::get_if<load::Model>(&item)) {
+            // Moving parts that arrive are posed at the next draw.
+            if (std::ranges::any_of(model->parts, [](const load::Part& part) { return static_cast<bool>(part.animate); })) {
+                posed_seconds_ = std::numeric_limits<float>::quiet_NaN();
+            }
+            models_.push_back(std::move(*model));
+        } else if (const auto* placed = std::get_if<load::Place>(&item)) {
+            place(*placed);
+        } else {
+            uploaded.finished = true;
+            uploaded.error = std::get<load::Finished>(item).error;
         }
     }
-    models_.push_back(std::move(model));
-    place(models_.size() - 1, scene::Mat4{});
+    if (copy) SDL_EndGPUCopyPass(copy);
+    // Released now, it lives until the copies recorded from it have run.
+    if (staging) SDL_ReleaseGPUTransferBuffer(device_, staging);
+    return uploaded;
 }
 
-void ModelView::add_part(Model& model, const scene::Mesh& mesh, SDL_GPUBuffer* vertices, SDL_GPUBuffer* indices, const scene::Mat4& model_from_part,
-                         std::vector<Group> groups, Animate animate, std::vector<Light> lights) {
-    for (const scene::Vertex& vertex : mesh.vertices) {
-        const scene::Vec3 point = model_from_part.transform_point({vertex.position[0], vertex.position[1], vertex.position[2]});
-        for (int axis = 0; axis < 3; ++axis) {
-            model.low[axis] = std::min(model.low[axis], point[axis]);
-            model.high[axis] = std::max(model.high[axis], point[axis]);
-        }
-    }
-    Part part;
-    part.model_from_part = model_from_part;
-    part.vertices = vertices;
-    part.indices = indices;
-    part.groups = std::move(groups);
-    part.lights = std::move(lights);
-    if (animate) {
-        part.animate = std::move(animate);
-        part.posed = mesh.vertices;
-    }
-    model.parts.push_back(std::move(part));
+void ModelView::clear() {
+    for (SDL_GPUTexture* texture : textures_) SDL_ReleaseGPUTexture(device_, texture);
+    for (SDL_GPUBuffer* buffer : buffers_) SDL_ReleaseGPUBuffer(device_, buffer);
+    textures_.clear();
+    buffers_.clear();
+    models_.clear();
+    instances_.clear();
+    low_ = {1e30f, 1e30f, 1e30f};
+    high_ = {-1e30f, -1e30f, -1e30f};
+    posed_seconds_ = std::numeric_limits<float>::quiet_NaN();
+    stats_ = {};
+}
+
+ModelView::UploadStats ModelView::upload_stats() const {
+    UploadStats stats = stats_;
+    stats.live_buffers = buffers_.size();
+    stats.live_textures = textures_.size();
+    return stats;
 }
 
 void ModelView::upload_poses(SDL_GPUCommandBuffer* commands, float seconds) {
     Uint32 total = 0;
-    for (const Model& model : models_) {
-        for (const Part& part : model.parts) total += static_cast<Uint32>(part.posed.size() * sizeof(scene::Vertex));
+    for (const load::Model& model : models_) {
+        for (const load::Part& part : model.parts) total += static_cast<Uint32>(part.posed.size() * sizeof(scene::Vertex));
     }
     if (total == 0) return;
     if (total > pose_staging_size_) {
@@ -306,8 +287,8 @@ void ModelView::upload_poses(SDL_GPUCommandBuffer* commands, float seconds) {
     auto* memory = static_cast<Uint8*>(SDL_MapGPUTransferBuffer(device_, pose_staging_, true));
     require(memory, "Map pose staging buffer");
     Uint32 offset = 0;
-    for (Model& model : models_) {
-        for (Part& part : model.parts) {
+    for (load::Model& model : models_) {
+        for (load::Part& part : model.parts) {
             if (!part.animate) continue;
             part.animate(seconds, part.posed);
             std::memcpy(memory + offset, part.posed.data(), part.posed.size() * sizeof(scene::Vertex));
@@ -318,12 +299,12 @@ void ModelView::upload_poses(SDL_GPUCommandBuffer* commands, float seconds) {
 
     SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
     offset = 0;
-    for (const Model& model : models_) {
-        for (const Part& part : model.parts) {
+    for (const load::Model& model : models_) {
+        for (const load::Part& part : model.parts) {
             if (!part.animate) continue;
             const auto size = static_cast<Uint32>(part.posed.size() * sizeof(scene::Vertex));
             const SDL_GPUTransferBufferLocation source{.transfer_buffer = pose_staging_, .offset = offset};
-            const SDL_GPUBufferRegion destination{.buffer = part.vertices, .offset = 0, .size = size};
+            const SDL_GPUBufferRegion destination{.buffer = buffers_[part.vertices], .offset = 0, .size = size};
             SDL_UploadToGPUBuffer(copy, &source, &destination, true);
             offset += size;
         }
@@ -331,13 +312,13 @@ void ModelView::upload_poses(SDL_GPUCommandBuffer* commands, float seconds) {
     SDL_EndGPUCopyPass(copy);
 }
 
-void ModelView::place(std::size_t model, const scene::Mat4& world_from_model) {
-    const Model& source = models_.at(model);
+void ModelView::place(const load::Place& place) {
+    const load::Model& source = models_.at(place.model);
     if (source.parts.empty()) return;
-    instances_.push_back({.model = model, .world_from_model = world_from_model});
+    instances_.push_back({.model = place.model, .world_from_model = place.world_from_model});
     for (int corner = 0; corner < 8; ++corner) {
-        const scene::Vec3 point = world_from_model.transform_point({(corner & 1) ? source.high[0] : source.low[0], (corner & 2) ? source.high[1] : source.low[1],
-                                                                    (corner & 4) ? source.high[2] : source.low[2]});
+        const scene::Vec3 point = place.world_from_model.transform_point({(corner & 1) ? source.high[0] : source.low[0], (corner & 2) ? source.high[1] : source.low[1],
+                                                                          (corner & 4) ? source.high[2] : source.low[2]});
         for (int axis = 0; axis < 3; ++axis) {
             low_[axis] = std::min(low_[axis], point[axis]);
             high_[axis] = std::max(high_[axis], point[axis]);
@@ -352,163 +333,6 @@ scene::OrbitCamera ModelView::framing_camera() const {
     camera.target = {(low_[0] + high_[0]) / 2, (low_[1] + high_[1]) / 2, (low_[2] + high_[2]) / 2};
     camera.distance = 1.6f * std::sqrt(scene::dot(size, size));
     return camera;
-}
-
-SDL_GPUBuffer* ModelView::shared_buffer(std::map<std::string, SDL_GPUBuffer*>& buffers, const std::string& key, SDL_GPUBufferUsageFlags usage,
-                                        std::span<const std::byte> data) {
-    SDL_GPUBuffer*& buffer = buffers[key];
-    if (!buffer) buffer = upload_buffer(usage, data);
-    return buffer;
-}
-
-SDL_GPUBuffer* ModelView::upload_buffer(SDL_GPUBufferUsageFlags usage, std::span<const std::byte> data) {
-    const auto size = static_cast<Uint32>(data.size());
-    SDL_GPUBufferCreateInfo info{};
-    info.usage = usage;
-    info.size = size;
-    SDL_GPUBuffer* buffer = SDL_CreateGPUBuffer(device_, &info);
-    require(buffer, "Create mesh buffer");
-    SDL_GPUTransferBufferCreateInfo staging_info{};
-    staging_info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
-    staging_info.size = size;
-    SDL_GPUTransferBuffer* staging = SDL_CreateGPUTransferBuffer(device_, &staging_info);
-    require(staging, "Create mesh staging buffer");
-    void* memory = SDL_MapGPUTransferBuffer(device_, staging, false);
-    require(memory, "Map mesh staging buffer");
-    std::memcpy(memory, data.data(), size);
-    SDL_UnmapGPUTransferBuffer(device_, staging);
-
-    SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device_);
-    require(commands, "Acquire mesh upload commands");
-    SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
-    const SDL_GPUTransferBufferLocation source{.transfer_buffer = staging, .offset = 0};
-    const SDL_GPUBufferRegion destination{.buffer = buffer, .offset = 0, .size = size};
-    SDL_UploadToGPUBuffer(copy, &source, &destination, false);
-    SDL_EndGPUCopyPass(copy);
-    require(SDL_SubmitGPUCommandBuffer(commands), "Submit mesh upload");
-    SDL_ReleaseGPUTransferBuffer(device_, staging);
-    buffers_.push_back(buffer);
-    ++stats_.buffers;
-    stats_.buffer_bytes += size;
-    stats_.staging_bytes += size;
-    stats_.largest_staging = std::max<std::size_t>(stats_.largest_staging, size);
-    return buffer;
-}
-
-ModelView::Texture ModelView::texture_for(const content::TextureFile& file) {
-    Texture texture{.texture = fallback_texture_, .alpha = {}};
-    if (file.file.empty()) return texture;
-    const std::string key = file.file.generic_string();
-    if (const auto found = textures_.find(key); found != textures_.end()) return found->second;
-    if (failed_textures_.contains(key)) return texture;
-
-    try {
-        std::vector<std::byte> data = content::read_file(file.file);
-        if (content::is_packed(data)) data = content::inflate_packed(data);
-        if (data.size() < 4 || std::memcmp(data.data(), "DDS ", 4) != 0) {
-            // Mod models also name PNG and BMP images. They get no mip levels.
-            const Image image = read_image(data);
-            std::vector<std::uint8_t> alpha;
-            alpha.reserve(image.pixels.size() / 4);
-            for (std::size_t i = 3; i < image.pixels.size(); i += 4) alpha.push_back(image.pixels[i]);
-            texture = {.texture = upload_texture(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, image.width, image.height,
-                                                 {{image.pixels.data(), static_cast<Uint32>(image.pixels.size())}}),
-                       .alpha = scene::measure_alpha(alpha)};
-            textures_[key] = texture;
-            return texture;
-        }
-        const content::DdsImage image = content::read_dds(data);
-        const SDL_GPUTextureFormat format = block_format(image.info.four_cc);
-        if (!SDL_GPUTextureSupportsFormat(device_, format, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_SAMPLER)) {
-            throw content::Error("this GPU cannot sample " + image.info.four_cc);
-        }
-        // Block-compressed levels narrower than one block are left out.
-        std::vector<std::pair<const void*, Uint32>> levels;
-        for (const content::DdsImage::Level& level : image.levels) {
-            if (!levels.empty() && (level.width < 4 || level.height < 4)) break;
-            levels.push_back({data.data() + level.offset, static_cast<Uint32>(level.size)});
-        }
-        texture = {.texture = upload_texture(format, image.info.width, image.info.height, levels), .alpha = scene::measure_alpha(content::read_dds_alpha(data, image))};
-        texture.alpha.one_bit = image.info.four_cc == "DXT1";
-        textures_[key] = texture;
-    } catch (const content::Error& error) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Drawing %s in grey: %s", key.c_str(), error.what());
-        failed_textures_.insert(key);
-    }
-    return texture;
-}
-
-SDL_GPUTexture* ModelView::upload_texture(SDL_GPUTextureFormat format, Uint32 width, Uint32 height, const std::vector<std::pair<const void*, Uint32>>& levels) {
-    SDL_GPUTextureCreateInfo info{};
-    info.type = SDL_GPU_TEXTURETYPE_2D;
-    info.format = format;
-    info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
-    info.width = width;
-    info.height = height;
-    info.layer_count_or_depth = 1;
-    info.num_levels = static_cast<Uint32>(levels.size());
-    SDL_GPUTexture* texture = SDL_CreateGPUTexture(device_, &info);
-    require(texture, "Create model texture");
-
-    Uint32 total = 0;
-    for (const auto& [data, size] : levels) total += size;
-    SDL_GPUTransferBufferCreateInfo staging_info{};
-    staging_info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
-    staging_info.size = total;
-    SDL_GPUTransferBuffer* staging = SDL_CreateGPUTransferBuffer(device_, &staging_info);
-    require(staging, "Create texture staging buffer");
-    auto* memory = static_cast<Uint8*>(SDL_MapGPUTransferBuffer(device_, staging, false));
-    require(memory, "Map texture staging buffer");
-    Uint32 offset = 0;
-    for (const auto& [data, size] : levels) {
-        std::memcpy(memory + offset, data, size);
-        offset += size;
-    }
-    SDL_UnmapGPUTransferBuffer(device_, staging);
-
-    SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device_);
-    require(commands, "Acquire texture upload commands");
-    SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
-    offset = 0;
-    for (Uint32 level = 0; level < levels.size(); ++level) {
-        SDL_GPUTextureTransferInfo source{};
-        source.transfer_buffer = staging;
-        source.offset = offset;
-        SDL_GPUTextureRegion destination{};
-        destination.texture = texture;
-        destination.mip_level = level;
-        destination.w = std::max<Uint32>(1, width >> level);
-        destination.h = std::max<Uint32>(1, height >> level);
-        destination.d = 1;
-        SDL_UploadToGPUTexture(copy, &source, &destination, false);
-        offset += levels[level].second;
-    }
-    SDL_EndGPUCopyPass(copy);
-    require(SDL_SubmitGPUCommandBuffer(commands), "Submit texture upload");
-    SDL_ReleaseGPUTransferBuffer(device_, staging);
-    ++stats_.textures;
-    stats_.texture_bytes += total;
-    stats_.staging_bytes += total;
-    stats_.largest_staging = std::max<std::size_t>(stats_.largest_staging, total);
-    return texture;
-}
-
-SDL_GPUTexture* ModelView::tga_texture(const std::filesystem::path& file) {
-    const std::string key = file.generic_string();
-    if (const auto found = textures_.find(key); found != textures_.end()) return found->second.texture;
-    if (failed_textures_.contains(key)) return nullptr;
-    try {
-        const content::TgaImage image = content::read_tga(content::read_file(file));
-        if (image.width > 16384 || image.height > 16384) throw content::Error("image is larger than 16384 pixels a side");
-        SDL_GPUTexture* texture =
-            upload_texture(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, image.width, image.height, {{image.pixels.data(), static_cast<Uint32>(image.pixels.size())}});
-        textures_[key] = {.texture = texture, .alpha = {}};
-        return texture;
-    } catch (const content::Error& error) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Leaving out what %s draws: %s", key.c_str(), error.what());
-        failed_textures_.insert(key);
-        return nullptr;
-    }
 }
 
 void ModelView::upload_sprites(SDL_GPUCommandBuffer* commands, std::span<const scene::SpriteVertex> vertices) {
@@ -582,12 +406,12 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
     // surface, the smallest unit drawn in one call; their triangles keep the file's order. Each
     // corona and each light's lit polygons are one more draw.
     struct PartDraw {
-        const Part* part;
+        const load::Part* part;
         DrawUniforms uniforms;
     };
     struct Draw {
         std::size_t part_draw;  // The sprite draw instead, for a draw without a group.
-        const Group* group;
+        const load::Group* group;
     };
     std::vector<PartDraw> part_draws;
     std::vector<Draw> draws;
@@ -601,10 +425,10 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
         keys.push_back({.blend = blend, .centre = centre});
     };
     for (const Instance& instance : instances_) {
-        for (const Part& part : models_[instance.model].parts) {
+        for (const load::Part& part : models_[instance.model].parts) {
             const scene::Mat4 world_from_part = instance.world_from_model * part.model_from_part;
             for (std::size_t i = 0; part.effect && i < part.effect->layers.size(); ++i) {
-                if (!part.effect_textures[i]) continue;
+                if (part.effect_textures[i] == load::none) continue;
                 const content::EffectLayer& layer = part.effect->layers[i];
                 // Each placed layer has its own seed, so that copies of an effect do not move in step.
                 const auto seed = static_cast<std::uint32_t>(((&instance - instances_.data()) * 64 + (&part - models_[instance.model].parts.data())) * 16 + i);
@@ -621,21 +445,21 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
                     scene::add_billboard(sprite_vertices, particle.position, particle.size, particle.angle, right, up, particle.colour, layer.flip_u);
                     for (int axis = 0; axis < 3; ++axis) sum[axis] += particle.position[axis] / static_cast<float>(particles.size());
                 }
-                add_sprite_draw(first, part.effect_textures[i], layer.additive ? scene::Blend::additive : scene::Blend::alpha_blend, sum);
+                add_sprite_draw(first, texture(part.effect_textures[i]), layer.additive ? scene::Blend::additive : scene::Blend::alpha_blend, sum);
             }
             part_draws.push_back({.part = &part, .uniforms = {.clip_from_model = clip_from_world * world_from_part, .world_from_model = world_from_part}});
-            for (const Group& group : part.groups) {
+            for (const load::Group& group : part.groups) {
                 draws.push_back({.part_draw = part_draws.size() - 1, .group = &group});
                 keys.push_back({.blend = group.material.blend, .centre = world_from_part.transform_point(group.centre)});
             }
-            for (const Light& light : part.lights) {
+            for (const load::Light& light : part.lights) {
                 if (!scene::light_on(light.light, lights, seconds)) continue;
-                if (light.corona) {
+                if (light.corona != load::none) {
                     // Drawn half its width nearer the eye, so that the lamp around it does not cut it.
                     const scene::Vec3 centre = toward_eye(world_from_part.transform_point(light.light.position), light.light.corona_size / 2);
                     const std::size_t first = sprite_vertices.size();
                     scene::add_billboard(sprite_vertices, centre, light.light.corona_size, 0, right, up, {1, 1, 1, 1});
-                    add_sprite_draw(first, light.corona, scene::Blend::additive, centre);
+                    add_sprite_draw(first, textures_[light.corona], scene::Blend::additive, centre);
                 }
                 if (light.light.lit_polygons.empty()) continue;
                 const std::size_t first = sprite_vertices.size();
@@ -704,13 +528,13 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
         if (draw.part_draw != bound_part_draw) {
             const PartDraw& part_draw = part_draws[draw.part_draw];
             SDL_PushGPUVertexUniformData(commands, 0, &part_draw.uniforms, sizeof part_draw.uniforms);
-            const SDL_GPUBufferBinding vertices{.buffer = part_draw.part->vertices, .offset = 0};
-            const SDL_GPUBufferBinding indices{.buffer = part_draw.part->indices, .offset = 0};
+            const SDL_GPUBufferBinding vertices{.buffer = buffers_[part_draw.part->vertices], .offset = 0};
+            const SDL_GPUBufferBinding indices{.buffer = buffers_[part_draw.part->indices], .offset = 0};
             SDL_BindGPUVertexBuffers(pass, 0, &vertices, 1);
             SDL_BindGPUIndexBuffer(pass, &indices, SDL_GPU_INDEXELEMENTSIZE_32BIT);
             bound_part_draw = draw.part_draw;
         }
-        const SDL_GPUTextureSamplerBinding binding{.texture = draw.group->texture, .sampler = draw.group->sampler};
+        const SDL_GPUTextureSamplerBinding binding{.texture = texture(draw.group->texture), .sampler = draw.group->clamp ? clamp_sampler_ : repeat_sampler_};
         SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
         SDL_DrawGPUIndexedPrimitives(pass, draw.group->index_count, 1, draw.group->first_index, 0, 0);
     }

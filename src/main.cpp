@@ -30,7 +30,8 @@ constexpr const char* usage =
     "      would: night, rear, blue, head, special, green, yellow, red, left, right, or all.\n"
     "      In the window: left drag orbits, right or middle drag slides the view over the ground,\n"
     "      the wheel zooms, and WASD or the arrow keys move. Hold Shift to move faster.\n"
-    "      With --capture, write one frame to a PNG and exit.\n"
+    "      Objects appear as they load. With --capture, write one frame of the whole scene to a PNG\n"
+    "      and exit.\n"
     "  openem4 --resolve <logical> --root <dir> [--root <dir>...]\n"
     "      Print where a logical name is looked for, in order, and which file is selected.";
 

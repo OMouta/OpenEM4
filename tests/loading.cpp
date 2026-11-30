@@ -1,0 +1,106 @@
+#include "scene/loading.hpp"
+#include <catch2/catch_test_macros.hpp>
+#include <cstddef>
+#include <cstdint>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace {
+using Queue = scene::LoadQueue<int>;
+
+// Waits, without sleeping, until a push has had to wait for room that many times.
+void until_waited(const Queue& queue, std::size_t waits) {
+    while (queue.waits() < waits) std::this_thread::yield();
+}
+}
+
+TEST_CASE("A frame takes queued items in order within its bytes and its count of resources") {
+    Queue queue(1000);
+    const std::uint64_t world = queue.next_world();
+    // Items 0 and 3 carry nothing to upload, such as a model or a placement.
+    for (const auto& [item, bytes] : std::vector<std::pair<int, std::size_t>>{{0, 0}, {1, 40}, {2, 40}, {3, 0}, {4, 40}, {5, 40}, {6, 30}}) {
+        REQUIRE(queue.push(world, item, bytes));
+    }
+    REQUIRE(queue.take(100, 8) == std::vector{0, 1, 2, 3});
+    REQUIRE(queue.take(1000, 2) == std::vector{4, 5});
+    REQUIRE(queue.take(1000, 2) == std::vector{6});
+    REQUIRE(queue.take(1000, 2).empty());
+    REQUIRE(queue.bytes() == 0);
+
+    SECTION("a resource larger than the budget is taken alone") {
+        REQUIRE(queue.push(world, 7, 500));
+        REQUIRE(queue.push(world, 8, 10));
+        REQUIRE(queue.take(100, 8) == std::vector{7});
+        REQUIRE(queue.take(100, 8) == std::vector{8});
+    }
+}
+
+TEST_CASE("A loader ahead of uploading waits for room, and the queue stays within its limit") {
+    Queue queue(100);
+    const std::uint64_t world = queue.next_world();
+    constexpr std::size_t count = 20;
+    std::size_t pushed = 0;  // Catch2 checks only on the test's own thread.
+    std::thread loader([&] {
+        for (std::size_t i = 0; i < count; ++i) pushed += queue.push(world, static_cast<int>(i), 30) ? 1 : 0;
+    });
+    std::vector<int> taken;
+    while (taken.size() < count) {
+        // Until the last three, the loader fills the queue with three items and waits to add a
+        // fourth, which would pass 100 bytes, once for each item taken.
+        if (taken.size() + 3 < count) until_waited(queue, taken.size() + 1);
+        REQUIRE(queue.bytes() <= 100);
+        const std::vector<int> items = queue.take(30, 1);
+        if (items.empty()) std::this_thread::yield();
+        taken.insert(taken.end(), items.begin(), items.end());
+    }
+    loader.join();
+    REQUIRE(pushed == count);
+    REQUIRE(queue.waits() == count - 3);
+    REQUIRE(queue.peak_bytes() == 90);
+    for (std::size_t i = 0; i < count; ++i) REQUIRE(taken[i] == static_cast<int>(i));
+
+    SECTION("but a single item larger than the limit is queued alone") {
+        REQUIRE(queue.push(world, 99, 250));
+        REQUIRE(queue.bytes() == 250);
+        REQUIRE(queue.take(100, 8) == std::vector{99});
+    }
+}
+
+TEST_CASE("Starting another world drops the earlier world's work and rejects what arrives later") {
+    Queue queue(1000);
+    const std::uint64_t first = queue.next_world();
+    REQUIRE(queue.push(first, 1, 10));
+    REQUIRE(queue.push(first, 2, 0));
+
+    const std::uint64_t second = queue.next_world();
+    REQUIRE(second != first);
+    REQUIRE_FALSE(queue.current(first));
+    REQUIRE(queue.current(second));
+    REQUIRE(queue.bytes() == 0);
+    REQUIRE(queue.take(1000, 8).empty());
+
+    // A result of the first world that arrives late is never handed out.
+    REQUIRE_FALSE(queue.push(first, 3, 10));
+    REQUIRE(queue.push(second, 4, 10));
+    REQUIRE(queue.take(1000, 8) == std::vector{4});
+}
+
+TEST_CASE("Starting another world cancels a loader waiting for room") {
+    Queue queue(100);
+    const std::uint64_t first = queue.next_world();
+    bool first_pushes = false, last_push = true;
+    std::thread loader([&] {
+        first_pushes = queue.push(first, 1, 60) && queue.push(first, 2, 40);
+        last_push = queue.push(first, 3, 40);  // Waits: nothing takes from the queue.
+    });
+    until_waited(queue, 1);
+    const std::uint64_t second = queue.next_world();
+    loader.join();
+    REQUIRE(first_pushes);
+    REQUIRE_FALSE(last_push);
+    REQUIRE(queue.bytes() == 0);
+    REQUIRE(queue.waits() == 0);
+    REQUIRE(queue.push(second, 4, 100));
+    REQUIRE(queue.take(1000, 8) == std::vector{4});
+}
