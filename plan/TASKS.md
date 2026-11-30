@@ -84,6 +84,18 @@ Maps and terrain, same build. The readers take content roots in a caller-chosen 
 
 Requires the corresponding readers in T04 and both T02 backends.
 
+**Partial, Windows D3D12 only.** `openem4 --prototype mod:Prototypes/Vehicles/Ambulance/itw.e4p --root <Data>` draws the ITW chassis, four wheels and two doors from the prototype, with the DXT1 texture and its mip levels uploaded as BC1. `--capture <file.png>` writes one offscreen frame. In captures from three angles the lettering reads the right way round on both sides and the roof, the wheels sit in the arches, and both doors close flush with the body stripes continuous across them. Not yet compared with an original editor view, and not run on Metal.
+
+What those captures settle for this model:
+
+- Model space is right-handed with Z up and the vehicle's front toward +X. Triangles wind counter-clockwise seen from outside, and back-face culling with that rule leaves no holes.
+- Texture coordinates are the stored values divided by 1024, with no vertical flip.
+- A child's nine Rotation values are the rows of a matrix applied to column vectors, followed by the Pos translation. Door meshes hang along -Y from a hinge at their origin, and wheel meshes are centred on their axle. An authored fixture in the test suite keeps this placement.
+- The polygon field after four zero fields is the one-based surface index. It spans exactly 1 to the surface count in all 552 multi-surface static base models.
+- The doors' animation frames carry no vertex changes in `itw_door01`. Door motion is not implemented.
+
+The viewer's shading is one fixed light for legibility. It does not reproduce the original's lighting or materials.
+
 - [ ] Render the ITW vehicle from its prototype on both platforms. Compare chassis orientation, material, door pivots and wheel placement with an original editor view. Preserve the observed transforms in an authored regression fixture.
 - [ ] Render a map with terrain, props, animation and named attachments. Compare the same camera view on both backends. Check alpha ordering with glass, smoke and flashing lights at multiple times.
 - [ ] Implement resource sharing and bounded uploads. Keep GPU resources alive until submitted frames finish. Exercise a profile switch during loading and verify cancellation and retirement of the old world's resources.

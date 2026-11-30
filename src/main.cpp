@@ -1,100 +1,41 @@
+#include "content/error.hpp"
+#include "gpu.hpp"
+#include "model_view.hpp"
 #include "triangle.hpp"
-#include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
-#include <memory>
+#include <filesystem>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
-void require(bool ok, const char* operation) {
-    if (!ok) throw std::runtime_error(std::string(operation) + ": " + SDL_GetError());
-}
-
-struct Renderer {
-    SDL_GPUDevice* device{};
-    SDL_Window* window{};
-    bool claimed{};
-    SDL_GPUShader* vertex{};
-    SDL_GPUShader* fragment{};
+// The authored textured triangle that proves the device, shaders and presentation work.
+struct Triangle {
+    const Gpu& gpu;
     SDL_GPUGraphicsPipeline* pipeline{};
     SDL_GPUTexture* texture{};
     SDL_GPUSampler* sampler{};
-    SDL_GPUTransferBuffer* upload{};
 
-    ~Renderer() {
-        if (device) {
-            SDL_WaitForGPUIdle(device);
-            if (upload) SDL_ReleaseGPUTransferBuffer(device, upload);
-            if (texture) SDL_ReleaseGPUTexture(device, texture);
-            if (sampler) SDL_ReleaseGPUSampler(device, sampler);
-            if (pipeline) SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
-            if (fragment) SDL_ReleaseGPUShader(device, fragment);
-            if (vertex) SDL_ReleaseGPUShader(device, vertex);
-            if (claimed) SDL_ReleaseWindowFromGPUDevice(device, window);
-            SDL_DestroyGPUDevice(device);
-        }
-        if (window) SDL_DestroyWindow(window);
-        SDL_Quit();
-    }
-
-    SDL_GPUShader* shader(SDL_GPUShaderStage stage, SDL_GPUShaderFormat format) {
-        const bool vs = stage == SDL_GPU_SHADERSTAGE_VERTEX;
-        const bool metal = format == SDL_GPU_SHADERFORMAT_MSL;
-        const char* base = SDL_GetBasePath();
-        require(base, "Locate executable");
-        std::string path = std::string(base) + "shaders/triangle." + (vs ? "vertex." : "fragment.") + (metal ? "msl" : "dxil");
-        size_t size{};
-        std::unique_ptr<void, decltype(&SDL_free)> code(SDL_LoadFile(path.c_str(), &size), SDL_free);
-        require(code != nullptr, path.c_str());
-        SDL_GPUShaderCreateInfo info{};
-        info.code = static_cast<const Uint8*>(code.get());
-        info.code_size = size;
-        info.entrypoint = metal ? "main0" : "main";
-        info.format = format;
-        info.stage = stage;
-        info.num_samplers = vs ? 0 : 1;
-        auto* result = SDL_CreateGPUShader(device, &info);
-        require(result, path.c_str());
-        return result;
-    }
-
-    void init(bool smoke) {
-        require(SDL_Init(SDL_INIT_VIDEO), "Initialize video");
-#ifdef _WIN32
-        constexpr auto format = SDL_GPU_SHADERFORMAT_DXIL;
-        constexpr auto driver = "direct3d12";
-#else
-        constexpr auto format = SDL_GPU_SHADERFORMAT_MSL;
-        constexpr auto driver = "metal";
-#endif
-        device = SDL_CreateGPUDevice(format, false, driver);
-        if (!device) {
-            throw std::runtime_error(std::string("Cannot initialize ") + driver +
-                ". Check GPU and driver support. " + SDL_GetError());
-        }
-        window = SDL_CreateWindow("OpenEM4", 960, 640, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
-                                  (smoke ? SDL_WINDOW_HIDDEN : 0));
-        require(window, "Create window");
-        claimed = SDL_ClaimWindowForGPUDevice(device, window);
-        if (!claimed) {
-            throw std::runtime_error(std::string(driver) + " cannot present to an SDL " +
-                SDL_GetCurrentVideoDriver() + " window. " + SDL_GetError());
-        }
-        vertex = shader(SDL_GPU_SHADERSTAGE_VERTEX, format);
-        fragment = shader(SDL_GPU_SHADERSTAGE_FRAGMENT, format);
+    Triangle(const Gpu& gpu, SDL_GPUTextureFormat color_format) : gpu(gpu) {
+        SDL_GPUShader* vertex = gpu.shader("triangle", SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
+        SDL_GPUShader* fragment = gpu.shader("triangle", SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0);
         SDL_GPUColorTargetDescription target{};
-        target.format = smoke ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM : SDL_GetGPUSwapchainTextureFormat(device, window);
+        target.format = color_format;
         SDL_GPUGraphicsPipelineCreateInfo desc{};
         desc.vertex_shader = vertex;
         desc.fragment_shader = fragment;
         desc.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
         desc.target_info.color_target_descriptions = &target;
         desc.target_info.num_color_targets = 1;
-        pipeline = SDL_CreateGPUGraphicsPipeline(device, &desc);
+        pipeline = SDL_CreateGPUGraphicsPipeline(gpu.device, &desc);
+        SDL_ReleaseGPUShader(gpu.device, vertex);
+        SDL_ReleaseGPUShader(gpu.device, fragment);
         require(pipeline, "Create triangle pipeline");
+
         SDL_GPUTextureCreateInfo tex{};
         tex.type = SDL_GPU_TEXTURETYPE_2D;
         tex.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
@@ -102,23 +43,24 @@ struct Renderer {
         tex.width = triangle::width;
         tex.height = triangle::height;
         tex.layer_count_or_depth = tex.num_levels = 1;
-        texture = SDL_CreateGPUTexture(device, &tex);
+        texture = SDL_CreateGPUTexture(gpu.device, &tex);
         require(texture, "Create triangle texture");
         SDL_GPUSamplerCreateInfo sample{};
-        sampler = SDL_CreateGPUSampler(device, &sample);
+        sampler = SDL_CreateGPUSampler(gpu.device, &sample);
         require(sampler, "Create nearest sampler");
+
         SDL_GPUTransferBufferCreateInfo staging{};
         staging.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
         staging.size = static_cast<Uint32>(triangle::rgba.size());
-        upload = SDL_CreateGPUTransferBuffer(device, &staging);
+        SDL_GPUTransferBuffer* upload = SDL_CreateGPUTransferBuffer(gpu.device, &staging);
         require(upload, "Create texture staging buffer");
-        auto* memory = SDL_MapGPUTransferBuffer(device, upload, false);
+        void* memory = SDL_MapGPUTransferBuffer(gpu.device, upload, false);
         require(memory, "Map texture staging buffer");
         std::memcpy(memory, triangle::rgba.data(), triangle::rgba.size());
-        SDL_UnmapGPUTransferBuffer(device, upload);
-        auto* cmd = SDL_AcquireGPUCommandBuffer(device);
+        SDL_UnmapGPUTransferBuffer(gpu.device, upload);
+        SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(gpu.device);
         require(cmd, "Acquire upload command buffer");
-        auto* copy = SDL_BeginGPUCopyPass(cmd);
+        SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(cmd);
         SDL_GPUTextureTransferInfo source{};
         source.transfer_buffer = upload;
         SDL_GPUTextureRegion dest{};
@@ -129,105 +71,210 @@ struct Renderer {
         SDL_UploadToGPUTexture(copy, &source, &dest, false);
         SDL_EndGPUCopyPass(copy);
         require(SDL_SubmitGPUCommandBuffer(cmd), "Submit texture upload");
+        SDL_ReleaseGPUTransferBuffer(gpu.device, upload);
     }
 
-    void draw(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* surface) {
+    ~Triangle() {
+        SDL_WaitForGPUIdle(gpu.device);
+        if (texture) SDL_ReleaseGPUTexture(gpu.device, texture);
+        if (sampler) SDL_ReleaseGPUSampler(gpu.device, sampler);
+        if (pipeline) SDL_ReleaseGPUGraphicsPipeline(gpu.device, pipeline);
+    }
+
+    void draw(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* surface) const {
         SDL_GPUColorTargetInfo target{};
         target.texture = surface;
         target.clear_color = {0, 0, 0, 1};
         target.load_op = SDL_GPU_LOADOP_CLEAR;
         target.store_op = SDL_GPU_STOREOP_STORE;
-        auto* pass = SDL_BeginGPURenderPass(cmd, &target, 1, nullptr);
+        SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &target, 1, nullptr);
         SDL_BindGPUGraphicsPipeline(pass, pipeline);
-        SDL_GPUTextureSamplerBinding binding{texture, sampler};
+        const SDL_GPUTextureSamplerBinding binding{texture, sampler};
         SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
         SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
         SDL_EndGPURenderPass(pass);
     }
-
-    void check_pixels(Uint32 width, Uint32 height) {
-        SDL_GPUTextureCreateInfo info{};
-        info.type = SDL_GPU_TEXTURETYPE_2D;
-        info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
-        info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
-        info.width = width;
-        info.height = height;
-        info.num_levels = info.layer_count_or_depth = 1;
-        auto* target = SDL_CreateGPUTexture(device, &info);
-        require(target, "Create test render target");
-        SDL_GPUTransferBufferCreateInfo staging{};
-        staging.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
-        staging.size = width * height * 4;
-        auto* readback = SDL_CreateGPUTransferBuffer(device, &staging);
-        require(readback, "Create readback buffer");
-        auto* cmd = SDL_AcquireGPUCommandBuffer(device);
-        require(cmd, "Acquire readback command buffer");
-        draw(cmd, target);
-        auto* copy = SDL_BeginGPUCopyPass(cmd);
-        SDL_GPUTextureRegion src{};
-        src.texture = target;
-        src.w = width;
-        src.h = height;
-        src.d = 1;
-        SDL_GPUTextureTransferInfo dst{};
-        dst.transfer_buffer = readback;
-        SDL_DownloadFromGPUTexture(copy, &src, &dst);
-        SDL_EndGPUCopyPass(copy);
-        require(SDL_SubmitGPUCommandBuffer(cmd), "Submit readback");
-        require(SDL_WaitForGPUIdle(device), "Wait for readback");
-        auto* pixels = static_cast<const Uint8*>(SDL_MapGPUTransferBuffer(device, readback, false));
-        require(pixels, "Read test pixels");
-        bool found[4]{};
-        bool background = pixels[0] == 0 && pixels[1] == 0 && pixels[2] == 0;
-        for (Uint32 i = 0; i < width * height; ++i) {
-            for (int color = 0; color < 4; ++color) {
-                if (std::memcmp(pixels + i * 4, triangle::rgba.data() + color * 4, 4) == 0) found[color] = true;
-            }
-        }
-        SDL_UnmapGPUTransferBuffer(device, readback);
-        SDL_ReleaseGPUTransferBuffer(device, readback);
-        SDL_ReleaseGPUTexture(device, target);
-        if (!background || !std::all_of(found, found + 4, [](bool v){ return v; }))
-            throw std::runtime_error("Triangle readback is missing the background or a texture color");
-    }
-
-    void play() {
-        for (;;) {
-            SDL_Event event;
-            while (SDL_PollEvent(&event)) {
-                if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) return;
-                if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE) return;
-            }
-            auto* cmd = SDL_AcquireGPUCommandBuffer(device);
-            require(cmd, "Acquire frame command buffer");
-            SDL_GPUTexture* surface{};
-            require(SDL_WaitAndAcquireGPUSwapchainTexture(cmd, window, &surface, nullptr, nullptr), "Acquire swapchain");
-            if (surface) draw(cmd, surface);
-            require(SDL_SubmitGPUCommandBuffer(cmd), "Present");
-            if (!surface) SDL_Delay(16);
-        }
-    }
 };
+
+// Renders into an offscreen RGBA target and returns its pixels, top row first.
+template <typename Draw>
+std::vector<Uint8> render_offscreen(const Gpu& gpu, Uint32 width, Uint32 height, Draw&& draw) {
+    SDL_GPUTextureCreateInfo info{};
+    info.type = SDL_GPU_TEXTURETYPE_2D;
+    info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+    info.width = width;
+    info.height = height;
+    info.num_levels = info.layer_count_or_depth = 1;
+    SDL_GPUTexture* target = SDL_CreateGPUTexture(gpu.device, &info);
+    require(target, "Create offscreen render target");
+    SDL_GPUTransferBufferCreateInfo staging{};
+    staging.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
+    staging.size = width * height * 4;
+    SDL_GPUTransferBuffer* readback = SDL_CreateGPUTransferBuffer(gpu.device, &staging);
+    require(readback, "Create readback buffer");
+
+    SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(gpu.device);
+    require(cmd, "Acquire readback command buffer");
+    draw(cmd, target);
+    SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTextureRegion src{};
+    src.texture = target;
+    src.w = width;
+    src.h = height;
+    src.d = 1;
+    SDL_GPUTextureTransferInfo dst{};
+    dst.transfer_buffer = readback;
+    SDL_DownloadFromGPUTexture(copy, &src, &dst);
+    SDL_EndGPUCopyPass(copy);
+    require(SDL_SubmitGPUCommandBuffer(cmd), "Submit readback");
+    require(SDL_WaitForGPUIdle(gpu.device), "Wait for readback");
+
+    const auto* mapped = static_cast<const Uint8*>(SDL_MapGPUTransferBuffer(gpu.device, readback, false));
+    require(mapped, "Read offscreen pixels");
+    std::vector<Uint8> pixels(mapped, mapped + staging.size);
+    SDL_UnmapGPUTransferBuffer(gpu.device, readback);
+    SDL_ReleaseGPUTransferBuffer(gpu.device, readback);
+    SDL_ReleaseGPUTexture(gpu.device, target);
+    return pixels;
+}
+
+void check_triangle(const Gpu& gpu, const Triangle& scene, Uint32 width, Uint32 height) {
+    const std::vector<Uint8> pixels = render_offscreen(gpu, width, height, [&](SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* target) { scene.draw(cmd, target); });
+    bool found[4]{};
+    const bool background = pixels[0] == 0 && pixels[1] == 0 && pixels[2] == 0;
+    for (Uint32 i = 0; i < width * height; ++i) {
+        for (int color = 0; color < 4; ++color) {
+            if (std::memcmp(pixels.data() + i * 4, triangle::rgba.data() + color * 4, 4) == 0) found[color] = true;
+        }
+    }
+    if (!background || !std::all_of(found, found + 4, [](bool v) { return v; })) {
+        throw std::runtime_error("Triangle readback is missing the background or a texture color");
+    }
+}
+
+void smoke_test() {
+    const Gpu gpu(true);
+    const Triangle scene(gpu, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+    check_triangle(gpu, scene, 128, 128);
+    require(SDL_SetWindowSize(gpu.window, 640, 360), "Resize test window");
+    require(SDL_SyncWindow(gpu.window), "Synchronize test window");
+    int width{}, height{};
+    require(SDL_GetWindowSizeInPixels(gpu.window, &width, &height), "Get drawable size");
+    if (width <= 0 || height <= 0) throw std::runtime_error("Empty drawable after resize");
+    check_triangle(gpu, scene, 256, 128);
+    SDL_Log("Verified textured triangle on %s; resized drawable %dx%d", SDL_GetGPUDeviceDriver(gpu.device), width, height);
+}
+
+// Presents frames until the window closes. on_event may change what draw shows.
+template <typename OnEvent, typename Draw>
+void present_loop(const Gpu& gpu, OnEvent&& on_event, Draw&& draw) {
+    for (;;) {
+        SDL_Event event;
+        while (SDL_PollEvent(&event)) {
+            if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) return;
+            if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE) return;
+            on_event(event);
+        }
+        SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(gpu.device);
+        require(cmd, "Acquire frame command buffer");
+        SDL_GPUTexture* surface{};
+        Uint32 width{}, height{};
+        require(SDL_WaitAndAcquireGPUSwapchainTexture(cmd, gpu.window, &surface, &width, &height), "Acquire swapchain");
+        if (surface) draw(cmd, surface, width, height);
+        require(SDL_SubmitGPUCommandBuffer(cmd), "Present");
+        if (!surface) SDL_Delay(16);
+    }
+}
+
+struct ViewerOptions {
+    std::string prototype;
+    std::vector<std::filesystem::path> roots;  // Searched in the order given.
+    std::string capture;
+    Uint32 width = 1280, height = 800;
+    float yaw = 35, pitch = 25;
+};
+
+void view_prototype(const ViewerOptions& options) {
+    const content::PrototypeTree tree = content::load_prototype_tree(options.roots, options.prototype);
+    const bool capture = !options.capture.empty();
+    const Gpu gpu(capture);
+    ModelView view(gpu, capture ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM : SDL_GetGPUSwapchainTextureFormat(gpu.device, gpu.window), tree);
+    OrbitCamera camera = view.framing_camera();
+    camera.yaw_degrees = options.yaw;
+    camera.pitch_degrees = options.pitch;
+
+    if (capture) {
+        std::vector<Uint8> pixels = render_offscreen(gpu, options.width, options.height, [&](SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* target) {
+            view.draw(cmd, target, options.width, options.height, camera);
+        });
+        SDL_Surface* surface = SDL_CreateSurfaceFrom(static_cast<int>(options.width), static_cast<int>(options.height), SDL_PIXELFORMAT_RGBA32,
+                                                     pixels.data(), static_cast<int>(options.width * 4));
+        require(surface, "Wrap captured pixels");
+        const bool saved = SDL_SavePNG(surface, options.capture.c_str());
+        SDL_DestroySurface(surface);
+        require(saved, options.capture.c_str());
+        SDL_Log("Wrote %s", options.capture.c_str());
+        return;
+    }
+
+    SDL_SetWindowTitle(gpu.window, ("OpenEM4 - " + options.prototype).c_str());
+    present_loop(
+        gpu,
+        [&](const SDL_Event& event) {
+            if (event.type == SDL_EVENT_MOUSE_MOTION && (event.motion.state & SDL_BUTTON_LMASK)) {
+                camera.yaw_degrees -= event.motion.xrel * 0.4f;
+                camera.pitch_degrees = std::clamp(camera.pitch_degrees + event.motion.yrel * 0.4f, -89.0f, 89.0f);
+            } else if (event.type == SDL_EVENT_MOUSE_WHEEL) {
+                camera.distance *= event.wheel.y > 0 ? 0.9f : 1.1f;
+            }
+        },
+        [&](SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* surface, Uint32 width, Uint32 height) { view.draw(cmd, surface, width, height, camera); });
+}
+
+constexpr const char* usage =
+    "Usage:\n"
+    "  openem4                         show the authored test triangle\n"
+    "  openem4 --smoke-test            verify the triangle offscreen and exit\n"
+    "  openem4 --prototype <logical> --root <dir> [--root <dir>...]\n"
+    "          [--capture <file.png>] [--size <width> <height>] [--yaw <degrees>] [--pitch <degrees>]\n"
+    "      Show a prototype such as mod:Prototypes/Vehicles/Ambulance/itw.e4p. Roots are searched in\n"
+    "      the order given: a mod directory first, then the game's Data directory. Drag to orbit,\n"
+    "      scroll to zoom. With --capture, write one frame to a PNG and exit.";
 }
 
 int main(int argc, char** argv) {
-    const bool smoke = argc == 2 && std::string_view(argv[1]) == "--smoke-test";
     try {
-        Renderer renderer;
-        renderer.init(smoke);
-        if (smoke) {
-            renderer.check_pixels(128, 128);
-            require(SDL_SetWindowSize(renderer.window, 640, 360), "Resize test window");
-            require(SDL_SyncWindow(renderer.window), "Synchronize test window");
-            int width{}, height{};
-            require(SDL_GetWindowSizeInPixels(renderer.window, &width, &height), "Get drawable size");
-            if (width <= 0 || height <= 0) throw std::runtime_error("Empty drawable after resize");
-            renderer.check_pixels(256, 128);
-            SDL_Log("Verified textured triangle on %s; resized drawable %dx%d",
-                    SDL_GetGPUDeviceDriver(renderer.device), width, height);
-        } else {
-            renderer.play();
+        const std::vector<std::string_view> args(argv + 1, argv + argc);
+        if (args.empty()) {
+            const Gpu gpu(false);
+            const Triangle scene(gpu, SDL_GetGPUSwapchainTextureFormat(gpu.device, gpu.window));
+            present_loop(gpu, [](const SDL_Event&) {}, [&](SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* surface, Uint32, Uint32) { scene.draw(cmd, surface); });
+            return 0;
         }
+        if (args.size() == 1 && args[0] == "--smoke-test") {
+            smoke_test();
+            return 0;
+        }
+
+        ViewerOptions options;
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            const auto value = [&]() -> std::string {
+                if (++i >= args.size()) throw std::runtime_error(std::string(args[i - 1]) + " needs a value\n" + usage);
+                return std::string(args[i]);
+            };
+            if (args[i] == "--prototype") options.prototype = value();
+            else if (args[i] == "--root") options.roots.emplace_back(value());
+            else if (args[i] == "--capture") options.capture = value();
+            else if (args[i] == "--size") { options.width = static_cast<Uint32>(std::atoi(value().c_str())); options.height = static_cast<Uint32>(std::atoi(value().c_str())); }
+            else if (args[i] == "--yaw") options.yaw = static_cast<float>(std::atof(value().c_str()));
+            else if (args[i] == "--pitch") options.pitch = static_cast<float>(std::atof(value().c_str()));
+            else throw std::runtime_error("Unknown argument " + std::string(args[i]) + "\n" + usage);
+        }
+        if (options.prototype.empty() || options.roots.empty() || options.width < 16 || options.width > 8192 || options.height < 16 || options.height > 8192) {
+            throw std::runtime_error(usage);
+        }
+        view_prototype(options);
         return 0;
     } catch (const std::exception& error) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "%s", error.what());

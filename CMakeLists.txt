@@ -21,28 +21,31 @@ FetchContent_Declare(Catch2 URL https://codeload.github.com/catchorg/Catch2/tar.
 FetchContent_Declare(zlib URL https://codeload.github.com/madler/zlib/tar.gz/99623ef7097352da7993ba614161fd6a311e046e SOURCE_SUBDIR unused)
 FetchContent_MakeAvailable(SDL Catch2 zlib)
 
-set(OPENEM4_SHADER_DIR "" CACHE PATH "Optional directory of precompiled triangle shaders")
+set(OPENEM4_SHADER_DIR "" CACHE PATH "Optional directory of precompiled shaders")
 set(output_dir "${CMAKE_CURRENT_BINARY_DIR}/bin")
 set(shader_outputs)
-foreach(stage vertex fragment)
-  set(name "triangle.${stage}.${shader_format}")
-  set(output "${output_dir}/shaders/${name}")
-  if(OPENEM4_SHADER_DIR)
-    set(input "${OPENEM4_SHADER_DIR}/${name}")
-    add_custom_command(OUTPUT "${output}" COMMAND ${CMAKE_COMMAND} -E make_directory "${output_dir}/shaders"
-      COMMAND ${CMAKE_COMMAND} -E copy_if_different "${input}" "${output}" DEPENDS "${input}" VERBATIM)
-  else()
-    find_program(SHADERCROSS shadercross REQUIRED)
-    set(input "${CMAKE_CURRENT_SOURCE_DIR}/shaders/triangle.${stage}.hlsl")
-    add_custom_command(OUTPUT "${output}" COMMAND ${CMAKE_COMMAND} -E make_directory "${output_dir}/shaders"
-      COMMAND "${SHADERCROSS}" "${input}" -t ${stage} -o "${output}" DEPENDS "${input}" "${SHADERCROSS}" VERBATIM)
-  endif()
-  list(APPEND shader_outputs "${output}")
+foreach(shader triangle model)
+  foreach(stage vertex fragment)
+    set(name "${shader}.${stage}.${shader_format}")
+    set(output "${output_dir}/shaders/${name}")
+    if(OPENEM4_SHADER_DIR)
+      set(input "${OPENEM4_SHADER_DIR}/${name}")
+      add_custom_command(OUTPUT "${output}" COMMAND ${CMAKE_COMMAND} -E make_directory "${output_dir}/shaders"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${input}" "${output}" DEPENDS "${input}" VERBATIM)
+    else()
+      find_program(SHADERCROSS shadercross REQUIRED)
+      set(input "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}.${stage}.hlsl")
+      add_custom_command(OUTPUT "${output}" COMMAND ${CMAKE_COMMAND} -E make_directory "${output_dir}/shaders"
+        COMMAND "${SHADERCROSS}" "${input}" -t ${stage} -o "${output}" DEPENDS "${input}" "${SHADERCROSS}" VERBATIM)
+    endif()
+    list(APPEND shader_outputs "${output}")
+  endforeach()
 endforeach()
 
-add_executable(openem4 src/main.cpp ${shader_outputs})
+add_executable(openem4 src/main.cpp src/gpu.cpp src/model_view.cpp ${shader_outputs})
 set_target_properties(openem4 PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${output_dir}")
-target_link_libraries(openem4 PRIVATE SDL3::SDL3)
+target_include_directories(openem4 PRIVATE src)
+target_link_libraries(openem4 PRIVATE SDL3::SDL3 openem4_content)
 configure_file("${sdl_SOURCE_DIR}/LICENSE.txt" "${output_dir}/licenses/SDL.txt" COPYONLY)
 
 add_library(openem4_content STATIC src/content/bytes.cpp src/content/dds.cpp src/content/e4m.cpp src/content/e4p.cpp
