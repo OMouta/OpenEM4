@@ -204,7 +204,7 @@ How the kinds are told apart:
 - **Particle references** come in three forms. 292 prototypes have `isparticle` 1 and a `ModelName` with no prefix or extension; 290 of those name a file in `Emitters` in their own root or Data. `Explosion/Emitter` names an `Emitters/*.xml` file by `mod:` path in 1,811 prototypes. `FireChild/LargeFire` and `SmallFire` name an emitter by bare name in `Effect`; 8,264 of 8,330 name a file in `Emitters`.
 - **Animations** are `animations/animation` entries and the default in `defanim`. In prototypes whose model has vertex animation, 1,179 of 1,200 `animation` names are frame names in that model without the frame number.
 
-The engine reads the root's `ModelName`, `defanim` and the modes in `animations`, and for every `Child` directly under a top-level element, `Filename`, `PosX`, `PosY`, `PosZ` and `Rotation`. A child that fails to load is reported and left out. Nothing else is read yet.
+The engine reads the root's `ModelName`, `defanim`, `AlphaReflection` and the modes in `animations`, and for every `Child` directly under a top-level element, `Filename`, `PosX`, `PosY`, `PosZ` and `Rotation`. A child that fails to load is reported and left out. Nothing else is read yet.
 
 ## Maps and terrain
 
@@ -220,9 +220,10 @@ E4M: 55 files (Data 29 including `default.e4m`, LA 18, BH 3, MT 2, SC 3), all st
 | DDS uncompressed, 32-bit | 1,347 | header only; `read_dds` rejects the pixel format |
 | DDS uncompressed, 24-, 16- and 8-bit | 32 (one under `.ico`) | header only |
 | DDS in the packed container | 761 (755 under `.dds`) | as plain DDS once inflated |
-| PNG, JPEG, TGA, BMP | 4,850, 1,205, 307, 38 | not read |
+| PNG, BMP | 4,850, 38 | by the viewer, through SDL |
+| JPEG, TGA | 1,205, 307 | not read |
 
-TGA files are type 2 (uncompressed, 233 with 32 bits and 64 with 24) or type 10 (run-length, 10). `.tex`: two UTF-16 text files and two binary files in Data. Model surfaces name `.dds` in 9,581 cases, `.png` in 8,654, `.jpg` or `.jpeg` in 2,337, `.bmp` in 87, `.tif` in 39 (Data, where no `.tif` exists), `.tga` in 7, `.tex` in 5, `.webp` in 1 and nothing in 129. `load_prototype` reads only DDS headers for model textures, inflating a packed one first.
+TGA files are type 2 (uncompressed, 233 with 32 bits and 64 with 24) or type 10 (run-length, 10). `.tex`: two UTF-16 text files and two binary files in Data. Model surfaces name `.dds` in 9,581 cases, `.png` in 8,654, `.jpg` or `.jpeg` in 2,337, `.bmp` in 87, `.tif` in 39 (Data, where no `.tif` exists), `.tga` in 7, `.tex` in 5, `.webp` in 1 and nothing in 129. `load_prototype` reads only DDS headers for model textures, inflating a packed one first. The viewer reads DXT levels and alpha, and PNG and BMP images through SDL.
 
 ## Particles and emitters
 

@@ -193,13 +193,13 @@ Mission 01 draws as its opening scene: the crane collapsed across the scaffolded
 - Textures missing beside a model are in `Data/basedata`. The loader looks in the model's directory in each root, then at the top of each root, then in the last root's `basedata`, the order the original opened them.
 - Attached children named without a path, such as `funnelsmoke04`, are particle effects. A child that fails to load is reported and left out, and its parent still draws.
 
-The viewer's shading is one fixed light for legibility, and it cuts out texels under half alpha so foliage has holes. It does not reproduce the original's lighting, materials or blending. Each object is drawn with its own draw calls and terrain tiles have no mip levels.
+The viewer's shading is one fixed light for legibility. It does not reproduce the original's lighting or reflections. Each object is drawn with its own draw calls and terrain tiles have no mip levels.
 
 Animation, same build. `read_vmo` reads all 516 installed `.vmo` files, 1,231 animations. The viewer poses skeletal models on the CPU into the existing vertex format, applies vertex animations the same way, and re-uploads the parts that move when the time changes. Captures read for this:
 
 - A civilian man, `civilman01_red`, playing `walk` at 0, 0.25, 0.5 and 0.75 seconds. The strides alternate, arms, collar and legs stay attached, and a front view shows no tears. Over the cycle his lowest vertex stays between -1.9 and 0.8 units, and in `idle` between -0.1 and 0. He is 110 units tall; the ITW's roof is at 177. Persons face +X with Z up, like vehicles.
 - `levelcrossing01` playing `open` at 0, 0.667 and 1.333 seconds, its first, a middle and its last frame. The boom turns from horizontal through 45° to vertical at full length while its counterweight swings down.
-- Mission 01 at the collapsed crane and at the market: persons stand on the pavement where the map places them, at the scale of the benches and stalls beside them. All 37 skeletal prototypes, 75 objects, are posed, 36 with the map's animation from the shared adult set and the gliding birds from their own file. The 6 `Civilworker02` are posed but hidden by the alpha cut-out.
+- Mission 01 at the collapsed crane and at the market: persons stand on the pavement where the map places them, at the scale of the benches and stalls beside them. All 37 skeletal prototypes, 75 objects, are posed, 36 with the map's animation from the shared adult set and the gliding birds from their own file. The 6 `Civilworker02` are posed; the alpha cut-out hid them until the material rules below.
 - In one-off runs every skeletal prototype that loads plays its `defanim`, or shows its bind pose where that is `none`. That is Data 201, LA 55, BH 150, MT 58, SC 166. LA Mod's freeplay places 361 skeletal objects from 74 prototypes; SC's freeplay has 116 skeletal prototypes, 13 without a `.vmo` of their own.
 
 What the data and captures settle:
@@ -214,10 +214,38 @@ What the data and captures settle:
 
 Still open:
 
-- The 53 base person prototypes with `AlphaReflection` 1, `Civilworker02` among them, use DXT3 textures with 90 to 100% of texels under half alpha; 122 of the 126 with 0 use DXT1 with almost none. The viewer's cut-out discards those texels, so these persons draw as fragments or not at all. The flag reads as marking alpha as a reflection mask; materials belong to a later item.
 - `walkfemale` lifts women 0.9 to 4.3 units off the ground, because its anchor sits higher than the bind pose's.
 - `Specs/animationinfo.xml` is not read, so persons without `animations` entries repeat every animation; mission 01's person animations are all mode 1 there. The viewer ignores the entries' `speed`, which is not 1 in 28 entries of 24 base prototypes. All instances of a prototype and animation move in step.
 - The window path, where time runs on, builds but has not run here. Timing, blending, modes, defaults and phases have not been compared with the original, and nothing has run on Metal.
+
+Materials, same build. Each surface draws opaque, cut out at half alpha, or blended. Blended surfaces draw after all others without depth writes, from far to near by the centre of the surface's triangles, the smallest unit drawn in one call; triangles within a surface keep file order. Surfaces marked two-sided are not culled. `scene::surface_material` decides from the SRF record, the texture's alpha and the prototype, and `scene::draw_order` orders a frame. Authored tests cover both; in one, a wall between two glass panes draws first from either side, then the far pane, then the near one. `read_dds_alpha` decodes DXT1, DXT3 and DXT5 alpha per texel. Mod PNG and BMP textures now load through SDL, without mip levels. Of the 5,400 surfaces of the 4,052 base prototypes that load, 3,839 draw opaque, 1,214 cut out and 347 blended; 707 are two-sided.
+
+What the data shows, from Data's 5,144 SRF records and the mods' 15,696, numbering values from the name as `fields[0]`:
+
+- `fields[6]`, the value after 517, is 0 or 2 in Data and marks texture alpha as transparency. With 2, 1,541 of 1,588 block-compressed textures hold transparent or partial texels: leaves, fences, cables, glass. With 0, 3,252 of 3,508 hold none, and most that do belong to persons and buildings whose alpha is under half nearly everywhere. The 35 DXT3 and DXT5 person textures with 0 have a median of 88% of texels at alpha 0, and those persons are visible in the game, so with 0 the alpha is not tested at any threshold.
+- `AlphaReflection` 1 marks the alpha as a reflection weight. The 53 base persons with it use DXT3 textures with 90 to 100% of texels under half alpha; 122 of the 126 with 0 use DXT1 with almost none. 227 of the 233 surfaces of the 213 base prototypes with the flag have 0 in `fields[6]`. The other 6, the signs of `shopping_center_10`, have 2, as do LA Mod's hangar and aerial ladder, whose alpha is a gloss pattern. The viewer draws every surface of such a prototype opaque, which keeps 6 base and 43 LA Mod surfaces opaque that would otherwise cut out or blend. Reflection is not drawn.
+- `fields[11]` is 1 on 693 base surfaces and marks them two-sided. Flagged surfaces without it repeat 12.4% of their triangles wound the other way, and 145 of 994 do so for most triangles; with it, 1.0% and 10 of 612. Flags, banners and a surface named `train02wrecke+d_2sided` have it.
+- Nothing in the record separates cut-out from blended. The viewer blends a flagged surface when at least an eighth of its texture's texels are between a quarter and three quarters alpha, cuts it out when any texel is under half, and draws it opaque otherwise. Across the 848 distinct flagged base textures, in bands 0.02 wide from 0.02 to 0.16, that share is sparsest between 0.12 and 0.14, with 4 textures against 14 in the band below and 23 in the band above. 48 of the 60 textures named as glass or windows reach an eighth; the other 12 are broken panes, blinds and shards, which cut out. 108 of 111 foliage textures cut out, 2 are opaque and one ivy texture, at 0.125, blends.
+- Mod tools write 2 in `fields[6]` on 11,859 of the mods' 15,696 surfaces and 1 in `fields[11]` on 10,446. 1,864 of the former have a DDS texture at full alpha throughout, so in mods the texture decides.
+- Values with no established meaning: `fields[10]` on 47 base surfaces, such as 9, 29 and 39 on a tennis court's ground, net and fence and -1 on cracks, which would fit a draw order or depth bias; an equal grey in `fields[13]` to `[15]` on 45; 2 in `fields[2]` on one car's 9 surfaces; 5 for 517 on 7; 0 for the empty `fields[9]` on 24. The editor manual describes fire materials and detail-polygon blend modes, not model surfaces.
+
+Captures, D3D12, read for this:
+
+- `yacht10` from opposite sides and close up: the flybridge windscreen shows the helm behind it. LA Mod's `tiller_trailer` from opposite sides: the cab glass shows the seat, the wheel and the far panes through the near ones. Among base vehicles only the two yachts have blended glass; the others paint their windows into their textures.
+- `fashionhouse01` from opposite sides and at its front: mannequins behind the shop glass. An apartment block on m01 from opposite sides: its windows are painted and stay opaque; skylights and the door canopy blend.
+- Mission 01 at its default framing, at the church and crane from four sides, and at the market. The workers draw whole. The scaffold nets blend, so the tower shows through where the cut-out drew a grid, and the order holds from every side. Bushes and flower beds in front of a house keep clean cut-out edges, without fringes or new holes.
+- `Civilworker02` alone draws whole, and the signs of `shopping_center_10` and LA Mod's hangar draw opaque.
+- LA Mod's freeplay, at a kiosk with a glass roof from opposite sides and at a bank, whose windows show the interior.
+- Beaverhead's `amr_paramedic`, with PNG textures, and `northwellmedflight`, with a BMP one, draw textured and upright.
+
+Textures still grey, counting each model of the mods' prototypes under `Prototypes` once: JPEG on 1,538 surfaces, uncompressed DDS on 106, TGA on 4, files not found for 42. SDL reads every PNG and BMP texture, on 6,098 and 57 surfaces. In Data, 41 are not found, 5 are `.tex`, 1 TGA and 1 uncompressed DDS.
+
+Still open:
+
+- Comparison with the original. Source-alpha blending, the half-alpha cut-off and the eighth that separates blending from cutting out are viewer choices; the original may blend every flagged surface, cut at another threshold or write depth when blending.
+- 10 base prototypes have 0 in `fields[6]` and a DXT1 texture transparent at every texel: virtual walls and floors under `OpenHouses/Dummy`, `townfountain01_walkable`, `alien2` and `alien3`. The cut-out hid them; they now draw black. d01, d02, dfreeplay, m09, m14, m16, m19 and m20 place some. No prototype attribute separates them from visible objects.
+- A blended surface seen through itself can draw its far side last. `fields[10]` is not used.
+- Smoke, flashing lights and particles come with the next task. Nothing has run on Metal; the changed shader translates with shadercross.
 
 - [ ] Render the ITW vehicle from its prototype on both platforms. Compare chassis orientation, material, door pivots and wheel placement with an original editor view. Preserve the observed transforms in an authored regression fixture.
 - [ ] Render a map with terrain, props, animation and named attachments. Compare the same camera view on both backends. Check alpha ordering with glass, smoke and flashing lights at multiple times.
