@@ -57,8 +57,8 @@ PrototypeAssets load_prototype(Roots roots, std::string_view logical) {
         return assets;
     }
 
-    const std::filesystem::path model_file = reading(logical, [&] { return find_logical(roots, assets.model_reference); });
-    assets.model = reading(logical, [&] { return reading(assets.model_reference, [&] { return read_v3o(read_file(model_file)); }); });
+    assets.model_file = reading(logical, [&] { return find_logical(roots, assets.model_reference); });
+    assets.model = reading(logical, [&] { return reading(assets.model_reference, [&] { return read_v3o(read_file(assets.model_file)); }); });
     const std::vector<Candidate> model_candidates = trace_logical(roots, assets.model_reference).candidates;
 
     for (const V3oSurface& surface : assets.model.surfaces) {

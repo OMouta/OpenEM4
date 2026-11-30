@@ -15,6 +15,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -99,11 +100,13 @@ private:
         scene::Blend blend;  // alpha_blend or additive.
     };
 
-    void add_part(Model& model, const scene::Mesh& mesh, const scene::Mat4& model_from_part, std::vector<Group> groups, Animate animate = {},
-                  std::vector<Light> lights = {});
+    void add_part(Model& model, const scene::Mesh& mesh, SDL_GPUBuffer* vertices, SDL_GPUBuffer* indices, const scene::Mat4& model_from_part,
+                  std::vector<Group> groups, Animate animate = {}, std::vector<Light> lights = {});
     void upload_poses(SDL_GPUCommandBuffer* commands, float seconds);
     void upload_sprites(SDL_GPUCommandBuffer* commands, std::span<const scene::SpriteVertex> vertices);
-    SDL_GPUBuffer* upload_buffer(SDL_GPUBufferUsageFlags usage, const void* data, Uint32 size);
+    // The buffer uploaded under key, uploading data for it the first time.
+    SDL_GPUBuffer* shared_buffer(std::map<std::string, SDL_GPUBuffer*>& buffers, const std::string& key, SDL_GPUBufferUsageFlags usage, std::span<const std::byte> data);
+    SDL_GPUBuffer* upload_buffer(SDL_GPUBufferUsageFlags usage, std::span<const std::byte> data);
     Texture texture_for(const content::TextureFile& file);
     SDL_GPUTexture* tga_texture(const std::filesystem::path& file);
     SDL_GPUTexture* upload_texture(SDL_GPUTextureFormat format, Uint32 width, Uint32 height, const std::vector<std::pair<const void*, Uint32>>& levels);
@@ -126,6 +129,10 @@ private:
     SDL_GPUTextureFormat depth_format_{};
     Uint32 depth_width_{}, depth_height_{};
     std::map<std::string, Texture> textures_;  // By file path, shared between parts.
+    std::set<std::string> failed_textures_;    // By file path, each reported once.
+    std::vector<SDL_GPUBuffer*> buffers_;       // Every mesh buffer, once.
+    std::map<std::string, SDL_GPUBuffer*> index_buffers_;   // By model file.
+    std::map<std::string, SDL_GPUBuffer*> vertex_buffers_;  // By model file and pose, for parts that do not move.
     std::vector<SDL_GPUTexture*> terrain_textures_;
     std::vector<Model> models_;
     std::vector<Instance> instances_;

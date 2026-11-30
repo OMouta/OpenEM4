@@ -53,6 +53,7 @@ std::vector<PrototypeLight> read_lights(const E4pFile& prototype);
 struct PrototypeAssets {
     E4pFile prototype;
     std::string model_reference;  // The prototype's ModelName, a logical path.
+    std::filesystem::path model_file;  // The file model_reference selects. Empty for a particle effect.
     V3oModel model;
     std::vector<TextureFile> textures;  // One per model surface, in order.
     // The .vmo file beside a skeletal model, if there is one. 183 installed mod models have none.

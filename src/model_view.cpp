@@ -147,12 +147,7 @@ ModelView::ModelView(const Gpu& gpu, SDL_GPUTextureFormat color_format) : device
 
 ModelView::~ModelView() {
     SDL_WaitForGPUIdle(device_);
-    for (const Model& model : models_) {
-        for (const Part& part : model.parts) {
-            if (part.vertices) SDL_ReleaseGPUBuffer(device_, part.vertices);
-            if (part.indices) SDL_ReleaseGPUBuffer(device_, part.indices);
-        }
-    }
+    for (SDL_GPUBuffer* buffer : buffers_) SDL_ReleaseGPUBuffer(device_, buffer);
     for (const auto& [file, texture] : textures_) SDL_ReleaseGPUTexture(device_, texture.texture);
     for (SDL_GPUTexture* texture : terrain_textures_) SDL_ReleaseGPUTexture(device_, texture);
     if (fallback_texture_) SDL_ReleaseGPUTexture(device_, fallback_texture_);
@@ -198,11 +193,16 @@ std::size_t ModelView::add_model(const content::PrototypeTree& tree, const conte
             return;
         }
         scene::Mesh mesh = scene::build_mesh(assets.model);
+        if (mesh.indices.empty()) return;
         Animate animate;
+        // Parts that do not move share their vertices with every part drawn from the same file in
+        // the same pose.
+        std::string pose = assets.model_file.generic_string();
         if (!assets.model.bones.empty()) {
             const content::VmoAnimation* found = scene::find_skeletal_animation(assets.model, assets.animations ? &*assets.animations : nullptr, shared, name);
             if (!found) throw content::Error(assets.model_reference + ": no animation file names its bones");
             const bool repeat = !content::plays_once(assets.prototype, found->name);
+            pose += '|' + found->name;
             scene::skin(mesh.vertices, assets.model, scene::pose_bones(assets.model, *found, 0, repeat));
             if (found->times.size() > 1) {
                 animate = [source = assets.model, clip = *found, repeat](float seconds, std::span<scene::Vertex> vertices) {
@@ -229,7 +229,10 @@ std::size_t ModelView::add_model(const content::PrototypeTree& tree, const conte
         for (const content::PrototypeLight& light : assets.lights) {
             lights.push_back({.light = light, .corona = light.corona && !light.corona_file.empty() ? tga_texture(light.corona_file) : nullptr});
         }
-        add_part(model, mesh, model_from_part, std::move(groups), std::move(animate), std::move(lights));
+        SDL_GPUBuffer* vertices = animate ? upload_buffer(SDL_GPU_BUFFERUSAGE_VERTEX, std::as_bytes(std::span(mesh.vertices)))
+                                          : shared_buffer(vertex_buffers_, pose, SDL_GPU_BUFFERUSAGE_VERTEX, std::as_bytes(std::span(mesh.vertices)));
+        SDL_GPUBuffer* indices = shared_buffer(index_buffers_, assets.model_file.generic_string(), SDL_GPU_BUFFERUSAGE_INDEX, std::as_bytes(std::span(mesh.indices)));
+        add_part(model, mesh, vertices, indices, model_from_part, std::move(groups), std::move(animate), std::move(lights));
     };
     add(tree.root, animation.empty() ? std::string_view(tree.root.default_animation) : animation, scene::Mat4{});
     for (const content::PrototypeChild& child : tree.children) add(child.assets, child.assets.default_animation, scene::placement(child.position, child.rotation));
@@ -243,13 +246,18 @@ void ModelView::add_terrain(const content::MapTerrain& map) {
         throw content::Error("this GPU cannot sample DXT1 terrain");
     }
     Model model;
+    // Tiles with the same triangles share an index buffer; on the installed maps that is every tile.
+    std::map<std::vector<std::uint32_t>, SDL_GPUBuffer*> index_buffers;
     for (std::uint32_t row = 0; row < map.terrain.rows; ++row) {
         for (std::uint32_t column = 0; column < map.terrain.columns; ++column) {
             const scene::Mesh mesh = scene::build_terrain_tile(map.map, map.terrain, column, row);
+            if (mesh.indices.empty()) continue;
             SDL_GPUTexture* texture = upload_texture(SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM, content::EftLayout::tile_pixels, content::EftLayout::tile_pixels,
                                                      {{file.data() + map.terrain.tile_offset(column, row), static_cast<Uint32>(content::EftLayout::tile_bytes)}});
             terrain_textures_.push_back(texture);
-            add_part(model, mesh, scene::Mat4{},
+            SDL_GPUBuffer*& indices = index_buffers[mesh.indices];
+            if (!indices) indices = upload_buffer(SDL_GPU_BUFFERUSAGE_INDEX, std::as_bytes(std::span(mesh.indices)));
+            add_part(model, mesh, upload_buffer(SDL_GPU_BUFFERUSAGE_VERTEX, std::as_bytes(std::span(mesh.vertices))), indices, scene::Mat4{},
                      {{.texture = texture, .sampler = clamp_sampler_, .first_index = 0, .index_count = static_cast<Uint32>(mesh.indices.size()), .material = {}, .centre = {}}});
         }
     }
@@ -257,9 +265,8 @@ void ModelView::add_terrain(const content::MapTerrain& map) {
     place(models_.size() - 1, scene::Mat4{});
 }
 
-void ModelView::add_part(Model& model, const scene::Mesh& mesh, const scene::Mat4& model_from_part, std::vector<Group> groups, Animate animate,
-                         std::vector<Light> lights) {
-    if (mesh.indices.empty()) return;
+void ModelView::add_part(Model& model, const scene::Mesh& mesh, SDL_GPUBuffer* vertices, SDL_GPUBuffer* indices, const scene::Mat4& model_from_part,
+                         std::vector<Group> groups, Animate animate, std::vector<Light> lights) {
     for (const scene::Vertex& vertex : mesh.vertices) {
         const scene::Vec3 point = model_from_part.transform_point({vertex.position[0], vertex.position[1], vertex.position[2]});
         for (int axis = 0; axis < 3; ++axis) {
@@ -269,8 +276,8 @@ void ModelView::add_part(Model& model, const scene::Mesh& mesh, const scene::Mat
     }
     Part part;
     part.model_from_part = model_from_part;
-    part.vertices = upload_buffer(SDL_GPU_BUFFERUSAGE_VERTEX, mesh.vertices.data(), static_cast<Uint32>(mesh.vertices.size() * sizeof(scene::Vertex)));
-    part.indices = upload_buffer(SDL_GPU_BUFFERUSAGE_INDEX, mesh.indices.data(), static_cast<Uint32>(mesh.indices.size() * sizeof(std::uint32_t)));
+    part.vertices = vertices;
+    part.indices = indices;
     part.groups = std::move(groups);
     part.lights = std::move(lights);
     if (animate) {
@@ -347,7 +354,15 @@ scene::OrbitCamera ModelView::framing_camera() const {
     return camera;
 }
 
-SDL_GPUBuffer* ModelView::upload_buffer(SDL_GPUBufferUsageFlags usage, const void* data, Uint32 size) {
+SDL_GPUBuffer* ModelView::shared_buffer(std::map<std::string, SDL_GPUBuffer*>& buffers, const std::string& key, SDL_GPUBufferUsageFlags usage,
+                                        std::span<const std::byte> data) {
+    SDL_GPUBuffer*& buffer = buffers[key];
+    if (!buffer) buffer = upload_buffer(usage, data);
+    return buffer;
+}
+
+SDL_GPUBuffer* ModelView::upload_buffer(SDL_GPUBufferUsageFlags usage, std::span<const std::byte> data) {
+    const auto size = static_cast<Uint32>(data.size());
     SDL_GPUBufferCreateInfo info{};
     info.usage = usage;
     info.size = size;
@@ -360,7 +375,7 @@ SDL_GPUBuffer* ModelView::upload_buffer(SDL_GPUBufferUsageFlags usage, const voi
     require(staging, "Create mesh staging buffer");
     void* memory = SDL_MapGPUTransferBuffer(device_, staging, false);
     require(memory, "Map mesh staging buffer");
-    std::memcpy(memory, data, size);
+    std::memcpy(memory, data.data(), size);
     SDL_UnmapGPUTransferBuffer(device_, staging);
 
     SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device_);
@@ -372,6 +387,7 @@ SDL_GPUBuffer* ModelView::upload_buffer(SDL_GPUBufferUsageFlags usage, const voi
     SDL_EndGPUCopyPass(copy);
     require(SDL_SubmitGPUCommandBuffer(commands), "Submit mesh upload");
     SDL_ReleaseGPUTransferBuffer(device_, staging);
+    buffers_.push_back(buffer);
     ++stats_.buffers;
     stats_.buffer_bytes += size;
     stats_.staging_bytes += size;
@@ -384,6 +400,7 @@ ModelView::Texture ModelView::texture_for(const content::TextureFile& file) {
     if (file.file.empty()) return texture;
     const std::string key = file.file.generic_string();
     if (const auto found = textures_.find(key); found != textures_.end()) return found->second;
+    if (failed_textures_.contains(key)) return texture;
 
     try {
         std::vector<std::byte> data = content::read_file(file.file);
@@ -416,6 +433,7 @@ ModelView::Texture ModelView::texture_for(const content::TextureFile& file) {
         textures_[key] = texture;
     } catch (const content::Error& error) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Drawing %s in grey: %s", key.c_str(), error.what());
+        failed_textures_.insert(key);
     }
     return texture;
 }
@@ -478,6 +496,7 @@ SDL_GPUTexture* ModelView::upload_texture(SDL_GPUTextureFormat format, Uint32 wi
 SDL_GPUTexture* ModelView::tga_texture(const std::filesystem::path& file) {
     const std::string key = file.generic_string();
     if (const auto found = textures_.find(key); found != textures_.end()) return found->second.texture;
+    if (failed_textures_.contains(key)) return nullptr;
     try {
         const content::TgaImage image = content::read_tga(content::read_file(file));
         if (image.width > 16384 || image.height > 16384) throw content::Error("image is larger than 16384 pixels a side");
@@ -487,6 +506,7 @@ SDL_GPUTexture* ModelView::tga_texture(const std::filesystem::path& file) {
         return texture;
     } catch (const content::Error& error) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Leaving out what %s draws: %s", key.c_str(), error.what());
+        failed_textures_.insert(key);
         return nullptr;
     }
 }

@@ -865,6 +865,7 @@ TEST_CASE("A prototype resolves to its model and texture through logical paths")
 
     const content::PrototypeAssets assets = content::load_prototype(roots, "mod:Prototypes/Props/crate.e4p");
     REQUIRE(assets.model_reference == "mod:Models/Props/crate.v3o");
+    REQUIRE(assets.model_file == root.path / "Models/Props/crate.v3o");
     REQUIRE(assets.model.triangles.size() == 6);
     REQUIRE(assets.textures.size() == 1);
     REQUIRE(assets.textures[0].file == root.path / "Models/Props/crate_skin.dds");
