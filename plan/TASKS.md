@@ -455,6 +455,15 @@ The first divergent callback or state transition is not recorded: the original h
 
 Requires behavioural observations from T03/T06. Use synthetic scenes until the corresponding original content loads.
 
+**Item 1 partial, Windows measured: [Flecs and EnTT compared](OpenEM4-ECS-Comparison.md).** Flecs 4.2.0 (MIT) at revision `6566d4b7bdc597d0b74d5e0a4104d4ae6ac49402`, built from `distr/flecs.c` with only the C++ API, cached queries and query plans, and EnTT 4.0.0 (MIT, header-only) at `85c6bba014049b5de8fad49d25424df2f1f6a8c1` are pinned in CMake for `openem4_tests` and `openem4_ecs`; the player links neither. `openem4_ecs [entities...]` runs a workload with LA freeplay's component shares at 1,000, 6,000 and 50,000 entities and prints a line per figure. ctest runs its 1,000-entity tier, which fails only on a check. `tests/ecs.cpp` pins each library's slot reuse, generation wrap, order after a delete and re-spawn, and Flecs's staged deletes.
+
+- Handles: an EnTT 64-bit identifier can be the script handle, with a 32-bit version and invalid at once. A Flecs id has a 16-bit generation that wraps after 65,536 reuses of a slot, and both libraries reuse the slot deleted last first, so a Flecs host keeps its own 32-bit generation per slot.
+- Order: neither keeps spawn order after storage changes. Both are deterministic, with the same hashes across repetitions and processes. Script-visible order comes from the host's spawn sequence. Flecs 4.2.0's `order_by` repeats entities unless `FLECS_QUERY_PLANS` is on.
+- At 6,000 entities a tick of the workload costs 0.16 ms with Flecs and 0.10 ms with EnTT, plus 0.45 and 0.23 ms for a full pass in spawn order. EnTT is 1.4 to 3.4 times faster per object: dispatch, adding a component, name lookup. Flecs is 1.3 to 2.4 times faster on passes over a 50,000-entity world.
+- Recommended: EnTT, for its handle, immediate changes from callbacks, per-object speed and fewer breaking releases. The document says what would change that.
+
+Still open: macOS ARM64 numbers, which hosted CI will log from the ctest tier once these commits are pushed and which have not been collected; compile time and size with Apple Clang; the owner's confirmation of the selection. The checkbox stays open.
+
 - [ ] Compare Flecs and EnTT on spawn/delete, dispatch, component queries and handle stability across both architectures. Record timing, memory and maintenance implications; select one and retain the workload for regressions.
 - [ ] Implement world lifetime, stable entity IDs, simulation time, pause/game speed, due events, command ordering and deterministic state capture. Set tick behaviour from observed timing. Ensure rendering frequency cannot advance mission time.
 - [ ] Add the custom bounded job scheduler for independent work. Keep a serial comparison mode. Discard stale route/import results after world or topology changes. Compare 1-worker and multi-worker traces at different presentation rates.
