@@ -1512,6 +1512,19 @@ std::vector<std::string> from_first_issue(const std::vector<std::string>& trace)
     return lines;
 }
 
+// Moves to the crate's place in these maps, then has the target taken.
+constexpr std::string_view grab = R"(
+object Grab : CommandScript
+{
+	Grab() { SetValidTargets(ACTOR_OBJECT); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Caller->PushActionMove(ACTION_NEWLIST, Vector(300, 100, -782), true);
+		Caller->PushActionExecuteCommand(ACTION_APPEND, "Take", Target, 0, false);
+	}
+};
+)";
+
 // Three timers due together; the second's callback stops a timer named Leave, which a test's hook
 // takes as the script asking for an unload. The destructor stops the third.
 constexpr std::string_view leaver = R"(
@@ -1668,6 +1681,532 @@ TEST_CASE("Loading and playing a world that unloads during a callback 20 times l
         session.load_world({root.path}, leave_map(), "field");
     }
     CHECK(heap == std::vector<std::ptrdiff_t>(heap.size(), heap.front()));
+}
+
+// Three units ordered at one tick to take one crate: the two that reach it in the same tick take
+// it in spawn order and the second finds it gone, as does the third later. A player's command and
+// a command a trigger's callback issues reach one unit at one tick: the script's runs after. A
+// unit deleted at a tick is not the target or caller of a command at that tick.
+TEST_CASE("Units ordered at one tick onto one target, a player's and a script's command for one unit at one tick, and a unit deleted in the tick it is ordered") {
+    const Root root("openem4-game-targeting");
+    root.write("Game/Command/orders.script", orders);
+    root.write("Game/Command/rules.script", std::string(rules) + std::string(grab));
+    root.write("Game/Mission/watch.script", R"(
+object Watch : MissionScript
+{
+	Watch() {}
+	void OnTrigger(const char *trigger, Actor *collider) { Game::ExecuteCommand("Rest", (GameObject*)collider, collider); }
+};
+)");
+    content::E4mMap map = field({{201, "p1", 0, 0}, {202, "p2", -100, 100}, {203, "p3", 0, 200}, {204, "p4", 1000, 0}, {205, "p5", 0, -300}});
+    map.objects[0].position = {300, 100, -782};
+    map.triggers = {square("halt", 600, -50, 700, 50)};
+    const std::vector<std::string> record = everywhere([&](jobs::Scheduler* scheduler, const Drive& drive) {
+        game::Session session({root.path}, map, "field", scheduler);
+        session.load_commands();
+        session.load_mission("mod:Scripts/Game/Mission/watch.script");
+        session.issue("Leave", "p5", 0, 0, 0);
+        session.issue("Grab", "p1", "crate", 1000);
+        session.issue("Grab", "p2", "crate", 1000);
+        session.issue("Grab", "p3", "crate", 1000);
+        session.issue("KeepTarget", "p1", "p5", 1000);
+        session.issue("Walk", "p5", 0, -500, 1000);
+        session.issue("Walk", "p4", 500, 0, 1000);
+        session.issue("Walk", "p4", 1000, 0, 4050);
+        drive.to(session, 7000);
+        std::vector<std::string> out = from_first_issue(session.world().trace);
+        out.push_back(session.capture());
+        return out;
+    });
+    const std::string rules_load = " [load 2 mod:Scripts/Game/Command/rules.script from root 0] to ";
+    const std::string walk_load = " [load 1 mod:Scripts/Game/Command/orders.script from root 0] to ";
+    REQUIRE(std::vector(record.begin(), record.end() - 1) == std::vector<std::string>{
+                "0.000 issue Leave" + rules_load + "#205 'p5' at floor (0.00, 0.00, -782.00), which it does not hold",
+                "0.000 enter Leave::PushActions(#205 'p5', floor (0.00, 0.00, -782.00), 0) [load 2]",
+                "0.000 push #205 'p5' action 1 wait 1.000 s newlist queue [1]",
+                "0.000 push #205 'p5' action 2 delete owner append queue [1 2]",
+                "0.000 push #205 'p5' action 3 wait 1.000 s append queue [1 2 3]",
+                "0.000 return Leave::PushActions",
+                "0.000 start #205 'p5' action 1 wait 1.000 s",
+                // p5 goes as actions advance, before the commands of 1 s run.
+                "1.000 finish #205 'p5' action 1 wait",
+                "1.000 start #205 'p5' action 2 delete owner",
+                "1.000 delete #205 'p5'",
+                "1.000 remove #205 'p5' action 3 wait: never started",
+                "1.000 issue Grab" + rules_load + "#201 'p1' at #103 'crate', which it does not hold",
+                "1.000 enter Grab::PushActions(#201 'p1', #103 'crate', 0) [load 2]",
+                "1.000 push #201 'p1' action 4 move to (300.00, 100.00, -782.00) flag true newlist queue [4]",
+                "1.000 push #201 'p1' action 5 execute Take on #103 'crate' child 0 flag false append queue [4 5]",
+                "1.000 return Grab::PushActions",
+                "1.000 start #201 'p1' action 4 move from (0.00, 0.00, -782.00) to (300.00, 100.00, -782.00)",
+                "1.000 issue Grab" + rules_load + "#202 'p2' at #103 'crate', which it does not hold",
+                "1.000 enter Grab::PushActions(#202 'p2', #103 'crate', 0) [load 2]",
+                "1.000 push #202 'p2' action 6 move to (300.00, 100.00, -782.00) flag true newlist queue [6]",
+                "1.000 push #202 'p2' action 7 execute Take on #103 'crate' child 0 flag false append queue [6 7]",
+                "1.000 return Grab::PushActions",
+                "1.000 start #202 'p2' action 6 move from (-100.00, 100.00, -782.00) to (300.00, 100.00, -782.00)",
+                "1.000 issue Grab" + rules_load + "#203 'p3' at #103 'crate', which it does not hold",
+                "1.000 enter Grab::PushActions(#203 'p3', #103 'crate', 0) [load 2]",
+                "1.000 push #203 'p3' action 8 move to (300.00, 100.00, -782.00) flag true newlist queue [8]",
+                "1.000 push #203 'p3' action 9 execute Take on #103 'crate' child 0 flag false append queue [8 9]",
+                "1.000 return Grab::PushActions",
+                "1.000 start #203 'p3' action 8 move from (0.00, 200.00, -782.00) to (300.00, 100.00, -782.00)",
+                "1.000 issue KeepTarget to #201 'p1': its target #205 'p5' was deleted before the command ran",
+                "1.000 issue Walk to #205 'p5': deleted before the command ran",
+                "1.000 issue Walk" + walk_load + "#204 'p4' at floor (500.00, 0.00, -782.00)",
+                "1.000 enter Walk::CheckTarget(#204 'p4', floor (500.00, 0.00, -782.00), 0) [load 1]",
+                "1.000 return Walk::CheckTarget = true",
+                "1.000 enter Walk::PushActions(#204 'p4', floor (500.00, 0.00, -782.00), 0) [load 1]",
+                "1.000 push #204 'p4' action 10 move to (500.00, 0.00, -782.00) flag true newlist queue [10]",
+                "1.000 return Walk::PushActions",
+                "1.000 start #204 'p4' action 10 move from (1000.00, 0.00, -782.00) to (500.00, 0.00, -782.00)",
+                // At 4 s p4 stands at x = 700, the trigger's right edge, outside; at 4.05 s inside.
+                "4.050 trigger 'halt': #204 'p4' entered",
+                "4.050 enter Watch::OnTrigger('halt', #204 'p4') [load 3]",
+                "4.050 queue Rest for #204 'p4' at #204 'p4' child 0",
+                "4.050 return Watch::OnTrigger",
+                // The player's command, waiting since setup, runs first; the script's after it.
+                "4.050 issue Walk" + walk_load + "#204 'p4' at floor (1000.00, 0.00, -782.00)",
+                "4.050 enter Walk::CheckTarget(#204 'p4', floor (1000.00, 0.00, -782.00), 0) [load 1]",
+                "4.050 return Walk::CheckTarget = true",
+                "4.050 enter Walk::PushActions(#204 'p4', floor (1000.00, 0.00, -782.00), 0) [load 1]",
+                "4.050 push #204 'p4' action 11 move to (1000.00, 0.00, -782.00) flag true newlist queue [11]",
+                "4.050 remove #204 'p4' action 10 move: aborted at (695.00, 0.00, -782.00)",
+                "4.050 return Walk::PushActions",
+                "4.050 start #204 'p4' action 11 move from (695.00, 0.00, -782.00) to (1000.00, 0.00, -782.00)",
+                "4.050 issue Rest" + rules_load + "#204 'p4' at #204 'p4' child 0 from a script, which it does not hold",
+                "4.050 enter Rest::PushActions(#204 'p4', #204 'p4', 0) [load 2]",
+                "4.050 push #204 'p4' action 12 wait 2.000 s newlist queue [12]",
+                "4.050 remove #204 'p4' action 11 move: aborted at (695.00, 0.00, -782.00)",
+                "4.050 return Rest::PushActions",
+                "4.050 start #204 'p4' action 12 wait 2.000 s",
+                // p1 and p3 walk 316.23 units and arrive together; p1 comes first in spawn order.
+                "4.200 finish #201 'p1' action 4 move at (300.00, 100.00, -782.00)",
+                "4.200 finish #203 'p3' action 8 move at (300.00, 100.00, -782.00)",
+                "4.200 start #201 'p1' action 5 execute Take on #103 'crate' child 0 flag false",
+                "4.200 queue Take for #201 'p1' at #103 'crate' child 0",
+                "4.200 start #203 'p3' action 9 execute Take on #103 'crate' child 0 flag false",
+                "4.200 queue Take for #203 'p3' at #103 'crate' child 0",
+                "4.200 issue Take" + rules_load + "#201 'p1' at #103 'crate' child 0 from a script, which it does not hold",
+                "4.200 enter Take::PushActions(#201 'p1', #103 'crate', 0) [load 2]",
+                "4.200 delete #103 'crate'",
+                "4.200 return Take::PushActions",
+                "4.200 issue Take to #203 'p3': its target #103 'crate' was deleted before the command ran",
+                "5.000 finish #202 'p2' action 6 move at (300.00, 100.00, -782.00)",
+                "5.000 start #202 'p2' action 7 execute Take on #103 'crate' child 0 flag false",
+                "5.000 queue Take for #202 'p2' at #103 'crate' child 0",
+                "5.000 issue Take to #202 'p2': its target #103 'crate' was deleted before the command ran",
+                "6.050 finish #204 'p4' action 12 wait",
+            });
+    CHECK(record.back().find("trigger 0 'halt' inside 5\n") != std::string::npos);
+}
+
+// At 1 s: a trigger's callback deletes the person who entered; another's deletes a person later
+// in the same pass, whose entry is then never reported; a timer due in that tick uses the handle
+// to it; a command deletes its own caller and another then creates an object in the freed slot;
+// a command deletes its caller and then uses it, and is undone; a command deletes the caller of a
+// command after it in the same pass. No handle to a deleted object succeeds afterwards.
+TEST_CASE("Callbacks delete their own object, the object that triggered them and objects later in the same pass") {
+    const Root root("openem4-game-deletion");
+    root.write("Game/Command/orders.script", orders);
+    root.write("Game/Command/rules.script", std::string(rules) + R"(
+object VanishThenWait : CommandScript { VanishThenWait() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Game::RemoveGameObject(Caller); Caller->PushActionWait(ACTION_APPEND, 1.f); } };
+)");
+    root.write("Game/Mission/watch.script", R"(
+GameObject *gMarked;
+object Watch : MissionScript
+{
+	Watch() {}
+	void Start() { Mission::StartSingleTimer("Check", 1.f); }
+	void OnTrigger(const char *trigger, Actor *collider)
+	{
+		if (trigger == "mark") gMarked = (GameObject*)collider;
+		if (trigger == "pit") Game::RemoveGameObject((GameObject*)collider);
+		if (trigger == "cull") Game::RemoveGameObject(gMarked);
+	}
+	void OnTimer(const char *timer, float time) { gMarked->PushActionWait(ACTION_APPEND, 1.f); }
+};
+)");
+    content::E4mMap map = field({{401, "a", 0, 0}, {402, "b", 0, 500}, {403, "c", 0, 600}, {404, "d", 0, 1000}, {405, "e", 0, 1500}, {406, "f", 0, 2000}, {407, "g", 100, 2000}});
+    map.triggers = {square("pit", 100, -50, 200, 50), square("mark", 50, 450, 60, 650), square("cull", 100, 450, 200, 650)};
+    std::vector<game::Entity> slots;
+    const std::vector<std::string> record = everywhere([&](jobs::Scheduler* scheduler, const Drive& drive) {
+        game::Session session({root.path}, map, "field", scheduler);
+        session.load_commands();
+        session.load_mission("mod:Scripts/Game/Mission/watch.script");
+        session.issue("Walk", "a", 300, 0, 0);
+        session.issue("Walk", "b", 300, 500, 0);
+        session.issue("Walk", "c", 300, 600, 0);
+        session.issue("Keep", "d", 0, 0, 0);
+        session.issue("Vanish", "d", 0, 0, 1000);
+        session.issue("Make", "b", 0, 0, 1000);
+        session.issue("Use", "b", 0, 0, 1000);
+        session.issue("VanishThenWait", "e", 0, 0, 1000);
+        session.issue("Take", "f", "g", 1000);
+        session.issue("Walk", "g", 300, 2000, 1000);
+        const game::Entity d = session.find_object("d");
+        drive.to(session, 1000);
+        slots = {d, session.find_object("box")};
+        drive.to(session, 4000);
+        std::vector<std::string> out = from_first_issue(session.world().trace);
+        out.push_back(session.capture());
+        return out;
+    });
+    // The box took d's slot under the next version.
+    CHECK(entt::to_entity(slots[1]) == entt::to_entity(slots[0]));
+    CHECK(entt::to_version(slots[1]) == entt::to_version(slots[0]) + 1);
+    const std::string rules_load = " [load 2 mod:Scripts/Game/Command/rules.script from root 0] to ";
+    const std::vector<std::string> lines(record.begin() + 24, record.end() - 1);
+    REQUIRE(lines == std::vector<std::string>{
+                // b and c stand on mark's left edge at 0.5 s and on its right edge at 0.6 s.
+                "0.500 trigger 'mark': #402 'b' entered",
+                "0.500 enter Watch::OnTrigger('mark', #402 'b') [load 3]",
+                "0.500 return Watch::OnTrigger",
+                "0.500 trigger 'mark': #403 'c' entered",
+                "0.500 enter Watch::OnTrigger('mark', #403 'c') [load 3]",
+                "0.500 return Watch::OnTrigger",
+                "0.600 trigger 'mark': #402 'b' left",
+                "0.600 trigger 'mark': #403 'c' left",
+                "1.000 trigger 'pit': #401 'a' entered",
+                "1.000 enter Watch::OnTrigger('pit', #401 'a') [load 3]",
+                "1.000 delete #401 'a'",
+                "1.000 remove #401 'a' action 1 move: aborted at (100.00, 0.00, -782.00)",
+                "1.000 return Watch::OnTrigger",
+                // b's callback deletes c, which the pass then skips: c's entry is not reported.
+                "1.000 trigger 'cull': #402 'b' entered",
+                "1.000 enter Watch::OnTrigger('cull', #402 'b') [load 3]",
+                "1.000 delete #403 'c'",
+                "1.000 remove #403 'c' action 3 move: aborted at (100.00, 600.00, -782.00)",
+                "1.000 return Watch::OnTrigger",
+                // The timer due in the same tick holds the handle to c.
+                "1.000 timer fire 'Check'",
+                "1.000 enter Watch::OnTimer('Check', 1.000) [load 3]",
+                "1.000 error mod:Scripts/Game/Mission/watch.script:13:71: a Person handle (slot 4, generation 0) no longer names an object",
+                "1.000 error   in Watch::OnTimer at mod:Scripts/Game/Mission/watch.script:13:71",
+                "1.000 error   in (host) at mod:Scripts/Game/Mission/watch.script:13:7",
+                "1.000 rollback 0 changes",
+                "1.000 issue Vanish" + rules_load + "#404 'd' at floor (0.00, 0.00, -782.00), which it does not hold",
+                "1.000 enter Vanish::PushActions(#404 'd', floor (0.00, 0.00, -782.00), 0) [load 2]",
+                "1.000 delete #404 'd'",
+                "1.000 return Vanish::PushActions",
+                "1.000 issue Make" + rules_load + "#402 'b' at floor (0.00, 0.00, -782.00), which it does not hold",
+                "1.000 enter Make::PushActions(#402 'b', floor (0.00, 0.00, -782.00), 0) [load 2]",
+                "1.000 create #408 'box' from mod:Prototypes/box.e4p at (0.00, 0.00, 0.00)",
+                "1.000 return Make::PushActions",
+                // The kept handle to d does not name the box in its slot.
+                "1.000 issue Use" + rules_load + "#402 'b' at floor (0.00, 0.00, -782.00), which it does not hold",
+                "1.000 enter Use::PushActions(#402 'b', floor (0.00, 0.00, -782.00), 0) [load 2]",
+                "1.000 error mod:Scripts/Game/Command/rules.script:6:158: a Person handle (slot 5, generation 0) no longer names an object",
+                "1.000 error   in Use::PushActions at mod:Scripts/Game/Command/rules.script:6:158",
+                "1.000 error   in (host) at mod:Scripts/Game/Command/rules.script:6:75",
+                "1.000 rollback 0 changes",
+                // Deleted, its caller fails at once, and the undo brings it back.
+                "1.000 issue VanishThenWait" + rules_load + "#405 'e' at floor (0.00, 0.00, -782.00), which it does not hold",
+                "1.000 enter VanishThenWait::PushActions(#405 'e', floor (0.00, 0.00, -782.00), 0) [load 2]",
+                "1.000 delete #405 'e'",
+                "1.000 error mod:Scripts/Game/Command/rules.script:34:213: a Person handle (slot 6, generation 0) no longer names an object",
+                "1.000 error   in VanishThenWait::PushActions at mod:Scripts/Game/Command/rules.script:34:213",
+                "1.000 error   in (host) at mod:Scripts/Game/Command/rules.script:34:97",
+                "1.000 rollback 1 changes",
+                "1.000 issue Take" + rules_load + "#406 'f' at #407 'g', which it does not hold",
+                "1.000 enter Take::PushActions(#406 'f', #407 'g', 0) [load 2]",
+                "1.000 delete #407 'g'",
+                "1.000 return Take::PushActions",
+                "1.000 issue Walk to #407 'g': deleted before the command ran",
+                "2.000 trigger 'cull': #402 'b' left",
+                "3.000 finish #402 'b' action 2 move at (300.00, 500.00, -782.00)",
+            });
+    // e is back under its handle; a, c, d and g are gone; the box stands at the origin.
+    const std::string& capture = record.back();
+    CHECK(capture.find("'e' 'mod:Prototypes/person.e4p'") != std::string::npos);
+    CHECK(capture.find("'a' 'mod:") == std::string::npos);
+    CHECK(capture.find("'c' 'mod:") == std::string::npos);
+    CHECK(capture.find("'d' 'mod:") == std::string::npos);
+    CHECK(capture.find("'g' 'mod:") == std::string::npos);
+    CHECK(capture.find("trigger 0 'pit' inside\ntrigger 1 'mark' inside\ntrigger 2 'cull' inside\n") != std::string::npos);
+}
+
+// Actions queued behind a running one when the owner is deleted, when their target is deleted,
+// when a command replaces the queue and when the world unloads; a delete_owner pushed and removed
+// in one callback; an object deleted while its route is asked for.
+TEST_CASE("Pending actions go with their owner, their target, a replaced queue and an unloaded world") {
+    const Root root("openem4-game-pending");
+    root.write("Game/Command/orders.script", orders);
+    root.write("Game/Command/rules.script", std::string(rules) + R"(
+object PushDrop : CommandScript { PushDrop() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionDeleteOwner(ACTION_APPEND); Caller->PushActionWait(ACTION_REPLACEFIRST, 1.f); } };
+)");
+    const content::E4mMap map = field({{501, "k", 0, 0}, {502, "l", 0, 100}, {503, "m", 0, 200}, {504, "n", 0, 300}, {505, "o", 0, 400}, {506, "q", 0, 500},
+                                       {507, "h", 0, 600}, {508, "i", 0, 700}, {509, "j", 0, 800}});
+    const std::vector<std::string> record = everywhere([&](jobs::Scheduler* scheduler, const Drive& drive) {
+        game::Session session({root.path}, map, "field", scheduler);
+        session.load_commands();
+        session.issue("Errand", "k", 0, 0, 0);
+        session.issue("Fetch", "m", "crate", 0);
+        session.issue("PushDrop", "n", 0, 0, 0);
+        session.issue("Take", "l", "crate", 500);
+        session.issue("Take", "l", "k", 1000);
+        session.issue("Walk", "h", 300, 600, 2000);
+        session.issue("Walk", "i", 300, 700, 2000);
+        session.issue("Take", "j", "h", 2000);
+        session.issue("Errand", "o", 0, 0, 2000);
+        session.issue("Newlist", "o", 0, 0, 2000);
+        session.issue("Errand", "q", 0, 0, 3000);
+        drive.to(session, 3000);
+        std::vector<std::string> out{session.capture()};
+        session.unload_world();
+        const std::vector<std::string> lines = from_first_issue(session.world().trace);
+        out.insert(out.end(), lines.begin(), lines.end());
+        return out;
+    });
+    // At 3 s q walks with two waits queued behind its move.
+    CHECK(record[0].find("'q' 'mod:Prototypes/person.e4p' at 00000000 43fa0000 c4438000 commands 'Walk'\n"
+                         "  action 15 move to 447a0000 00000000 c4438000 flag false started 3000 from 00000000 43fa0000 c4438000\n"
+                         "  action 16 wait 1000\n  action 17 wait 2000\n") != std::string::npos);
+    // n's delete owner is pushed and removed in one callback; the crate m's execute names goes at
+    // 0.5 s and the command it issues at 1 s is dropped; k goes with its three actions; h goes at
+    // the tick its move starts, with its route; o's Errand is replaced in the tick it is pushed;
+    // the unload at 3 s discards q's route and nothing more is traced of its queue.
+    REQUIRE(std::vector(record.begin() + 1, record.end()) == std::vector<std::string>{
+                "0.000 issue Errand [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #501 'k' at floor (0.00, 0.00, -782.00), which it does not hold",
+                "0.000 enter Errand::PushActions(#501 'k', floor (0.00, 0.00, -782.00), 0) [load 1]",
+                "0.000 push #501 'k' action 1 move to (1000.00, 0.00, -782.00) flag false newlist queue [1]",
+                "0.000 push #501 'k' action 2 wait 1.000 s append queue [1 2]",
+                "0.000 push #501 'k' action 3 wait 2.000 s append queue [1 2 3]",
+                "0.000 return Errand::PushActions",
+                "0.000 start #501 'k' action 1 move from (0.00, 0.00, -782.00) to (1000.00, 0.00, -782.00)",
+                "0.000 issue Fetch [load 2 mod:Scripts/Game/Command/rules.script from root 0] to #503 'm' at #103 'crate', which it does not hold",
+                "0.000 enter Fetch::PushActions(#503 'm', #103 'crate', 0) [load 2]",
+                "0.000 push #503 'm' action 4 wait 1.000 s newlist queue [4]",
+                "0.000 push #503 'm' action 5 execute Take on #103 'crate' child 3 flag false append queue [4 5]",
+                "0.000 push #503 'm' action 6 wait 1.000 s append queue [4 5 6]",
+                "0.000 return Fetch::PushActions",
+                "0.000 start #503 'm' action 4 wait 1.000 s",
+                "0.000 issue PushDrop [load 2 mod:Scripts/Game/Command/rules.script from root 0] to #504 'n' at floor (0.00, 0.00, -782.00), which it does not hold",
+                "0.000 enter PushDrop::PushActions(#504 'n', floor (0.00, 0.00, -782.00), 0) [load 2]",
+                "0.000 push #504 'n' action 7 delete owner append queue [7]",
+                "0.000 push #504 'n' action 8 wait 1.000 s replacefirst queue [8]",
+                "0.000 remove #504 'n' action 7 delete owner: never started",
+                "0.000 return PushDrop::PushActions",
+                "0.000 start #504 'n' action 8 wait 1.000 s",
+                "0.500 issue Take [load 2 mod:Scripts/Game/Command/rules.script from root 0] to #502 'l' at #103 'crate', which it does not hold",
+                "0.500 enter Take::PushActions(#502 'l', #103 'crate', 0) [load 2]",
+                "0.500 delete #103 'crate'",
+                "0.500 return Take::PushActions",
+                "1.000 finish #503 'm' action 4 wait",
+                "1.000 finish #504 'n' action 8 wait",
+                "1.000 start #503 'm' action 5 execute Take on #103 'crate' child 3 flag false",
+                "1.000 queue Take for #503 'm' at #103 'crate' child 3",
+                "1.000 start #503 'm' action 6 wait 1.000 s",
+                "1.000 issue Take [load 2 mod:Scripts/Game/Command/rules.script from root 0] to #502 'l' at #501 'k', which it does not hold",
+                "1.000 enter Take::PushActions(#502 'l', #501 'k', 0) [load 2]",
+                "1.000 delete #501 'k'",
+                "1.000 remove #501 'k' action 1 move: aborted at (100.00, 0.00, -782.00)",
+                "1.000 remove #501 'k' action 2 wait: never started",
+                "1.000 remove #501 'k' action 3 wait: never started",
+                "1.000 return Take::PushActions",
+                "1.000 issue Take to #503 'm': its target #103 'crate' was deleted before the command ran",
+                "2.000 finish #503 'm' action 6 wait",
+                "2.000 issue Walk [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #507 'h' at floor (300.00, 600.00, -782.00)",
+                "2.000 enter Walk::CheckTarget(#507 'h', floor (300.00, 600.00, -782.00), 0) [load 1]",
+                "2.000 return Walk::CheckTarget = true",
+                "2.000 enter Walk::PushActions(#507 'h', floor (300.00, 600.00, -782.00), 0) [load 1]",
+                "2.000 push #507 'h' action 9 move to (300.00, 600.00, -782.00) flag true newlist queue [9]",
+                "2.000 return Walk::PushActions",
+                "2.000 start #507 'h' action 9 move from (0.00, 600.00, -782.00) to (300.00, 600.00, -782.00)",
+                "2.000 issue Walk [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #508 'i' at floor (300.00, 700.00, -782.00)",
+                "2.000 enter Walk::CheckTarget(#508 'i', floor (300.00, 700.00, -782.00), 0) [load 1]",
+                "2.000 return Walk::CheckTarget = true",
+                "2.000 enter Walk::PushActions(#508 'i', floor (300.00, 700.00, -782.00), 0) [load 1]",
+                "2.000 push #508 'i' action 10 move to (300.00, 700.00, -782.00) flag true newlist queue [10]",
+                "2.000 return Walk::PushActions",
+                "2.000 start #508 'i' action 10 move from (0.00, 700.00, -782.00) to (300.00, 700.00, -782.00)",
+                "2.000 issue Take [load 2 mod:Scripts/Game/Command/rules.script from root 0] to #509 'j' at #507 'h', which it does not hold",
+                "2.000 enter Take::PushActions(#509 'j', #507 'h', 0) [load 2]",
+                "2.000 delete #507 'h'",
+                "2.000 remove #507 'h' action 9 move: aborted at (0.00, 600.00, -782.00)",
+                "2.000 discard route for #507 'h' action 9: the object was deleted",
+                "2.000 return Take::PushActions",
+                "2.000 issue Errand [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #505 'o' at floor (0.00, 0.00, -782.00), which it does not hold",
+                "2.000 enter Errand::PushActions(#505 'o', floor (0.00, 0.00, -782.00), 0) [load 1]",
+                "2.000 push #505 'o' action 11 move to (1000.00, 0.00, -782.00) flag false newlist queue [11]",
+                "2.000 push #505 'o' action 12 wait 1.000 s append queue [11 12]",
+                "2.000 push #505 'o' action 13 wait 2.000 s append queue [11 12 13]",
+                "2.000 return Errand::PushActions",
+                "2.000 start #505 'o' action 11 move from (0.00, 400.00, -782.00) to (1000.00, 0.00, -782.00)",
+                "2.000 issue Newlist [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #505 'o' at floor (0.00, 0.00, -782.00), which it does not hold",
+                "2.000 enter Newlist::PushActions(#505 'o', floor (0.00, 0.00, -782.00), 0) [load 1]",
+                "2.000 push #505 'o' action 14 wait 5.000 s newlist queue [14]",
+                "2.000 remove #505 'o' action 11 move: aborted at (0.00, 400.00, -782.00)",
+                "2.000 remove #505 'o' action 12 wait: never started",
+                "2.000 remove #505 'o' action 13 wait: never started",
+                "2.000 return Newlist::PushActions",
+                "2.000 start #505 'o' action 14 wait 5.000 s",
+                "2.050 discard route for #508 'i' action 10: the topology changed since it was asked for; asking again",
+                "3.000 issue Errand [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #506 'q' at floor (0.00, 0.00, -782.00), which it does not hold",
+                "3.000 enter Errand::PushActions(#506 'q', floor (0.00, 0.00, -782.00), 0) [load 1]",
+                "3.000 push #506 'q' action 15 move to (1000.00, 0.00, -782.00) flag false newlist queue [15]",
+                "3.000 push #506 'q' action 16 wait 1.000 s append queue [15 16]",
+                "3.000 push #506 'q' action 17 wait 2.000 s append queue [15 16 17]",
+                "3.000 return Errand::PushActions",
+                "3.000 start #506 'q' action 15 move from (0.00, 500.00, -782.00) to (1000.00, 0.00, -782.00)",
+                "3.000 unload 2 mod:Scripts/Game/Command/rules.script",
+                "3.000 unload 1 mod:Scripts/Game/Command/orders.script",
+                "3.000 discard route for #506 'q' action 15: the world is unloading",
+            });
+}
+
+// Each insertion mode pushed at the tick a move starts, while its route is still asked for.
+TEST_CASE("The five insertion modes against a running move whose route is still asked for") {
+    const Root root("openem4-game-modes-route");
+    root.write("Game/Command/orders.script", orders);
+    const content::E4mMap map = field({{601, "r1", 0, 0}, {602, "r2", 0, 100}, {603, "r3", 0, 200}, {604, "r4", 0, 300}, {605, "r5", 0, 400}});
+    const std::vector<std::string> record = everywhere([&](jobs::Scheduler* scheduler, const Drive& drive) {
+        game::Session session({root.path}, map, "field", scheduler);
+        session.load_commands();
+        const char* modes[]{"Newlist", "Append", "Insert", "AfterFirst", "ReplaceFirst"};
+        for (int unit = 0; unit < 5; ++unit) {
+            const std::string name = "r" + std::to_string(unit + 1);
+            session.issue("Walk", name, 500, 100.0f * static_cast<float>(unit), 1000);
+            session.issue(modes[unit], name, 0, 0, 1000);
+        }
+        drive.to(session, 12000);
+        std::vector<std::string> out = from_first_issue(session.world().trace);
+        out.push_back(session.capture());
+        return out;
+    });
+    REQUIRE(std::vector(record.begin(), record.end() - 1) == std::vector<std::string>{
+                "1.000 issue Walk [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #601 'r1' at floor (500.00, 0.00, -782.00)",
+                "1.000 enter Walk::CheckTarget(#601 'r1', floor (500.00, 0.00, -782.00), 0) [load 1]",
+                "1.000 return Walk::CheckTarget = true",
+                "1.000 enter Walk::PushActions(#601 'r1', floor (500.00, 0.00, -782.00), 0) [load 1]",
+                "1.000 push #601 'r1' action 1 move to (500.00, 0.00, -782.00) flag true newlist queue [1]",
+                "1.000 return Walk::PushActions",
+                "1.000 start #601 'r1' action 1 move from (0.00, 0.00, -782.00) to (500.00, 0.00, -782.00)",
+                "1.000 issue Newlist [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #601 'r1' at floor (0.00, 0.00, -782.00), which it does not hold",
+                "1.000 enter Newlist::PushActions(#601 'r1', floor (0.00, 0.00, -782.00), 0) [load 1]",
+                "1.000 push #601 'r1' action 2 wait 5.000 s newlist queue [2]",
+                "1.000 remove #601 'r1' action 1 move: aborted at (0.00, 0.00, -782.00)",
+                "1.000 return Newlist::PushActions",
+                "1.000 start #601 'r1' action 2 wait 5.000 s",
+                "1.000 issue Walk [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #602 'r2' at floor (500.00, 100.00, -782.00)",
+                "1.000 enter Walk::CheckTarget(#602 'r2', floor (500.00, 100.00, -782.00), 0) [load 1]",
+                "1.000 return Walk::CheckTarget = true",
+                "1.000 enter Walk::PushActions(#602 'r2', floor (500.00, 100.00, -782.00), 0) [load 1]",
+                "1.000 push #602 'r2' action 3 move to (500.00, 100.00, -782.00) flag true newlist queue [3]",
+                "1.000 return Walk::PushActions",
+                "1.000 start #602 'r2' action 3 move from (0.00, 100.00, -782.00) to (500.00, 100.00, -782.00)",
+                "1.000 issue Append [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #602 'r2' at floor (0.00, 0.00, -782.00), which it does not hold",
+                "1.000 enter Append::PushActions(#602 'r2', floor (0.00, 0.00, -782.00), 0) [load 1]",
+                "1.000 push #602 'r2' action 4 wait 5.000 s append queue [*3 4]",
+                "1.000 return Append::PushActions",
+                "1.000 issue Walk [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #603 'r3' at floor (500.00, 200.00, -782.00)",
+                "1.000 enter Walk::CheckTarget(#603 'r3', floor (500.00, 200.00, -782.00), 0) [load 1]",
+                "1.000 return Walk::CheckTarget = true",
+                "1.000 enter Walk::PushActions(#603 'r3', floor (500.00, 200.00, -782.00), 0) [load 1]",
+                "1.000 push #603 'r3' action 5 move to (500.00, 200.00, -782.00) flag true newlist queue [5]",
+                "1.000 return Walk::PushActions",
+                "1.000 start #603 'r3' action 5 move from (0.00, 200.00, -782.00) to (500.00, 200.00, -782.00)",
+                "1.000 issue Insert [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #603 'r3' at floor (0.00, 0.00, -782.00), which it does not hold",
+                "1.000 enter Insert::PushActions(#603 'r3', floor (0.00, 0.00, -782.00), 0) [load 1]",
+                "1.000 push #603 'r3' action 6 wait 5.000 s insert queue [6 5]",
+                "1.000 suspend #603 'r3' action 5 at (0.00, 200.00, -782.00)",
+                "1.000 return Insert::PushActions",
+                "1.000 start #603 'r3' action 6 wait 5.000 s",
+                "1.000 issue Walk [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #604 'r4' at floor (500.00, 300.00, -782.00)",
+                "1.000 enter Walk::CheckTarget(#604 'r4', floor (500.00, 300.00, -782.00), 0) [load 1]",
+                "1.000 return Walk::CheckTarget = true",
+                "1.000 enter Walk::PushActions(#604 'r4', floor (500.00, 300.00, -782.00), 0) [load 1]",
+                "1.000 push #604 'r4' action 7 move to (500.00, 300.00, -782.00) flag true newlist queue [7]",
+                "1.000 return Walk::PushActions",
+                "1.000 start #604 'r4' action 7 move from (0.00, 300.00, -782.00) to (500.00, 300.00, -782.00)",
+                "1.000 issue AfterFirst [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #604 'r4' at floor (0.00, 0.00, -782.00), which it does not hold",
+                "1.000 enter AfterFirst::PushActions(#604 'r4', floor (0.00, 0.00, -782.00), 0) [load 1]",
+                "1.000 push #604 'r4' action 8 wait 5.000 s insertafterfirst queue [*7 8]",
+                "1.000 return AfterFirst::PushActions",
+                "1.000 issue Walk [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #605 'r5' at floor (500.00, 400.00, -782.00)",
+                "1.000 enter Walk::CheckTarget(#605 'r5', floor (500.00, 400.00, -782.00), 0) [load 1]",
+                "1.000 return Walk::CheckTarget = true",
+                "1.000 enter Walk::PushActions(#605 'r5', floor (500.00, 400.00, -782.00), 0) [load 1]",
+                "1.000 push #605 'r5' action 9 move to (500.00, 400.00, -782.00) flag true newlist queue [9]",
+                "1.000 return Walk::PushActions",
+                "1.000 start #605 'r5' action 9 move from (0.00, 400.00, -782.00) to (500.00, 400.00, -782.00)",
+                "1.000 issue ReplaceFirst [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #605 'r5' at floor (0.00, 0.00, -782.00), which it does not hold",
+                "1.000 enter ReplaceFirst::PushActions(#605 'r5', floor (0.00, 0.00, -782.00), 0) [load 1]",
+                "1.000 push #605 'r5' action 10 wait 5.000 s replacefirst queue [10]",
+                "1.000 remove #605 'r5' action 9 move: aborted at (0.00, 400.00, -782.00)",
+                "1.000 return ReplaceFirst::PushActions",
+                "1.000 start #605 'r5' action 10 wait 5.000 s",
+                "6.000 finish #601 'r1' action 2 wait",
+                "6.000 finish #602 'r2' action 3 move at (500.00, 100.00, -782.00)",
+                "6.000 finish #603 'r3' action 6 wait",
+                "6.000 finish #604 'r4' action 7 move at (500.00, 300.00, -782.00)",
+                "6.000 finish #605 'r5' action 10 wait",
+                "6.000 start #602 'r2' action 4 wait 5.000 s",
+                "6.000 start #603 'r3' action 5 move from (0.00, 200.00, -782.00) to (500.00, 200.00, -782.00)",
+                "6.000 start #604 'r4' action 8 wait 5.000 s",
+                "11.000 finish #602 'r2' action 4 wait",
+                "11.000 finish #603 'r3' action 5 move at (500.00, 200.00, -782.00)",
+                "11.000 finish #604 'r4' action 8 wait",
+            });
+}
+
+namespace {
+// Holds the route job of a move to y = held until opened.
+struct HeldRoute {
+    float held;
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool holding = false, open = false;
+
+    game::Route route(const game::RouteQuery& query) {
+        if (query.to[1] == held) {
+            std::unique_lock lock(mutex);
+            holding = true;
+            changed.notify_all();
+            changed.wait(lock, [&] { return open; });
+            holding = false;
+        }
+        return game::straight_route(query);
+    }
+    void until_holding() {
+        std::unique_lock lock(mutex);
+        changed.wait(lock, [&] { return holding; });
+    }
+    bool still_holding() {
+        const std::lock_guard lock(mutex);
+        return holding;
+    }
+    void release() {
+        {
+            const std::lock_guard lock(mutex);
+            open = true;
+        }
+        changed.notify_all();
+    }
+};
+}
+
+TEST_CASE("The tick boundary after an object with a route job running is deleted does not wait for that job") {
+    const Root root("openem4-game-held-route");
+    root.write("Game/Command/orders.script", orders);
+    root.write("Game/Command/rules.script", rules);
+    HeldRoute gate{.held = 600};
+    jobs::Scheduler scheduler(2);
+    game::Session session({root.path}, field({{507, "h", 0, 600}, {508, "i", 0, 700}, {509, "j", 0, 800}}), "field", &scheduler);
+    session.world().router = [&](const game::RouteQuery& query) { return gate.route(query); };
+    session.load_commands();
+    session.issue("Walk", "h", 300, 600, 1000);
+    session.issue("Walk", "i", 300, 700, 1000);
+    session.issue("Take", "j", "h", 1000);
+    session.run_until(1000);
+    gate.until_holding();
+    session.run_until(1050);
+    CHECK(gate.still_holding());
+    CHECK(position(session, "i") == game::Vec3{5, 700, -782});
+    gate.release();
+    const std::vector<std::string>& trace = session.world().trace;
+    CHECK(std::ranges::count(trace, std::string("1.000 discard route for #507 'h' action 1: the object was deleted")) == 1);
+    CHECK(std::ranges::count(trace, std::string("1.050 discard route for #508 'i' action 2: the topology changed since it was asked for; asking again")) == 1);
 }
 
 namespace {
