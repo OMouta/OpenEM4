@@ -1,4 +1,5 @@
 #include "content/error.hpp"
+#include "content/map.hpp"
 #include "content/prototype.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
@@ -24,6 +25,11 @@ struct Bytes {
 
     Bytes& u32(std::uint32_t value) {
         for (int i = 0; i < 4; ++i) data.push_back(static_cast<std::byte>(value >> (8 * i)));
+        return *this;
+    }
+    Bytes& u16(std::uint16_t value) {
+        data.push_back(static_cast<std::byte>(value & 0xFF));
+        data.push_back(static_cast<std::byte>(value >> 8));
         return *this;
     }
     Bytes& text(std::u16string_view value) {
@@ -265,8 +271,9 @@ TEST_CASE("A prototype resolves to its model and texture through logical paths")
     root.write("Prototypes/Props/crate.e4p", crate_prototype().data);
     root.write("Models/Props/crate.v3o", packed(pyramid_text).data);
     root.write("Models/Props/crate_skin.dds", dds_header(8, 4, "DXT5").data);
+    const std::array roots{root.path};
 
-    const content::PrototypeAssets assets = content::load_prototype(root.path, "mod:Prototypes/Props/crate.e4p");
+    const content::PrototypeAssets assets = content::load_prototype(roots, "mod:Prototypes/Props/crate.e4p");
     REQUIRE(assets.model_reference == "mod:Models/Props/crate.v3o");
     REQUIRE(assets.model.triangles.size() == 6);
     REQUIRE(assets.textures.size() == 1);
@@ -277,17 +284,17 @@ TEST_CASE("A prototype resolves to its model and texture through logical paths")
 
     SECTION("a missing texture names the model and surface") {
         std::filesystem::remove(root.path / "Models/Props/crate_skin.dds");
-        REQUIRE_THROWS_WITH(content::load_prototype(root.path, "mod:Prototypes/Props/crate.e4p"),
+        REQUIRE_THROWS_WITH(content::load_prototype(roots, "mod:Prototypes/Props/crate.e4p"),
                             ContainsSubstring("mod:Models/Props/crate.v3o surface 'crate_skin' texture 'crate_skin.dds'"));
     }
     SECTION("a damaged model names its logical path") {
         root.write("Models/Props/crate.v3o", bytes_of("D, 1, 2\r\n"));
-        REQUIRE_THROWS_WITH(content::load_prototype(root.path, "mod:Prototypes/Props/crate.e4p"),
+        REQUIRE_THROWS_WITH(content::load_prototype(roots, "mod:Prototypes/Props/crate.e4p"),
                             ContainsSubstring("mod:Models/Props/crate.v3o: V3O line 1"));
     }
     SECTION("references cannot leave the root") {
         root.write("Prototypes/Props/crate.e4p", crate_prototype(u"mod:Models/../../outside.v3o").data);
-        REQUIRE_THROWS_WITH(content::load_prototype(root.path, "mod:Prototypes/Props/crate.e4p"), ContainsSubstring("leaves the content root"));
+        REQUIRE_THROWS_WITH(content::load_prototype(roots, "mod:Prototypes/Props/crate.e4p"), ContainsSubstring("leaves the content root"));
         REQUIRE_THROWS_AS(content::resolve_logical(root.path, "C:/Windows/win.ini"), Error);
         REQUIRE_THROWS_AS(content::resolve_logical(root.path, "mod:C:/Windows/win.ini"), Error);
     }
@@ -301,7 +308,8 @@ TEST_CASE("The installed ambulance prototype reproduces the recorded model and t
     const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
     if (!data_directory) SKIP("OPENEM4_GAME_DATA is not set");
 
-    const content::PrototypeAssets assets = content::load_prototype(data_directory, "mod:Prototypes/Vehicles/Ambulance/itw.e4p");
+    const std::array<std::filesystem::path, 1> roots{data_directory};
+    const content::PrototypeAssets assets = content::load_prototype(roots, "mod:Prototypes/Vehicles/Ambulance/itw.e4p");
     REQUIRE(assets.model_reference == "mod:Models/Vehicles/Ambulance/itw.V3O");
     REQUIRE(assets.model.surfaces.size() == 1);
     REQUIRE(assets.model.vertices.size() == 1183);
@@ -322,5 +330,162 @@ TEST_CASE("The installed ambulance prototype reproduces the recorded model and t
     for (std::size_t axis = 0; axis < 3; ++axis) {
         REQUIRE(static_cast<std::int32_t>(std::floor(bounds[axis] / 100.0)) == (*assets.model.box)[axis]);
         REQUIRE(static_cast<std::int32_t>(std::ceil(bounds[axis + 3] / 100.0)) == (*assets.model.box)[axis + 3]);
+    }
+}
+
+namespace {
+constexpr std::string_view map_trailer = "sections the reader does not parse yet";
+
+// A map header with a 3 by 2 height grid, so a transposed read cannot pass.
+Bytes map_file(std::uint32_t revision, std::string_view terrain = "mod:Maps/shared.eft") {
+    Bytes file;
+    file.raw("EM3M").u32(0x103).u32(revision);
+    if (revision == 292) file.data.push_back(std::byte{1});
+    file.u32(77).u32(3).u32(2);
+    for (const std::uint16_t height : {100, 200, 300, 400, 500, 65535}) file.u16(height);
+    file.u32(static_cast<std::uint32_t>(terrain.size())).raw(terrain).data.push_back(std::byte{0});
+    for (int outline = 0; outline < 2; ++outline) {
+        file.u32(0x102).u32(3);
+        for (int value = 0; value < 9; ++value) file.u32(0x41200000);
+        file.u32(0xFFFFFF01);
+        for (int value = 0; value < 6; ++value) file.u32(0x41200000);
+    }
+    file.u32(5).u32(2);
+    file.text(u"mod:Prototypes/Props/crate.e4p").u16(0).text(u"mod:Prototypes/Props/lamp.e4p").u16(0);
+    return file.raw(map_trailer);
+}
+
+Bytes terrain_file(std::uint32_t columns, std::uint32_t rows) {
+    Bytes file;
+    file.u32(0).u32(0x101).u32(columns).u32(rows);
+    for (std::uint32_t y = 0; y < 16; ++y) {
+        for (std::uint32_t x = 0; x < 16; ++x) {
+            const std::uint32_t row = (y + 16 * rows - (16 - rows) / 2) % rows;
+            const std::uint32_t column = (x + 16 * columns - (16 - columns) / 2) % columns;
+            file.u32(row * columns + column);
+        }
+    }
+    file.data.resize(1040 + std::size_t{columns} * rows * 131072);
+    return file;
+}
+}
+
+TEST_CASE("An authored map header yields heights, the terrain reference and the prototype table") {
+    for (const std::uint32_t revision : {291u, 292u}) {
+        const content::E4mHeader map = content::read_e4m_header(map_file(revision).data);
+        REQUIRE(map.revision == revision);
+        REQUIRE(map.height_columns == 3);
+        REQUIRE(map.height_rows == 2);
+        REQUIRE(map.heights == std::vector<std::uint16_t>{100, 200, 300, 400, 500, 65535});
+        REQUIRE(map.terrain == "mod:Maps/shared.eft");
+        REQUIRE(map.prototypes == std::vector<std::string>{"mod:Prototypes/Props/crate.e4p", "mod:Prototypes/Props/lamp.e4p"});
+    }
+
+    SECTION("every truncation of the header is rejected") {
+        const std::vector<std::byte> good = map_file(292).data;
+        for (std::size_t size = 0; size < good.size() - map_trailer.size(); ++size) {
+            REQUIRE_THROWS_AS(content::read_e4m_header(std::span(good).first(size)), Error);
+        }
+    }
+    SECTION("other revisions and other files are named") {
+        REQUIRE_THROWS_WITH(content::read_e4m_header(map_file(261).data), ContainsSubstring("revision 261 is not supported"));
+        REQUIRE_THROWS_WITH(content::read_e4m_header(bytes_of("DDS and then some")), ContainsSubstring("EM3M"));
+    }
+    SECTION("a terrain name outside ASCII is rejected") {
+        REQUIRE_THROWS_WITH(content::read_e4m_header(map_file(291, "mod:Maps/stra\xDF" "e.eft").data), ContainsSubstring("encoding"));
+    }
+    SECTION("a height grid larger than the file is rejected") {
+        Bytes file;
+        file.raw("EM3M").u32(0x103).u32(291).u32(0).u32(4097).u32(4097).u32(0);
+        REQUIRE_THROWS_WITH(content::read_e4m_header(file.data), ContainsSubstring("height grid"));
+    }
+}
+
+TEST_CASE("A terrain file has its tile grid validated against its size and table") {
+    const std::vector<std::byte> good = terrain_file(3, 2).data;
+    const std::span<const std::byte> header = std::span(good).first(content::EftLayout::header_bytes);
+
+    const content::EftLayout layout = content::read_eft_layout(header, good.size());
+    REQUIRE(layout.columns == 3);
+    REQUIRE(layout.rows == 2);
+    REQUIRE(layout.tile_offset(0, 0) == 1040);
+    REQUIRE(layout.tile_offset(2, 1) == 1040 + 5 * 131072);
+
+    REQUIRE_THROWS_WITH(content::read_eft_layout(header, good.size() - 1), ContainsSubstring("should be 787472 bytes"));
+    REQUIRE_THROWS_AS(content::read_eft_layout(header.first(1039), good.size()), Error);
+
+    std::vector<std::byte> changed(header.begin(), header.end());
+    changed[16] = std::byte{4};  // First table entry. The centred 3 by 2 layout has tile 3 there.
+    REQUIRE_THROWS_WITH(content::read_eft_layout(changed, good.size()), ContainsSubstring("tile table entry is 4, the centred layout has 3"));
+
+    changed = std::vector<std::byte>(header.begin(), header.end());
+    changed[8] = std::byte{17};
+    REQUIRE_THROWS_WITH(content::read_eft_layout(changed, good.size()), ContainsSubstring("outside 1 to 16"));
+
+    changed = std::vector<std::byte>(header.begin(), header.end());
+    changed[4] = std::byte{2};
+    REQUIRE_THROWS_WITH(content::read_eft_layout(changed, good.size()), ContainsSubstring("EFT header starts with"));
+}
+
+TEST_CASE("A map finds its terrain across content roots in the order given") {
+    const TemporaryRoot root;
+    const std::array roots{root.path / "mod", root.path / "base"};
+    root.write("mod/Maps/yard.e4m", map_file(292).data);
+    root.write("base/Maps/shared.eft", terrain_file(3, 2).data);
+
+    SECTION("a terrain held only by the second root") {
+        const content::MapTerrain map = content::load_map_terrain(roots, "mod:Maps/yard.e4m");
+        REQUIRE(map.terrain_file == root.path / "base/Maps/shared.eft");
+        REQUIRE(map.terrain.columns == 3);
+        REQUIRE(map.terrain.rows == 2);
+        REQUIRE(map.map.prototypes.size() == 2);
+    }
+    SECTION("a terrain held by both roots comes from the first") {
+        root.write("mod/Maps/shared.eft", terrain_file(1, 1).data);
+        const content::MapTerrain map = content::load_map_terrain(roots, "mod:Maps/yard.e4m");
+        REQUIRE(map.terrain_file == root.path / "mod/Maps/shared.eft");
+        REQUIRE(map.terrain.columns == 1);
+    }
+    SECTION("a missing terrain names the map and the reference") {
+        std::filesystem::remove(root.path / "base/Maps/shared.eft");
+        REQUIRE_THROWS_WITH(content::load_map_terrain(roots, "mod:Maps/yard.e4m"),
+                            ContainsSubstring("mod:Maps/yard.e4m: 'mod:Maps/shared.eft' is in none of the 2 content roots"));
+    }
+    SECTION("a damaged terrain names its logical path") {
+        root.write("base/Maps/shared.eft", bytes_of("short"));
+        REQUIRE_THROWS_WITH(content::load_map_terrain(roots, "mod:Maps/yard.e4m"), ContainsSubstring("mod:Maps/shared.eft: EFT is shorter"));
+    }
+}
+
+// Needs a lawful installation with Los Angeles Mod v2.1. Set OPENEM4_GAME_DATA to the Data
+// directory and OPENEM4_LA_MOD to the mod directory to run it.
+TEST_CASE("Installed maps resolve the terrain files recorded in the local installation study") {
+    const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
+    const char* mod_directory = std::getenv("OPENEM4_LA_MOD");
+    if (!data_directory || !mod_directory) SKIP("OPENEM4_GAME_DATA and OPENEM4_LA_MOD are not both set");
+    const std::filesystem::path data = data_directory, mod = mod_directory;
+
+    const std::array base_only{data};
+    const content::MapTerrain mission = content::load_map_terrain(base_only, "mod:Maps/m01.e4m");
+    REQUIRE(mission.map.revision == 291);
+    REQUIRE(mission.map.height_columns == 513);
+    REQUIRE(mission.map.height_rows == 513);
+    REQUIRE(mission.map.prototypes.size() == 710);
+    REQUIRE(mission.map.prototypes.front() == "mod:Prototypes/Houses/Suburb - Apartment/rowhouse01.e4p");
+    REQUIRE(mission.terrain.columns == 5);
+    REQUIRE(mission.terrain.rows == 5);
+
+    const std::array with_mod{mod, data};
+    const content::MapTerrain freeplay = content::load_map_terrain(with_mod, "mod:Maps/freeplay.e4m");
+    REQUIRE(freeplay.map.revision == 292);
+    REQUIRE(freeplay.map.terrain == "mod:Maps/lamod_freeplay.eft");
+    REQUIRE(freeplay.terrain_file == mod / "Maps/lamod_freeplay.eft");
+
+    for (const char* name : {"mod:Maps/lamod01.e4m", "mod:Maps/lamod02.e4m", "mod:Maps/lamod08.e4m"}) {
+        const content::MapTerrain campaign = content::load_map_terrain(with_mod, name);
+        REQUIRE(campaign.map.terrain == "mod:Maps/campaign.eft");
+        REQUIRE(campaign.terrain_file == data / "Maps/campaign.eft");
+        REQUIRE(campaign.terrain.columns == 16);
+        REQUIRE(campaign.terrain.rows == 16);
     }
 }
