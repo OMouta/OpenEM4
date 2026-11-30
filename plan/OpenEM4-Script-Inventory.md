@@ -482,6 +482,7 @@ Each probe is a small authored script in a test mod, run on the hashed executabl
 11. **Errors.** A command whose unexecuted method has a syntax error; a `bool` callback that falls off its end; a call to an undeclared function in a branch taken once. Decides load-time against run-time failure and the value of a missing return.
 12. **Callback parameters.** Log `Parameters[n]` and write one through `pValue` in `OnPreAction` for a lift and a move. Decides what missions 15, 17 and 18 change.
 13. **State after reload.** Mission 01 saved mid-mission and loaded, with a member written by `SerializeTo` and one not. Decides what survives.
+14. **Insertion modes.** A command that pushes a move and two waits; while the move runs, a second command that pushes a short wait with each of `ACTION_NEWLIST`, `ACTION_APPEND`, `ACTION_INSERT`, `ACTION_INSERTAFTERFIRST` and `ACTION_REPLACEFIRST`, logging `GetNumActions` and `IsCurrentAction` before and after and the unit's position until it is idle. Decides whether each mode aborts, suspends or keeps the running action, what happens to the pending ones, and whether a suspended move resumes.
 
 ## Appendix A. Construct counts
 

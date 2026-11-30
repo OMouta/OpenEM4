@@ -1,0 +1,603 @@
+#include "game/session.hpp"
+#include "content/e4p.hpp"
+#include "content/files.hpp"
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <functional>
+#include <initializer_list>
+#include <stdexcept>
+
+namespace game {
+namespace {
+using script::Handle;
+using script::HostCall;
+using script::HostError;
+using script::TypeId;
+using script::Value;
+
+std::string lower(std::string_view text) {
+    std::string result(text);
+    for (char& c : result) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return result;
+}
+
+// Engine constants. The values are this host's own: the scripts use these names only as named
+// constants, never as numbers (inventory section 4 and Appendix B), so any distinct values
+// serve. Constants that scripts combine with | get one bit each.
+void flags(script::Host& host, std::initializer_list<std::string_view> names) {
+    std::int32_t bit = 1;
+    for (const std::string_view name : names) {
+        host.add_constant(name, bit);
+        bit <<= 1;
+    }
+}
+
+void enumeration(script::Host& host, std::initializer_list<std::string_view> names, std::int32_t first) {
+    for (const std::string_view name : names) host.add_constant(name, first++);
+}
+
+// In the order of Kind.
+constexpr std::string_view actor_names[]{"ACTOR_FLOOR", "ACTOR_OBJECT", "ACTOR_HOUSE", "ACTOR_OPEN_HOUSE", "ACTOR_VEHICLE", "ACTOR_PERSON", "ACTOR_PATH", "ACTOR_SPAWNPOINT", "ACTOR_VIRTUAL"};
+std::int32_t actor_flag(Kind kind) { return std::int32_t{1} << static_cast<int>(kind); }
+
+enum MoveMode : std::int32_t { MOVE_ABORT, MOVE_HOUSE_TO_HOUSE, MOVE_HOUSE_TO_POSITION, MOVE_INTO_HOUSE, MOVE_TO_POSITION };
+
+// Callbacks the engine evidently calls on a mission by name (inventory section 3). The world
+// calls the constructor, Start and OnTimer; a trace lists the others a mission defines.
+constexpr std::string_view mission_callbacks[]{
+    "GetMissionState", "GetFailReason", "GetFailComment", "GetSuccessComment", "SerializeTo", "SerializeFrom", "OnPreAction", "OnPostAction",
+    "OnAbortAction", "OnPathFinished", "OnTrigger", "OnCameraTransitionFinished", "OnSquadVehicleArrived", "OnSquadArrived", "OnMissionLeft",
+    "Update", "OnStartBurning", "OnStopBurning", "OnExplode", "OnPostCommand", "OnCheckCommand", "OnPreCommand", "OnPhysicsEvent",
+    "OnCheckMoveCollision", "GetRating", "OnHit", "OnCollision", "OnPersonInjured", "OnPersonKilled", "OnHalt", "OnRedirectVehicle",
+    "OnActionTag", "OnCountDownEnded", "OnJumpToEntryPoint", "OnLoadSavegame", "OnUnitSelected", "OnVehicleBrowserOpened",
+    "OnVehicleBrowserClicked", "OnHeliHasReachedFollowTarget", "OnDummyRifleShoot", "OnCheckSendToTarget", "OnObjectFullburned",
+    "OnClickedElement", "OnKey0", "OnKey8",
+};
+
+Kind kind_of(std::uint32_t map_type) {
+    switch (map_type) {
+    case 4: return Kind::house;
+    case 8: return Kind::vehicle;
+    case 16: return Kind::person;
+    case 8192: return Kind::open_house;
+    default: return Kind::object;
+    }
+}
+
+void collect_commands(const content::E4pElement& element, std::string_view parent, std::vector<std::string>& names) {
+    if (element.name == "command" && parent == "commands") {
+        if (const auto* name = element.attribute("name"); name && std::holds_alternative<std::string>(*name)) names.push_back(std::get<std::string>(*name));
+    }
+    for (const content::E4pElement& child : element.children) collect_commands(child, element.name, names);
+}
+
+std::string root_label(const std::filesystem::path& root) {
+    const std::filesystem::path name = root.filename().empty() ? root.parent_path().filename() : root.filename();
+    return name.generic_string();
+}
+
+std::string number(double value) {
+    char text[64];
+    std::snprintf(text, sizeof text, "%.3f", value);
+    return text;
+}
+}
+
+struct Session::State {
+    std::vector<std::filesystem::path> roots;
+    World world = make_world();
+    std::uint32_t height_columns = 0;
+    std::uint32_t height_rows = 0;
+    std::vector<std::uint16_t> heights;
+
+    script::Host host;
+    std::unique_ptr<script::Runtime> runtime;
+    std::vector<Load> loads;
+    std::size_t loading = 0;  // The load whose constructors are running.
+    std::vector<Command> commands;               // Every CommandScript part made, constructed or not.
+    std::map<std::string, std::size_t> by_name;  // Lower-case name to the command that answers to it.
+    std::vector<std::string> missions;           // Every MissionScript part made.
+    std::optional<std::size_t> mission;          // The load holding the running mission.
+    std::string mission_object;
+    std::optional<Vec3> click;  // The floor point of the command being issued.
+    std::map<std::string, std::size_t> executed;
+    bool failed = false;
+
+    TypeId actor = 0, game_object = 0, person = 0, vehicle = 0, command_script = 0, mission_script = 0, vector = 0, move_result = 0;
+
+    State(std::vector<std::filesystem::path> search, const content::E4mMap& map, std::string_view map_name);
+
+    void add(const std::string& signature, std::function<Value(HostCall&)> function) {
+        host.add(signature, [this, signature, function = std::move(function)](HostCall& call) {
+            ++executed[signature];
+            return function(call);
+        });
+    }
+
+    TypeId type_of(Kind kind) const {
+        switch (kind) {
+        case Kind::floor: return actor;
+        case Kind::person: return person;
+        case Kind::vehicle: return vehicle;
+        default: return game_object;
+        }
+    }
+    script::Object handle_of(std::size_t index) const {
+        const Object& object = world.objects[index];
+        const TypeId type = type_of(object.kind);
+        return {type, Handle{type, static_cast<std::uint32_t>(index), object.generation}};
+    }
+    // The world object a handle names. The runtime has checked that a non-null one is alive.
+    std::size_t object_at(const Handle& handle, const char* what) const {
+        if (handle.type == 0) throw HostError(std::string(what) + " is null");
+        if (handle.type == command_script || handle.type == mission_script) throw HostError(std::string(what) + " is a script object, not a world object");
+        return handle.index;
+    }
+    std::size_t self(const HostCall& call) const { return object_at(std::get<script::Object>(call.self).handle, "the object"); }
+    Command& command(const HostCall& call) { return commands.at(std::get<script::Object>(call.self).handle.index); }
+
+    Value make_vector(const HostCall& call, Vec3 point) const {
+        Value made = call.record(vector);
+        auto& fields = std::get<script::Record>(made).store->slots;
+        for (std::size_t i = 0; i < 3; ++i) fields[i] = point[i];
+        return made;
+    }
+    static Vec3 point_of(const Value& value) {
+        const auto& fields = std::get<script::Record>(value).store->slots;
+        return {std::get<float>(fields[0]), std::get<float>(fields[1]), std::get<float>(fields[2])};
+    }
+    static Insert insertion(std::int32_t mode) {
+        if (mode < 0 || mode > static_cast<std::int32_t>(Insert::replace_first)) throw HostError("insertion mode " + std::to_string(mode) + " is not an ACTION_* constant");
+        return static_cast<Insert>(mode);
+    }
+
+    void register_host();
+
+    float ground(float x, float y) const {
+        if (heights.empty()) return 0;
+        // As content::E4mMap::ground_point: 32768 units centred on the origin, first row at the largest y.
+        const auto clamp = [](double value, std::uint32_t count) { return std::clamp(value, 0.0, static_cast<double>(count - 1)); };
+        const double column = clamp((static_cast<double>(x) + 16384) / 32768 * (height_columns - 1), height_columns);
+        const double row = clamp((16384 - static_cast<double>(y)) / 32768 * (height_rows - 1), height_rows);
+        const auto c0 = static_cast<std::uint32_t>(column), r0 = static_cast<std::uint32_t>(row);
+        const std::uint32_t c1 = std::min(c0 + 1, height_columns - 1), r1 = std::min(r0 + 1, height_rows - 1);
+        const auto z = [&](std::uint32_t c, std::uint32_t r) { return static_cast<double>(heights[std::size_t{r} * height_columns + c]) / 16 - 2032; };
+        const double fc = column - c0, fr = row - r0;
+        const double top = z(c0, r0) + (z(c1, r0) - z(c0, r0)) * fc;
+        const double bottom = z(c0, r1) + (z(c1, r1) - z(c0, r1)) * fc;
+        return static_cast<float>(top + (bottom - top) * fr);
+    }
+
+    void report(const script::RuntimeError& error) {
+        const std::string text = error.what();
+        for (std::size_t start = 0; start < text.size();) {
+            const std::size_t end = std::min(text.find('\n', start), text.size());
+            note(world, "error " + text.substr(start, end - start));
+            start = end + 1;
+        }
+    }
+
+    std::string describe(const Value& value) const {
+        if (std::holds_alternative<std::monostate>(value)) return "";
+        if (const auto* x = std::get_if<bool>(&value)) return *x ? " = true" : " = false";
+        if (const auto* x = std::get_if<std::int32_t>(&value)) return " = " + std::to_string(*x);
+        if (const auto* x = std::get_if<float>(&value)) return " = " + number(*x);
+        if (const auto* x = std::get_if<double>(&value)) return " = " + number(*x);
+        if (const auto* x = std::get_if<script::String>(&value)) return x->chars ? " = '" + x->chars->text + "'" : " = null";
+        return " = (value)";
+    }
+
+    // Runs one callback. A failure is traced and undone, and the run goes on.
+    std::optional<Value> callback(std::size_t load, const std::string& object, const std::string& method, std::vector<Value> arguments, const std::string& shown) {
+        const std::string name = object + "::" + method;
+        note(world, "enter " + name + "(" + shown + ") [load " + std::to_string(load + 1) + "]");
+        begin(world);
+        try {
+            const Value result = runtime->call(*loads[load].module, object, method, arguments);
+            commit(world);
+            note(world, "return " + name + describe(result));
+            settle(world);
+            return result;
+        } catch (const script::RuntimeError& error) {
+            const std::size_t undone = rollback(world);
+            report(error);
+            note(world, "rollback " + std::to_string(undone) + " changes");
+            failed = true;
+            settle(world);
+            return std::nullopt;
+        } catch (...) {
+            rollback(world);
+            throw;
+        }
+    }
+
+    Load& load(std::string_view logical) {
+        const std::filesystem::path file = content::find_logical(roots, logical);
+        const content::Lookup lookup = content::trace_logical(roots, logical);
+        const auto selected = std::ranges::find(lookup.candidates, file, &content::Candidate::file);
+        const auto root = static_cast<std::size_t>(std::ranges::find(roots, selected->root) - roots.begin());
+        loading = loads.size();
+        loads.push_back({std::string(logical), root, nullptr});
+        note(world, "load " + std::to_string(loading + 1) + " " + std::string(logical) + " from root " + std::to_string(root));
+        begin(world);
+        try {
+            loads.back().module = runtime->load(roots, logical, static_cast<std::int32_t>(loading + 1));
+        } catch (...) {
+            rollback(world);
+            loads.pop_back();
+            throw;
+        }
+        const std::vector<script::RuntimeError>& errors = loads.back().module->errors();
+        for (const script::RuntimeError& error : errors) report(error);
+        // A file that loads with errors keeps no change its constructors made to the world.
+        if (errors.empty()) {
+            commit(world);
+        } else if (const std::size_t undone = rollback(world); undone > 0) {
+            note(world, "rollback " + std::to_string(undone) + " changes");
+        }
+        return loads.back();
+    }
+
+    // Names the constructed commands of the newest load. The first command loaded under a name,
+    // compared without case, answers to it (probes 2 and 3).
+    void name_commands() {
+        const std::size_t load = loads.size() - 1;
+        for (const script::Module::Instance& instance : loads[load].module->instances()) {
+            if (instance.error || instance.part.handle.type != command_script) continue;
+            const auto [found, added] = by_name.try_emplace(lower(instance.name), instance.part.handle.index);
+            if (!added) {
+                note(world, "duplicate " + instance.name + " [load " + std::to_string(load + 1) + "]: " + commands[found->second].name + " [load " +
+                                std::to_string(commands[found->second].load + 1) + "] keeps the name");
+            }
+        }
+    }
+
+    void fire(const Timer& timer) {
+        if (!mission) {
+            note(world, "timer '" + timer.name + "' has no mission to call");
+            return;
+        }
+        if (!loads[*mission].module->defines(mission_object, "OnTimer")) {
+            note(world, "timer '" + timer.name + "': the mission has no OnTimer");
+            return;
+        }
+        // OnTimer's second argument is the timer's period. Only 3 of 35 installed missions read
+        // it, and what the original passes is unknown (probe 8).
+        const float period = static_cast<float>(timer.period_ms) / 1000;
+        callback(*mission, mission_object, "OnTimer", {script::text(timer.name), period}, "'" + timer.name + "', " + number(period));
+    }
+};
+
+Session::State::State(std::vector<std::filesystem::path> search, const content::E4mMap& map, std::string_view map_name) : roots(std::move(search)) {
+    height_columns = map.height_columns;
+    height_rows = map.height_rows;
+    heights = map.heights;
+
+    // An object's commands are the map's list, or its prototype's when the map's is empty. In the
+    // 12 placed objects of the base maps that have a list, the list replaces the prototype's;
+    // whether an empty one means none or the prototype's is not known.
+    std::map<std::string, std::vector<std::string>> prototype_commands;
+    std::size_t counts[6]{};
+    for (const content::E4mObject& placed : map.objects) {
+        Object object;
+        object.kind = kind_of(placed.type);
+        object.map_id = placed.id;
+        object.name = placed.name;
+        object.prototype = placed.prototype;
+        object.position = placed.position;
+        object.commands = placed.commands;
+        if (object.commands.empty()) {
+            auto [found, added] = prototype_commands.try_emplace(placed.prototype);
+            if (added) {
+                try {
+                    collect_commands(content::read_e4p(content::read_file(content::find_logical(roots, placed.prototype))).root, "", found->second);
+                } catch (const content::Error& error) {
+                    note(world, "prototype " + placed.prototype + " gives no commands: " + error.what());
+                }
+            }
+            object.commands = found->second;
+        }
+        ++counts[static_cast<int>(object.kind)];
+        world.objects.push_back(std::move(object));
+    }
+    note(world, "map " + std::string(map_name) + ": " + std::to_string(map.objects.size()) + " objects, " + std::to_string(counts[static_cast<int>(Kind::person)]) +
+                    " persons, " + std::to_string(counts[static_cast<int>(Kind::vehicle)]) + " vehicles, " + std::to_string(counts[static_cast<int>(Kind::house)]) + " houses");
+    for (std::size_t i = 0; i < roots.size(); ++i) note(world, "root " + std::to_string(i) + " " + root_label(roots[i]));
+    note(world, "step " + number(static_cast<double>(world.step_ms) / 1000) + " s, persons move " + number(world.person_speed) + " units/s, vehicles " +
+                    number(world.vehicle_speed));
+
+    register_host();
+    runtime = std::make_unique<script::Runtime>(host);
+}
+
+void Session::State::register_host() {
+    actor = host.add_class("Actor");
+    game_object = host.add_class("GameObject", "Actor");
+    person = host.add_class("Person", "GameObject");
+    vehicle = host.add_class("Vehicle", "GameObject");
+    // Types without functions, so that a script declaring them loads (mission 01's fields).
+    host.add_class("Path");
+    host.add_class("GameObjectList");
+    command_script = host.add_class("CommandScript");
+    mission_script = host.add_class("MissionScript");
+    vector = host.add_struct("struct Vector { float x; float y; float z; };");
+    // What CheckMoveConditions returns, with the fields base MoveTo reads. The class of
+    // EnterHouse and LeaveHouse is not known; scripts only take their address.
+    move_result = host.add_struct(
+        "struct MoveResult { int Mode; Vector Target; Vector Intermediate1; Vector Intermediate2; GameObject EnterHouse; GameObject LeaveHouse; bool UnInstall; "
+        "bool BasketDown; };");
+
+    host.add_constant("NULL", 0);
+    enumeration(host, {"ACTION_NEWLIST", "ACTION_APPEND", "ACTION_INSERT", "ACTION_INSERTAFTERFIRST", "ACTION_REPLACEFIRST"}, 0);
+    for (std::size_t i = 0; i < std::size(actor_names); ++i) host.add_constant(actor_names[i], std::int32_t{1} << i);
+    enumeration(host, {"MOVE_ABORT", "MOVE_HOUSE_TO_HOUSE", "MOVE_HOUSE_TO_POSITION", "MOVE_INTO_HOUSE", "MOVE_TO_POSITION"}, 0);
+    // The families command constructors pass to their set-up calls.
+    flags(host, {"RESTRICT_BULLDOZABLE", "RESTRICT_BURNING", "RESTRICT_COOLABLE", "RESTRICT_CUTABLE", "RESTRICT_FLOTSAM", "RESTRICT_HASCHAINSAW",
+                 "RESTRICT_HASFIREAXE", "RESTRICT_HASFIREEXT", "RESTRICT_HASFIREHOSE", "RESTRICT_HASFLASHGRENADE", "RESTRICT_HASJUMPPAD",
+                 "RESTRICT_HASROADBLOCK", "RESTRICT_HASSHEARS", "RESTRICT_IDLE", "RESTRICT_NOTARRESTED", "RESTRICT_NOTBURNING", "RESTRICT_NOTDESTROYED",
+                 "RESTRICT_NOTINJURED", "RESTRICT_NOTLINKED", "RESTRICT_PULLABLE", "RESTRICT_RECOVERABLE", "RESTRICT_SELFEXECUTE", "RESTRICT_SHOOTABLE",
+                 "RESTRICT_TRANSPORTABLE", "RESTRICT_USABLE"});
+    flags(host, {"RESTRICT2_CANBEPICKEDUP", "RESTRICT2_ISHYDRANT", "RESTRICT2_ISHYDRANTORSELF"});
+    flags(host, {"CPE_ACCESSIBLE_HOUSE", "CPE_ASKABLE_PERSON", "CPE_CAR_W_ENCLOSED_PERSON", "CPE_COOLABLE_OBJECTS", "CPE_CUTABLE_OBJECTS",
+                 "CPE_DROWNING_PERSONS", "CPE_EXTINGUISHABLE_OBJECTS", "CPE_FREE_DLK", "CPE_FREE_HOSE_CONNECTION", "CPE_HOUSE_FOR_JUMPPAD",
+                 "CPE_INJURED_PERSON", "CPE_LOCKED_HOUSE", "CPE_NONIJURED_PERSON", "CPE_OBJECTS_PULLABLE", "CPE_REPAIRABLE_CAR",
+                 "CPE_USABLE_WM_OBJECTS", "CPE_WOUNDED_SQUAD"});
+    flags(host, {"OF_ACCESSIBLE", "OF_BLOCKED", "OF_CARRYABLE_BY_BULLDOZER", "OF_COOLABLE", "OF_CUTABLE", "OF_FLOTSAM", "OF_HAS_CHAINSAW",
+                 "OF_HAS_FIREAXE", "OF_HAS_FIRE_EXTINGUISHER", "OF_HAS_FLASHGRENADE", "OF_HAS_HOSE", "OF_HAS_JUMPPAD", "OF_HAS_ROADBLOCK",
+                 "OF_HAS_SHEARS", "OF_HIDDEN", "OF_PERSON_ENCLOSED", "OF_PULLABLE", "OF_RECOVERABLE", "OF_SHOOTABLE", "OF_TRANSPORTABLE", "OF_USABLE",
+                 "OF_USABLE_WITH_MEGAPHONE"});
+    host.add_constant("EQUIP_NONE", 0);
+    flags(host, {"EQUIP_BOTTLE", "EQUIP_CHAINSAW", "EQUIP_DEALERCASE", "EQUIP_DUMMYRIFLE", "EQUIP_EMERGENCY_CASE", "EQUIP_FIREAXE", "EQUIP_FIREHOSE",
+                 "EQUIP_FIRE_EXTINGUISHER", "EQUIP_FLASHGRENADE", "EQUIP_JUMPPAD", "EQUIP_PISTOL", "EQUIP_REDIRECTSIGN", "EQUIP_RIFLE", "EQUIP_ROADBLOCK",
+                 "EQUIP_SHEARS", "EQUIP_STARTERFLAG", "EQUIP_THW_CASE", "EQUIP_TVCAMERA"});
+    // Literal group IDs in the scripts run from 19 to 98, which suggests the engine's own groups
+    // lie below 19.
+    enumeration(host, {"CGROUP_ARREST", "CGROUP_CANNON_WAW", "CGROUP_CARRY_PERSON", "CGROUP_CRANE", "CGROUP_DLK_BASKET", "CGROUP_DOG",
+                       "CGROUP_DRAW_WEAPON", "CGROUP_FIREHOSE", "CGROUP_GETEQUIPMENT", "CGROUP_INSTALL", "CGROUP_LIGHT", "CGROUP_PICKUP",
+                       "CGROUP_PULLING", "CGROUP_SEARCHLIGHT", "CGROUP_SHIPDROP", "CGROUP_UNLOADVEHICLE"},
+                1);
+    enumeration(host, {"CFN_FAIL", "CFN_NEEDED"}, 1);
+
+    host.alive = [this](const Handle& handle) {
+        if (handle.type == command_script) return handle.index < commands.size() && handle.generation == 1;
+        if (handle.type == mission_script) return handle.index < missions.size() && handle.generation == 1;
+        if (handle.index >= world.objects.size()) return false;
+        const Object& object = world.objects[handle.index];
+        return object.live && object.generation == handle.generation && type_of(object.kind) == handle.type;
+    };
+
+    // The engine's rewrite gives each object's base constructor the class's and the object's
+    // names (inventory section 3). Every object of a command file gets its own command.
+    add("CommandScript(const char*, const char*)", [this](HostCall& call) -> Value {
+        const std::string name(call.text(1));
+        note(world, "enter " + name + "::" + name + "() [load " + std::to_string(loading + 1) + "]");
+        const auto index = static_cast<std::uint32_t>(commands.size());
+        commands.push_back({name, loading, 0, {}});
+        return script::Object{command_script, Handle{command_script, index, 1}};
+    });
+    add("void CommandScript::SetValidTargets(int)", [this](HostCall& call) -> Value {
+        command(call).valid_targets = call.integer(0);
+        return {};
+    });
+    // The other set-up calls of command constructors. They configure the command bar, cursor and
+    // which units offer the command, none of which a headless world has, so they are kept on the
+    // command as called.
+    struct Setter {
+        const char* name;
+        const char* parameter;
+    };
+    constexpr Setter setters[]{
+        {"SetGroupID", "int"}, {"SetCursor", "const char*"}, {"SetIcon", "const char*"}, {"SetRestrictions", "int"}, {"SetPossibleCallers", "int"},
+        {"SetPriority", "int"}, {"SetGroupLeader", "bool"}, {"SetDeselectCaller", "bool"}, {"SetSelfClickActivation", "bool"},
+        {"SetHighlightingEnabled", "bool"}, {"SetNeedsCarWithFlagSet", "int"}, {"SetDoubleClickable", "bool"}, {"SetPossibleExists", "int"},
+        {"SetPossibleEquipment", "int"}, {"SetKeepAsCurrentCommand", "bool"}, {"SetNeedsConnectedHose", "int"}, {"SetRestrictions2", "int"},
+        {"SetActivationByLeftClick", "bool"},
+    };
+    for (const Setter& setter : setters) {
+        add(std::string("void CommandScript::") + setter.name + "(" + setter.parameter + ")", [this, setter](HostCall& call) -> Value {
+            const std::string_view parameter = setter.parameter;
+            const std::string value = parameter == "int" ? std::to_string(call.integer(0)) : parameter == "bool" ? (call.boolean(0) ? "true" : "false") : std::string(call.text(0));
+            command(call).settings.push_back(std::string(setter.name) + "(" + value + ")");
+            return {};
+        });
+    }
+
+    add("MissionScript(const char*, const char*)", [this](HostCall& call) -> Value {
+        const std::string name(call.text(1));
+        note(world, "enter " + name + "::" + name + "() [load " + std::to_string(loading + 1) + "]");
+        const auto index = static_cast<std::uint32_t>(missions.size());
+        missions.push_back(name);
+        return script::Object{mission_script, Handle{mission_script, index, 1}};
+    });
+
+    add("Vector(float, float, float)", [this](HostCall& call) -> Value {
+        return make_vector(call, {static_cast<float>(call.real(0)), static_cast<float>(call.real(1)), static_cast<float>(call.real(2))});
+    });
+
+    add("int Actor::GetType()", [this](HostCall& call) -> Value { return actor_flag(world.objects[self(call)].kind); });
+    // This world attaches no hoses, so no object has one. Scripts test the ID with > 0.
+    add("int GameObject::GetFirehoseID()", [this](HostCall& call) -> Value {
+        self(call);
+        return 0;
+    });
+    // Command names compare without case: base scripts name 10 commands in another case, such as
+    // putincar (inventory section 3, probe 2).
+    add("bool GameObject::HasCommand(const char*)", [this](HostCall& call) -> Value {
+        const std::string wanted = lower(call.text(0));
+        const std::vector<std::string>& held = world.objects[self(call)].commands;
+        return std::ranges::any_of(held, [&](const std::string& name) { return lower(name) == wanted; });
+    });
+    add("void GameObject::PushActionMove(int, Vector, bool)", [this](HostCall& call) -> Value {
+        const std::size_t index = self(call);
+        const Kind kind = world.objects[index].kind;
+        if (kind != Kind::person && kind != Kind::vehicle) throw HostError(label(world.objects[index]) + " cannot move");
+        push(world, index, insertion(call.integer(0)), Action{.type = Action::Type::move, .target = point_of(call.arguments[1]), .flag = call.boolean(2)});
+        return {};
+    });
+    add("void GameObject::PushActionWait(int, float)", [this](HostCall& call) -> Value {
+        const std::size_t index = self(call);
+        const double seconds = call.real(1);
+        if (!(seconds >= 0) || seconds > 1e6) throw HostError("a wait of " + number(seconds) + " s");
+        push(world, index, insertion(call.integer(0)), Action{.type = Action::Type::wait, .remaining_ms = static_cast<std::int64_t>(std::llround(seconds * 1000))});
+        return {};
+    });
+
+    // Decides how a unit reaches the target of a move. This world has no houses to enter or
+    // leave and nothing in the way, so a person or vehicle goes straight to the clicked point.
+    // Anything else cannot move (chosen without evidence; probe 9).
+    add("MoveResult Commands::CheckMoveConditions(GameObject*, Actor*, int)", [this](HostCall& call) -> Value {
+        const std::size_t caller = object_at(call.handle(0), "the caller");
+        const std::size_t target = object_at(call.handle(1), "the target");
+        Value result = call.record(move_result);
+        auto& fields = std::get<script::Record>(result).store->slots;
+        const Kind kind = world.objects[caller].kind;
+        if (kind != Kind::person && kind != Kind::vehicle) {
+            fields[0] = std::int32_t{MOVE_ABORT};
+            return result;
+        }
+        if (world.objects[target].kind != Kind::floor) throw HostError("moving to " + label(world.objects[target]) + " is not implemented, only to a point on the floor");
+        if (!click) throw HostError("no point on the floor was clicked");
+        fields[0] = std::int32_t{MOVE_TO_POSITION};
+        fields[1] = make_vector(call, *click);
+        return result;
+    });
+
+    // Timers belong to the mission (Appendix C lists them under Mission).
+    const auto timer = [this](HostCall& call, bool repeat) -> Value {
+        const double seconds = call.real(1);
+        if (!(seconds >= 0) || seconds > 1e6 || (repeat && seconds <= 0)) throw HostError("a timer of " + number(seconds) + " s");
+        start_timer(world, call.text(0), static_cast<float>(seconds), repeat);
+        return {};
+    };
+    add("void Mission::StartSingleTimer(const char*, float)", [timer](HostCall& call) { return timer(call, false); });
+    add("void Mission::StartIntervalTimer(const char*, float)", [timer](HostCall& call) { return timer(call, true); });
+    add("void Mission::StopTimer(const char*)", [this](HostCall& call) -> Value {
+        stop_timer(world, call.text(0));
+        return {};
+    });
+}
+
+Session::Session(std::vector<std::filesystem::path> roots, const content::E4mMap& map, std::string_view map_name)
+    : state_(std::make_unique<State>(std::move(roots), map, map_name)) {}
+
+Session::~Session() = default;
+
+Load& Session::load(std::string_view logical) { return state_->load(logical); }
+
+void Session::load_commands() {
+    State& state = *state_;
+    for (const std::filesystem::path& root : state.roots) {
+        const std::filesystem::path directory = root / "Scripts" / "Game" / "Command";
+        if (!std::filesystem::is_directory(directory)) continue;
+        // Listed in the order NTFS gives, which ignores case.
+        std::vector<std::string> names;
+        for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(directory)) {
+            if (entry.is_regular_file() && lower(entry.path().extension().string()) == ".script") names.push_back(entry.path().filename().string());
+        }
+        std::ranges::sort(names, [](const std::string& a, const std::string& b) { return std::pair(lower(a), a) < std::pair(lower(b), b); });
+        for (const std::string& name : names) {
+            try {
+                state.load("mod:Scripts/Game/Command/" + name);
+            } catch (const content::Error& error) {
+                note(state.world, std::string("error ") + error.what());
+                continue;
+            }
+            state.name_commands();
+        }
+    }
+}
+
+void Session::load_mission(std::string_view logical) {
+    State& state = *state_;
+    const Load& loaded = state.load(logical);
+    if (!loaded.module->errors().empty()) state.failed = true;
+    const auto& instances = loaded.module->instances();
+    const auto found = std::ranges::find_if(instances, [&](const script::Module::Instance& instance) { return !instance.error && instance.part.handle.type == state.mission_script; });
+    if (found == instances.end()) {
+        note(state.world, "mission " + std::string(logical) + " has no MissionScript object that constructed");
+        state.failed = true;
+        return;
+    }
+    state.mission = state.loads.size() - 1;
+    state.mission_object = found->name;
+    std::string unused;
+    for (const std::string_view callback : mission_callbacks) {
+        if (loaded.module->defines(found->name, callback)) unused += (unused.empty() ? "" : ", ") + std::string(callback);
+    }
+    if (!unused.empty()) note(state.world, "not called by this world: " + found->name + "::" + unused);
+    if (loaded.module->defines(found->name, "Start")) state.callback(*state.mission, found->name, "Start", {}, "");
+}
+
+void Session::issue(std::string_view command_name, std::string_view caller_name, float x, float y) {
+    State& state = *state_;
+    World& world = state.world;
+    const std::size_t caller = find_object(caller_name);
+    const Vec3 point{x, y, state.ground(x, y)};
+    const auto found = state.by_name.find(lower(command_name));
+    if (found == state.by_name.end()) {
+        note(world, "issue " + std::string(command_name) + " to " + label(world.objects[caller]) + ": no command of that name is loaded");
+        state.failed = true;
+        return;
+    }
+    const Command& command = state.commands[found->second];
+    const Load& load = state.loads[command.load];
+    const std::vector<std::string>& held = world.objects[caller].commands;
+    const bool holds = std::ranges::any_of(held, [&](const std::string& name) { return lower(name) == lower(command.name); });
+    note(world, "issue " + command.name + " [load " + std::to_string(command.load + 1) + " " + load.logical + " from root " + std::to_string(load.root) + "] to " +
+                    label(world.objects[caller]) + " at floor " + text(point) + (holds ? "" : ", which it does not hold"));
+    // A command takes a click on the floor only if its constructor named the floor a valid
+    // target (chosen without evidence; probe 9).
+    if (!(command.valid_targets & actor_flag(Kind::floor))) {
+        note(world, "refused: the floor is not one of " + command.name + "'s valid targets");
+        return;
+    }
+
+    // CheckPossible, then CheckTarget, then PushActions, each with the click (probe 9). Base
+    // MoveTo's PushActions reads what its CheckTarget stored, so CheckTarget runs first.
+    state.click = point;
+    const Value caller_value = state.handle_of(caller);
+    const Value target_value = state.handle_of(0);
+    const std::string caller_text = label(world.objects[caller]);
+    const std::string target_text = "floor " + text(point);
+    const auto passes = [&](const char* method, std::vector<Value> arguments, const std::string& shown) {
+        if (!load.module->defines(command.name, method)) return true;
+        const std::optional<Value> result = state.callback(command.load, command.name, method, std::move(arguments), shown);
+        if (!result) return false;
+        if (const auto* yes = std::get_if<bool>(&*result)) return *yes;
+        return std::holds_alternative<std::int32_t>(*result) && std::get<std::int32_t>(*result) != 0;
+    };
+    if (passes("CheckPossible", {caller_value}, caller_text) && passes("CheckTarget", {caller_value, target_value, std::int32_t{0}}, caller_text + ", " + target_text + ", 0")) {
+        state.callback(command.load, command.name, "PushActions", {caller_value, target_value, std::int32_t{0}}, caller_text + ", " + target_text + ", 0");
+    }
+    state.click.reset();
+}
+
+void Session::run_until(std::int64_t ms) {
+    State& state = *state_;
+    // At each step, actions advance, then the timers due fire (chosen without evidence; probe 8).
+    while (state.world.now_ms < ms) {
+        advance(state.world);
+        const std::uint64_t started_before = state.world.next_timer;
+        while (const std::optional<Timer> timer = fire_timer(state.world, started_before)) state.fire(*timer);
+    }
+}
+
+std::size_t Session::find_object(std::string_view name) const {
+    const std::vector<Object>& objects = state_->world.objects;
+    std::vector<std::size_t> matches;
+    for (std::size_t i = 1; i < objects.size(); ++i) {
+        const bool by_id = name.starts_with('#') && "#" + std::to_string(objects[i].map_id) == name;
+        if (objects[i].live && (by_id || lower(objects[i].name) == lower(name))) matches.push_back(i);
+    }
+    if (matches.size() != 1) throw std::runtime_error(std::to_string(matches.size()) + " objects are named '" + std::string(name) + "'");
+    return matches[0];
+}
+
+World& Session::world() { return state_->world; }
+const std::vector<Load>& Session::loads() const { return state_->loads; }
+const std::vector<Command>& Session::commands() const { return state_->commands; }
+const std::map<std::string, std::size_t>& Session::executed() const { return state_->executed; }
+bool Session::failed() const { return state_->failed; }
+}

@@ -1,0 +1,112 @@
+#pragma once
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+// The smallest world in which command and mission scripts run headless: objects with positions
+// and action queues, simulated time in fixed steps, timers, and a trace of every change a script
+// can observe. Plain structs and functions for T07's simulation runtime to replace. A move is a
+// straight line at a fixed speed; routing and physics are T08's.
+namespace game {
+using Vec3 = std::array<float, 3>;
+
+// What GetType reports for an object, from the map's object type.
+enum class Kind : std::uint8_t { floor, object, house, open_house, vehicle, person };
+
+// Where a pushed action goes: the scripts' ACTION_NEWLIST, ACTION_APPEND, ACTION_INSERT,
+// ACTION_INSERTAFTERFIRST and ACTION_REPLACEFIRST.
+enum class Insert : std::uint8_t { newlist, append, insert, insert_after_first, replace_first };
+
+struct Action {
+    enum class Type : std::uint8_t { move, wait };
+    std::uint32_t id = 0;  // In push order, from 1.
+    Type type = Type::wait;
+    Vec3 target{};                 // A move's destination.
+    bool flag = false;             // A move's third argument, whose meaning is unknown.
+    std::int64_t remaining_ms = 0;  // What a wait has left to run.
+    bool started = false;
+    std::int64_t started_ms = 0;
+    Vec3 from{};  // Where a move started.
+};
+
+struct Object {
+    Kind kind = Kind::object;
+    std::uint32_t map_id = 0;  // The ID the map gives it.
+    std::string name;
+    std::string prototype;
+    Vec3 position{};
+    std::vector<std::string> commands;
+    std::deque<Action> actions;  // The first is the current action once it has started.
+    std::uint32_t generation = 1;
+    bool live = true;
+};
+
+struct Timer {
+    std::string name;
+    std::int64_t due_ms = 0;
+    std::int64_t period_ms = 0;  // The delay it was started with.
+    bool repeat = false;
+    std::uint64_t order = 0;  // Start order, which decides between timers due at the same time.
+};
+
+// What a script callback changed, so that a callback that fails can be undone. Action and timer
+// numbers are not reused after an undo, so that each number in a trace names one action.
+struct Journal {
+    std::map<std::size_t, Object> objects;  // Each object as it was before its first change.
+    std::vector<Timer> timers;
+    std::size_t changes = 0;
+};
+
+struct World {
+    std::int64_t now_ms = 0;
+    std::int64_t step_ms = 50;
+    // Map units per second. Chosen without evidence; T08 replaces them with the original's movement.
+    float person_speed = 100;
+    float vehicle_speed = 400;
+    std::vector<Object> objects;  // objects[0] is the floor, which commands target with a click.
+    std::vector<Timer> timers;
+    std::uint32_t next_action = 1;
+    std::uint64_t next_timer = 1;
+    std::optional<Journal> journal;
+    std::vector<std::string> trace;
+};
+
+World make_world();
+
+// "#1711 'worker01'", or "floor".
+std::string label(const Object& object);
+std::string text(Vec3 position);
+// Appends a trace line stamped with the simulated time.
+void note(World& world, std::string_view line);
+
+// Queues an action as mode says. Removing a started action aborts it where the object stands;
+// inserting in front of one suspends it until it is first again.
+void push(World& world, std::size_t object, Insert mode, Action action);
+// Starts the first action of each object that has one waiting.
+void settle(World& world);
+// Advances time by one step: moves and waits progress, and those done finish and are removed.
+void advance(World& world);
+
+// Starting a timer under a name that is running replaces it.
+void start_timer(World& world, std::string_view name, float seconds, bool repeat);
+void stop_timer(World& world, std::string_view name);
+// The next timer due by now among those started before the timer numbered started_before,
+// earliest first, then in start order. A repeating timer is due again one period later; a single
+// one is removed. Timers started while others fire wait for the next step, so a callback that
+// restarts its own timer cannot hold time still.
+std::optional<Timer> fire_timer(World& world, std::uint64_t started_before);
+
+void remove_object(World& world, std::size_t object);
+
+// A callback's changes: begin records, commit keeps them, rollback restores the world as it was
+// at begin and returns how many changes it undid.
+void begin(World& world);
+void commit(World& world);
+std::size_t rollback(World& world);
+}

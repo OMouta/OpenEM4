@@ -1,0 +1,76 @@
+#pragma once
+#include "content/e4m.hpp"
+#include "game/world.hpp"
+#include "script/runtime.hpp"
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace game {
+// A loaded script file.
+struct Load {
+    std::string logical;
+    std::size_t root = 0;  // The root that held the file, as an index into the session's roots.
+    std::unique_ptr<script::Module> module;
+};
+
+// A CommandScript object as its constructor set it up.
+struct Command {
+    std::string name;
+    std::size_t load = 0;  // Index into Session::loads().
+    std::int32_t valid_targets = 0;
+    std::vector<std::string> settings;  // The other set-up calls, such as "SetIcon(move)".
+};
+
+// Scripts running against a world built from a map: the host functions they reach, the commands
+// and mission loaded from the content roots, and the loop that advances simulated time. Every
+// callback, state change and script error goes to the world's trace.
+//
+// A callback that fails leaves the world as it was before the callback: actions it pushed and
+// timers it started or stopped are undone, and the trace records the error and the undo. Script
+// variables it changed keep their values. The original's behaviour is unknown (probe 11).
+class Session {
+public:
+    // Roots in search order, the last being the base installation, as content::Roots.
+    Session(std::vector<std::filesystem::path> roots, const content::E4mMap& map, std::string_view map_name);
+    ~Session();
+    Session(const Session&) = delete;
+    Session& operator=(const Session&) = delete;
+
+    // Loads a script through the content resolver. Throws content::Error if no root holds it and
+    // script::Error if it does not parse.
+    Load& load(std::string_view logical);
+    // Loads every command file as the EngineProbe trace shows the original did: each file in
+    // the first root's Scripts/Game/Command, then each file name in the next root's, and so on,
+    // each looked up through all roots in order, so that a mod's file is read again in place of
+    // a base file of the same name.
+    void load_commands();
+    // Loads a mission script and runs its Start.
+    void load_mission(std::string_view logical);
+    // Issues a command as a click on the floor at (x, y) would. The ground gives z.
+    void issue(std::string_view command, std::string_view caller, float x, float y);
+    // Advances in steps until the given simulated time, firing timers.
+    void run_until(std::int64_t ms);
+
+    // The object named so, compared without case, or "#<map ID>". Throws std::runtime_error if
+    // none or several match.
+    std::size_t find_object(std::string_view name) const;
+    World& world();
+    const std::vector<Load>& loads() const;
+    const std::vector<Command>& commands() const;
+    // Host functions run so far, by signature, with how many times.
+    const std::map<std::string, std::size_t>& executed() const;
+    // Whether a callback or a load has failed.
+    bool failed() const;
+
+private:
+    struct State;
+    std::unique_ptr<State> state_;
+};
+}
