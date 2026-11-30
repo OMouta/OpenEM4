@@ -1,4 +1,5 @@
 #pragma once
+#include <entt/entity/registry.hpp>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -9,10 +10,10 @@
 #include <string_view>
 #include <vector>
 
-// The smallest world in which command and mission scripts run headless: objects with positions
-// and action queues, simulated time in fixed steps, timers, and a trace of every change a script
-// can observe. Plain structs and functions for T07's simulation runtime to replace. A move is a
-// straight line at a fixed speed; routing and physics are T08's.
+// The smallest world in which command and mission scripts run headless: entities with positions
+// and action queues in an EnTT registry, simulated time in fixed steps, timers, and a trace of
+// every change a script can observe. A move is a straight line at a fixed speed; routing and
+// physics are T08's.
 namespace game {
 using Vec3 = std::array<float, 3>;
 
@@ -35,16 +36,28 @@ struct Action {
     Vec3 from{};  // Where a move started.
 };
 
-struct Object {
+// A 32-bit slot and a 32-bit version. The identifier is the script handle: deleting an entity
+// makes it invalid at once, and it stays so for 2^32 - 1 reuses of its slot.
+enum class Entity : std::uint64_t {};
+using Registry = entt::basic_registry<Entity>;
+
+// Components. Every entity has Identity and Position, Commands if it holds any, and Actions while
+// its queue is not empty.
+struct Identity {
+    std::uint64_t spawn = 0;  // Spawn sequence in its world, from 0: the order scripts observe.
     Kind kind = Kind::object;
     std::uint32_t map_id = 0;  // The ID the map gives it.
     std::string name;
     std::string prototype;
-    Vec3 position{};
-    std::vector<std::string> commands;
-    std::deque<Action> actions;  // The first is the current action once it has started.
-    std::uint32_t generation = 1;
-    bool live = true;
+};
+struct Position {
+    Vec3 value{};
+};
+struct Commands {
+    std::vector<std::string> names;
+};
+struct Actions {
+    std::deque<Action> queue;  // The first is the current action once it has started.
 };
 
 struct Timer {
@@ -55,21 +68,33 @@ struct Timer {
     std::uint64_t order = 0;  // Start order, which decides between timers due at the same time.
 };
 
+// An entity's components before a callback first changed it.
+struct Saved {
+    Identity identity;
+    Position position;
+    std::optional<Commands> commands;
+    std::optional<Actions> actions;
+};
+
 // What a script callback changed, so that a callback that fails can be undone. Action and timer
 // numbers are not reused after an undo, so that each number in a trace names one action.
 struct Journal {
-    std::map<std::size_t, Object> objects;  // Each object as it was before its first change.
+    std::map<Entity, Saved> entities;
     std::vector<Timer> timers;
     std::size_t changes = 0;
 };
 
 struct World {
+    Registry registry;
+    std::vector<Entity> spawned;  // Live entities in spawn order.
+    // Live entities by lower-case name, each list in spawn order. Map names repeat.
+    std::map<std::string, std::vector<Entity>> names;
+    std::uint64_t next_spawn = 0;
     std::int64_t now_ms = 0;
     std::int64_t step_ms = 50;
     // Map units per second. Chosen without evidence; T08 replaces them with the original's movement.
     float person_speed = 100;
     float vehicle_speed = 400;
-    std::vector<Object> objects;  // objects[0] is the floor, which commands target with a click.
     std::vector<Timer> timers;
     std::uint32_t next_action = 1;
     std::uint64_t next_timer = 1;
@@ -77,20 +102,25 @@ struct World {
     std::vector<std::string> trace;
 };
 
-World make_world();
+std::string lower(std::string_view text);
+
+Entity spawn(World& world, Identity identity, Vec3 position, std::vector<std::string> commands);
+// Deletes an entity. Its handle is invalid from then on.
+void remove_object(World& world, Entity entity);
 
 // "#1711 'worker01'", or "floor".
-std::string label(const Object& object);
+std::string label(const World& world, Entity entity);
 std::string text(Vec3 position);
 // Appends a trace line stamped with the simulated time.
 void note(World& world, std::string_view line);
 
 // Queues an action as mode says. Removing a started action aborts it where the object stands;
 // inserting in front of one suspends it until it is first again.
-void push(World& world, std::size_t object, Insert mode, Action action);
-// Starts the first action of each object that has one waiting.
+void push(World& world, Entity entity, Insert mode, Action action);
+// Starts the first action of each entity that has one waiting, in spawn order.
 void settle(World& world);
-// Advances time by one step: moves and waits progress, and those done finish and are removed.
+// Advances time by one step: moves and waits progress, and those done finish and are removed,
+// entities in spawn order.
 void advance(World& world);
 
 // Starting a timer under a name that is running replaces it.
@@ -101,8 +131,6 @@ void stop_timer(World& world, std::string_view name);
 // one is removed. Timers started while others fire wait for the next step, so a callback that
 // restarts its own timer cannot hold time still.
 std::optional<Timer> fire_timer(World& world, std::uint64_t started_before);
-
-void remove_object(World& world, std::size_t object);
 
 // A callback's changes: begin records, commit keeps them, rollback restores the world as it was
 // at begin and returns how many changes it undid.

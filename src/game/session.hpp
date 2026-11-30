@@ -60,7 +60,7 @@ public:
 
     // The object named so, compared without case, or "#<map ID>". Throws std::runtime_error if
     // none or several match.
-    std::size_t find_object(std::string_view name) const;
+    Entity find_object(std::string_view name) const;
     World& world();
     const std::vector<Load>& loads() const;
     const std::vector<Command>& commands() const;

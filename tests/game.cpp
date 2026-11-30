@@ -94,13 +94,15 @@ std::vector<std::string> lines_from(const game::World& world, std::size_t start,
 // The actions of an object as "*1 move", "2 wait" and so on, the first that has started marked.
 std::vector<std::string> queue(game::Session& session, std::string_view name) {
     std::vector<std::string> actions;
-    for (const game::Action& action : session.world().objects[session.find_object(name)].actions) {
-        actions.push_back((action.started ? "*" : "") + std::to_string(action.id) + (action.type == game::Action::Type::move ? " move" : " wait"));
+    if (const auto* held = session.world().registry.try_get<game::Actions>(session.find_object(name))) {
+        for (const game::Action& action : held->queue) {
+            actions.push_back((action.started ? "*" : "") + std::to_string(action.id) + (action.type == game::Action::Type::move ? " move" : " wait"));
+        }
     }
     return actions;
 }
 
-game::Vec3 position(game::Session& session, std::string_view name) { return session.world().objects[session.find_object(name)].position; }
+game::Vec3 position(game::Session& session, std::string_view name) { return session.world().registry.get<game::Position>(session.find_object(name)).value; }
 }
 
 TEST_CASE("A command's callbacks run in order and its move reaches the clicked point") {
@@ -328,7 +330,8 @@ object Endless : CommandScript { Endless() { SetValidTargets(ACTOR_FLOOR); } voi
         {"Broken", "error mod:Scripts/Game/Command/faults.script:8:29: 'Broken::Helper' does not parse: expected an expression, found '&&'"},
         {"Unregistered", "error mod:Scripts/Game/Command/faults.script:10:221: method 'GameObject::PushActionFly(int)' is not registered"},
         {"WrongArguments", "error mod:Scripts/Game/Command/faults.script:11:226: 'GameObject::PushActionWait' takes (int, float), not (int, const char*)"},
-        {"Stale", "error mod:Scripts/Game/Command/faults.script:12:207: a Vehicle handle (slot 2, generation 1) no longer names an object"},
+        // The handle is the EnTT identifier: the van's slot, and EnTT's first version, 0.
+        {"Stale", "error mod:Scripts/Game/Command/faults.script:12:207: a Vehicle handle (slot 2, generation 0) no longer names an object"},
         {"Null", "error mod:Scripts/Game/Command/faults.script:13:222: the object is null in 'GameObject::PushActionWait'"},
         {"BadMode", "error mod:Scripts/Game/Command/faults.script:14:212: insertion mode 7 is not an ACTION_* constant in 'GameObject::PushActionWait'"},
         {"Endless", "error mod:Scripts/Game/Command/faults.script:15:199: the callback ran more than 10000000 steps"},
@@ -348,6 +351,31 @@ object Endless : CommandScript { Endless() { SetValidTargets(ACTOR_FLOOR); } voi
     session.run_until(11000);
     REQUIRE(position(session, "walker") == game::Vec3{1000, 0, -782});
     REQUIRE(queue(session, "walker").empty());
+}
+
+TEST_CASE("A handle kept across a delete does not name the entity that reuses its slot") {
+    const Root root("openem4-game-reuse");
+    root.write("Game/Command/keep.script", R"(
+GameObject *gKept;
+object Keep : CommandScript { Keep() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { gKept = Caller; } };
+object Use : CommandScript { Use() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { gKept->PushActionWait(ACTION_NEWLIST, 1.f); } };
+)");
+    game::Session session({root.path}, yard(), "yard");
+    session.load_commands();
+    session.issue("Keep", "van", 0, 0);
+    game::World& world = session.world();
+    const game::Entity van = session.find_object("van");
+    game::remove_object(world, van);
+    const game::Entity truck = game::spawn(world, {.kind = game::Kind::vehicle, .map_id = 104, .name = "truck"}, {0, 0, -782}, {});
+    REQUIRE(entt::to_entity(truck) == entt::to_entity(van));
+    REQUIRE(entt::to_version(truck) == entt::to_version(van) + 1);
+
+    const std::size_t before = world.trace.size();
+    session.issue("Use", "walker", 0, 0);
+    const std::vector<std::string> lines = lines_from(world, before, false);
+    REQUIRE(lines[2] == "error mod:Scripts/Game/Command/keep.script:4:158: a Vehicle handle (slot 2, generation 0) no longer names an object");
+    REQUIRE_FALSE(world.registry.all_of<game::Actions>(truck));
+    REQUIRE(session.find_object("truck") == truck);
 }
 
 TEST_CASE("A mod's command file is read again in place of the base file, and the first definition of a name answers") {

@@ -19,8 +19,8 @@ FetchContent_Declare(SDL URL https://codeload.github.com/libsdl-org/SDL/tar.gz/f
 FetchContent_Declare(Catch2 URL https://codeload.github.com/catchorg/Catch2/tar.gz/5010924c4d8e912e64fd64a11819eecacf572c06)
 # Only the inflate sources are compiled, so zlib's own build files are skipped.
 FetchContent_Declare(zlib URL https://codeload.github.com/madler/zlib/tar.gz/99623ef7097352da7993ba614161fd6a311e046e SOURCE_SUBDIR unused)
-# Flecs 4.2.0 and EnTT 4.0.0, compared for the entity store (T07). Only the tests and the ECS
-# benchmark use them, not the player.
+# Flecs 4.2.0 and EnTT 4.0.0, compared for the entity store (T07). The world is built on EnTT;
+# Flecs is kept for the tests and the ECS benchmark only.
 FetchContent_Declare(flecs URL https://codeload.github.com/SanderMertens/flecs/tar.gz/6566d4b7bdc597d0b74d5e0a4104d4ae6ac49402 SOURCE_SUBDIR unused)
 FetchContent_Declare(entt URL https://codeload.github.com/skypjack/entt/tar.gz/85c6bba014049b5de8fad49d25424df2f1f6a8c1 SOURCE_SUBDIR unused)
 FetchContent_MakeAvailable(SDL Catch2 zlib flecs entt)
@@ -60,6 +60,7 @@ add_library(openem4_content STATIC src/content/bytes.cpp src/content/dds.cpp src
   "${zlib_SOURCE_DIR}/adler32.c" "${zlib_SOURCE_DIR}/crc32.c" "${zlib_SOURCE_DIR}/inffast.c"
   "${zlib_SOURCE_DIR}/inflate.c" "${zlib_SOURCE_DIR}/inftrees.c" "${zlib_SOURCE_DIR}/zutil.c")
 target_include_directories(openem4_content PUBLIC src PRIVATE "${zlib_SOURCE_DIR}")
+target_link_libraries(openem4_content PUBLIC entt)
 configure_file("${zlib_SOURCE_DIR}/LICENSE" "${output_dir}/licenses/zlib.txt" COPYONLY)
 
 # The core, the C++ API and cached queries; no systems, pipeline, reflection, scripting or REST.

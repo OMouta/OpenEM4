@@ -2,11 +2,11 @@
 #include "content/e4p.hpp"
 #include "content/files.hpp"
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <functional>
 #include <initializer_list>
+#include <iterator>
 #include <stdexcept>
 
 namespace game {
@@ -16,12 +16,6 @@ using script::HostCall;
 using script::HostError;
 using script::TypeId;
 using script::Value;
-
-std::string lower(std::string_view text) {
-    std::string result(text);
-    for (char& c : result) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return result;
-}
 
 // Engine constants. The values are this host's own: the scripts use these names only as named
 // constants, never as numbers (inventory section 4 and Appendix B), so any distinct values
@@ -87,7 +81,8 @@ std::string number(double value) {
 
 struct Session::State {
     std::vector<std::filesystem::path> roots;
-    World world = make_world();
+    World world;
+    Entity floor{};  // What a click on the ground targets.
     std::uint32_t height_columns = 0;
     std::uint32_t height_rows = 0;
     std::vector<std::uint16_t> heights;
@@ -124,18 +119,20 @@ struct Session::State {
         default: return game_object;
         }
     }
-    script::Object handle_of(std::size_t index) const {
-        const Object& object = world.objects[index];
-        const TypeId type = type_of(object.kind);
-        return {type, Handle{type, static_cast<std::uint32_t>(index), object.generation}};
+    Kind kind(Entity entity) const { return world.registry.get<Identity>(entity).kind; }
+    // The handle is the identifier, as its slot and its version.
+    script::Object handle_of(Entity entity) const {
+        const TypeId type = type_of(kind(entity));
+        return {type, Handle{type, static_cast<std::uint32_t>(entt::to_entity(entity)), entt::to_version(entity)}};
     }
+    static Entity entity_of(const Handle& handle) { return entt::entt_traits<Entity>::construct(handle.index, handle.generation); }
     // The world object a handle names. The runtime has checked that a non-null one is alive.
-    std::size_t object_at(const Handle& handle, const char* what) const {
+    Entity object_at(const Handle& handle, const char* what) const {
         if (handle.type == 0) throw HostError(std::string(what) + " is null");
         if (handle.type == command_script || handle.type == mission_script) throw HostError(std::string(what) + " is a script object, not a world object");
-        return handle.index;
+        return entity_of(handle);
     }
-    std::size_t self(const HostCall& call) const { return object_at(std::get<script::Object>(call.self).handle, "the object"); }
+    Entity self(const HostCall& call) const { return object_at(std::get<script::Object>(call.self).handle, "the object"); }
     Command& command(const HostCall& call) { return commands.at(std::get<script::Object>(call.self).handle.index); }
 
     Value make_vector(const HostCall& call, Vec3 point) const {
@@ -280,15 +277,10 @@ Session::State::State(std::vector<std::filesystem::path> search, const content::
     // whether an empty one means none or the prototype's is not known.
     std::map<std::string, std::vector<std::string>> prototype_commands;
     std::size_t counts[6]{};
+    floor = spawn(world, Identity{.kind = Kind::floor}, {}, {});
     for (const content::E4mObject& placed : map.objects) {
-        Object object;
-        object.kind = kind_of(placed.type);
-        object.map_id = placed.id;
-        object.name = placed.name;
-        object.prototype = placed.prototype;
-        object.position = placed.position;
-        object.commands = placed.commands;
-        if (object.commands.empty()) {
+        std::vector<std::string> commands = placed.commands;
+        if (commands.empty()) {
             auto [found, added] = prototype_commands.try_emplace(placed.prototype);
             if (added) {
                 try {
@@ -297,10 +289,11 @@ Session::State::State(std::vector<std::filesystem::path> search, const content::
                     note(world, "prototype " + placed.prototype + " gives no commands: " + error.what());
                 }
             }
-            object.commands = found->second;
+            commands = found->second;
         }
-        ++counts[static_cast<int>(object.kind)];
-        world.objects.push_back(std::move(object));
+        const Kind kind = kind_of(placed.type);
+        ++counts[static_cast<int>(kind)];
+        spawn(world, Identity{.kind = kind, .map_id = placed.id, .name = placed.name, .prototype = placed.prototype}, placed.position, std::move(commands));
     }
     note(world, "map " + std::string(map_name) + ": " + std::to_string(map.objects.size()) + " objects, " + std::to_string(counts[static_cast<int>(Kind::person)]) +
                     " persons, " + std::to_string(counts[static_cast<int>(Kind::vehicle)]) + " vehicles, " + std::to_string(counts[static_cast<int>(Kind::house)]) + " houses");
@@ -363,9 +356,8 @@ void Session::State::register_host() {
     host.alive = [this](const Handle& handle) {
         if (handle.type == command_script) return handle.index < commands.size() && handle.generation == 1;
         if (handle.type == mission_script) return handle.index < missions.size() && handle.generation == 1;
-        if (handle.index >= world.objects.size()) return false;
-        const Object& object = world.objects[handle.index];
-        return object.live && object.generation == handle.generation && type_of(object.kind) == handle.type;
+        const Entity entity = entity_of(handle);
+        return world.registry.valid(entity) && type_of(kind(entity)) == handle.type;
     };
 
     // The engine's rewrite gives each object's base constructor the class's and the object's
@@ -416,7 +408,7 @@ void Session::State::register_host() {
         return make_vector(call, {static_cast<float>(call.real(0)), static_cast<float>(call.real(1)), static_cast<float>(call.real(2))});
     });
 
-    add("int Actor::GetType()", [this](HostCall& call) -> Value { return actor_flag(world.objects[self(call)].kind); });
+    add("int Actor::GetType()", [this](HostCall& call) -> Value { return actor_flag(kind(self(call))); });
     // This world attaches no hoses, so no object has one. Scripts test the ID with > 0.
     add("int GameObject::GetFirehoseID()", [this](HostCall& call) -> Value {
         self(call);
@@ -426,21 +418,20 @@ void Session::State::register_host() {
     // putincar (inventory section 3, probe 2).
     add("bool GameObject::HasCommand(const char*)", [this](HostCall& call) -> Value {
         const std::string wanted = lower(call.text(0));
-        const std::vector<std::string>& held = world.objects[self(call)].commands;
-        return std::ranges::any_of(held, [&](const std::string& name) { return lower(name) == wanted; });
+        const auto* held = world.registry.try_get<Commands>(self(call));
+        return held && std::ranges::any_of(held->names, [&](const std::string& name) { return lower(name) == wanted; });
     });
     add("void GameObject::PushActionMove(int, Vector, bool)", [this](HostCall& call) -> Value {
-        const std::size_t index = self(call);
-        const Kind kind = world.objects[index].kind;
-        if (kind != Kind::person && kind != Kind::vehicle) throw HostError(label(world.objects[index]) + " cannot move");
-        push(world, index, insertion(call.integer(0)), Action{.type = Action::Type::move, .target = point_of(call.arguments[1]), .flag = call.boolean(2)});
+        const Entity entity = self(call);
+        if (kind(entity) != Kind::person && kind(entity) != Kind::vehicle) throw HostError(label(world, entity) + " cannot move");
+        push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::move, .target = point_of(call.arguments[1]), .flag = call.boolean(2)});
         return {};
     });
     add("void GameObject::PushActionWait(int, float)", [this](HostCall& call) -> Value {
-        const std::size_t index = self(call);
+        const Entity entity = self(call);
         const double seconds = call.real(1);
         if (!(seconds >= 0) || seconds > 1e6) throw HostError("a wait of " + number(seconds) + " s");
-        push(world, index, insertion(call.integer(0)), Action{.type = Action::Type::wait, .remaining_ms = static_cast<std::int64_t>(std::llround(seconds * 1000))});
+        push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::wait, .remaining_ms = static_cast<std::int64_t>(std::llround(seconds * 1000))});
         return {};
     });
 
@@ -448,16 +439,15 @@ void Session::State::register_host() {
     // leave and nothing in the way, so a person or vehicle goes straight to the clicked point.
     // Anything else cannot move (chosen without evidence; probe 9).
     add("MoveResult Commands::CheckMoveConditions(GameObject*, Actor*, int)", [this](HostCall& call) -> Value {
-        const std::size_t caller = object_at(call.handle(0), "the caller");
-        const std::size_t target = object_at(call.handle(1), "the target");
+        const Entity caller = object_at(call.handle(0), "the caller");
+        const Entity target = object_at(call.handle(1), "the target");
         Value result = call.record(move_result);
         auto& fields = std::get<script::Record>(result).store->slots;
-        const Kind kind = world.objects[caller].kind;
-        if (kind != Kind::person && kind != Kind::vehicle) {
+        if (kind(caller) != Kind::person && kind(caller) != Kind::vehicle) {
             fields[0] = std::int32_t{MOVE_ABORT};
             return result;
         }
-        if (world.objects[target].kind != Kind::floor) throw HostError("moving to " + label(world.objects[target]) + " is not implemented, only to a point on the floor");
+        if (kind(target) != Kind::floor) throw HostError("moving to " + label(world, target) + " is not implemented, only to a point on the floor");
         if (!click) throw HostError("no point on the floor was clicked");
         fields[0] = std::int32_t{MOVE_TO_POSITION};
         fields[1] = make_vector(call, *click);
@@ -533,20 +523,20 @@ void Session::load_mission(std::string_view logical) {
 void Session::issue(std::string_view command_name, std::string_view caller_name, float x, float y) {
     State& state = *state_;
     World& world = state.world;
-    const std::size_t caller = find_object(caller_name);
+    const Entity caller = find_object(caller_name);
     const Vec3 point{x, y, state.ground(x, y)};
     const auto found = state.by_name.find(lower(command_name));
     if (found == state.by_name.end()) {
-        note(world, "issue " + std::string(command_name) + " to " + label(world.objects[caller]) + ": no command of that name is loaded");
+        note(world, "issue " + std::string(command_name) + " to " + label(world, caller) + ": no command of that name is loaded");
         state.failed = true;
         return;
     }
     const Command& command = state.commands[found->second];
     const Load& load = state.loads[command.load];
-    const std::vector<std::string>& held = world.objects[caller].commands;
-    const bool holds = std::ranges::any_of(held, [&](const std::string& name) { return lower(name) == lower(command.name); });
+    const auto* held = world.registry.try_get<Commands>(caller);
+    const bool holds = held && std::ranges::any_of(held->names, [&](const std::string& name) { return lower(name) == lower(command.name); });
     note(world, "issue " + command.name + " [load " + std::to_string(command.load + 1) + " " + load.logical + " from root " + std::to_string(load.root) + "] to " +
-                    label(world.objects[caller]) + " at floor " + text(point) + (holds ? "" : ", which it does not hold"));
+                    label(world, caller) + " at floor " + text(point) + (holds ? "" : ", which it does not hold"));
     // A command takes a click on the floor only if its constructor named the floor a valid
     // target (chosen without evidence; probe 9).
     if (!(command.valid_targets & actor_flag(Kind::floor))) {
@@ -558,8 +548,8 @@ void Session::issue(std::string_view command_name, std::string_view caller_name,
     // MoveTo's PushActions reads what its CheckTarget stored, so CheckTarget runs first.
     state.click = point;
     const Value caller_value = state.handle_of(caller);
-    const Value target_value = state.handle_of(0);
-    const std::string caller_text = label(world.objects[caller]);
+    const Value target_value = state.handle_of(state.floor);
+    const std::string caller_text = label(world, caller);
     const std::string target_text = "floor " + text(point);
     const auto passes = [&](const char* method, std::vector<Value> arguments, const std::string& shown) {
         if (!load.module->defines(command.name, method)) return true;
@@ -584,12 +574,16 @@ void Session::run_until(std::int64_t ms) {
     }
 }
 
-std::size_t Session::find_object(std::string_view name) const {
-    const std::vector<Object>& objects = state_->world.objects;
-    std::vector<std::size_t> matches;
-    for (std::size_t i = 1; i < objects.size(); ++i) {
-        const bool by_id = name.starts_with('#') && "#" + std::to_string(objects[i].map_id) == name;
-        if (objects[i].live && (by_id || lower(objects[i].name) == lower(name))) matches.push_back(i);
+Entity Session::find_object(std::string_view name) const {
+    const World& world = state_->world;
+    std::vector<Entity> matches;
+    if (name.starts_with('#')) {
+        for (const Entity entity : world.spawned) {
+            const Identity& identity = world.registry.get<Identity>(entity);
+            if (identity.kind != Kind::floor && "#" + std::to_string(identity.map_id) == name) matches.push_back(entity);
+        }
+    } else if (const auto named = world.names.find(lower(name)); named != world.names.end()) {
+        std::ranges::copy_if(named->second, std::back_inserter(matches), [&](Entity entity) { return entity != state_->floor; });
     }
     if (matches.size() != 1) throw std::runtime_error(std::to_string(matches.size()) + " objects are named '" + std::string(name) + "'");
     return matches[0];
