@@ -12,8 +12,8 @@
 
 namespace content {
 struct TextureFile {
-    std::filesystem::path file;
-    std::optional<DdsInfo> dds;  // Set when the surface names a .dds file.
+    std::filesystem::path file;  // Empty when no file was found for the surface.
+    std::optional<DdsInfo> dds;  // Set when a .dds file was found.
 };
 
 struct PrototypeAssets {
@@ -24,7 +24,8 @@ struct PrototypeAssets {
 };
 
 // Loads a prototype, the model it names and the header of each texture the model's surfaces name.
-// Textures are looked up next to the model file. Errors name the logical file that failed.
+// A texture is looked up beside the model file, then in each root's basedata directory. One
+// found in neither leaves its TextureFile empty. Errors name the logical file that failed.
 PrototypeAssets load_prototype(Roots roots, std::string_view logical);
 
 // A prototype attached to another, such as a wheel or a door.
@@ -39,9 +40,10 @@ struct PrototypeChild {
 struct PrototypeTree {
     PrototypeAssets root;
     std::vector<PrototypeChild> children;
+    std::vector<std::string> unloaded_children;  // One message per child that failed to load.
 };
 
 // Loads a prototype and every Child entry directly under its top-level elements. Children of
-// children are not followed.
+// children are not followed. A child that fails to load is listed in unloaded_children.
 PrototypeTree load_prototype_tree(Roots roots, std::string_view logical);
 }

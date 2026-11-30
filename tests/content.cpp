@@ -3,6 +3,7 @@
 #include "content/prototype.hpp"
 #include "scene/mesh.hpp"
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <algorithm>
 #include <array>
@@ -297,10 +298,20 @@ TEST_CASE("A prototype resolves to its model and texture through logical paths")
     REQUIRE(assets.textures[0].dds->height == 4);
     REQUIRE(assets.textures[0].dds->four_cc == "DXT5");
 
-    SECTION("a missing texture names the model and surface") {
+    SECTION("a texture missing beside the model is taken from basedata") {
         std::filesystem::remove(root.path / "Models/Props/crate_skin.dds");
-        REQUIRE_THROWS_WITH(content::load_prototype(roots, "mod:Prototypes/Props/crate.e4p"),
-                            ContainsSubstring("mod:Models/Props/crate.v3o surface 'crate_skin' texture 'crate_skin.dds'"));
+        root.write("basedata/crate_skin.dds", dds_header(16, 16, "DXT1").data);
+        const content::PrototypeAssets moved = content::load_prototype(roots, "mod:Prototypes/Props/crate.e4p");
+        REQUIRE(moved.textures[0].file == root.path / "basedata/crate_skin.dds");
+        REQUIRE(moved.textures[0].dds->width == 16);
+    }
+    SECTION("a texture found nowhere leaves the surface without a file") {
+        std::filesystem::remove(root.path / "Models/Props/crate_skin.dds");
+        const content::PrototypeAssets bare = content::load_prototype(roots, "mod:Prototypes/Props/crate.e4p");
+        REQUIRE(bare.model.triangles.size() == 6);
+        REQUIRE(bare.textures.size() == 1);
+        REQUIRE(bare.textures[0].file.empty());
+        REQUIRE(!bare.textures[0].dds);
     }
     SECTION("a damaged model names its logical path") {
         root.write("Models/Props/crate.v3o", bytes_of("D, 1, 2\r\n"));
@@ -732,9 +743,14 @@ TEST_CASE("A prototype's children load with the placement the ambulance render c
         root.write("Prototypes/Props/cart.e4p", cart_prototype(u"1 0 0 0 1 0 0 0 one").data);
         REQUIRE_THROWS_AS(content::load_prototype_tree(roots, "mod:Prototypes/Props/cart.e4p"), Error);
     }
-    SECTION("a missing child prototype names its parent") {
+    SECTION("a child that cannot be loaded is reported and the parent still loads") {
         std::filesystem::remove(root.path / "Prototypes/Props/crate.e4p");
-        REQUIRE_THROWS_WITH(content::load_prototype_tree(roots, "mod:Prototypes/Props/cart.e4p"), ContainsSubstring("mod:Prototypes/Props/cart.e4p: "));
+        const content::PrototypeTree bare = content::load_prototype_tree(roots, "mod:Prototypes/Props/cart.e4p");
+        REQUIRE(bare.root.model.triangles.size() == 6);
+        REQUIRE(bare.children.empty());
+        REQUIRE(bare.unloaded_children.size() == 2);
+        REQUIRE_THAT(bare.unloaded_children[0], ContainsSubstring("Wheels child ") && ContainsSubstring("mod:Prototypes/Props/crate.e4p"));
+        REQUIRE_THAT(bare.unloaded_children[1], ContainsSubstring("Doors child "));
     }
 }
 

@@ -25,17 +25,23 @@ PrototypeAssets load_prototype(Roots roots, std::string_view logical) {
     assets.model = reading(assets.model_reference, [&] { return read_v3o(read_file(model_file)); });
 
     for (const V3oSurface& surface : assets.model.surfaces) {
+        // The base game keeps some textures beside the model and others in a shared basedata
+        // directory. A texture found in neither leaves the surface without a file.
         const std::string texture_logical = assets.model_reference + " surface '" + surface.name + "' texture '" + surface.texture + "'";
         assets.textures.push_back(reading(texture_logical, [&] {
-            if (surface.texture.empty() || surface.texture.find_first_of(std::string_view("/\\:\0", 4)) != std::string::npos ||
-                surface.texture == "." || surface.texture == "..") {
-                throw Error("not a plain file name");
-            }
-            TextureFile texture{.file = model_file.parent_path() / std::filesystem::path(std::u8string(surface.texture.begin(), surface.texture.end())), .dds = {}};
-            if (has_dds_extension(surface.texture)) {
-                texture.dds = read_dds_header(read_file_start(texture.file, 128));
-            } else if (!std::filesystem::is_regular_file(texture.file)) {
-                throw Error("cannot open " + texture.file.generic_string());
+            TextureFile texture;
+            const bool plain_name = !surface.texture.empty() && surface.texture != "." && surface.texture != ".." &&
+                                    surface.texture.find_first_of(std::string_view("/\\:\0", 4)) == std::string::npos;
+            if (!plain_name) return texture;
+
+            const std::filesystem::path name(std::u8string(surface.texture.begin(), surface.texture.end()));
+            std::vector<std::filesystem::path> candidates{model_file.parent_path() / name};
+            for (const std::filesystem::path& root : roots) candidates.push_back(root / "basedata" / name);
+            for (const std::filesystem::path& candidate : candidates) {
+                if (!std::filesystem::is_regular_file(candidate)) continue;
+                texture.file = candidate;
+                if (has_dds_extension(surface.texture)) texture.dds = read_dds_header(read_file_start(candidate, 128));
+                break;
             }
             return texture;
         }));
@@ -71,7 +77,7 @@ float number_attribute(const E4pElement& element, std::string_view name, std::st
 }
 
 PrototypeTree load_prototype_tree(Roots roots, std::string_view logical) {
-    PrototypeTree tree{.root = load_prototype(roots, logical), .children = {}};
+    PrototypeTree tree{.root = load_prototype(roots, logical), .children = {}, .unloaded_children = {}};
     for (const E4pElement& group : tree.root.prototype.root.children) {
         for (const E4pElement& entry : group.children) {
             const E4pValue* filename = entry.name == "Child" ? entry.attribute("Filename") : nullptr;
@@ -97,7 +103,14 @@ PrototypeTree load_prototype_tree(Roots roots, std::string_view logical) {
             }
             if (count != child.rotation.size()) throw Error(context + " has no Rotation of nine numbers");
 
-            child.assets = reading(logical, [&] { return load_prototype(roots, *reference); });
+            // A child that cannot be loaded, such as a particle effect named without a path or
+            // a skeletal model, is recorded and left out. The parent still loads.
+            try {
+                child.assets = load_prototype(roots, *reference);
+            } catch (const Error& error) {
+                tree.unloaded_children.push_back(group.name + " child " + error.what());
+                continue;
+            }
             tree.children.push_back(std::move(child));
         }
     }
