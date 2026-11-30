@@ -300,6 +300,14 @@ TEST_CASE("The model decoder names what it rejects") {
         REQUIRE(scene::build_mesh(model).groups.size() == 1);
     }
 
+    SECTION("an empty integer field reads as zero") {
+        const content::V3oModel model = read(with("D, 250, 250, 0, 0, 0, -256, 1024, 1024, 0, 0, 0, 2", "D, 250, 250, , 0, 0, -256, 1024, 1024, 0, 0,,"));
+        REQUIRE(model.vertices[2].position == std::array{250, 250, 0});
+        REQUIRE(model.vertices[2].rest == std::array{0, 0, 0, 0});
+        const content::V3oModel animated = read(with("N, 0, 0, 0, 9", "M, lift0, 30\r\nA, 5, 0, 0, 900, 0, 0, "));
+        REQUIRE(animated.muscle_frames[0].vertices[0].normal == std::array{0, 0, 0});
+        REQUIRE_THROWS_WITH(read(with("P, 3, 4, 1, 5", "P, 3, 4, , 5")), ContainsSubstring("vertex index 0 is below 1"));
+    }
     SECTION("a model may declare no counts") {
         std::string text(pyramid_text);
         for (std::size_t header = text.find("[NUM"); header != std::string::npos; header = text.find("[NUM")) {

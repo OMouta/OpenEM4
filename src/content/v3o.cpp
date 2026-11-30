@@ -110,6 +110,9 @@ private:
     }
 
     std::int32_t integer(std::string_view text) const {
+        // Some mod tools write nothing for a zero. Where such a field can be checked against the
+        // vertex it belongs to, as in an animated normal, the value is zero.
+        if (text.empty()) return 0;
         std::int32_t value = 0;
         const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
         if (error != std::errc{} || end != text.data() + text.size()) {
