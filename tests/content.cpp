@@ -19,6 +19,7 @@
 #include <new>
 #include <ranges>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <vector>
 #ifdef _WIN32
@@ -1647,5 +1648,116 @@ TEST_CASE("A terrain tile becomes a mesh over the height samples it covers") {
         map.height_columns = 18;
         map.heights.assign(18 * 17, 32512);
         REQUIRE_THROWS_WITH(scene::build_terrain_tile(map, layout, 0, 0), ContainsSubstring("does not divide into 16 tiles"));
+    }
+}
+
+namespace {
+// Feeds read every prefix of input, then input with each byte changed in turn to six other values.
+// read must return or throw content::Error, holding at most heap_limit bytes of heap at once.
+// Returns how the first input that broke this did so, or nothing.
+template <typename Read>
+std::string sweep(std::span<const std::byte> input, std::size_t heap_limit, Read read) {
+    std::vector<std::byte> data;
+    const auto feed = [&](const std::string& what) -> std::string {
+        try {
+            const std::size_t peak = peak_heap([&] {
+                try {
+                    read(std::span<const std::byte>(data));
+                } catch (const Error&) {
+                }
+            });
+            if (peak > heap_limit) return what + " held " + std::to_string(peak) + " bytes of heap";
+        } catch (const std::exception& error) {
+            return what + " threw " + error.what();
+        }
+        return {};
+    };
+    for (std::size_t size = 0; size < input.size(); ++size) {
+        data.assign(input.begin(), input.begin() + static_cast<std::ptrdiff_t>(size));
+        if (std::string failure = feed("the first " + std::to_string(size) + " bytes"); !failure.empty()) return failure;
+    }
+    for (std::size_t at = 0; at < input.size(); ++at) {
+        const auto original = std::to_integer<std::uint8_t>(input[at]);
+        for (const int value : {original + 1, original - 1, 0x00, 0x7F, 0x80, 0xFF}) {
+            if (static_cast<std::uint8_t>(value) == original) continue;
+            data.assign(input.begin(), input.end());
+            data[at] = static_cast<std::byte>(value);
+            if (std::string failure = feed("byte " + std::to_string(at) + " set to " + std::to_string(value & 0xFF)); !failure.empty()) return failure;
+        }
+    }
+    return {};
+}
+
+// Room for the heap a reader may hold for an input: per_byte for each byte, and a little more.
+std::size_t heap_for(std::span<const std::byte> input, std::size_t per_byte) { return 4096 + per_byte * input.size(); }
+}
+
+TEST_CASE("Every reader returns or rejects each truncated or altered fixture within a bounded heap") {
+    // A packed container may declare up to 1032 bytes for each compressed byte.
+    constexpr std::size_t text_heap = 64, packed_heap = 1100;
+
+    SECTION("E4P") {
+        for (const Bytes& fixture : {crate_prototype(), cart_prototype()}) {
+            REQUIRE(sweep(fixture.data, heap_for(fixture.data, text_heap), [](std::span<const std::byte> data) { content::read_e4p(data); }) == "");
+        }
+    }
+    SECTION("V3O, plain and packed, and the meshes built from it") {
+        const auto model = [](std::span<const std::byte> data) { scene::build_mesh(content::read_v3o(data)); };
+        std::string animated(pyramid_text);
+        animated.replace(animated.find("N, 0, 0, 0, 9"), 13, "M, lift0, 30\r\nA, 5, 0, 0, 900, 0, 0, 256\r\nA, 4, 0, 0, 900, 0, 0, 0, -256");
+        for (const std::string_view text : {pyramid_text, arm_text, std::string_view(animated)}) {
+            REQUIRE(sweep(bytes_of(text), heap_for(bytes_of(text), text_heap), model) == "");
+            const Bytes container = packed(text);
+            REQUIRE(sweep(container.data, heap_for(container.data, packed_heap), model) == "");
+        }
+    }
+    SECTION("E4M") {
+        for (const Bytes& fixture : {map_file(292), map_file(291, "mod:Maps/shared.eft", 16, 3)}) {
+            REQUIRE(sweep(fixture.data, heap_for(fixture.data, text_heap), [](std::span<const std::byte> data) { content::read_e4m(data); }) == "");
+        }
+    }
+    SECTION("EFT layout") {
+        const std::vector<std::byte> file = terrain_file(3, 2).data;
+        const std::span<const std::byte> header = std::span(file).first(content::EftLayout::header_bytes);
+        REQUIRE(sweep(header, heap_for(header, text_heap), [&](std::span<const std::byte> data) { content::read_eft_layout(data, file.size()); }) == "");
+    }
+    SECTION("DDS, plain and packed") {
+        // The viewer copies every level the reader lists, so each must lie inside the image.
+        const auto image = [](std::span<const std::byte> data) {
+            std::vector<std::byte> bytes(data.begin(), data.end());
+            if (content::is_packed(bytes)) bytes = content::inflate_packed(bytes);
+            for (const content::DdsImage::Level& level : content::read_dds(bytes).levels) {
+                if (level.offset + level.size > bytes.size()) throw std::out_of_range("a DDS level lies outside the image");
+            }
+        };
+        Bytes wide_blocks = dds_image("DXT5");
+        wide_blocks.data.resize(128 + 64 + 16 + 16 + 16);
+        for (const Bytes& fixture : {dds_image(), wide_blocks}) {
+            REQUIRE(sweep(fixture.data, heap_for(fixture.data, text_heap), image) == "");
+            const Bytes container = packed(as_text(fixture.data));
+            REQUIRE(sweep(container.data, heap_for(container.data, packed_heap), image) == "");
+        }
+    }
+}
+
+TEST_CASE("Every tile of every terrain layout the reader accepts builds within its height grid") {
+    for (const std::uint32_t side : {17u, 33u}) {
+        content::E4mMap map{};
+        map.height_columns = map.height_rows = side;
+        map.heights.assign(std::size_t{side} * side, 32512);
+        const std::size_t cells = (side - 1) / 16;
+        for (std::uint32_t columns = 1; columns <= 16; ++columns) {
+            for (std::uint32_t rows = 1; rows <= 16; ++rows) {
+                const content::EftLayout layout{.columns = columns, .rows = rows};
+                for (std::uint32_t row = 0; row < rows; ++row) {
+                    for (std::uint32_t column = 0; column < columns; ++column) {
+                        const scene::Mesh mesh = scene::build_terrain_tile(map, layout, column, row);
+                        if (mesh.vertices.size() != (cells + 1) * (cells + 1) || std::ranges::max(mesh.indices) >= mesh.vertices.size()) {
+                            FAIL("tile " << column << ", " << row << " of " << columns << " by " << rows << " over " << side << " samples");
+                        }
+                    }
+                }
+            }
+        }
     }
 }
