@@ -2,9 +2,11 @@
 #include "content/e4m.hpp"
 #include "game/world.hpp"
 #include "script/runtime.hpp"
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -64,10 +66,24 @@ public:
     void load_commands();
     // Loads a mission script and runs its Start.
     void load_mission(std::string_view logical);
-    // Issues a command as a click on the floor at (x, y) would. The ground gives z.
-    void issue(std::string_view command, std::string_view caller, float x, float y);
-    // Advances in steps until the given simulated time, firing timers.
+    // Issues a command as a click on the floor at (x, y) would; the ground gives z. It is stamped
+    // with the first tick boundary at or after at_ms, by default the current time, and runs there
+    // after the actions and timers of that time (session.cpp states the order). Throws
+    // std::runtime_error if no single object has the caller's name, and std::invalid_argument for
+    // a time already passed.
+    void issue(std::string_view command, std::string_view caller, float x, float y, std::optional<std::int64_t> at_ms = {});
+    // Runs ticks until the given simulated time, and the commands stamped for it.
     void run_until(std::int64_t ms);
+    // The frame driver: runs the ticks that the real time elapsed since the last frame makes
+    // due at the game speed, none past until_ms, and the commands stamped for the current time.
+    // Paused, it runs nothing. Real time beyond 250 ms in one frame is dropped: simulated time
+    // falls behind, and every tick still runs whole. Returns the ticks run.
+    std::size_t frame(std::chrono::nanoseconds elapsed, std::int64_t until_ms = std::numeric_limits<std::int64_t>::max());
+    void set_paused(bool paused);
+    bool paused() const;
+    // Ticks per tick of real time, from 1. Game speed changes the rate only, never the tick.
+    void set_speed(int speed);
+    int speed() const;
 
     // The object named so, compared without case, or "#<map ID>". Throws std::runtime_error if
     // none or several match.

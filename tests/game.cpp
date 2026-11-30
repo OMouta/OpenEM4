@@ -6,9 +6,13 @@
 #include <catch2/matchers/catch_matchers.hpp>
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -83,6 +87,12 @@ object ReplaceFirst : CommandScript { ReplaceFirst() { SetValidTargets(ACTOR_FLO
 object Inspect : CommandScript { Inspect() { SetValidTargets(ACTOR_OBJECT); } };
 )";
 
+// Issues a command for the current time and runs it, as at a tick boundary.
+void issue_now(game::Session& session, std::string_view command, std::string_view caller, float x, float y) {
+    session.issue(command, caller, x, y);
+    session.run_until(session.world().now_ms);
+}
+
 // The trace lines from index start on, each without its time stamp when stamps is false.
 std::vector<std::string> lines_from(const game::World& world, std::size_t start, bool stamps = true) {
     std::vector<std::string> lines(world.trace.begin() + static_cast<std::ptrdiff_t>(start), world.trace.end());
@@ -117,7 +127,7 @@ TEST_CASE("A command's callbacks run in order and its move reaches the clicked p
     REQUIRE(session.commands()[0].settings == std::vector<std::string>{"SetIcon(walk)", "SetPriority(10)"});
 
     const std::size_t start = session.world().trace.size();
-    session.issue("walk", "Walker", 300, 400);
+    issue_now(session, "walk", "Walker", 300, 400);
     session.run_until(6000);
     const std::vector<std::string> expected{
         "0.000 issue Walk [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #101 'walker' at floor (300.00, 400.00, -782.00)",
@@ -136,8 +146,8 @@ TEST_CASE("A command's callbacks run in order and its move reaches the clicked p
 
     SECTION("a command refuses a target its constructor did not name, and an unknown command is reported") {
         const std::size_t before = session.world().trace.size();
-        session.issue("Inspect", "walker", 0, 0);
-        session.issue("Fly", "walker", 0, 0);
+        issue_now(session, "Inspect", "walker", 0, 0);
+        issue_now(session, "Fly", "walker", 0, 0);
         REQUIRE(lines_from(session.world(), before, false) == std::vector<std::string>{
                     "issue Inspect [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #101 'walker' at floor (0.00, 0.00, -782.00), which it does not hold",
                     "refused: the floor is not one of Inspect's valid targets",
@@ -147,7 +157,7 @@ TEST_CASE("A command's callbacks run in order and its move reaches the clicked p
     }
     SECTION("an object that cannot move makes CheckTarget refuse") {
         const std::size_t before = session.world().trace.size();
-        session.issue("Walk", "#103", 0, 0);
+        issue_now(session, "Walk", "#103", 0, 0);
         REQUIRE(lines_from(session.world(), before, false).back() == "return Walk::CheckTarget = false");
         REQUIRE(queue(session, "crate").empty());
     }
@@ -177,13 +187,13 @@ TEST_CASE("Each insertion mode changes a queue with a running move as its name s
         INFO(expected.command);
         game::Session session({root.path}, yard(), "yard");
         session.load_commands();
-        session.issue("Errand", "walker", 0, 0);
+        issue_now(session, "Errand", "walker", 0, 0);
         session.run_until(500);
         REQUIRE(queue(session, "walker") == std::vector<std::string>{"*1 move", "2 wait", "3 wait"});
         REQUIRE(position(session, "walker") == game::Vec3{50, 0, -782});
 
         const std::size_t before = session.world().trace.size();
-        session.issue(expected.command, "walker", 0, 0);
+        issue_now(session, expected.command, "walker", 0, 0);
         REQUIRE(queue(session, "walker") == expected.queue);
         const std::vector<std::string> lines = lines_from(session.world(), before, false);
         REQUIRE(lines[2].starts_with("push #101 'walker' action 4 wait 5.000 s "));
@@ -193,9 +203,9 @@ TEST_CASE("Each insertion mode changes a queue with a running move as its name s
     SECTION("a suspended move starts again from where it stopped once the inserted action ends") {
         game::Session session({root.path}, yard(), "yard");
         session.load_commands();
-        session.issue("Errand", "walker", 0, 0);
+        issue_now(session, "Errand", "walker", 0, 0);
         session.run_until(500);
-        session.issue("Insert", "walker", 0, 0);
+        issue_now(session, "Insert", "walker", 0, 0);
         const std::size_t before = session.world().trace.size();
         session.run_until(5600);
         REQUIRE(lines_from(session.world(), before) == std::vector<std::string>{
@@ -211,12 +221,12 @@ TEST_CASE("A move replaced before arrival stops where the unit stands, and the n
     root.write("Game/Command/orders.script", orders);
     game::Session session({root.path}, yard(), "yard");
     session.load_commands();
-    session.issue("Walk", "walker", 1000, 0);
+    issue_now(session, "Walk", "walker", 1000, 0);
     session.run_until(2000);
     REQUIRE(position(session, "walker") == game::Vec3{200, 0, -782});
 
     const std::size_t before = session.world().trace.size();
-    session.issue("Walk", "walker", 0, 500);
+    issue_now(session, "Walk", "walker", 0, 500);
     session.run_until(10000);
     // No callback reports the aborted move: commands have none, and the mission's are not called.
     const std::vector<std::string> expected{
@@ -294,6 +304,232 @@ object Story : MissionScript
     REQUIRE_FALSE(session.failed());
 }
 
+namespace {
+// Written for these tests: three timers due within one tick of each other, the last due first.
+constexpr std::string_view clock_mission = R"(
+object Clock : MissionScript
+{
+	Clock() {}
+	void Start()
+	{
+		Mission::StartSingleTimer("Late", 1.02f);
+		Mission::StartSingleTimer("Early", 1.01f);
+		Mission::StartSingleTimer("AtOne", 1.f);
+	}
+	void OnTimer(const char *timer, float time) {}
+};
+)";
+
+std::vector<std::string> stamped(const std::vector<std::string>& lines, std::string_view time) {
+    std::vector<std::string> kept;
+    for (const std::string& line : lines) {
+        if (line.starts_with(std::string(time) + " ")) kept.push_back(line);
+    }
+    return kept;
+}
+}
+
+// The order session.cpp states, pinned on authored scripts. None of it is observed in the
+// original yet (probes 8 and 9).
+TEST_CASE("At a tick boundary actions advance, then timers fire, then commands run in the order issued") {
+    const Root root("openem4-game-order");
+    root.write("Game/Command/orders.script", orders);
+    root.write("Game/Mission/clock.script", clock_mission);
+    game::Session session({root.path}, yard(), "yard");
+    session.load_commands();
+    session.load_mission("mod:Scripts/Game/Mission/clock.script");
+    game::World& world = session.world();
+    const std::size_t before = world.trace.size();
+    const std::string walk = "issue Walk [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #101 'walker' at floor ";
+
+    SECTION("timers due within one tick fire at its end, earliest due first") {
+        session.run_until(1050);
+        REQUIRE(lines_from(world, before) == std::vector<std::string>{
+                    "1.000 timer fire 'AtOne'",
+                    "1.000 enter Clock::OnTimer('AtOne', 1.000) [load 2]",
+                    "1.000 return Clock::OnTimer",
+                    "1.050 timer fire 'Early'",
+                    "1.050 enter Clock::OnTimer('Early', 1.010) [load 2]",
+                    "1.050 return Clock::OnTimer",
+                    "1.050 timer fire 'Late'",
+                    "1.050 enter Clock::OnTimer('Late', 1.020) [load 2]",
+                    "1.050 return Clock::OnTimer",
+                });
+    }
+    SECTION("a timer due at a command's time fires before the command runs") {
+        session.issue("Walk", "walker", 300, 400, 1000);
+        session.run_until(1000);
+        const std::vector<std::string> lines = lines_from(world, before, false);
+        REQUIRE(lines.size() == 10);
+        REQUIRE(lines[0] == "timer fire 'AtOne'");
+        REQUIRE(lines[3] == walk + "(300.00, 400.00, -782.00)");
+        REQUIRE(lines[9] == "start #101 'walker' action 1 move from (0.00, 0.00, -782.00) to (300.00, 400.00, -782.00)");
+    }
+    SECTION("two commands to one unit at one time run in the order issued, the second replacing the first's move") {
+        session.issue("Walk", "walker", 300, 400, 500);
+        session.issue("Walk", "walker", 0, 500, 480);  // Stamped 0.500 as well, and issued second.
+        session.run_until(500);
+        REQUIRE(lines_from(world, before) == std::vector<std::string>{
+                    "0.500 " + walk + "(300.00, 400.00, -782.00)",
+                    "0.500 enter Walk::CheckTarget(#101 'walker', floor (300.00, 400.00, -782.00), 0) [load 1]",
+                    "0.500 return Walk::CheckTarget = true",
+                    "0.500 enter Walk::PushActions(#101 'walker', floor (300.00, 400.00, -782.00), 0) [load 1]",
+                    "0.500 push #101 'walker' action 1 move to (300.00, 400.00, -782.00) flag true newlist queue [1]",
+                    "0.500 return Walk::PushActions",
+                    "0.500 start #101 'walker' action 1 move from (0.00, 0.00, -782.00) to (300.00, 400.00, -782.00)",
+                    "0.500 " + walk + "(0.00, 500.00, -782.00)",
+                    "0.500 enter Walk::CheckTarget(#101 'walker', floor (0.00, 500.00, -782.00), 0) [load 1]",
+                    "0.500 return Walk::CheckTarget = true",
+                    "0.500 enter Walk::PushActions(#101 'walker', floor (0.00, 500.00, -782.00), 0) [load 1]",
+                    "0.500 push #101 'walker' action 2 move to (0.00, 500.00, -782.00) flag true newlist queue [2]",
+                    "0.500 remove #101 'walker' action 1 move: aborted at (0.00, 0.00, -782.00)",
+                    "0.500 return Walk::PushActions",
+                    "0.500 start #101 'walker' action 2 move from (0.00, 0.00, -782.00) to (0.00, 500.00, -782.00)",
+                });
+    }
+    SECTION("a move that ends at a command's time finishes before the command runs; one tick earlier the command aborts it") {
+        // 500 units at 100 units a second: the move ends at 5 s.
+        session.issue("Walk", "walker", 300, 400, 0);
+        session.issue("Walk", "walker", 0, 500, 5000);
+        session.run_until(5000);
+        REQUIRE(stamped(lines_from(world, before), "5.000") == std::vector<std::string>{
+                    "5.000 finish #101 'walker' action 1 move at (300.00, 400.00, -782.00)",
+                    "5.000 " + walk + "(0.00, 500.00, -782.00)",
+                    "5.000 enter Walk::CheckTarget(#101 'walker', floor (0.00, 500.00, -782.00), 0) [load 1]",
+                    "5.000 return Walk::CheckTarget = true",
+                    "5.000 enter Walk::PushActions(#101 'walker', floor (0.00, 500.00, -782.00), 0) [load 1]",
+                    "5.000 push #101 'walker' action 2 move to (0.00, 500.00, -782.00) flag true newlist queue [2]",
+                    "5.000 return Walk::PushActions",
+                    "5.000 start #101 'walker' action 2 move from (300.00, 400.00, -782.00) to (0.00, 500.00, -782.00)",
+                });
+
+        game::Session early({root.path}, yard(), "yard");
+        early.load_commands();
+        early.issue("Walk", "walker", 300, 400, 0);
+        early.issue("Walk", "walker", 0, 500, 4950);
+        early.run_until(4950);
+        const std::vector<std::string> lines = stamped(early.world().trace, "4.950");
+        REQUIRE(lines.size() == 8);
+        REQUIRE(lines[5] == "4.950 remove #101 'walker' action 1 move: aborted at (297.00, 396.00, -782.00)");
+    }
+}
+
+TEST_CASE("Frames run the ticks real time makes due, pause and game speed change only the rate, and a stall drops real time, not ticks") {
+    using std::chrono::milliseconds, std::chrono::nanoseconds;
+    const Root root("openem4-game-frames");
+    root.write("Game/Command/orders.script", orders);
+    root.write("Game/Mission/beat.script", R"(
+object Beat : MissionScript
+{
+	Beat() {}
+	void Start() { Mission::StartIntervalTimer("Beat", 0.05f); }
+	void OnTimer(const char *timer, float time) {}
+};
+)");
+    game::Session session({root.path}, yard(), "yard");
+    session.load_commands();
+    session.load_mission("mod:Scripts/Game/Mission/beat.script");
+    game::World& world = session.world();
+
+    // 60 frames of 16,666,667 ns are a second and 20 ns: 20 ticks, one or none per frame.
+    std::size_t ticks = 0;
+    for (int i = 0; i < 60; ++i) ticks += session.frame(nanoseconds(16'666'667));
+    REQUIRE(ticks == 20);
+    REQUIRE(world.now_ms == 1000);
+    session.set_speed(2);
+    for (int i = 0; i < 60; ++i) ticks += session.frame(nanoseconds(16'666'667));
+    REQUIRE(ticks == 60);
+    REQUIRE(world.now_ms == 3000);
+    REQUIRE_THROWS_AS(session.set_speed(0), std::invalid_argument);
+
+    // Paused, nothing runs, not even a command issued meanwhile.
+    session.set_paused(true);
+    session.issue("Walk", "walker", 300, 400);
+    const std::size_t before = world.trace.size();
+    REQUIRE(session.frame(milliseconds(500)) == 0);
+    REQUIRE(world.trace.size() == before);
+    session.set_paused(false);
+    session.set_speed(1);
+
+    // A frame after a 2 s stall catches up 250 ms: 5 ticks, each with its timer.
+    REQUIRE(session.frame(std::chrono::seconds(2)) == 5);
+    REQUIRE(world.now_ms == 3250);
+    const std::vector<std::string> lines = lines_from(world, before);
+    REQUIRE(lines[0] == "3.000 issue Walk [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #101 'walker' at floor (300.00, 400.00, -782.00)");
+    std::vector<std::string> fired;
+    for (const std::string& line : lines) {
+        if (line.ends_with("timer fire 'Beat'")) fired.push_back(line.substr(0, 5));
+    }
+    REQUIRE(fired == std::vector<std::string>{"3.050", "3.100", "3.150", "3.200", "3.250"});
+    REQUIRE_THROWS_AS(session.issue("Walk", "walker", 0, 0, 3000), std::invalid_argument);
+}
+
+namespace {
+// splitmix64, for frame intervals that are the same on every platform.
+std::uint64_t mix(std::uint64_t& state) {
+    std::uint64_t z = state += 0x9e3779b97f4a7c15u;
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9u;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebu;
+    return z ^ (z >> 31);
+}
+}
+
+TEST_CASE("The same stamped orders give the same trace at any frame rate and game speed") {
+    using std::chrono::nanoseconds;
+    const Root root("openem4-game-rates");
+    root.write("Game/Command/orders.script", orders);
+    root.write("Game/Mission/pulse.script", R"(
+object Pulse : MissionScript
+{
+	int mCount;
+	Pulse() { mCount = 0; }
+	void Start() { Mission::StartIntervalTimer("Pulse", 0.7f); Mission::StartSingleTimer("Once", 2.345f); }
+	void OnTimer(const char *timer, float time)
+	{
+		mCount++;
+		if (timer == "Once") Mission::StartSingleTimer("Again", 0.3f);
+		if (mCount == 12) Mission::StopTimer("Pulse");
+	}
+};
+)");
+    constexpr std::int64_t end = 12000;
+    const auto run = [&](const std::function<void(game::Session&)>& drive) {
+        game::Session session({root.path}, yard(), "yard");
+        session.load_commands();
+        session.load_mission("mod:Scripts/Game/Mission/pulse.script");
+        session.issue("Errand", "walker", 0, 0, 250);
+        session.issue("Walk", "van", 300, -200, 1234);
+        session.issue("Walk", "van", -100, 50, 1234);
+        session.issue("Insert", "walker", 0, 0, 4321);
+        session.issue("Walk", "walker", 600, 0, 9000);
+        drive(session);
+        REQUIRE(session.world().now_ms == end);
+        return session.world().trace;
+    };
+    const auto steady = [](nanoseconds interval, int speed) {
+        return [=](game::Session& session) {
+            session.set_speed(speed);
+            while (session.world().now_ms < end) session.frame(interval, end);
+        };
+    };
+    const std::vector<std::string> reference = run([](game::Session& session) { session.run_until(end); });
+    REQUIRE(std::ranges::count_if(reference, [](const std::string& line) { return line.find(" suspend ") != std::string::npos; }) == 1);
+    REQUIRE(std::ranges::count_if(reference, [](const std::string& line) { return line.find(" timer fire ") != std::string::npos; }) == 12);
+
+    CHECK(run(steady(nanoseconds(33'333'333), 1)) == reference);
+    CHECK(run(steady(nanoseconds(16'666'667), 1)) == reference);
+    CHECK(run(steady(nanoseconds(6'944'444), 1)) == reference);
+    CHECK(run(steady(nanoseconds(16'666'667), 2)) == reference);
+    // Intervals from 0.1 to 120 ms, and a 1.5 s stall every 40 frames.
+    CHECK(run([](game::Session& session) {
+              std::uint64_t seed = 7;
+              for (int frame = 1; session.world().now_ms < end; ++frame) {
+                  const nanoseconds interval = frame % 40 == 0 ? nanoseconds(1'500'000'000) : nanoseconds(100'000 + mix(seed) % 120'000'000);
+                  session.frame(interval, end);
+              }
+          }) == reference);
+}
+
 // An invalid script must not leave a gameplay action half done. Here a callback that fails is
 // undone as a whole: the actions it pushed before failing are removed and the unit carries on
 // with what it was doing. Whether the original keeps them is unknown (probe 11).
@@ -318,9 +554,9 @@ object Endless : CommandScript { Endless() { SetValidTargets(ACTOR_FLOOR); } voi
 )");
     game::Session session({root.path}, yard(), "yard");
     session.load_commands();
-    session.issue("Keep", "van", 0, 0);
+    issue_now(session, "Keep", "van", 0, 0);
     game::remove_object(session.world(), session.find_object("van"));
-    session.issue("Walk", "walker", 1000, 0);
+    issue_now(session, "Walk", "walker", 1000, 0);
     session.run_until(1000);
 
     struct Case {
@@ -340,7 +576,7 @@ object Endless : CommandScript { Endless() { SetValidTargets(ACTOR_FLOOR); } voi
     for (const Case& expected : cases) {
         INFO(expected.command);
         const std::size_t before = session.world().trace.size();
-        session.issue(expected.command, "walker", 0, 0);
+        issue_now(session, expected.command, "walker", 0, 0);
         const std::vector<std::string> lines = lines_from(session.world(), before, false);
         const auto error = std::ranges::find_if(lines, [](const std::string& line) { return line.starts_with("error "); });
         REQUIRE(error != lines.end());
@@ -363,7 +599,7 @@ object Use : CommandScript { Use() { SetValidTargets(ACTOR_FLOOR); } void PushAc
 )");
     game::Session session({root.path}, yard(), "yard");
     session.load_commands();
-    session.issue("Keep", "van", 0, 0);
+    issue_now(session, "Keep", "van", 0, 0);
     game::World& world = session.world();
     const game::Entity van = session.find_object("van");
     game::remove_object(world, van);
@@ -372,7 +608,7 @@ object Use : CommandScript { Use() { SetValidTargets(ACTOR_FLOOR); } void PushAc
     REQUIRE(entt::to_version(truck) == entt::to_version(van) + 1);
 
     const std::size_t before = world.trace.size();
-    session.issue("Use", "walker", 0, 0);
+    issue_now(session, "Use", "walker", 0, 0);
     const std::vector<std::string> lines = lines_from(world, before, false);
     REQUIRE(lines[2] == "error mod:Scripts/Game/Command/keep.script:4:158: a Vehicle handle (slot 2, generation 0) no longer names an object");
     REQUIRE_FALSE(world.registry.all_of<game::Actions>(truck));
@@ -395,7 +631,7 @@ object Story : MissionScript
     const auto play = [&] {
         session.load_commands();
         session.load_mission("mod:Scripts/Game/Mission/story.script");
-        session.issue("Errand", "walker", 0, 0);
+        issue_now(session, "Errand", "walker", 0, 0);
         session.run_until(1500);
     };
     play();
@@ -484,7 +720,7 @@ object Walk : CommandScript
             });
 
     const std::size_t before = session.world().trace.size();
-    session.issue("Walk", "walker", 0, 0);
+    issue_now(session, "Walk", "walker", 0, 0);
     REQUIRE(lines_from(session.world(), before, false) == std::vector<std::string>{
                 "issue Walk [load 2 mod:Scripts/Game/Command/Walk.script from root 0] to #101 'walker' at floor (0.00, 0.00, -782.00)",
                 "enter Walk::CheckPossible(#101 'walker') [load 2]",

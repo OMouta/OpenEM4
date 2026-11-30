@@ -2,6 +2,7 @@
 #include "content/e4p.hpp"
 #include "content/files.hpp"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -77,6 +78,11 @@ std::string number(double value) {
     std::snprintf(text, sizeof text, "%.3f", value);
     return text;
 }
+
+// The most real time one frame catches up: 5 ticks at speed 1. Real time beyond it is dropped,
+// so after a stall simulated time falls behind real time, and no tick is skipped or lengthened.
+// The original's behaviour after a stall is not measured (T03); the bound is chosen.
+constexpr std::chrono::nanoseconds catch_up = std::chrono::milliseconds(250);
 }
 
 struct Session::State {
@@ -100,11 +106,27 @@ struct Session::State {
     std::map<std::string, std::size_t> executed;
     bool failed = false;
 
+    // A command issued and not yet run.
+    struct Order {
+        std::int64_t due_ms = 0;  // The tick boundary it runs at.
+        std::string command;
+        Entity caller{};
+        std::string caller_label;  // For the trace, should the caller be deleted first.
+        Vec3 point{};
+    };
+    std::vector<Order> pending;  // By due time, then in the order issued.
+    bool paused = false;
+    int speed = 1;  // Ticks per tick of real time.
+    std::chrono::nanoseconds owed{};  // Simulated time due that no tick has run yet.
+
     TypeId actor = 0, game_object = 0, person = 0, vehicle = 0, command_script = 0, mission_script = 0, vector = 0, move_result = 0;
 
     void register_host();
     void load_world(std::vector<std::filesystem::path> search, const content::E4mMap& map, std::string_view map_name);
     void unload_world();
+    void run(const Order& order);
+    void run_commands();
+    void tick();
 
     void add(const std::string& signature, std::function<Value(HostCall&)> function) {
         host.add(signature, [this, signature, function = std::move(function)](HostCall& call) {
@@ -333,6 +355,10 @@ void Session::State::unload_world() {
     std::vector<std::uint16_t>().swap(heights);
     height_columns = height_rows = 0;
     floor = {};
+    std::vector<Order>().swap(pending);
+    paused = false;
+    speed = 1;
+    owed = {};
     clear(world);
 }
 
@@ -559,23 +585,23 @@ void Session::load_mission(std::string_view logical) {
     if (loaded.module->defines(found->name, "Start")) state.callback(*state.mission, found->name, "Start", {}, "");
 }
 
-void Session::issue(std::string_view command_name, std::string_view caller_name, float x, float y) {
-    State& state = *state_;
-    World& world = state.world;
-    const Entity caller = find_object(caller_name);
-    const Vec3 point{x, y, state.ground(x, y)};
-    const auto found = state.by_name.find(lower(command_name));
-    if (found == state.by_name.end()) {
-        note(world, "issue " + std::string(command_name) + " to " + label(world, caller) + ": no command of that name is loaded");
-        state.failed = true;
+void Session::State::run(const Order& order) {
+    if (!world.registry.valid(order.caller)) {
+        note(world, "issue " + order.command + " to " + order.caller_label + ": deleted before the command ran");
         return;
     }
-    const Command& command = state.commands[found->second];
-    const Load& load = state.loads[command.load];
-    const auto* held = world.registry.try_get<Commands>(caller);
+    const auto found = by_name.find(lower(order.command));
+    if (found == by_name.end()) {
+        note(world, "issue " + order.command + " to " + label(world, order.caller) + ": no command of that name is loaded");
+        failed = true;
+        return;
+    }
+    const Command& command = commands[found->second];
+    const Load& load = loads[command.load];
+    const auto* held = world.registry.try_get<Commands>(order.caller);
     const bool holds = held && std::ranges::any_of(held->names, [&](const std::string& name) { return lower(name) == lower(command.name); });
     note(world, "issue " + command.name + " [load " + std::to_string(command.load + 1) + " " + load.logical + " from root " + std::to_string(load.root) + "] to " +
-                    label(world, caller) + " at floor " + text(point) + (holds ? "" : ", which it does not hold"));
+                    label(world, order.caller) + " at floor " + text(order.point) + (holds ? "" : ", which it does not hold"));
     // A command takes a click on the floor only if its constructor named the floor a valid
     // target (chosen without evidence; probe 9).
     if (!(command.valid_targets & actor_flag(Kind::floor))) {
@@ -585,33 +611,93 @@ void Session::issue(std::string_view command_name, std::string_view caller_name,
 
     // CheckPossible, then CheckTarget, then PushActions, each with the click (probe 9). Base
     // MoveTo's PushActions reads what its CheckTarget stored, so CheckTarget runs first.
-    state.click = point;
-    const Value caller_value = state.handle_of(caller);
-    const Value target_value = state.handle_of(state.floor);
-    const std::string caller_text = label(world, caller);
-    const std::string target_text = "floor " + text(point);
+    click = order.point;
+    const Value caller_value = handle_of(order.caller);
+    const Value target_value = handle_of(floor);
+    const std::string caller_text = label(world, order.caller);
+    const std::string target_text = "floor " + text(order.point);
     const auto passes = [&](const char* method, std::vector<Value> arguments, const std::string& shown) {
         if (!load.module->defines(command.name, method)) return true;
-        const std::optional<Value> result = state.callback(command.load, command.name, method, std::move(arguments), shown);
+        const std::optional<Value> result = callback(command.load, command.name, method, std::move(arguments), shown);
         if (!result) return false;
         if (const auto* yes = std::get_if<bool>(&*result)) return *yes;
         return std::holds_alternative<std::int32_t>(*result) && std::get<std::int32_t>(*result) != 0;
     };
     if (passes("CheckPossible", {caller_value}, caller_text) && passes("CheckTarget", {caller_value, target_value, std::int32_t{0}}, caller_text + ", " + target_text + ", 0")) {
-        state.callback(command.load, command.name, "PushActions", {caller_value, target_value, std::int32_t{0}}, caller_text + ", " + target_text + ", 0");
+        callback(command.load, command.name, "PushActions", {caller_value, target_value, std::int32_t{0}}, caller_text + ", " + target_text + ", 0");
     }
-    state.click.reset();
+    click.reset();
+}
+
+// The order in which things take effect, and the only place it is decided. Simulated time moves
+// in ticks of World::step_ms. At the end of each tick, at its time t:
+//   1. Actions advance to t: each entity's current action progresses, and one that is done
+//      finishes and the next starts, entities in spawn order.
+//   2. Timers due by t fire, earliest due first, then in start order. A timer started while
+//      timers fire waits for the next tick.
+//   3. Commands stamped t run, in the order issued, each running its callbacks to the end.
+// Actions a callback pushes start when it returns. Nothing depends on container layout or
+// hash order, and everything runs on the caller's thread.
+// Advancing actions before firing timers, and both before commands, is chosen without evidence
+// (probes 8 and 9).
+void Session::State::run_commands() {
+    while (!pending.empty() && pending.front().due_ms <= world.now_ms) {
+        const Order order = std::move(pending.front());
+        pending.erase(pending.begin());
+        run(order);
+    }
+}
+
+void Session::State::tick() {
+    advance(world);
+    const std::uint64_t started_before = world.next_timer;
+    while (const std::optional<Timer> timer = fire_timer(world, started_before)) fire(*timer);
+    run_commands();
+}
+
+void Session::issue(std::string_view command, std::string_view caller_name, float x, float y, std::optional<std::int64_t> at_ms) {
+    State& state = *state_;
+    const World& world = state.world;
+    const std::int64_t step = world.step_ms;
+    // The first tick boundary at or after the time asked for.
+    const std::int64_t due = at_ms ? (*at_ms + step - 1) / step * step : world.now_ms;
+    if (due < world.now_ms) throw std::invalid_argument("a command for " + number(static_cast<double>(*at_ms) / 1000) + " s cannot be issued at " + number(static_cast<double>(world.now_ms) / 1000) + " s");
+    const Entity caller = find_object(caller_name);
+    State::Order order{due, std::string(command), caller, label(world, caller), Vec3{x, y, state.ground(x, y)}};
+    const auto after = std::ranges::upper_bound(state.pending, due, {}, &State::Order::due_ms);
+    state.pending.insert(after, std::move(order));
 }
 
 void Session::run_until(std::int64_t ms) {
     State& state = *state_;
-    // At each step, actions advance, then the timers due fire (chosen without evidence; probe 8).
-    while (state.world.now_ms < ms) {
-        advance(state.world);
-        const std::uint64_t started_before = state.world.next_timer;
-        while (const std::optional<Timer> timer = fire_timer(state.world, started_before)) state.fire(*timer);
-    }
+    state.run_commands();
+    while (state.world.now_ms < ms) state.tick();
 }
+
+std::size_t Session::frame(std::chrono::nanoseconds elapsed, std::int64_t until_ms) {
+    State& state = *state_;
+    if (elapsed < std::chrono::nanoseconds::zero()) throw std::invalid_argument("a frame cannot take negative time");
+    if (state.paused) return 0;
+    state.run_commands();
+    const std::chrono::nanoseconds step = std::chrono::milliseconds(state.world.step_ms);
+    state.owed = std::min(state.owed + std::min(elapsed, catch_up) * state.speed, catch_up * state.speed);
+    std::size_t ticks = 0;
+    while (state.owed >= step && state.world.now_ms < until_ms) {
+        state.tick();
+        state.owed -= step;
+        ++ticks;
+    }
+    return ticks;
+}
+
+void Session::set_paused(bool paused) { state_->paused = paused; }
+bool Session::paused() const { return state_->paused; }
+
+void Session::set_speed(int speed) {
+    if (speed < 1) throw std::invalid_argument("game speed " + std::to_string(speed) + " is not a positive whole number");
+    state_->speed = speed;
+}
+int Session::speed() const { return state_->speed; }
 
 Entity Session::find_object(std::string_view name) const {
     const World& world = state_->world;

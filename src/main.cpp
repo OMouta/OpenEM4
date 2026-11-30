@@ -143,11 +143,7 @@ int run_scenario(const std::vector<std::string_view>& args) {
     game::Session session(roots, e4m, map);
     session.load_commands();
     if (!mission.empty()) session.load_mission(mission);
-    std::ranges::stable_sort(orders, {}, &Order::at);
-    for (const Order& order : orders) {
-        session.run_until(ms(order.at));
-        session.issue(order.command, order.object, order.x, order.y);
-    }
+    for (const Order& order : orders) session.issue(order.command, order.object, order.x, order.y, ms(order.at));
     session.run_until(ms(duration));
     for (const std::string& line : session.world().trace) std::printf("%s\n", line.c_str());
     for (const auto& [signature, count] : session.executed()) std::printf("executed %zu %s\n", count, signature.c_str());
