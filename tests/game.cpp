@@ -2482,6 +2482,40 @@ TEST_CASE("Installed mission 01 constructs and its Start stops at the first host
     REQUIRE(session.failed());
 }
 
+// Needs a lawful installation, as above. worker01 walks from outside both of the map's triggers
+// into target_church and on into move_plank, with mission 01 loaded.
+TEST_CASE("Installed MoveTo walks a mission 01 worker into both of the map's triggers, and OnTrigger stops at the Person constructor") {
+    const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
+    if (!data_directory) SKIP("OPENEM4_GAME_DATA is not set");
+    const std::vector<std::filesystem::path> roots{data_directory};
+    game::Session session(roots, mission_01(roots), "mod:Maps/m01.e4m");
+    REQUIRE(session.world().trace[3] == "0.000 trigger 'target_church': 4 points, 6 inside");
+    REQUIRE(session.world().trace[4] == "0.000 trigger 'move_plank': 4 points, 1 inside");
+    session.load_commands();
+    session.load_mission("mod:Scripts/Game/Mission/1.script");
+    session.issue("MoveTo", "worker01", -800, 1100, 1000);
+    session.run_until(10000);
+    const std::vector<std::string> lines = scenario_lines(session.world());
+    const auto start = std::ranges::find(lines, "1.000 start #1711 'worker01' action 1 move from (-1500.99, 1259.85, -782.00) to (-800.00, 1100.00, -781.32)");
+    REQUIRE(start != lines.end());
+    REQUIRE(std::vector(start + 1, lines.end()) == std::vector<std::string>{
+                "4.100 trigger 'target_church': #1711 'worker01' entered",
+                // Start failed before it set the mission's state, which no target_church branch tests.
+                "4.100 enter Mission01::OnTrigger('target_church', #1711 'worker01') [load 104]",
+                "4.100 return Mission01::OnTrigger",
+                "5.950 trigger 'move_plank': #1711 'worker01' entered",
+                "5.950 enter Mission01::OnTrigger('move_plank', #1711 'worker01') [load 104]",
+                // GetType ran and matched ACTOR_PERSON; Person p(Collider) is next.
+                "5.950 error mod:Scripts/Game/Mission/1.script:4207:13: constructor 'Person(Actor*)' is not registered",
+                "5.950 error   in Mission01::OnTrigger at mod:Scripts/Game/Mission/1.script:4207:13",
+                "5.950 error   in (host) at mod:Scripts/Game/Mission/1.script:4199:7",
+                "5.950 rollback 0 changes",
+                "8.200 finish #1711 'worker01' action 1 move at (-800.00, 1100.00, -781.32)",
+            });
+    REQUIRE(session.executed().at("int Actor::GetType()") == 2);
+    REQUIRE(session.capture().find("trigger 0 'target_church' inside ") != std::string::npos);
+}
+
 // Needs a lawful installation with Los Angeles Mod v2.1, as above.
 TEST_CASE("With the world's host, most installed command and mission objects construct") {
     const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
