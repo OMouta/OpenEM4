@@ -11,7 +11,7 @@ Check off an item when its stated outcome has evidence. For an original-game obs
 - [x] Identify the local reference installation. English Steam Deluxe, app 757210, manifest build 2745187. The current x86 executable and backup differ. Historical local logs identify OpenGL and Vision PC-4, 7, 28, 0. See the local study for hashes and attribution limits.
 - [x] Establish a real asset chain. The ITW prototype references a packed V3O with 1,183 D and 876 P records and a 256 × 256 DXT1 surface. A structural E4P reader consumed 200 sampled prototypes across base and LA Mod.
 - [x] Establish a mod lookup case. Nine of fourteen top-level LA maps reference ground textures found only under Data. One references a texture present under both roots. The winning root in that case remains open.
-- [x] Establish the first scripting questions. Local scripts use three queue insertion modes. All 24 base PSCRIPT inputs failed the strict inflation test that decoded the ITW mesh. Runtime selection between paired script representations remains open.
+- [x] Establish the first scripting questions. Local scripts use three queue insertion modes. All 24 base PSCRIPT inputs failed the strict inflation test that decoded the ITW mesh. They failed only because each stream ends without its final block, as in 130 base models; all 36 PSCRIPT files inflate to their declared size and hold the engine's rewrite of the mission script beside them ([script inventory](OpenEM4-Script-Inventory.md)). Runtime selection between paired script representations remains open.
 
 These checks establish historical observations. Native rendering, command execution, mission parity and performance are still unverified.
 
