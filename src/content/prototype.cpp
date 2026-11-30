@@ -114,6 +114,10 @@ PrototypeTree load_prototype_tree(Roots roots, std::string_view logical) {
                 tree.unloaded_children.push_back(group.name + " child " + error.what());
                 continue;
             }
+            if (!child.assets.model.bones.empty()) {
+                tree.unloaded_children.push_back(group.name + " child " + *reference + ": skeletal models are not drawn yet");
+                continue;
+            }
             tree.children.push_back(std::move(child));
         }
     }

@@ -84,6 +84,31 @@ public:
         check_count(surfaces_, model_.surfaces.size(), "NUMSURFACES");
         check_count(vertices_, model_.vertices.size(), "NUMVERTICES");
         check_count(polygons_, model_.triangles.size(), "NUMPOLYGONS");
+        // NUMBLENDVERTS is not checked: 132 mod models declare 0 and hold blend records.
+        check_count(bones_, model_.bones.size(), "NUMBONES");
+        for (std::size_t i = 0; i < model_.bones.size(); ++i) {
+            const V3oBone& bone = model_.bones[i];
+            // Every installed model lists a parent before its children, so the links cannot loop.
+            if (bone.parent && *bone.parent >= i) {
+                throw Error("V3O bone '" + bone.name + "' names bone " + std::to_string(*bone.parent + 1) + " as its parent, which does not come before it");
+            }
+            for (const std::optional<std::uint32_t>& other : {bone.next_sibling, bone.first_child}) {
+                if (other && *other >= model_.bones.size()) {
+                    throw Error("V3O bone '" + bone.name + "' links to bone " + std::to_string(*other + 1) + " of " + std::to_string(model_.bones.size()));
+                }
+            }
+            for (const V3oBone::Weight& weight : bone.weights) {
+                if (weight.vertex >= model_.vertices.size()) {
+                    throw Error("V3O bone '" + bone.name + "' moves vertex " + std::to_string(weight.vertex + 1) + " of " + std::to_string(model_.vertices.size()));
+                }
+            }
+        }
+        for (const V3oBlend& blend : model_.blends) {
+            if (blend.vertex >= model_.vertices.size() || blend.bone >= model_.bones.size()) {
+                throw Error("V3O blend record uses vertex " + std::to_string(blend.vertex + 1) + " of " + std::to_string(model_.vertices.size()) +
+                            " and bone " + std::to_string(blend.bone + 1) + " of " + std::to_string(model_.bones.size()));
+            }
+        }
         // NUMMUSCLEFRAMES is not checked: mods often declare a count their frames do not match.
         for (const V3oMuscleFrame& frame : model_.muscle_frames) {
             for (const V3oMuscleFrame::Vertex& vertex : frame.vertices) {
@@ -124,13 +149,7 @@ private:
     // Tools write their own bracketed lines, such as a credit. Only key=value lines carry data.
     void header(std::string_view line) {
         const std::size_t equals = line.find('=');
-        if (line.back() != ']' || equals == std::string_view::npos) {
-            const std::string_view flag = line.substr(0, line.find(']'));
-            for (const std::string_view skeletal : {"[SKELETAL", "[BLENDED"}) {
-                if (flag.starts_with(skeletal)) fail("skeletal models are not supported yet, found " + std::string(line));
-            }
-            return;
-        }
+        if (line.back() != ']' || equals == std::string_view::npos) return;
         const std::string_view key = line.substr(1, equals - 1);
         const std::string_view value = line.substr(equals + 1, line.size() - equals - 2);
         if (key == "VNUM") {
@@ -141,9 +160,24 @@ private:
             vertices_ = integer(value);
         } else if (key == "NUMPOLYGONS") {
             polygons_ = integer(value);
-        } else if (key == "NUMBLENDVERTS" || key == "NUMBONES") {
-            if (integer(value) != 0) fail("skeletal models are not supported yet, found " + std::string(line));
+        } else if (key == "NUMBONES") {
+            bones_ = integer(value);
         }
+    }
+
+    // A one-based vertex or bone number, returned zero-based.
+    std::uint32_t number(std::string_view text, const char* what) const {
+        const std::int32_t value = integer(text);
+        if (value < 1) fail(std::string(what) + " index " + std::to_string(value) + " is below 1");
+        return static_cast<std::uint32_t>(value - 1);
+    }
+
+    // A one-based bone number where 0 means none, returned zero-based.
+    std::optional<std::uint32_t> link(std::string_view text) const {
+        const std::int32_t value = integer(text);
+        if (value < 0) fail("bone link " + std::to_string(value) + " is below 0");
+        if (value == 0) return std::nullopt;
+        return static_cast<std::uint32_t>(value - 1);
     }
 
     void record(std::string_view line) {
@@ -221,8 +255,37 @@ private:
                 for (std::size_t i = 0; i < 3; ++i) (*vertex.normal)[i] = integer(fields[values - 2 + i]);
             }
             model_.muscle_frames.back().vertices.push_back(vertex);
-        } else if (tag == "BP" || tag == "K") {
-            fail("skeletal models are not supported yet, found a " + std::string(tag) + " record");
+        } else if (tag == "BP") {
+            expect({8});
+            V3oBlend blend{};
+            for (std::size_t i = 0; i < 3; ++i) blend.position[i] = integer(fields[1 + i]);
+            for (std::size_t i = 0; i < 3; ++i) blend.normal[i] = integer(fields[4 + i]);
+            blend.vertex = number(fields[7], "vertex");
+            blend.bone = number(fields[8], "bone");
+            model_.blends.push_back(blend);
+        } else if (tag == "K") {
+            // A name, three bone links, bounds, a matrix and eight values, then a count of vertex and
+            // weight pairs. 132 mod models end a bone that has no pairs with a comma.
+            const std::int32_t weights = values >= 35 ? integer(fields[35]) : -1;
+            if (weights < 0) fail("K record has " + std::to_string(values) + " values and no weight count");
+            const std::size_t expected = 35 + 2 * static_cast<std::size_t>(weights);
+            if (values != expected && !(values == expected + 1 && fields.back().empty())) {
+                fail("K record has " + std::to_string(values) + " values, expected " + std::to_string(expected) + " for " +
+                     std::to_string(weights) + " weights");
+            }
+            V3oBone bone{};
+            bone.name = fields[1];
+            bone.parent = link(fields[2]);
+            bone.next_sibling = link(fields[3]);
+            bone.first_child = link(fields[4]);
+            for (std::size_t i = 0; i < 6; ++i) bone.bounds[i] = integer(fields[5 + i]);
+            for (std::size_t i = 0; i < 16; ++i) bone.matrix[i] = integer(fields[11 + i]);
+            for (std::size_t i = 0; i < 8; ++i) bone.rest[i] = integer(fields[27 + i]);
+            bone.weights.reserve(static_cast<std::size_t>(weights));
+            for (std::size_t i = 0; i < static_cast<std::size_t>(weights); ++i) {
+                bone.weights.push_back({.vertex = number(fields[36 + 2 * i], "vertex"), .weight = integer(fields[37 + 2 * i])});
+            }
+            model_.bones.push_back(std::move(bone));
         } else {
             fail("unknown record '" + std::string(tag.substr(0, 24)) + "'");
         }
@@ -238,7 +301,7 @@ private:
     std::string_view rest_;
     std::size_t line_ = 0;
     V3oModel model_;
-    std::optional<std::int32_t> surfaces_, vertices_, polygons_;
+    std::optional<std::int32_t> surfaces_, vertices_, polygons_, bones_;
 };
 }
 

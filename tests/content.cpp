@@ -100,6 +100,34 @@ constexpr std::string_view pyramid_text =
     "N, 0, 0, 0, 9\r\n"
     "CBOX, -2.500, -2.500, 0.000, 2.500, 2.500, 7.310\r\n";
 
+// A skeletal model: two bones, the second a child of the first, sharing vertex 3 equally. Each
+// vertex's position is in the space of the first bone that moves it, and the BP record gives
+// vertex 3 in the second bone's space.
+constexpr std::string_view arm_text =
+    "[VNUM=1.43]\r\n"
+    "[SKELETAL]\r\n"
+    "[BLENDED]\r\n"
+    "[NUMSURFACES=1]\r\n"
+    "[NUMVERTICES=4]\r\n"
+    "[NUMBLENDVERTS=1]\r\n"
+    "[NUMPOLYGONS=2]\r\n"
+    "[NUMBONES=2]\r\n"
+    "SRF, sleeve, 0, 0, 0, sleeve.dds, 517, 0, 0, 0, , 0, 0, 0, 76, 76, 76, 0, 0\r\n"
+    "D, 0, -50, 0, 0, 0, 256, 0, 0, 0, 0, 0, 0\r\n"
+    "D, 0, 50, 0, 0, 0, 256, 0, 1024, 0, 0, 0, 0\r\n"
+    "D, 200, 0, 0, 0, 0, 256, 512, 512, 0, 0, 0, 0\r\n"
+    "D, 150, 0, 0, 0, 0, 256, 1024, 512, 0, 0, 0, 0\r\n"
+    "BP, -50, 0, 0, 0, 0, 256, 3, 2\r\n"
+    "P, 3, 1, 3, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0\r\n"
+    "P, 3, 2, 3, 4, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0\r\n"
+    "K, upper, 0, 0, 2, 0, -50, 0, 200, 50, 0, 16384, 0, 0, 0, 0, 16384, 0, 0, 0, 0, 16384, 0, 0, 0, 0, 16384, "
+    "0, 0, 0, 0, 0, 0, 0, 0, 3, 1, 1024, 2, 1024, 3, 512\r\n"
+    "K, lower, 1, 0, 0, -50, 0, 0, 150, 0, 0, 16384, 0, 0, 0, 0, 16384, 0, 0, 0, 0, 16384, 0, 0, 0, 0, 16384, "
+    "0, 0, 0, 0, 0, 0, 0, 0, 2, 3, 512, 4, 1024\r\n"
+    "BOX, 0, -1, 0, 4, 1, 0\r\n"
+    "N, 0, 0, 0, 4\r\n"
+    "CBOX, 0.000, -0.500, 0.000, 3.500, 0.500, 0.000\r\n";
+
 std::span<const std::byte> bytes_of(std::string_view text) { return std::as_bytes(std::span(text)); }
 
 // Drops the last value of every record with this tag, as some mod tools write them.
@@ -257,8 +285,8 @@ TEST_CASE("The model decoder names what it rejects") {
     REQUIRE_THROWS_WITH(read(with("P, 3, 4, 1, 5", "P, 4, 4, 1, 5")), ContainsSubstring("only triangles"));
     REQUIRE_THROWS_WITH(read(with("D, 0, 0, 731", "D, 0, 0, 7.31")), ContainsSubstring("'7.31' is not a 32-bit integer"));
     REQUIRE_THROWS_WITH(read(with("N, 0, 0, 0, 9", "Q, 1")), ContainsSubstring("unknown record 'Q'"));
-    REQUIRE_THROWS_WITH(read(with("[NUMBONES=0]", "[NUMBONES=2]")), ContainsSubstring("skeletal models"));
-    REQUIRE_THROWS_WITH(read(with("N, 0, 0, 0, 9", "K, 1, 2, 3")), ContainsSubstring("skeletal models"));
+    REQUIRE_THROWS_WITH(read(with("[NUMBONES=0]", "[NUMBONES=2]")), ContainsSubstring("NUMBONES=2 but holds 0"));
+    REQUIRE_THROWS_WITH(read(with("N, 0, 0, 0, 9", "K, 1, 2, 3")), ContainsSubstring("K record has 3 values and no weight count"));
     REQUIRE_THROWS_WITH(read(with("N, 0, 0, 0, 9", "A, 1, 0, 0, 5, 0, 0, 256")), ContainsSubstring("A record before any M record"));
     REQUIRE_THROWS_WITH(read(with("N, 0, 0, 0, 9", "M, lift0, 1\r\nA, 6, 0, 0, 5, 0, 0, 256")), ContainsSubstring("frame 'lift0' uses vertex 6 of 5"));
 
@@ -361,6 +389,70 @@ TEST_CASE("The model decoder names what it rejects") {
         Bytes bomb;
         bomb.u32(0x1337C0D3).u32(1).u32(60 * 1024 * 1024).u32(0).u32(0).raw("\x78\x01");
         REQUIRE_THROWS_WITH(content::read_v3o(bomb.data), ContainsSubstring("declares"));
+    }
+}
+
+TEST_CASE("A skeletal model keeps its bones, weights and blended vertices as stored") {
+    const auto read = [](std::string_view text) { return content::read_v3o(bytes_of(text)); };
+    const content::V3oModel model = read(arm_text);
+    REQUIRE(model.vertices.size() == 4);
+    REQUIRE(model.triangles.size() == 2);
+    REQUIRE(model.bones.size() == 2);
+
+    const content::V3oBone& upper = model.bones[0];
+    REQUIRE(upper.name == "upper");
+    REQUIRE(!upper.parent);
+    REQUIRE(!upper.next_sibling);
+    REQUIRE(upper.first_child == 1u);
+    REQUIRE(upper.bounds == std::array{0, -50, 0, 200, 50, 0});
+    REQUIRE(upper.matrix[0] == 16384);
+    REQUIRE(upper.matrix[15] == 16384);
+    REQUIRE(upper.weights.size() == 3);
+    REQUIRE(upper.weights[2].vertex == 2);
+    REQUIRE(upper.weights[2].weight == 512);
+
+    const content::V3oBone& lower = model.bones[1];
+    REQUIRE(lower.parent == 0u);
+    REQUIRE(!lower.first_child);
+    REQUIRE(lower.weights.size() == 2);
+    REQUIRE(lower.weights[1].vertex == 3);
+    REQUIRE(lower.weights[1].weight == 1024);
+
+    REQUIRE(model.blends.size() == 1);
+    REQUIRE(model.blends[0].vertex == 2);
+    REQUIRE(model.blends[0].bone == 1);
+    REQUIRE(model.blends[0].position == std::array{-50, 0, 0});
+    REQUIRE(model.blends[0].normal == std::array{0, 0, 256});
+
+    // Vertices in bone space cannot be drawn without a pose.
+    REQUIRE_THROWS_WITH(scene::build_mesh(model), ContainsSubstring("skeletal models are not drawn yet"));
+
+    const auto with = [](std::string_view from, std::string_view to) {
+        std::string text(arm_text);
+        text.replace(text.find(from), from.size(), to);
+        return text;
+    };
+    SECTION("a bone without weights may end with a comma") {
+        std::string text = with("[NUMBONES=2]", "[NUMBONES=3]");
+        text.insert(text.find("BOX"), "K, tip, 2, 0, 0, 0, 0, 0, 0, 0, 0, 16384, 0, 0, 0, 0, 16384, 0, 0, 0, 0, 16384, 0, 0, 0, 0, 16384, "
+                                      "0, 0, 0, 0, 0, 0, 0, 0, 0,\r\n");
+        const content::V3oModel tipped = read(text);
+        REQUIRE(tipped.bones.size() == 3);
+        REQUIRE(tipped.bones[2].parent == 1u);
+        REQUIRE(tipped.bones[2].weights.empty());
+    }
+    SECTION("the blend count is not checked, as some mod tools declare none") {
+        REQUIRE(read(with("[NUMBLENDVERTS=1]", "[NUMBLENDVERTS=0]")).blends.size() == 1);
+    }
+    SECTION("damaged bones and blends are rejected") {
+        REQUIRE_THROWS_WITH(read(with("[NUMBONES=2]", "[NUMBONES=3]")), ContainsSubstring("NUMBONES=3 but holds 2"));
+        REQUIRE_THROWS_WITH(read(with("4, 1024\r\n", "4, 1024, 1\r\n")), ContainsSubstring("K record has 40 values, expected 39 for 2 weights"));
+        REQUIRE_THROWS_WITH(read(with("4, 1024\r\n", "5, 1024\r\n")), ContainsSubstring("bone 'lower' moves vertex 5 of 4"));
+        REQUIRE_THROWS_WITH(read(with("K, lower, 1, 0, 0", "K, lower, 2, 0, 0")), ContainsSubstring("names bone 2 as its parent, which does not come before it"));
+        REQUIRE_THROWS_WITH(read(with("K, upper, 0, 0, 2", "K, upper, 0, 0, 3")), ContainsSubstring("bone 'upper' links to bone 3 of 2"));
+        REQUIRE_THROWS_WITH(read(with("K, upper, 0, 0, 2", "K, upper, 0, -1, 2")), ContainsSubstring("bone link -1 is below 0"));
+        REQUIRE_THROWS_WITH(read(with("256, 3, 2\r\n", "256, 3, 3\r\n")), ContainsSubstring("blend record uses vertex 3 of 4 and bone 3 of 2"));
+        REQUIRE_THROWS_WITH(read(with("256, 3, 2\r\n", "256, 0, 2\r\n")), ContainsSubstring("vertex index 0 is below 1"));
     }
 }
 
@@ -1269,6 +1361,13 @@ TEST_CASE("A prototype's children load with the placement the ambulance render c
         REQUIRE(bare.unloaded_children.size() == 2);
         REQUIRE_THAT(bare.unloaded_children[0], ContainsSubstring("Wheels child ") && ContainsSubstring("mod:Prototypes/Props/crate.e4p"));
         REQUIRE_THAT(bare.unloaded_children[1], ContainsSubstring("Doors child "));
+    }
+    SECTION("a skeletal child is reported and left out") {
+        root.write("Models/Props/crate.v3o", bytes_of(arm_text));
+        const content::PrototypeTree skeletal = content::load_prototype_tree(roots, "mod:Prototypes/Props/cart.e4p");
+        REQUIRE(skeletal.children.empty());
+        REQUIRE(skeletal.unloaded_children.size() == 2);
+        REQUIRE_THAT(skeletal.unloaded_children[0], ContainsSubstring("skeletal models are not drawn yet"));
     }
 }
 

@@ -8,6 +8,8 @@ namespace scene {
 Mesh build_mesh(const content::V3oModel& model) {
     // In every multi-surface base-game model this field runs from 1 to the surface count.
     constexpr std::size_t surface_field = 4;
+    // Skeletal vertices sit in the space of their bones, which needs a pose to place.
+    if (!model.bones.empty()) throw content::Error("skeletal models are not drawn yet");
 
     Mesh mesh;
     mesh.vertices.reserve(model.vertices.size());

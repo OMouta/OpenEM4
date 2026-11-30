@@ -45,6 +45,7 @@ struct PrototypeTree {
 };
 
 // Loads a prototype and every Child entry directly under its top-level elements. Children of
-// children are not followed. A child that fails to load is listed in unloaded_children.
+// children are not followed. A child that fails to load, or whose model is skeletal and so
+// cannot be drawn yet, is listed in unloaded_children.
 PrototypeTree load_prototype_tree(Roots roots, std::string_view logical);
 }
