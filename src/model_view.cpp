@@ -7,7 +7,10 @@
 #include <cstddef>
 #include <cstring>
 #include <numbers>
+#include <span>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 namespace {
 struct DrawUniforms {
@@ -19,6 +22,29 @@ SDL_GPUTextureFormat block_format(const std::string& four_cc) {
     if (four_cc == "DXT1") return SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM;
     if (four_cc == "DXT3") return SDL_GPU_TEXTUREFORMAT_BC2_RGBA_UNORM;
     return SDL_GPU_TEXTUREFORMAT_BC3_RGBA_UNORM;
+}
+
+struct Image {
+    Uint32 width, height;
+    std::vector<Uint8> pixels;  // RGBA, row by row.
+};
+
+// A PNG or BMP image, the formats SDL reads.
+Image read_image(std::span<const std::byte> data) {
+    SDL_Surface* loaded = SDL_LoadSurface_IO(SDL_IOFromConstMem(data.data(), data.size()), true);
+    SDL_Surface* rgba = loaded ? SDL_ConvertSurface(loaded, SDL_PIXELFORMAT_RGBA32) : nullptr;
+    if (loaded) SDL_DestroySurface(loaded);
+    if (!rgba) throw content::Error(std::string("not a DDS, PNG or BMP image SDL can read: ") + SDL_GetError());
+    Image image{.width = static_cast<Uint32>(rgba->w), .height = static_cast<Uint32>(rgba->h), .pixels = {}};
+    if (image.width > 16384 || image.height > 16384) {
+        SDL_DestroySurface(rgba);
+        throw content::Error("image of " + std::to_string(image.width) + " by " + std::to_string(image.height) + " pixels is larger than 16384");
+    }
+    const std::size_t row = std::size_t{image.width} * 4;
+    image.pixels.resize(row * image.height);
+    for (Uint32 y = 0; y < image.height; ++y) std::memcpy(image.pixels.data() + y * row, static_cast<const Uint8*>(rgba->pixels) + y * rgba->pitch, row);
+    SDL_DestroySurface(rgba);
+    return image;
 }
 }
 
@@ -299,6 +325,18 @@ ModelView::Texture ModelView::texture_for(const content::TextureFile& file) {
     try {
         std::vector<std::byte> data = content::read_file(file.file);
         if (content::is_packed(data)) data = content::inflate_packed(data);
+        if (data.size() < 4 || std::memcmp(data.data(), "DDS ", 4) != 0) {
+            // Mod models also name PNG and BMP images. They get no mip levels.
+            const Image image = read_image(data);
+            std::vector<std::uint8_t> alpha;
+            alpha.reserve(image.pixels.size() / 4);
+            for (std::size_t i = 3; i < image.pixels.size(); i += 4) alpha.push_back(image.pixels[i]);
+            texture = {.texture = upload_texture(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, image.width, image.height,
+                                                 {{image.pixels.data(), static_cast<Uint32>(image.pixels.size())}}),
+                       .alpha = scene::measure_alpha(alpha)};
+            textures_[key] = texture;
+            return texture;
+        }
         const content::DdsImage image = content::read_dds(data);
         const SDL_GPUTextureFormat format = block_format(image.info.four_cc);
         if (!SDL_GPUTextureSupportsFormat(device_, format, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_SAMPLER)) {
