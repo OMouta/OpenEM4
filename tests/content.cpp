@@ -589,6 +589,41 @@ void map_sections(Bytes& file) {
     file.u32(1).f32(60).f32(10).u8(1).u8(1).wide(u"Car Circle 01").wide(u"").f32(0).f32(0).f32(-782).f32(100);
     file.u32(2).wide(u"mod:Prototypes/Props/lamp.e4p").f32(0.5f).wide(u"mod:Prototypes/Props/crate.e4p").f32(1);
     file.f32(6).u32(0);
+
+    // Time of day, two entry and exit points, then settings and the light texture.
+    file.u32(16).u32(38).u32(7).u32(2);
+    for (const std::uint32_t exit : {0u, 1u}) {
+        file.u32(0x102).u32(exit).u32(0).f32(-6250).f32(-400).f32(-782).f32(1).f32(0).f32(0).f32(exit ? 0.0f : 2500.0f).u32(500);
+    }
+    file.f32(0.2f).f32(0.3f).f32(0).f32(0).f32(0).u8(0x96).u8(0xA5).u8(0x8C).narrow("Textures/Timegradients/timegradient_cloudy.tga");
+
+    file.u32(1);
+    record_start(file, 32768, 711, u"gras01", 0x102);
+    outline(file, {{-200, -200, -781}, {200, -200, -781}, {200, 200, -781}, {-200, 200, -781}}, true);
+    file.f32(150).f32(1).u32(0).u32(1).f32(2.4f).narrow("detail_512_grass11.dds").f32(1).u8(0).u32(2);
+    for (int vertex = 0; vertex < 6; ++vertex) {
+        file.f32(static_cast<float>(vertex)).f32(0).f32(-781).u32(0xFFFFFFFF).f32(0).f32(1).f32(0).f32(0).f32(1);
+    }
+
+    file.u32(1);
+    record_start(file, 65536, 712, u"Market 02", 0x104);
+    file.f32(0).f32(1).f32(0).f32(-4564.5f).f32(-1887.25f).f32(-782).f32(80).u32(1).u8(0).f32(0.7f).f32(10).f32(7).f32(100);
+
+    file.u32(1);
+    record_start(file, 131072, 713, u"rain", 0x101);
+    outline(file, {{-9000, 9000, -782}, {9000, 9000, -782}, {9000, -9000, -782}, {-9000, -9000, -782}}, true);
+    file.wide(u"Rain02.wav");
+
+    // The start view, then two camera locations.
+    for (const float value : {-95.0f, 351.0f, 646.0f, 125.0f, 47.0f, 0.0f}) file.f32(value);
+    file.u32(2);
+    file.narrow("cs0").f32(-1887).f32(1013).f32(1046).f32(44).f32(47.5f).f32(0);
+    file.narrow("cs1").f32(-2264).f32(1480).f32(1244).f32(-8.5f).f32(54).f32(0);
+
+    file.u32(2);
+    file.narrow("2").u32(2).wide(u"M01_CIVIL05").wide(u"M01_CIVIL06");
+    file.narrow("default").u32(1).wide(u"M01_CIVIL01");
+    file.narrow("default");
 }
 
 // Replaces the one occurrence of a byte pattern, so that a test can damage a single field.
@@ -749,6 +784,34 @@ TEST_CASE("An authored map yields the sections that follow its placed objects") 
     REQUIRE(map.spawn_points[0].path == "Car Circle 01");
     REQUIRE(map.spawn_points[0].prototypes == std::vector<std::string>{"mod:Prototypes/Props/lamp.e4p", "mod:Prototypes/Props/crate.e4p"});
 
+    REQUIRE(map.time_of_day == std::array<std::uint32_t, 3>{16, 38, 7});
+    REQUIRE(map.light_texture == "Textures/Timegradients/timegradient_cloudy.tga");
+
+    REQUIRE(map.detail_polygons.size() == 1);
+    REQUIRE(map.detail_polygons[0].name == "gras01");
+    REQUIRE(map.detail_polygons[0].texture == "detail_512_grass11.dds");
+    REQUIRE(map.detail_polygons[0].points.size() == 4);
+
+    REQUIRE(map.waiting_points.size() == 1);
+    REQUIRE(map.waiting_points[0].id == 712);
+    REQUIRE(map.waiting_points[0].name == "Market 02");
+    REQUIRE(map.waiting_points[0].position == std::array{-4564.5f, -1887.25f, -782.0f});
+
+    REQUIRE(map.ambient_sounds.size() == 1);
+    REQUIRE(map.ambient_sounds[0].name == "rain");
+    REQUIRE(map.ambient_sounds[0].sound == "Rain02.wav");
+
+    REQUIRE(map.cameras.size() == 2);
+    REQUIRE(map.cameras[0].name == "cs0");
+    REQUIRE(map.cameras[1].name == "cs1");
+    REQUIRE(map.cameras[1].position == std::array{-2264.0f, 1480.0f, 1244.0f});
+
+    REQUIRE(map.message_groups.size() == 2);
+    REQUIRE(map.message_groups[0].name == "2");
+    REQUIRE(map.message_groups[0].messages == std::vector<std::string>{"M01_CIVIL05", "M01_CIVIL06"});
+    REQUIRE(map.message_groups[1].messages == std::vector<std::string>{"M01_CIVIL01"});
+    REQUIRE(map.default_message_group == "default");
+
     SECTION("damaged sections name the record") {
         const auto start = [](std::uint32_t type, std::u16string_view name) {
             Bytes bytes;
@@ -784,6 +847,18 @@ TEST_CASE("An authored map yields the sections that follow its placed objects") 
         too_many.u32(100'000).narrow("burningobject03b");
         REQUIRE_THROWS_WITH(content::read_e4m(replaced(good, effects, too_many)),
                             ContainsSubstring("fire object 1 of 1: ") && ContainsSubstring("100000 fire effect entries cannot fit"));
+
+        Bytes triangles, more_triangles;
+        triangles.f32(1).u8(0).u32(2);
+        more_triangles.f32(1).u8(0).u32(100'000);
+        REQUIRE_THROWS_WITH(content::read_e4m(replaced(good, triangles, more_triangles)),
+                            ContainsSubstring("detail polygon 1 of 1: ") && ContainsSubstring("detail triangle entries cannot fit"));
+
+        Bytes entry, other_entry;
+        entry.u32(0x102).u32(1).u32(0).f32(-6250);
+        other_entry.u32(0x103).u32(1).u32(0).f32(-6250);
+        REQUIRE_THROWS_WITH(content::read_e4m(replaced(good, entry, other_entry)),
+                            ContainsSubstring("entry or exit point 2 of 2: ") && ContainsSubstring("entry or exit point version 259 is not supported"));
     }
 }
 

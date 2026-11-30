@@ -61,6 +61,34 @@ struct E4mSpawnPoint {
     std::vector<std::string> prototypes;  // Logical paths.
 };
 
+// A texture laid over part of the ground.
+struct E4mDetailPolygon : E4mShape {
+    std::string texture;  // A file name in Data's Textures/Detailpoly, such as "detail_512_grass11.dds".
+};
+
+struct E4mAmbientSound : E4mShape {
+    std::string sound;  // A file name such as "Rain02.wav".
+};
+
+// A named place on the map, such as a waiting point for persons on paths.
+struct E4mPoint {
+    std::uint32_t id;
+    std::string name;
+    std::array<float, 3> position;
+};
+
+// A camera location that mission scripts move the camera to by name.
+struct E4mCamera {
+    std::string name;
+    std::array<float, 3> position;
+};
+
+// Civilian talk: message IDs from Lang/<language>/talk.xml.
+struct E4mMessageGroup {
+    std::string name;
+    std::vector<std::string> messages;
+};
+
 // A map up to the end of its placed objects, then the sections the reader understands so far.
 struct E4mMap {
     std::uint32_t revision;  // 291 in most base maps, 292 in Deluxe and mod maps.
@@ -89,6 +117,14 @@ struct E4mMap {
     std::vector<E4mFireObject> fire_objects;
     std::vector<E4mShape> triggers;  // Areas that report entering objects to the mission script.
     std::vector<E4mSpawnPoint> spawn_points;
+    std::array<std::uint32_t, 3> time_of_day;  // Hour, minute and second, as set in the editor.
+    std::string light_texture;                  // A path in Data, such as "Textures/Timegradients/timegradient.tga".
+    std::vector<E4mDetailPolygon> detail_polygons;
+    std::vector<E4mPoint> waiting_points;
+    std::vector<E4mAmbientSound> ambient_sounds;
+    std::vector<E4mCamera> cameras;
+    std::vector<E4mMessageGroup> message_groups;
+    std::string default_message_group;  // Not always one of message_groups.
 };
 
 // Throws Error for malformed input, for revisions other than 291 and 292, and for object

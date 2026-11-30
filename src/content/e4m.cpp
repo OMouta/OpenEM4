@@ -161,6 +161,64 @@ E4mSpawnPoint spawn_point(ByteReader& reader) {
     return result;
 }
 
+// The time of day, entry and exit points, settings whose meaning is not established, and the
+// light texture.
+void properties(ByteReader& reader, E4mMap& map) {
+    for (std::uint32_t& value : map.time_of_day) value = reader.u32();
+    records(reader, 44, "entry or exit point", [&] {
+        expect_version(reader, 0x102, "entry or exit point");
+        reader.skip(40);
+    });
+    reader.skip(23);
+    map.light_texture = narrow(reader);
+}
+
+E4mDetailPolygon detail_polygon(ByteReader& reader) {
+    E4mDetailPolygon result{record_start(reader, 32768, 0x102, "detail polygon")};
+    outline(reader, result);
+    reader.skip(20);
+    result.texture = narrow(reader);
+    reader.skip(5);
+    // The triangles covering the outline, three vertices of 36 bytes each.
+    const std::uint32_t triangles = reader.count(108, "detail triangle");
+    reader.skip(std::size_t{triangles} * 108);
+    return result;
+}
+
+E4mPoint waiting_point(ByteReader& reader) {
+    const E4mShape start = record_start(reader, 65536, 0x104, "waiting point");
+    reader.skip(12);
+    E4mPoint result{.id = start.id, .name = start.name, .position = {reader.f32(), reader.f32(), reader.f32()}};
+    reader.skip(25);
+    return result;
+}
+
+E4mAmbientSound ambient_sound(ByteReader& reader) {
+    E4mAmbientSound result{record_start(reader, 131072, 0x101, "ambient sound")};
+    outline(reader, result);
+    result.sound = wide(reader);
+    return result;
+}
+
+// The start view, then the named camera locations. Each view is a position and three values.
+void cameras(ByteReader& reader, E4mMap& map) {
+    reader.skip(24);
+    records(reader, 29, "camera", [&] {
+        E4mCamera camera{.name = narrow(reader), .position = {reader.f32(), reader.f32(), reader.f32()}};
+        reader.skip(12);
+        map.cameras.push_back(std::move(camera));
+    });
+}
+
+void message_groups(ByteReader& reader, E4mMap& map) {
+    records(reader, 9, "message group", [&] {
+        E4mMessageGroup group{.name = narrow(reader), .messages = {}};
+        records(reader, 6, "message", [&] { group.messages.push_back(wide(reader)); });
+        map.message_groups.push_back(std::move(group));
+    });
+    map.default_message_group = narrow(reader);
+}
+
 // What follows the shared part of an object record depends on the object's type. Each form
 // starts with its own version number.
 void skip_type_data(ByteReader& reader, std::uint32_t type) {
@@ -313,6 +371,12 @@ E4mMap read_e4m(std::span<const std::byte> data) {
     records(reader, record_min, "trigger", [&] { map.triggers.push_back(trigger(reader)); });
     records(reader, record_min, "line", [&] { skip_line(reader); });
     records(reader, record_min, "spawn point", [&] { map.spawn_points.push_back(spawn_point(reader)); });
+    properties(reader, map);
+    records(reader, record_min, "detail polygon", [&] { map.detail_polygons.push_back(detail_polygon(reader)); });
+    records(reader, record_min, "waiting point", [&] { map.waiting_points.push_back(waiting_point(reader)); });
+    records(reader, record_min, "ambient sound", [&] { map.ambient_sounds.push_back(ambient_sound(reader)); });
+    cameras(reader, map);
+    message_groups(reader, map);
     return map;
 }
 }
