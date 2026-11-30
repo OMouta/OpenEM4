@@ -1,5 +1,7 @@
 #pragma once
 #include <SDL3/SDL.h>
+#include <functional>
+#include <vector>
 
 // Throws std::runtime_error with SDL's error text when ok is false.
 void require(bool ok, const char* operation);
@@ -25,4 +27,12 @@ struct Gpu {
 
     // Loads shaders/<name>.<stage>.<dxil|msl> from beside the executable.
     SDL_GPUShader* shader(const char* name, SDL_GPUShaderStage stage, Uint32 samplers, Uint32 uniform_buffers) const;
+
+    // Draws into an offscreen RGBA target and returns its pixels, top row first.
+    std::vector<Uint8> render_offscreen(Uint32 width, Uint32 height, const std::function<void(SDL_GPUCommandBuffer*, SDL_GPUTexture*)>& draw) const;
+
+    // Presents frames until the window closes or Escape is pressed. on_event sees every other
+    // event. draw gets the swapchain texture and its size in pixels.
+    void present_loop(const std::function<void(const SDL_Event&)>& on_event,
+                      const std::function<void(SDL_GPUCommandBuffer*, SDL_GPUTexture*, Uint32, Uint32)>& draw) const;
 };

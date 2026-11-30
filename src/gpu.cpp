@@ -52,3 +52,64 @@ SDL_GPUShader* Gpu::shader(const char* name, SDL_GPUShaderStage stage, Uint32 sa
     require(result, path.c_str());
     return result;
 }
+
+std::vector<Uint8> Gpu::render_offscreen(Uint32 width, Uint32 height, const std::function<void(SDL_GPUCommandBuffer*, SDL_GPUTexture*)>& draw) const {
+    SDL_GPUTextureCreateInfo info{};
+    info.type = SDL_GPU_TEXTURETYPE_2D;
+    info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+    info.width = width;
+    info.height = height;
+    info.num_levels = info.layer_count_or_depth = 1;
+    SDL_GPUTexture* target = SDL_CreateGPUTexture(device, &info);
+    require(target, "Create offscreen render target");
+    SDL_GPUTransferBufferCreateInfo staging{};
+    staging.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
+    staging.size = width * height * 4;
+    SDL_GPUTransferBuffer* readback = SDL_CreateGPUTransferBuffer(device, &staging);
+    require(readback, "Create readback buffer");
+
+    SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(device);
+    require(cmd, "Acquire readback command buffer");
+    draw(cmd, target);
+    SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTextureRegion src{};
+    src.texture = target;
+    src.w = width;
+    src.h = height;
+    src.d = 1;
+    SDL_GPUTextureTransferInfo dst{};
+    dst.transfer_buffer = readback;
+    SDL_DownloadFromGPUTexture(copy, &src, &dst);
+    SDL_EndGPUCopyPass(copy);
+    require(SDL_SubmitGPUCommandBuffer(cmd), "Submit readback");
+    require(SDL_WaitForGPUIdle(device), "Wait for readback");
+
+    const auto* mapped = static_cast<const Uint8*>(SDL_MapGPUTransferBuffer(device, readback, false));
+    require(mapped, "Read offscreen pixels");
+    std::vector<Uint8> pixels(mapped, mapped + staging.size);
+    SDL_UnmapGPUTransferBuffer(device, readback);
+    SDL_ReleaseGPUTransferBuffer(device, readback);
+    SDL_ReleaseGPUTexture(device, target);
+    return pixels;
+}
+
+void Gpu::present_loop(const std::function<void(const SDL_Event&)>& on_event,
+                       const std::function<void(SDL_GPUCommandBuffer*, SDL_GPUTexture*, Uint32, Uint32)>& draw) const {
+    for (;;) {
+        SDL_Event event;
+        while (SDL_PollEvent(&event)) {
+            if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) return;
+            if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE) return;
+            on_event(event);
+        }
+        SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(device);
+        require(cmd, "Acquire frame command buffer");
+        SDL_GPUTexture* surface{};
+        Uint32 width{}, height{};
+        require(SDL_WaitAndAcquireGPUSwapchainTexture(cmd, window, &surface, &width, &height), "Acquire swapchain");
+        if (surface) draw(cmd, surface, width, height);
+        require(SDL_SubmitGPUCommandBuffer(cmd), "Present");
+        if (!surface) SDL_Delay(16);
+    }
+}
