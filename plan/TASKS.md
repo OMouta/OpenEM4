@@ -406,7 +406,7 @@ Chosen without evidence from the original, each marked in the code:
 
 Still open: operators on `Vector`; passing a host struct by pointer into a callback, as `ActionCallback*` and `Mission::MissionScoring*` arrive; a lexical error inside a function body rejects the whole file; PSCRIPT files are not parsed; Apple Clang has not compiled the front end or the runtime.
 
-**Item 3's gameplay half, and items 4 and 5 partial: a headless world.** `src/game` runs command and mission scripts on plain structs for T07 to replace. `game::Session` builds the world from an E4M map, registers the host functions below, loads scripts through the content resolver, issues commands and advances simulated time. `openem4 --run <map> --root <dir>... [--mission <logical>] [--issue <s> <command> <object> <x> <y>]... --for <s>` prints its trace, then each host function run with its count, and exits 1 if a callback failed. Tests drive the same code. The map reader now returns each placed object's command names.
+**Item 3's gameplay half, and items 4 and 5 partial: a headless world.** `src/game` runs command and mission scripts on a world held in an EnTT registry since T07 item 2. `game::Session` builds the world from an E4M map, registers the host functions below, loads scripts through the content resolver, issues commands and advances simulated time. `openem4 --run <map> --root <dir>... [--mission <logical>] [--issue <s> <command> <object> <x> <y>]... --for <s>` prints its trace, then each host function run with its count, and exits 1 if a callback failed. Tests drive the same code. The map reader now returns each placed object's command names.
 
 - World: an object per placed map object with its kind, map ID, name, prototype, position and commands, and a floor object that a click targets. Commands are the map's list, or the prototype's E4P `commands` when the map's is empty; 10 of the 12 base placed objects that have a list differ from their prototype's, such as d03's ITW without `GoHome`. The harness finds an object by name without case (mission 01 asks for `injured` where the map has `Injured`) or as `#<map ID>`.
 - Actions are moves and waits in a queue per object. A move is a straight line at 100 units/s for persons and 400 for vehicles; a wait runs its time. Time advances in 50 ms steps: actions advance, then the timers due fire. Actions a callback pushes start when it returns.
@@ -455,7 +455,7 @@ The first divergent callback or state transition is not recorded: the original h
 
 Requires behavioural observations from T03/T06. Use synthetic scenes until the corresponding original content loads.
 
-**Item 1 partial, Windows measured: [Flecs and EnTT compared](OpenEM4-ECS-Comparison.md).** Flecs 4.2.0 (MIT) at revision `6566d4b7bdc597d0b74d5e0a4104d4ae6ac49402`, built from `distr/flecs.c` with only the C++ API, cached queries and query plans, and EnTT 4.0.0 (MIT, header-only) at `85c6bba014049b5de8fad49d25424df2f1f6a8c1` are pinned in CMake for `openem4_tests` and `openem4_ecs`; the player links neither. `openem4_ecs [entities...]` runs a workload with LA freeplay's component shares at 1,000, 6,000 and 50,000 entities and prints a line per figure. ctest runs its 1,000-entity tier, which fails only on a check. `tests/ecs.cpp` pins each library's slot reuse, generation wrap, order after a delete and re-spawn, and Flecs's staged deletes.
+**Item 1 partial, Windows measured: [Flecs and EnTT compared](OpenEM4-ECS-Comparison.md).** Flecs 4.2.0 (MIT) at revision `6566d4b7bdc597d0b74d5e0a4104d4ae6ac49402`, built from `distr/flecs.c` with only the C++ API, cached queries and query plans, and EnTT 4.0.0 (MIT, header-only) at `85c6bba014049b5de8fad49d25424df2f1f6a8c1` are pinned in CMake for `openem4_tests` and `openem4_ecs`. Since item 2, `openem4_content`, and so the player, links EnTT as well; Flecs only those two. `openem4_ecs [entities...]` runs a workload with LA freeplay's component shares at 1,000, 6,000 and 50,000 entities and prints a line per figure. ctest runs its 1,000-entity tier, which fails only on a check. `tests/ecs.cpp` pins each library's slot reuse, generation wrap, order after a delete and re-spawn, and Flecs's staged deletes.
 
 - Handles: an EnTT 64-bit identifier can be the script handle, with a 32-bit version and invalid at once. A Flecs id has a 16-bit generation that wraps after 65,536 reuses of a slot, and both libraries reuse the slot deleted last first, so a Flecs host keeps its own 32-bit generation per slot.
 - Order: neither keeps spawn order after storage changes. Both are deterministic, with the same hashes across repetitions and processes. Script-visible order comes from the host's spawn sequence. Flecs 4.2.0's `order_by` repeats entities unless `FLECS_QUERY_PLANS` is on.
@@ -475,7 +475,7 @@ The tick and game speed. The baseline's mission captures show the original prese
 - Chosen: a fixed 50 ms tick, T06's, which every trace already uses. Game speed n runs n ticks per 50 ms of real time with the same tick, so both speeds give the same outcomes at a different rate. Pause runs nothing, commands issued meanwhile included. One frame catches up at most 250 ms of real time, 5 ticks at speed 1. Real time beyond that is dropped: simulated time falls behind the clock, and no tick is skipped or lengthened.
 - `Session::frame(elapsed, until)` is the frame driver. It runs the commands stamped for the current time, then the ticks that the elapsed real time makes due at the game speed, none past `until`. `run_until` runs ticks without real time, for tests and the harness.
 
-The order, stated once in `session.cpp` above `run_commands`. At each tick boundary t, first the actions advance to t, entities in spawn order; then the timers due by t fire, earliest due first, then in start order, and a timer started while timers fire waits a tick; then the commands stamped t run in the order issued. A command is stamped with the first boundary at or after the time it is issued for, by default the current time. Actions a callback pushes start when it returns. Everything runs on the caller's thread and nothing depends on container layout or hash order. Authored tests pin it:
+The order, stated once in `session.cpp` above `run_commands`. At each tick boundary t, first the actions advance to t, entities in spawn order; then the timers due by t fire, earliest due first, then in start order, and a timer started while timers fire waits a tick; then the commands stamped t run in the order issued. A command is stamped with the first boundary at or after the time it is issued for, by default the current time. Actions a callback pushes start when it returns. Scripts and the simulation run on the caller's thread; since item 3 route jobs run on the scheduler's workers and are applied at the next boundary, and item 4 adds a trigger step between actions and timers. Nothing depends on container layout or hash order. Authored tests pin it:
 
 - Timers due at 1.010 and 1.020 both fire at 1.050, the one due at 1.010 first.
 - A timer due at a command's time fires before the command runs.
@@ -499,7 +499,7 @@ Digests on Windows at revision `6a6f322`. Each scenario runs `openem4 --run mod:
 | LA on a vehicle | the same | `db8c3c153216dda5` | 251,084 |
 | Mission 01 | `--mission mod:Scripts/Game/Mission/1.script --for 5` | `0880328a4d99ed7c` | 141,266 |
 
-The frame-rate test prints `T07 digests: trace a3b15c9751529f5d, capture at 6 s 412cf3f728711024, at 12 s e4505ffccb9efa55` into ctest's output, which the hosted macOS log should repeat.
+The frame-rate test printed `T07 digests: trace a3b15c9751529f5d, capture at 6 s 412cf3f728711024, at 12 s e4505ffccb9efa55` into ctest's output at that revision; item 4 added a field to the capture and gives the line the hosted macOS log should repeat now.
 
 Chosen without evidence, each marked in the code:
 
@@ -513,7 +513,7 @@ Chosen without evidence, each marked in the code:
 Still open:
 
 - macOS. Apple Clang has not compiled EnTT, the world or these tests in this project. The hosted run has to build, pass and print the same `T07 digests` line. The scenario digests above need the game, so CI cannot repeat them.
-- No registered host function spawns, deletes or issues a command from a script. A spawn inside a callback would not be undone with it, and a command issued while commands run would run in the same pass with nothing to bound it.
+- Resolved in item 4: scripts now spawn, delete and issue commands, an undo covers each, and a bound limits what one boundary can set off.
 - A player's click is stamped with the boundary current when a frame collects it, so which tick it lands on depends on when frames run. Replays keep the stamps.
 
 **Item 3, Windows: the job scheduler.** `jobs::Scheduler` in `src/jobs` runs jobs on a number of worker threads fixed when it is made: one mutex, a first-in first-out list of jobs ready to start, and room for 1,024 jobs not yet started, beyond which `submit` waits. A job may name jobs it runs after; if one of those failed or was cancelled, it ends the same way without running. With 0 workers the scheduler is serial: no thread is created and each job runs inside `submit`, on the caller's thread. `wait` rethrows what a job threw, or throws `jobs::Cancelled`. `cancel` takes a job that has not started, with the jobs after it, and never waits. `shutdown`, which the destructor runs, cancels what is queued, lets running jobs finish and joins the workers. Nothing reports whether a job has finished except waiting for it. Jobs do not submit or wait for jobs.
@@ -552,10 +552,107 @@ Still open:
 - A scheduler shared by the viewer and a session would lose a worker to the load job for the whole load.
 - With many workers, empty jobs contend for the one mutex. Nothing here makes it the bottleneck; T08's route counts and costs will show whether it is.
 
+**Item 4, Windows: targeting, deletion, pending actions, unload, and a position tolerance.**
+
+Registered, each doing on this world what its name says:
+
+- `void Game::RemoveGameObject(GameObject*)` deletes the object. Each action in its queue is traced as removed, and a route still asked for is discarded with a line and its job cancelled.
+- `GameObject Game::CreateObject(const char*, const char*)`, prototype then name, as the constants LA passes to `CreateVehicle` are named: an object at the origin holding its prototype's E4P commands, under the next ID after the map's largest.
+- `void Game::ExecuteCommand(const char*, GameObject*, Actor*)` issues a command for a caller and a target, childID 0.
+- `void GameObject::PushActionExecuteCommand(int, const char*, Actor*, int, bool)` queues an action that issues the command when it starts, with its owner as caller; the last argument is kept and printed.
+- `void GameObject::PushActionDeleteOwner(int)` queues an action that deletes its owner when it starts.
+- Pushing actions onto another object needs nothing new: `PushActionMove` and `PushActionWait` take any handle.
+- Triggers: the map's trigger outlines load into the world, and an entry calls the mission's `OnTrigger(const char*, Actor*)`, defined by 29 installed missions.
+
+The trigger entry rule. A person's or vehicle's position, its origin, is tested in x and y against the outline as a polygon, the last point joined to the first: a ray towards +x crosses an odd number of edges. A point on a left or lower edge is inside and one on a right or upper edge is not. The check is step 2 of the boundary, after actions advance and before timers fire, triggers in map order, then objects in spawn order, each entry traced and passed to `OnTrigger` as it is found. Leaving is traced and calls nothing. Persons and vehicles the map places inside are inside from the start and not reported; one spawned inside later is reported at the next check, though scripts can so far create only objects, which never enter; a deleted object leaves every trigger. `session.cpp` states the order above `run_commands`.
+
+Rules the cases settled, each in an authored test that asserts the exact trace and checks that serial mode, 1, 2 and the machine's 16 workers each give the same trace and captures with ticks back to back, at 60 frames a second, at 144 a second at game speed 2 and at irregular frames:
+
+- A command a script issues runs at the same boundary, in step 4, after every command already waiting, so after the callback that issued it. It runs `PushActions` alone: LA's `MoveTo` issues `DummyPatrol` to end a patrol, and `DummyPatrol`'s `CheckPossible` and `CheckTarget` return false; the 52 LA Dummy commands that scripts issue set no valid targets. A player's command and a script's for one unit at one boundary therefore run player first, script second, whatever order they were issued in.
+- Three units ordered at one tick onto one crate: the two that reach it in the same tick run their execute actions in spawn order, the first deletes it, and the second's command and the third's later one are dropped, `its target #103 'crate' was deleted before the command ran`. A unit deleted by an action at a tick is neither caller nor target of a command at that tick.
+- Deleted by a callback, an object's handle fails at once, also in that callback, and it leaves every list and pass, but its slot stays taken until the callback returns and is kept. An object created in the same callback takes another slot, and an undo brings the deleted object back under its handle. Once kept, the slot is free: an object created later in the same tick takes it under the next version, and the old handle still fails. A callback that deletes its command's caller or target ends the command there.
+- A pass over objects, starting actions or checking triggers, covers those alive when it begins, skips one deleted during it and leaves one spawned during it to the next pass: `OnTrigger` deleting a person later in the pass means that person's entry is never reported. A timer due at the tick an object was deleted earlier sees its handle fail.
+- Actions go with their owner, each traced as removed. An execute action whose target was deleted while it waited still issues its command, which is dropped when it runs. A delete owner pushed and removed in one callback never runs. A move removed or suspended by an insertion while its route is asked for drops the request; the job runs and its result goes nowhere, so an undo can restore it. Deleting the object cancels the job and traces the discard, and an undo of the delete asks again at the boundary, as the topology has changed. The boundary never waits for a deleted object's route: with 2 workers and that job held, the next boundary returns and the other unit moves.
+- The five modes against a move started at the same tick, route still asked for: newlist and replacefirst remove it, aborted where it started; insert suspends it, and it asks again when it restarts; append and insertafterfirst keep it.
+- An unload asked for during a callback, by the script's own host call or by the harness in a command's callback (`Session::on_host_call` lets a harness act there), happens when that callback returns. Destructors run, routes are discarded with a line each, and the timers still due, the commands stamped for that tick and later ones, and the actions queued behind running ones go with the world untraced. `run_until` and `frame` return there, and `load_world` refuses while scripts run. The next world, loaded after, plays exactly as a fresh session plays it, and 20 cycles of load, play and unload during a callback leave the heap at one byte count.
+
+The undo of a failed callback now covers objects deleted, objects created, commands issued, actions pushed and timers. Spawn, action and timer numbers and object IDs are not reused. Trigger membership changes only in the trigger step or when a deletion is kept, so an undo has nothing there to restore.
+
+Cascade bounds, per tick boundary: scripts may issue 1,024 commands and create 1,024 objects. The call past a bound fails as `more than 1024 commands issued by scripts at one tick boundary` or `more than 1024 objects created by scripts at one tick boundary`, and an execute action past it is traced as an error and ends without its command. Work undone with a failed callback does not count. A command that issues itself runs 1,024 times at a boundary and then fails; each callback keeps the runtime's own limits of 10 million steps and 64 nested calls.
+
+What broke:
+
+- The old undo brought a deleted object back by creating its identifier again and threw if the slot had been reused within the callback, which a create in the same callback would have done. It now keeps the slot (`game::Removed`) until the callback is kept. `settle` iterated the world's list while starting an action could delete its owner; passes now run over a copy. Both were found reading the code before the functions that could reach them were registered.
+- An execute action whose target was deleted while it waited read the deleted entity to label the command and crashed (the concurrent targeting case). The label now comes from the action (`61bce98`).
+- The trace still listed `OnTrigger` among a mission's callbacks the world never calls (`6df913f`).
+
+Discrete and continuous. Compared exactly: callback order and arguments, action numbers and queues, every push, removal, issue and drop, command sequences, which object, IDs and spawn numbers, counts, timers (integer milliseconds), trigger membership, the tick of every event, and script values other than floats. Compared within a tolerance: positions, which are floats (entity positions, move targets and starts, clicked points), and float script values.
+
+Calibration (`openem4_tests "[calibration]"`, hidden from ctest; 6.4 s). Single person moves at 100 units a second, 5 units a tick, run through the world's own `apply_routes`, `advance` and `check_triggers`. Two families of 1,000 moves each from splitmix64: random starts and targets crossing a slanted quadrilateral trigger, 900 to 1,300 units apart; and authored-style moves along x with whole-unit start, length and edges. Each move is run again with the start pushed along the path, the speed changed, or the step 1 ms off, both ways, and the moves whose entry or arrival tick changed are counted. + is ahead along the path, faster or a longer step; − the reverse:
+
+| Change | Random entry +/− | Random arrival +/− | Whole-unit entry +/− | Whole-unit arrival +/− |
+|---|---:|---:|---:|---:|
+| start 1 ulp in x | 0 / 0 | 0 / 0 | 0 / 195 | 0 / 208 |
+| start 0.0001 | 0 / 0 | 0 / 0 | 0 / 208 | 0 / 208 |
+| start 0.001 | 1 / 1 | 0 / 0 | 0 / 208 | 0 / 208 |
+| start 0.01 | 1 / 3 | 1 / 4 | 0 / 208 | 0 / 208 |
+| start 0.05 | 4 / 10 | 7 / 10 | 0 / 208 | 0 / 208 |
+| start 0.1 | 14 / 17 | 20 / 27 | 0 / 208 | 0 / 208 |
+| start 0.5 | 101 / 95 | 103 / 101 | 0 / 208 | 0 / 208 |
+| start 1 | 212 / 185 | 206 / 190 | 199 / 208 | 193 / 208 |
+| start 2.5 | 507 / 493 | 517 / 483 | 386 / 614 | 393 / 607 |
+| speed 1 ulp | 0 / 0 | 0 / 0 | 0 / 56 | 0 / 208 |
+| speed × (1 ± 10⁻⁶) | 0 / 0 | 0 / 1 | 0 / 208 | 0 / 208 |
+| speed × (1 ± 10⁻⁵) | 1 / 1 | 1 / 4 | 0 / 208 | 0 / 208 |
+| speed × (1 ± 10⁻⁴) | 4 / 7 | 23 / 29 | 0 / 208 | 0 / 208 |
+| speed × (1 ± 10⁻³) | 48 / 53 | 227 / 219 | 0 / 208 | 144 / 349 |
+| speed × (1 ± 10⁻²) | 539 / 553 | 1,000 / 1,000 | 505 / 712 | 1,000 / 1,000 |
+| step 51 / 49 ms | 514 / 439 | 513 / 468 | 564 / 640 | 612 / 618 |
+
+- Every change moved a tick by one, except speed ± 1 %, which moved some by up to 3 (random) and 4 (whole units).
+- Random geometry never put a tick exactly on the outline or an arrival exactly at a tick's end (0 of 1,000 each). A change of δ units moves about δ / 5 of the event ticks, as the 5-unit step predicts. The smallest start change that moved any tick was 0.001 units, 1 entry in 1,000; a speed 10⁻⁶ slower moved one arrival, about 0.001 units at arrival; changes of one unit in the last place moved none.
+- Whole-unit moves sat exactly on the outline in 209 of 1,000 and arrived exactly at a tick's end in 208. A change that puts the unit back by as little as one unit in the last place, or slows it by one, moves each of those events a tick later; changes forward below a whole unit move none.
+- A step change acts as a speed change, since a move covers speed × elapsed time; the world's step is whole milliseconds, so 1 ms (2 %) is the smallest.
+
+The tolerance is 0.01 map units, `game::position_tolerance` in `session.hpp`, which `game::compare_captures` uses: two captures agree when every float, written as bits after `at`, `to`, `from`, `speeds`, `float` or `double`, is within it and every other byte matches. On random geometry, a start that far off moved 1 to 4 of 1,000 event ticks, each by one. It is the trace's print precision, and 5 units in the last place of a float at the map's edge, 16,384 units out.
+
+Fragile near edges: the tick of a trigger entry or exit and the tick of an arrival. Runs on one platform must match exactly, as every test here requires. Between platforms, where both do the same IEEE operations, they should match too; if captures agree within the tolerance and one of those events falls a tick apart, the comparison should accept one tick for that event and reject any other discrete difference. Against the original, compare those ticks within a one-tick window on top of the original's own variance between runs (T03), and positions only once T08 reproduces its movement. Probes for the original should not use whole-unit distances on the 5-unit grid, which put about one event in five exactly on an edge. Only the capture comparison is implemented; a trace comparison with that window is not.
+
+Installed content. On mission 01's map, Data only, with `1.script` loaded and its `Start` failing at its first statement as before, `MoveTo worker01 -800 1100` at 1 s: worker01 enters `target_church` at 4.100, where `OnTrigger` returns without a matching branch, and `move_plank` at 5.950, where `OnTrigger` calls `Actor::GetType`, matches `ACTOR_PERSON` and stops at the unregistered `Person(Actor*)` constructor (`1.script:4207:13`), undone with 0 changes. It arrives at 8.200. A test asserts these lines when the game variables are set. The worker01 moves of the T06 scenarios also cross into `target_church`, at 2.250.
+
+Digests at revision `1952d59`, each scenario run unframed and at 30, 60, 144 and irregular frames at speeds 1 and 2, serial and on 1, 2 and 16 workers, and with the default worker count: 37 byte-identical outputs a scenario. Against item 2's table, every trace gained the two trigger lines at load and the worker01 scenarios the entry at 2.250; mission 01's no longer lists `OnTrigger` as uncalled. Every capture gained the next object ID and the two triggers' members. Host function counts are as before.
+
+| Scenario | Orders | Digest | Capture bytes |
+|---|---|---|---:|
+| Base `MoveTo` | `--issue 1 MoveTo worker01 -1100 1000 --for 10` | `8170cdff39ec0055` | 139,860 |
+| Interrupted | and `--issue 3 MoveTo worker01 -1500 800` | `09d5c5f76f562acc` | 139,860 |
+| LA Mod first | both orders | `3f7c4732d67cd18a` | 251,188 |
+| Data on a vehicle | `--issue 1 MoveTo #15434 -1100 1000 --for 10` | `83931dfbbbf98314` | 139,856 |
+| LA on a vehicle | the same | `4e5344564787653f` | 251,184 |
+| Mission 01 | `--mission mod:Scripts/Game/Mission/1.script --for 5` | `483459c8e12841ea` | 141,366 |
+| Mission 01 triggers | the mission and `--issue 1 MoveTo worker01 -800 1100 --for 10` | `4e26ac32ee539c23` | 141,375 |
+
+The frame-rate test now prints `T07 digests: trace a3b15c9751529f5d, capture at 6 s 635ab6971bb9bcaa, at 12 s e8e7158ebff59061`; its trace is unchanged. The suite passed 15 runs in a row with the same assertion count.
+
+Chosen without evidence, each marked in the code, the new probes in [inventory section 8](OpenEM4-Script-Inventory.md):
+
+- Commands that scripts issue run after the issuing callback, at the same boundary (probe 16).
+- A command whose caller or target is deleted before it runs is dropped (probe 7).
+- A created object stands at the origin, is of kind object and takes the next ID after the map's (probe 15).
+- The trigger test, its point, its edges, its place in the order, who enters, and that leaving calls nothing (probe 17).
+- An unload asked for during a callback waits for it and ends the tick there.
+- The bounds of 1,024 commands and 1,024 objects a boundary. No installed script is known to come near them; none was counted.
+
+Still open:
+
+- macOS: the hosted run has to build these commits with Apple Clang, pass the threaded cases and print the `T07 digests` line above. Running `"[calibration]"` there should print the same table, as its arithmetic is IEEE operations in separate statements; that has not been checked. The installed digests need the game, which CI does not have.
+- The original: probes 7, 9, 11, 15, 16 and 17 decide the choices above, and the tolerance and window are untested against its movement until T08.
+- Mission 01's `OnTrigger` needs the `Person` and `Vehicle` constructors, `GetRole`, `IsCivilCar`, `GetID`, `Mission::PlayHint` and `Game::DeactivateTrigger` to run its branches.
+
 - [ ] Compare Flecs and EnTT on spawn/delete, dispatch, component queries and handle stability across both architectures. Record timing, memory and maintenance implications; select one and retain the workload for regressions.
 - [x] Implement world lifetime, stable entity IDs, simulation time, pause/game speed, due events, command ordering and deterministic state capture. Set tick behaviour from observed timing. Ensure rendering frequency cannot advance mission time.
 - [x] Add the custom bounded job scheduler for independent work. Keep a serial comparison mode. Discard stale route/import results after world or topology changes. Compare 1-worker and multi-worker traces at different presentation rates.
-- [ ] Exercise concurrent targeting, deletion during callbacks, pending actions and profile unload. Verify discrete outcomes exactly and calibrate floating-point tolerances against meaningful effects such as reaching a trigger.
+- [x] Exercise concurrent targeting, deletion during callbacks, pending actions and profile unload. Verify discrete outcomes exactly and calibrate floating-point tolerances against meaningful effects such as reaching a trigger.
 
 ## T08. Reproduce movement and emergency systems · Spec sections 5, 8–9
 

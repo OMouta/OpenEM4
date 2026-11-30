@@ -14,7 +14,7 @@ Recommendation: EnTT 4.0.0 with a 64-bit identifier. Reasons and what would chan
 | Features | `FLECS_CUSTOM_BUILD` with `FLECS_CPP`, `FLECS_CACHED_QUERIES`, `FLECS_QUERY_PLANS` and `FLECS_OS_API_IMPL`. Systems, pipeline, timers, reflection, JSON, script, REST, stats, prefabs and entity ranges are off. | Default configuration. `entt::basic_registry` over `enum class Entity : std::uint64_t`. |
 | Language | C99 core, C++17 API | C++20 |
 
-Both are fetched by commit archive in `CMakeLists.txt` and linked only by `openem4_tests` and `openem4_ecs`, not by the player. Release builds with identical flags: MSVC 19.50.35727, `/O2 /Ob2 /DNDEBUG /MD /EHsc -std:c++latest`, `flecs.c` with the same flags as C. `NDEBUG` turns off both libraries' asserts. The machine is an AMD Ryzen 7 2700X (8 cores, 3.7 GHz) with 32 GB, Windows 11 Pro 26200, in use as a desktop while measuring.
+Both are fetched by commit archive in `CMakeLists.txt`. When this was measured neither was linked by the player; since T07 item 2 moved the world onto EnTT, `openem4_content` links EnTT and so the player does, while Flecs is still linked only by `openem4_tests` and `openem4_ecs`. Release builds with identical flags: MSVC 19.50.35727, `/O2 /Ob2 /DNDEBUG /MD /EHsc -std:c++latest`, `flecs.c` with the same flags as C. `NDEBUG` turns off both libraries' asserts. The machine is an AMD Ryzen 7 2700X (8 cores, 3.7 GHz) with 32 GB, Windows 11 Pro 26200, in use as a desktop while measuring.
 
 ## Workload
 
