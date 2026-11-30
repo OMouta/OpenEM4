@@ -1,10 +1,13 @@
+#include "content/e4m.hpp"
 #include "content/files.hpp"
+#include "game/session.hpp"
 #include "script/syntax.hpp"
 #include "triangle.hpp"
 #include "viewer.hpp"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -40,7 +43,13 @@ constexpr const char* usage =
     "      Print where a logical name is looked for, in order, and which file is selected.\n"
     "  openem4 --parse-script <file>\n"
     "      Print a script's objects, functions with their parameters and globals, and the function\n"
-    "      bodies that do not parse.";
+    "      bodies that do not parse.\n"
+    "  openem4 --run <map> --root <dir> [--root <dir>...] [--mission <logical>]\n"
+    "          [--issue <seconds> <command> <object> <x> <y>]... --for <seconds>\n"
+    "      Run scripts headless on a map such as mod:Maps/m01.e4m: load every command script and\n"
+    "      the mission, if given, and run its Start. At each --issue time, give the command to the\n"
+    "      object, named or as #<map ID>, as a click on the floor at (x, y). Print the trace after\n"
+    "      the given simulated time, then the host functions run. Exit 1 if a callback failed.";
 
 // Prints each candidate as selected, found or missing. Returns 1 if none exists.
 int print_lookup(const std::vector<std::string_view>& args) {
@@ -93,6 +102,56 @@ void print_script(const std::filesystem::path& file) {
         }
     }
     for (const std::string& line : unparsable) std::printf("unparsable %s\n", line.c_str());
+}
+
+// Returns 1 if a callback failed.
+int run_scenario(const std::vector<std::string_view>& args) {
+    struct Order {
+        double at;
+        std::string command, object;
+        float x, y;
+    };
+    std::vector<std::filesystem::path> roots;
+    std::string mission;
+    std::vector<Order> orders;
+    double duration = -1;
+    for (std::size_t i = 2; i < args.size(); ++i) {
+        const auto value = [&]() -> std::string {
+            if (++i >= args.size()) throw std::runtime_error(std::string(args[i - 1]) + " needs a value\n" + usage);
+            return std::string(args[i]);
+        };
+        if (args[i] == "--root") {
+            roots.emplace_back(value());
+        } else if (args[i] == "--mission") {
+            mission = value();
+        } else if (args[i] == "--issue") {
+            Order order{std::atof(value().c_str()), value(), value(), 0, 0};
+            order.x = static_cast<float>(std::atof(value().c_str()));
+            order.y = static_cast<float>(std::atof(value().c_str()));
+            orders.push_back(order);
+        } else if (args[i] == "--for") {
+            duration = std::atof(value().c_str());
+        } else {
+            throw std::runtime_error("Unknown argument " + std::string(args[i]) + "\n" + usage);
+        }
+    }
+    if (roots.empty() || duration < 0) throw std::runtime_error(usage);
+    const auto ms = [](double seconds) { return static_cast<std::int64_t>(std::llround(seconds * 1000)); };
+
+    const std::string map(args[1]);
+    const content::E4mMap e4m = content::reading(map, [&] { return content::read_e4m(content::read_file(content::find_logical(roots, map))); });
+    game::Session session(roots, e4m, map);
+    session.load_commands();
+    if (!mission.empty()) session.load_mission(mission);
+    std::ranges::stable_sort(orders, {}, &Order::at);
+    for (const Order& order : orders) {
+        session.run_until(ms(order.at));
+        session.issue(order.command, order.object, order.x, order.y);
+    }
+    session.run_until(ms(duration));
+    for (const std::string& line : session.world().trace) std::printf("%s\n", line.c_str());
+    for (const auto& [signature, count] : session.executed()) std::printf("executed %zu %s\n", count, signature.c_str());
+    return session.failed() ? 1 : 0;
 }
 
 scene::LightSwitches parse_lights(std::string_view list) {
@@ -178,6 +237,8 @@ int main(int argc, char** argv) {
             return print_lookup(args);
         } else if (args.size() == 2 && args[0] == "--parse-script") {
             print_script(std::string(args[1]));
+        } else if (args.size() >= 2 && args[0] == "--run") {
+            return run_scenario(args);
         } else {
             view_scene(parse_viewer_options(args));
         }
