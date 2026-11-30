@@ -298,9 +298,52 @@ Still open:
 - Every layer of every placed effect is computed each frame; nothing is culled.
 - Nothing has run on Metal; the sprite shaders translate with shadercross. The window path builds but has not run here.
 
+Resource sharing and bounded uploads, same build. `load::load_scene` reads and decodes a scene on a thread of its own into `scene::LoadQueue`, ending with an item that carries any error. Each frame the main thread takes at most 4 MiB in 8 resources, creates them, records their copies through one transfer buffer at the start of the frame's own command buffer, and adds models and placements in the order they were loaded, so objects appear as their resources arrive and draw order is the same as before. `Gpu::submit_frame` keeps at most two frames running, with or without a swapchain. A capture draws the loading frames into a target nobody reads, as a window would, and captures once the scene has loaded. `--switch-after <uploads>` followed by `--map` or `--prototype` and its own `--root`s replaces the scene loading once it has uploaded that many textures and buffers, or finished; it may repeat. Authored tests cover the queue's budget, back-pressure, generations and cancellation without sleeping; they passed 50 runs in a row.
+
+Measured on D3D12 with an RTX 4060, before any change (fc72046), after sharing (6bc2be5) and after incremental loading (0a39b6a):
+
+- Mission 01: the first frame came after the whole load, 3.67 s and then 3.04 s, and now after 0.70 s, most of it creating the device; the scene is complete 2.1 s after start. 1,424 buffers of 5.6 MiB, then 709 of 4.2 MiB; 328 textures of 10.0 MiB throughout. Process memory 168, 157 and 183 MiB.
+- LA Mod's freeplay: 14.16 s, then 11.18 s, now a first frame after 0.67 s and the scene complete after about 9 s. 5,670 buffers of 39.6 MiB, then 2,794 of 28.1 MiB; 1,198 textures of 82.0 MiB. Process memory 385, 345 and 414 MiB. Without the loading frames' draws it is 339 MiB. Drawing frames with two in flight holds the rest, as a window always did.
+- Staging was a transfer buffer and a submitted command buffer for each resource, 121.6 MiB in all for LA, the largest 2.7 MiB, with nothing bounding how many were pending. Now it is one transfer buffer a frame, at most 3.1 MiB on LA over about 550 frames. Decoded data waiting for upload peaked at 16.0 MiB on LA, where the loader waited for room about 33 times; on mission 01 at 3.2 MiB, never waiting.
+- Before, LA spent 6.75 s in uploads, each creating its resource and a transfer buffer and submitting a command buffer, 5.77 s in `load_prototype_tree` and 1.81 s reading and decoding textures.
+
+Duplicates, counted before sharing by hashing every upload in a build not kept:
+
+- Of mission 01's 619 parts that do not move, 339 come from a model file already uploaded, 0.74 MiB; LA has 1,267 of 2,374, 5.13 MiB in 2,534 buffers. Of moving parts, 13 of 68 and 89 of 205 repeat a file; only their index buffers, 0.45 MiB on LA, can be shared, and vertices in the same animation come to 0.04 MiB.
+- Every terrain tile has the same index buffer, 0.59 MiB on mission 01 and 6.0 MiB on LA's 256 tiles. Tile textures and vertices are all distinct.
+- By content, LA's model index buffers come to 3.09 of 5.93 MiB and vertex buffers to 12.42 of 19.16 MiB, so about 1.6 MiB of vertices repeat under different file names. Textures repeat under different paths 1 time on mission 01 and 17 times on LA, 0.25 MiB.
+- Mission 01 has no failed textures and each of LA's 4 is named once, so remembering failures changes no count on either map.
+
+Shared now: vertex and index buffers of parts that do not move by model file, and for skeletal ones the pose; index buffers by model file; one index buffer for terrain tiles with the same triangles. Textures stay shared by path. Content under different names and moving parts' vertices are not shared. A failed texture is reported once per load and not read again.
+
+Creating a texture or buffer cost about 0.34 ms here, 1.37 s for LA's 3,992, against 0.06 s to copy their data and record the copies. With 4 MiB alone a frame created up to 78 resources and took up to 27 ms, and with 16 a frame up to 10.7 ms. With 8, the longest frame of each of 22 loads took 3.4 to 9.2 ms, 5.6 ms at the median, about a third of a 60 Hz frame, while LA's draws take up to 10 ms. With 8, LA's capture is limited by uploads, 8.0 to 8.4 s of loading against 6.7 to 6.9 s with 16, when the loader thread is the limit. Staging holds at most four frames' transfer buffers, 16 MiB, unless one resource alone is larger. Those are the frame being recorded, two running and one finished that SDL frees at its next submit or wait; on D3D12 the fence wait frees it. Decoded data waiting is at most 16 MiB in the queue, or one larger resource, plus the resource the loader holds while it waits and the 4 MiB, or one larger resource, a frame has taken until its copies are recorded. The loader also holds the terrain file whole while it cuts tiles from it, 32 MiB on LA. Each texture starts on 512 bytes in its frame's transfer buffer, a multiple of every block size, as Metal requires.
+
+What SDL does with a released object, from the pinned source:
+
+- D3D12: releasing a buffer, texture, transfer buffer, sampler or pipeline queues it. Each command buffer counts the objects it records and lets go of them once its fence has signalled, and a later submit or wait destroys queued objects no command buffer holds. A buffer's or texture's handle is freed at once.
+- Metal: buffers, textures and transfer buffers are deferred the same way. Samplers and pipelines are freed at once without a count; whether Metal keeps those a committed command buffer has encoded is up to Metal.
+- So the viewer releases a buffer or texture as soon as no command buffer still being recorded will use it, and samplers and pipelines only after waiting for the GPU. A frame's transfer buffer is released once its copies are recorded, and `ModelView::clear` releases a scene's buffers and textures between frames without waiting. Waiting for the GPU remains in `~ModelView` before samplers and pipelines, in `render_offscreen` to read pixels, and in `~Gpu`.
+
+Switching, verified on D3D12:
+
+- Mission 01 replaced by LA after 300 uploads, LA by mission 01 after 1,500, LA by the ITW prototype after 2,000, and 20 switches between LA and mission 01 at 0 to 4,000 uploads and after complete loads, ending on LA: each capture is byte-identical to a direct capture of the last scene. Captures of both maps at two framings, with lights and time, are byte-identical to captures taken before any change, and those of the ITW, a walking person and the level crossing to captures taken after sharing.
+- The old load stopped within 83 ms. The longest stops, 80 and 82 ms at the same point of LA's load in two runs, wait for the step the loader is in; it checks for cancellation before each prototype, each texture and each item it queues. Every complete load leaves the counts of a direct load, 709 buffers and 328 textures for mission 01 and 2,794 and 1,198 for LA, and each switch released what was live, such as 612 buffers and 291 textures after 903 uploads.
+- Over the 20 switches the process's dedicated GPU memory, sampled from Windows' GPU Process Memory counters, peaked at 213, 223 and 217 MiB on the three complete LA loads against 221 MiB direct, and fell at each switch. Shared GPU memory ended at 41 MiB, as direct. Private memory stayed between 300 and 416 MiB, and LA loads ended at 409 to 414 MiB against 414 direct. Mission 01 loads ended at 185 to 202 MiB before the first complete LA load and at 404 MiB after it. The heap keeps what LA used, but it does not grow with switches.
+- The D3D12 debug layer could not run. `d3d12SDKLayers.dll` comes with Windows' Graphics Tools feature, which is not installed. With SDL's debug mode, which checks API use without the layer, the 20 switches reported nothing beyond the content warnings. It reported no texture copy from an unaligned offset, so this driver copies those without SDL's extra copy.
+
+Still open:
+
+- Nothing has run on Metal, and the window has not been opened; loading frames ran headless.
+- The D3D12 debug layer.
+- The 8 resources a frame come from D3D12's creation cost on this machine; Metal's has not been measured.
+- Cancelling waits for the loader's current step, up to 82 ms on LA, during which no frame is drawn.
+- Until the camera is moved, it reframes as objects arrive.
+- There is no profile selection, only `--switch-after`.
+- The loader reads a model file again for each prototype that names it; only GPU data is shared.
+
 - [ ] Render the ITW vehicle from its prototype on both platforms. Compare chassis orientation, material, door pivots and wheel placement with an original editor view. Preserve the observed transforms in an authored regression fixture.
 - [ ] Render a map with terrain, props, animation and named attachments. Compare the same camera view on both backends. Check alpha ordering with glass, smoke and flashing lights at multiple times.
-- [ ] Implement resource sharing and bounded uploads. Keep GPU resources alive until submitted frames finish. Exercise a profile switch during loading and verify cancellation and retirement of the old world's resources.
+- [x] Implement resource sharing and bounded uploads. Keep GPU resources alive until submitted frames finish. Exercise a profile switch during loading and verify cancellation and retirement of the old world's resources.
 
 ## T06. Characterize and implement EM4 scripting · Spec sections 5, 7–9, 15
 
