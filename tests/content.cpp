@@ -8,19 +8,80 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <new>
 #include <ranges>
 #include <span>
 #include <string>
 #include <vector>
+#ifdef _WIN32
+#include <malloc.h>
+#else
+#include <malloc/malloc.h>
+#endif
 
 using Catch::Matchers::ContainsSubstring;
 using content::Error;
+
+// The test program counts its heap, so that a test can bound what a reader holds at once for an
+// input. Sizes come from the C heap, which also frees blocks another module allocated.
+namespace {
+std::atomic<std::ptrdiff_t> heap_in_use{0}, heap_peak{0};
+
+std::ptrdiff_t block_size(void* block) {
+#ifdef _WIN32
+    return static_cast<std::ptrdiff_t>(_msize(block));
+#else
+    return static_cast<std::ptrdiff_t>(malloc_size(block));
+#endif
+}
+}
+
+void* operator new(std::size_t size) {
+    void* block = std::malloc(size == 0 ? 1 : size);
+    if (!block) throw std::bad_alloc();
+    const std::ptrdiff_t in_use = heap_in_use += block_size(block);
+    for (std::ptrdiff_t peak = heap_peak; in_use > peak && !heap_peak.compare_exchange_weak(peak, in_use);) {}
+    return block;
+}
+void* operator new[](std::size_t size) { return operator new(size); }
+void operator delete(void* block) noexcept {
+    if (!block) return;
+    heap_in_use -= block_size(block);
+    std::free(block);
+}
+void operator delete[](void* block) noexcept { operator delete(block); }
+void operator delete(void* block, std::size_t) noexcept { operator delete(block); }
+void operator delete[](void* block, std::size_t) noexcept { operator delete(block); }
+
+namespace {
+// The most heap a call holds at once beyond what was in use before it.
+template <typename Call>
+std::size_t peak_heap(Call&& call) {
+    const std::ptrdiff_t before = heap_in_use;
+    heap_peak = before;
+    call();
+    return static_cast<std::size_t>(heap_peak - before);
+}
+
+// The message of the content::Error a call throws, or empty if it returns.
+template <typename Call>
+std::string error_from(Call&& call) {
+    try {
+        call();
+    } catch (const Error& error) {
+        return error.what();
+    }
+    return {};
+}
+}
 
 namespace {
 // Everything below is authored for these tests. No game data is involved.
@@ -239,6 +300,19 @@ TEST_CASE("The prototype reader rejects damaged input without reading past it") 
         file.open(u"e", 0);
         for (int i = 0; i < 41; ++i) file.u32(0);
         REQUIRE_THROWS_WITH(content::read_e4p(file.data), ContainsSubstring("nest deeper"));
+    }
+    SECTION("child counts at every depth hold no room for children the file lacks") {
+        // Each element claims as many children as the rest of the file could hold. Room for every
+        // claim would be about five times the file at each of the 33 depths.
+        constexpr std::size_t padding = 1 << 20;
+        Bytes file;
+        file.text(u"x").u32(1);
+        for (int i = 0; i < 34; ++i) file.open(u"e", padding / 16);
+        file.data.resize(file.data.size() + padding);
+        std::string message;
+        const std::size_t peak = peak_heap([&] { message = error_from([&] { content::read_e4p(file.data); }); });
+        REQUIRE_THAT(message, ContainsSubstring("nest deeper"));
+        REQUIRE(peak < padding);
     }
     SECTION("the XML text form") {
         Bytes file;

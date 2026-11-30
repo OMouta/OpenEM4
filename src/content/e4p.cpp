@@ -22,9 +22,9 @@ E4pElement element(ByteReader& reader, std::size_t depth) {
     E4pElement result;
     result.name = reader.utf16_string();
 
-    // The smallest element is a marker, an empty name and two zero counts.
+    // The smallest element is a marker, an empty name and two zero counts. No room is reserved:
+    // each depth would hold room for as many children as the rest of the file could fit.
     const std::uint32_t children = reader.count(16, "child");
-    result.children.reserve(children);
     for (std::uint32_t i = 0; i < children; ++i) result.children.push_back(element(reader, depth + 1));
 
     // The smallest attribute is an empty name, a type and a four-byte value.
