@@ -515,11 +515,46 @@ Still open:
 - macOS. Apple Clang has not compiled EnTT, the world or these tests in this project. The hosted run has to build, pass and print the same `T07 digests` line. The scenario digests above need the game, so CI cannot repeat them.
 - No registered host function spawns, deletes or issues a command from a script. A spawn inside a callback would not be undone with it, and a command issued while commands run would run in the same pass with nothing to bound it.
 - A player's click is stamped with the boundary current when a frame collects it, so which tick it lands on depends on when frames run. Replays keep the stamps.
-- No threads: the scheduler is item 3.
+
+**Item 3, Windows: the job scheduler.** `jobs::Scheduler` in `src/jobs` runs jobs on a number of worker threads fixed when it is made: one mutex, a first-in first-out list of jobs ready to start, and room for 1,024 jobs not yet started, beyond which `submit` waits. A job may name jobs it runs after; if one of those failed or was cancelled, it ends the same way without running. With 0 workers the scheduler is serial: no thread is created and each job runs inside `submit`, on the caller's thread. `wait` rethrows what a job threw, or throws `jobs::Cancelled`. `cancel` takes a job that has not started, with the jobs after it, and never waits. `shutdown`, which the destructor runs, cancels what is queued, lets running jobs finish and joins the workers. Nothing reports whether a job has finished except waiting for it. Jobs do not submit or wait for jobs.
+
+- Consumption. What the simulation can observe is applied at a tick boundary fixed when it is asked for, and the simulation waits there for it. A move asks for its route when it starts at boundary t. The route is applied at t + 50 ms, as step 0 of that boundary, before actions advance, entities in spawn order (`game::apply_routes`; `session.cpp` states the order). Results only presentation uses go through `scene::LoadQueue`, and frames take what has arrived. The simulation reads no `LoadQueue`, and the scheduler gives it no way to see a result before its boundary.
+- Staleness. A route request holds the world's generation and `World::topology`. Spawning or deleting an object bumps the topology, as does an undo that brings a deleted object back; a world starts at 0. T08 adds what its routes read, such as a blocked street. At the boundary, a request made under another revision is discarded with a trace line, `discard route for #200 'unit00' action 1: the topology changed since it was asked for; asking again`, its job is cancelled if still queued, and the route is asked for again from current data and waited for at the same boundary, so the move loses no tick. Requests live in their move, so unloading a world discards each with a trace line (`...: the world is unloading`) and cancels its job without waiting. A job already running finishes and its result goes nowhere. A suspended move drops its request and asks again from where it stands when it restarts. A request of an earlier generation reaching a boundary is a logic error.
+- The viewer's `load_scene` is a job on a one-worker scheduler. It pushes into the same `LoadQueue` with the same budget, back-pressure and generations, and a switch waits for the job as it waited for the thread. A replaced scene's decoded resources are still discarded by generation: the queue drops what it holds and refuses later pushes. The job cannot run in serial mode, where it would wait for frames that run on its own thread.
+- A route job copies its `RouteQuery`, the start and the target. `game::straight_route` computes the offset and length with the operations the move used before, so moves are bit for bit as they were. `World::router` is where T08's routing goes; tests replace it to hold jobs back.
+- `openem4 --run ... --workers <n>` sets the worker count, 0 for serial; by default one fewer than the hardware threads.
+
+No recorded trace or digest changed. The T06 tests pass with their exact lines, the frame-rate test prints the same `T07 digests` line, and the capture's format is unchanged. Asking for and applying a route add no trace line; discards do, and no recorded scenario discards one.
+
+Comparisons on Windows, 16 hardware threads, with the code at revision `a350643`:
+
+- Authored: the frame-rate scenario, serial and on 1, 2 and 16 workers, each at 30, 60 and 144 frames a second and at irregular frames, at speeds 1 and 2: all 32 runs give the trace and captures of the unframed serial run.
+- Installed: each of the six scenarios in the digest table, serial and on 1, 2 and 16 workers, unframed and at 30, 60, 144 and irregular frames at both speeds, and once with the default worker count: 37 runs a scenario, byte-identical output within each scenario, with the digests of the table.
+- Stress, authored: 24 persons in a row each get a move at 1 s, twelve, then a crate is deleted, then twelve more. Each first route job waits at a gate. The test releases one started job at a time, the first of them in a scrambled order of units, and waits for it to finish: six before the delete, the rest from another thread while the simulation waits at 1.05 s. With one worker that order is the queue's. The first twelve are discarded at 1.05 s in spawn order and asked for again; every unit has moved 5 units at 1.05 s and 500 at 6 s. Serial, 1, 2 and 24 workers give the same trace and captures at 1.05 s and 6 s.
+- Unload, authored: with four of the first twelve jobs finished and the rest held or queued, unloading returns while jobs are still held, traces twelve discards and cancels the queued jobs: 7 on one worker, 6 on two, none on 24. The next world then plays as a fresh session does, in every mode.
+- The threaded tests passed 40 runs in a row with 421 assertions each. `tests/loading.cpp` no longer asserts inside a loop whose length depends on thread timing.
+
+Measured, Release:
+
+- Overhead per empty job, from `submit` to the end of `wait` (`openem4_tests "[bench]"`): serial 0.26 to 0.30 µs. In batches of 200,000: 0.64 to 0.80 µs on 1 worker, 0.89 to 1.00 on 2, 7.4 to 7.7 on 16, where the workers contend for the one mutex. One job submitted and waited for alone: 1.9 to 2.7 µs on 1 worker, 24 to 29 on 2 or 16, the time to wake a sleeping worker. A route costs that wake-up at its boundary only when ticks run back to back.
+- LA freeplay through the scheduler loaded after 11.10, 12.09 and 11.39 s, against 12.53, 11.38 and 11.23 s for the build before it, measured the same day; the T05 notes recorded about 9 s on an earlier day. Buffers, textures, at most 16.0 MiB decoded waiting, 35 waits for room and 409 to 413 MiB of memory are as before. Mission 01: 1.87 s against 1.85 s. Captures of mission 01, mission 01 close up at night with lights, the ITW, LA three times, three switches and twenty switches ending on mission 01 are byte-identical to the earlier build's, and LA's to T05's.
+
+Chosen without evidence:
+
+- Applying a route at the next boundary. How long the original takes to route is not known (T08).
+- Asking again for a stale route at the boundary that discards it, rather than holding the move a tick.
+- Counting every spawn and delete as a topology change.
+- One worker for the viewer, and one fewer than the hardware threads for `--run`.
+
+Still open:
+
+- macOS: threads have not run there. The hosted run has to build the scheduler and its tests with Apple Clang and libc++, pass the threaded tests and repeat the `T07 digests` line. Overhead on ARM is not measured.
+- A scheduler shared by the viewer and a session would lose a worker to the load job for the whole load.
+- With many workers, empty jobs contend for the one mutex. Nothing here makes it the bottleneck; T08's route counts and costs will show whether it is.
 
 - [ ] Compare Flecs and EnTT on spawn/delete, dispatch, component queries and handle stability across both architectures. Record timing, memory and maintenance implications; select one and retain the workload for regressions.
 - [x] Implement world lifetime, stable entity IDs, simulation time, pause/game speed, due events, command ordering and deterministic state capture. Set tick behaviour from observed timing. Ensure rendering frequency cannot advance mission time.
-- [ ] Add the custom bounded job scheduler for independent work. Keep a serial comparison mode. Discard stale route/import results after world or topology changes. Compare 1-worker and multi-worker traces at different presentation rates.
+- [x] Add the custom bounded job scheduler for independent work. Keep a serial comparison mode. Discard stale route/import results after world or topology changes. Compare 1-worker and multi-worker traces at different presentation rates.
 - [ ] Exercise concurrent targeting, deletion during callbacks, pending actions and profile unload. Verify discrete outcomes exactly and calibrate floating-point tolerances against meaningful effects such as reaching a trigger.
 
 ## T08. Reproduce movement and emergency systems · Spec sections 5, 8–9
