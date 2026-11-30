@@ -114,6 +114,53 @@ E4mPath path(ByteReader& reader) {
     return result;
 }
 
+E4mFireObject fire_object(ByteReader& reader) {
+    const E4mShape start = record_start(reader, 128, 0x104, "fire object");
+    E4mFireObject result{.id = start.id, .name = start.name, .position = {reader.f32(), reader.f32(), reader.f32()}, .material = {}};
+    reader.skip(8);
+    result.material = narrow(reader);
+    reader.skip(4);
+    // Two lists of effects, each an emitter name from Data's Emitters directory and two vectors.
+    for (int i = 0; i < 2; ++i) {
+        records(reader, 29, "fire effect", [&] {
+            narrow(reader);
+            reader.skip(24);
+        });
+    }
+    return result;
+}
+
+E4mShape trigger(ByteReader& reader) {
+    E4mShape result = record_start(reader, 2048, 0x102, "trigger");
+    reader.skip(8);
+    wide(reader);
+    outline(reader, result);
+    return result;
+}
+
+// Lines whose meaning is not established, with one value per pair of consecutive points. The one
+// closed line among the installed maps has no value for a closing segment.
+void skip_line(ByteReader& reader) {
+    E4mShape line = record_start(reader, 4096, 0x101, "line");
+    outline(reader, line);
+    reader.skip((line.points.empty() ? 0 : line.points.size() - 1) * 4 + 4);
+}
+
+E4mSpawnPoint spawn_point(ByteReader& reader) {
+    const E4mShape start = record_start(reader, 16384, 0x103, "spawn point");
+    E4mSpawnPoint result{.id = start.id, .name = start.name, .path = {}, .prototypes = {}};
+    reader.skip(14);
+    result.path = wide(reader);
+    wide(reader);  // Empty or a second path.
+    reader.skip(16);
+    records(reader, 10, "spawn prototype", [&] {
+        result.prototypes.push_back(wide(reader));
+        reader.skip(4);
+    });
+    reader.skip(8);
+    return result;
+}
+
 // What follows the shared part of an object record depends on the object's type. Each form
 // starts with its own version number.
 void skip_type_data(ByteReader& reader, std::uint32_t type) {
@@ -254,6 +301,18 @@ E4mMap read_e4m(std::span<const std::byte> data) {
     records(reader, record_min, "water body", [&] { map.water.push_back(water(reader)); });
     records(reader, record_min, "virtual object", [&] { map.virtual_objects.push_back(virtual_object(reader)); });
     records(reader, record_min, "path", [&] { map.paths.push_back(path(reader)); });
+    records(reader, record_min, "fire object", [&] { map.fire_objects.push_back(fire_object(reader)); });
+    // Two sections that are empty in every installed map, so their records' layout is unknown.
+    for (int i = 1; i <= 2; ++i) {
+        if (const std::uint32_t count = reader.u32(); count != 0) {
+            reader.back(4);
+            reader.fail("section " + std::to_string(i) + " after the fire objects holds " + std::to_string(count) +
+                        " records, whose layout is unknown");
+        }
+    }
+    records(reader, record_min, "trigger", [&] { map.triggers.push_back(trigger(reader)); });
+    records(reader, record_min, "line", [&] { skip_line(reader); });
+    records(reader, record_min, "spawn point", [&] { map.spawn_points.push_back(spawn_point(reader)); });
     return map;
 }
 }

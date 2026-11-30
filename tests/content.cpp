@@ -555,6 +555,40 @@ void map_sections(Bytes& file) {
     record_start(file, 256, 705, u"Unnamed", 0x105);
     outline(file, {}, false);
     file.u32(0).f32(5).u8(1);
+
+    // A fire object holds two lists of effects.
+    file.u32(1);
+    record_start(file, 128, 706, u"Oil Fire", 0x104);
+    file.f32(40).f32(-60).f32(-700).f32(345).f32(345).narrow("Barrel Oil").u32(0);
+    file.u32(1).narrow("burningobject03a");
+    for (int i = 0; i < 6; ++i) file.f32(i == 2 ? -54.0f : 0.0f);
+    file.u32(2);
+    for (const std::string_view emitter : {"burningobject03b", "explosionbig01"}) {
+        file.narrow(emitter);
+        for (int i = 0; i < 6; ++i) file.f32(0);
+    }
+
+    file.u32(0).u32(0);
+
+    file.u32(1);
+    record_start(file, 2048, 707, u"target_yard", 0x102);
+    file.f32(100).u32(12).wide(u"mobperson");
+    outline(file, {{0, 0, -782}, {80, 0, -782}, {80, 60, -782}, {0, 60, -782}}, true);
+
+    // Lines have a value for each pair of consecutive points, closed or not.
+    file.u32(2);
+    record_start(file, 4096, 708, u"Unnamed", 0x101);
+    outline(file, {{0, 0, -782}, {100, 0, -782}, {100, 100, -782}}, false);
+    file.f32(200).f32(200).u32(0);
+    record_start(file, 4096, 709, u"Hospital Grounds", 0x101);
+    outline(file, {{0, 0, -782}, {100, 0, -782}, {100, 100, -782}}, true);
+    file.f32(90).f32(90).u32(1);
+
+    file.u32(1);
+    record_start(file, 16384, 710, u"Car NW 01", 0x103);
+    file.u32(1).f32(60).f32(10).u8(1).u8(1).wide(u"Car Circle 01").wide(u"").f32(0).f32(0).f32(-782).f32(100);
+    file.u32(2).wide(u"mod:Prototypes/Props/lamp.e4p").f32(0.5f).wide(u"mod:Prototypes/Props/crate.e4p").f32(1);
+    file.f32(6).u32(0);
 }
 
 // Replaces the one occurrence of a byte pattern, so that a test can damage a single field.
@@ -699,6 +733,22 @@ TEST_CASE("An authored map yields the sections that follow its placed objects") 
     REQUIRE(map.paths[2].points.empty());
     REQUIRE(map.paths[2].speed == 5);
 
+    REQUIRE(map.fire_objects.size() == 1);
+    REQUIRE(map.fire_objects[0].id == 706);
+    REQUIRE(map.fire_objects[0].name == "Oil Fire");
+    REQUIRE(map.fire_objects[0].position == std::array{40.0f, -60.0f, -700.0f});
+    REQUIRE(map.fire_objects[0].material == "Barrel Oil");
+
+    REQUIRE(map.triggers.size() == 1);
+    REQUIRE(map.triggers[0].name == "target_yard");
+    REQUIRE(map.triggers[0].points[2] == std::array{80.0f, 60.0f, -782.0f});
+    REQUIRE(map.triggers[0].closed);
+
+    REQUIRE(map.spawn_points.size() == 1);
+    REQUIRE(map.spawn_points[0].name == "Car NW 01");
+    REQUIRE(map.spawn_points[0].path == "Car Circle 01");
+    REQUIRE(map.spawn_points[0].prototypes == std::vector<std::string>{"mod:Prototypes/Props/lamp.e4p", "mod:Prototypes/Props/crate.e4p"});
+
     SECTION("damaged sections name the record") {
         const auto start = [](std::uint32_t type, std::u16string_view name) {
             Bytes bytes;
@@ -722,6 +772,18 @@ TEST_CASE("An authored map yields the sections that follow its placed objects") 
         count.u32(3).u32(0x103).u32(256);
         huge.u32(1'000'000).u32(0x103).u32(256);
         REQUIRE_THROWS_WITH(content::read_e4m(replaced(good, count, huge)), ContainsSubstring("path entries cannot fit"));
+
+        Bytes empty, filled;
+        empty.u32(0).u32(0).u32(1).u32(0x103).u32(2048);
+        filled.u32(0).u32(4).u32(1).u32(0x103).u32(2048);
+        REQUIRE_THROWS_WITH(content::read_e4m(replaced(good, empty, filled)),
+                            ContainsSubstring("section 2 after the fire objects holds 4 records, whose layout is unknown"));
+
+        Bytes effects, too_many;
+        effects.u32(2).narrow("burningobject03b");
+        too_many.u32(100'000).narrow("burningobject03b");
+        REQUIRE_THROWS_WITH(content::read_e4m(replaced(good, effects, too_many)),
+                            ContainsSubstring("fire object 1 of 1: ") && ContainsSubstring("100000 fire effect entries cannot fit"));
     }
 }
 

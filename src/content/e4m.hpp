@@ -45,6 +45,22 @@ struct E4mPath : E4mShape {
     float speed;  // Around 2 on the paths persons follow and 6 to 8 on those vehicles follow.
 };
 
+// A burning object placed on the map in addition to those its prototypes define.
+struct E4mFireObject {
+    std::uint32_t id;
+    std::string name;
+    std::array<float, 3> position;
+    std::string material;  // A material from Specs/materials.xml.
+};
+
+// Places persons or vehicles at intervals on a path.
+struct E4mSpawnPoint {
+    std::uint32_t id;
+    std::string name;
+    std::string path;                     // Empty or the name of a path on the same map.
+    std::vector<std::string> prototypes;  // Logical paths.
+};
+
 // A map up to the end of its placed objects, then the sections the reader understands so far.
 struct E4mMap {
     std::uint32_t revision;  // 291 in most base maps, 292 in Deluxe and mod maps.
@@ -70,6 +86,9 @@ struct E4mMap {
     std::vector<E4mWater> water;
     std::vector<E4mVirtualObject> virtual_objects;
     std::vector<E4mPath> paths;
+    std::vector<E4mFireObject> fire_objects;
+    std::vector<E4mShape> triggers;  // Areas that report entering objects to the mission script.
+    std::vector<E4mSpawnPoint> spawn_points;
 };
 
 // Throws Error for malformed input, for revisions other than 291 and 292, and for object
