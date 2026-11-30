@@ -205,8 +205,10 @@ private:
             model_.muscle_frames.push_back({.name = std::string(fields[1]), .value = integer(fields[2]), .vertices = {}});
         } else if (tag == "A") {
             // One mod door writes a zero between position and normal for every tenth vertex. The
-            // three values after it match the vertex's own normal.
-            expect({7, 8});
+            // three values after it match the vertex's own normal. Four LA Mod vehicles write 12
+            // values: after the position come eight that repeat the vertex record from its
+            // normal's second value, or 256 and then the vertex record from its third.
+            expect({7, 8, 12});
             if (values == 8 && integer(fields[5]) != 0) fail("A record with 8 values has " + std::string(fields[5]) + " where a zero was expected");
             if (model_.muscle_frames.empty()) fail("A record before any M record");
             V3oMuscleFrame::Vertex vertex;
@@ -214,7 +216,10 @@ private:
             if (index < 1) fail("vertex index " + std::to_string(index) + " is below 1");
             vertex.vertex = static_cast<std::uint32_t>(index - 1);
             for (std::size_t i = 0; i < 3; ++i) vertex.position[i] = integer(fields[2 + i]);
-            for (std::size_t i = 0; i < 3; ++i) vertex.normal[i] = integer(fields[values - 2 + i]);
+            if (values != 12) {
+                vertex.normal.emplace();
+                for (std::size_t i = 0; i < 3; ++i) (*vertex.normal)[i] = integer(fields[values - 2 + i]);
+            }
             model_.muscle_frames.back().vertices.push_back(vertex);
         } else if (tag == "BP" || tag == "K") {
             fail("skeletal models are not supported yet, found a " + std::string(tag) + " record");

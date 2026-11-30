@@ -308,7 +308,14 @@ TEST_CASE("The model decoder names what it rejects") {
         REQUIRE_THROWS_WITH(read(with("N, 0, 0, 0, 9", "M, lift0, 30\r\nA, 5, 0, 0, 900, 7, 0, 0, 256")),
                             ContainsSubstring("A record with 8 values has 7 where a zero was expected"));
         REQUIRE_THROWS_WITH(read(with("N, 0, 0, 0, 9", "M, lift0, 30\r\nA, 5, 0, 0, 900, 0, 0, 0, 0, 256")),
-                            ContainsSubstring("A record has 9 values, expected 7 or 8"));
+                            ContainsSubstring("A record has 9 values, expected 7 or 8 or 12"));
+    }
+    SECTION("an animation record with 12 values has a position and no normal") {
+        // After the position, the values repeat the vertex record from its normal's second value.
+        const content::V3oModel model = read(with("N, 0, 0, 0, 9", "M, lift0, 30\r\nA, 5, 0, 0, 900, 0, 256, 512, 512, 0, 0, 0, 4"));
+        REQUIRE(model.muscle_frames[0].vertices[0].vertex == 4);
+        REQUIRE(model.muscle_frames[0].vertices[0].position == std::array{0, 0, 900});
+        REQUIRE(!model.muscle_frames[0].vertices[0].normal);
     }
     SECTION("an empty integer field reads as zero") {
         const content::V3oModel model = read(with("D, 250, 250, 0, 0, 0, -256, 1024, 1024, 0, 0, 0, 2", "D, 250, 250, , 0, 0, -256, 1024, 1024, 0, 0,,"));

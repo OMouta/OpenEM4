@@ -34,7 +34,7 @@ struct V3oMuscleFrame {
     struct Vertex {
         std::uint32_t vertex;  // Zero-based. The file stores it one-based.
         std::array<std::int32_t, 3> position;
-        std::array<std::int32_t, 3> normal;
+        std::optional<std::array<std::int32_t, 3>> normal;  // Records with 12 values hold none.
     };
     std::string name;    // Animation name with a frame number appended, e.g. "open0".
     std::int32_t value;  // Second field of the M record.
