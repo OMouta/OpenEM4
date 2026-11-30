@@ -372,6 +372,10 @@ SDL_GPUBuffer* ModelView::upload_buffer(SDL_GPUBufferUsageFlags usage, const voi
     SDL_EndGPUCopyPass(copy);
     require(SDL_SubmitGPUCommandBuffer(commands), "Submit mesh upload");
     SDL_ReleaseGPUTransferBuffer(device_, staging);
+    ++stats_.buffers;
+    stats_.buffer_bytes += size;
+    stats_.staging_bytes += size;
+    stats_.largest_staging = std::max<std::size_t>(stats_.largest_staging, size);
     return buffer;
 }
 
@@ -464,6 +468,10 @@ SDL_GPUTexture* ModelView::upload_texture(SDL_GPUTextureFormat format, Uint32 wi
     SDL_EndGPUCopyPass(copy);
     require(SDL_SubmitGPUCommandBuffer(commands), "Submit texture upload");
     SDL_ReleaseGPUTransferBuffer(device_, staging);
+    ++stats_.textures;
+    stats_.texture_bytes += total;
+    stats_.staging_bytes += total;
+    stats_.largest_staging = std::max<std::size_t>(stats_.largest_staging, total);
     return texture;
 }
 

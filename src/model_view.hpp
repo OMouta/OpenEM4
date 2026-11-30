@@ -44,6 +44,14 @@ public:
     void draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32 width, Uint32 height, const scene::OrbitCamera& camera, float seconds,
               const scene::LightSwitches& lights);
 
+    // The meshes and textures uploaded so far and the staging memory used to upload them.
+    struct UploadStats {
+        std::size_t buffers = 0, buffer_bytes = 0;
+        std::size_t textures = 0, texture_bytes = 0;
+        std::size_t staging_bytes = 0, largest_staging = 0;
+    };
+    const UploadStats& upload_stats() const { return stats_; }
+
 private:
     struct Group {
         SDL_GPUTexture* texture;
@@ -122,4 +130,5 @@ private:
     std::vector<Model> models_;
     std::vector<Instance> instances_;
     scene::Vec3 low_{1e30f, 1e30f, 1e30f}, high_{-1e30f, -1e30f, -1e30f};
+    UploadStats stats_;
 };

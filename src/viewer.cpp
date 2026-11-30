@@ -10,8 +10,42 @@
 #include <optional>
 #include <set>
 #include <string>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <psapi.h>
+#else
+#include <mach/mach.h>
+#endif
 
 namespace {
+// The memory the process holds now and the most it has held, in MiB: committed private memory on
+// Windows, resident memory on macOS.
+std::pair<double, double> process_memory() {
+    constexpr double mib = 1 << 20;
+#ifdef _WIN32
+    PROCESS_MEMORY_COUNTERS_EX counters{};
+    GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof counters);
+    return {static_cast<double>(counters.PrivateUsage) / mib, static_cast<double>(counters.PeakPagefileUsage) / mib};
+#else
+    mach_task_basic_info info{};
+    mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+    task_info(mach_task_self(), MACH_TASK_BASIC_INFO, reinterpret_cast<task_info_t>(&info), &count);
+    return {static_cast<double>(info.resident_size) / mib, static_cast<double>(info.resident_size_max) / mib};
+#endif
+}
+
+void log_load(const ModelView& view, Uint64 start) {
+    constexpr double mib = 1 << 20;
+    const ModelView::UploadStats& stats = view.upload_stats();
+    const auto [memory, peak] = process_memory();
+    SDL_Log("Loaded after %.2f s: %zu buffers of %.1f MiB, %zu textures of %.1f MiB, staging %.1f MiB in all and %.1f MiB in the largest buffer; memory %.0f MiB, at most %.0f MiB",
+            static_cast<double>(SDL_GetTicksNS() - start) / 1e9, stats.buffers, static_cast<double>(stats.buffer_bytes) / mib, stats.textures,
+            static_cast<double>(stats.texture_bytes) / mib, static_cast<double>(stats.staging_bytes) / mib, static_cast<double>(stats.largest_staging) / mib, memory,
+            peak);
+}
+
 // The animations persons with the adult skeleton share, if a root holds them.
 std::optional<content::VmoFile> load_shared_animations(const ViewerOptions& options) {
     const std::filesystem::path file = content::trace_logical(options.roots, content::adult_animations).selected;
@@ -91,6 +125,7 @@ void move_with_keys(scene::OrbitCamera& camera, float seconds) {
 }
 
 void view_scene(const ViewerOptions& options) {
+    const Uint64 start = SDL_GetTicksNS();
     const bool capture = !options.capture.empty();
     const Gpu gpu(capture);
     ModelView view(gpu, capture ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM : SDL_GetGPUSwapchainTextureFormat(gpu.device, gpu.window));
@@ -100,6 +135,7 @@ void view_scene(const ViewerOptions& options) {
     } else {
         add_map(view, options, shared ? &*shared : nullptr);
     }
+    log_load(view, start);
     scene::OrbitCamera camera = view.framing_camera();
     camera.yaw_degrees = options.yaw;
     camera.pitch_degrees = options.pitch;
@@ -113,8 +149,8 @@ void view_scene(const ViewerOptions& options) {
 
     SDL_SetWindowTitle(gpu.window, ("OpenEM4 - " + (options.map.empty() ? options.prototype : options.map)).c_str());
     float viewport_height = 800;
-    const Uint64 start = SDL_GetTicksNS();
-    Uint64 last_frame = start;
+    const Uint64 shown = SDL_GetTicksNS();
+    Uint64 last_frame = shown;
     gpu.present_loop(
         [&](const SDL_Event& event) {
             if (event.type == SDL_EVENT_MOUSE_MOTION && (event.motion.state & SDL_BUTTON_LMASK)) {
@@ -133,6 +169,6 @@ void view_scene(const ViewerOptions& options) {
             move_with_keys(camera, std::min(static_cast<float>(now - last_frame) / 1.0e9f, 0.1f));
             last_frame = now;
             viewport_height = static_cast<float>(height);
-            view.draw(cmd, surface, width, height, camera, options.time + static_cast<float>(static_cast<double>(now - start) / 1.0e9), options.lights);
+            view.draw(cmd, surface, width, height, camera, options.time + static_cast<float>(static_cast<double>(now - shown) / 1.0e9), options.lights);
         });
 }
