@@ -25,7 +25,7 @@ struct V3oVertex {
 
 struct V3oTriangle {
     std::array<std::uint32_t, 3> vertices;  // Zero-based. The file stores them one-based.
-    std::array<std::int32_t, 16> rest;
+    std::array<std::int32_t, 16> rest;  // The last is zero for records with 19 values.
 };
 
 // One frame of a vertex ("muscle") animation: an M record and the A records under it.

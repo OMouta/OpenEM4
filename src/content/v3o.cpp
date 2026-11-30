@@ -170,15 +170,17 @@ private:
             for (std::size_t i = 0; i < values - 8; ++i) vertex.rest[i] = integer(fields[9 + i]);
             model_.vertices.push_back(vertex);
         } else if (tag == "P") {
-            expect({20});
+            // One mod model, copied into four mods, writes 19 values. Its surface numbers sit in
+            // the usual place and every other value after the corners is zero.
+            expect({19, 20});
             if (integer(fields[1]) != 3) fail("polygon with " + std::string(fields[1]) + " vertices, only triangles are supported");
-            V3oTriangle triangle;
+            V3oTriangle triangle{};
             for (std::size_t i = 0; i < 3; ++i) {
                 const std::int32_t index = integer(fields[2 + i]);
                 if (index < 1) fail("vertex index " + std::to_string(index) + " is below 1");
                 triangle.vertices[i] = static_cast<std::uint32_t>(index - 1);
             }
-            for (std::size_t i = 0; i < 16; ++i) triangle.rest[i] = integer(fields[5 + i]);
+            for (std::size_t i = 0; i < values - 4; ++i) triangle.rest[i] = integer(fields[5 + i]);
             model_.triangles.push_back(triangle);
         } else if (tag == "SRF") {
             // 24 mod models write one value fewer. Name and texture sit in the same place.

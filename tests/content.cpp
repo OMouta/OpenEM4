@@ -291,6 +291,14 @@ TEST_CASE("The model decoder names what it rejects") {
         REQUIRE(model.surfaces[0].texture == "crate_skin.dds");
         REQUIRE(model.surfaces[0].fields.size() == 17);
     }
+    SECTION("polygon records with 19 values keep their corners and surface number") {
+        const content::V3oModel model = read(without_last_value(pyramid_text, "P"));
+        REQUIRE(model.triangles.size() == 6);
+        REQUIRE(model.triangles[5].vertices == std::array<std::uint32_t, 3>{3, 0, 4});
+        REQUIRE(model.triangles[5].rest[4] == 1);
+        REQUIRE(model.triangles[5].rest[15] == 0);
+        REQUIRE(scene::build_mesh(model).groups.size() == 1);
+    }
 
     SECTION("a tool credit line in brackets is not data") {
         REQUIRE(read(with("// authored test model", "[(C) - somebody 2007]")).vertices.size() == 5);
