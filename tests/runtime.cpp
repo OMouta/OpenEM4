@@ -2,8 +2,10 @@
 #include "script/runtime.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -749,4 +751,65 @@ TEST_CASE("A mod's file loads in place of the base file at the same logical path
     REQUIRE(std::get<std::int32_t>(runtime.call(*plain, "Which", {})) == 1);
     REQUIRE_THROWS_AS(runtime.load(both, "mod:Scripts/Game/Command/missing.script", 3), content::Error);
     REQUIRE_THROWS_AS(runtime.load(both, "mod:../outside.script", 3), content::Error);
+}
+
+// Needs a lawful installation with Los Angeles Mod v2.1. Set OPENEM4_GAME_DATA to the Data
+// directory and OPENEM4_LA_MOD to the mod directory to run it.
+TEST_CASE("Every installed Data and LA Mod script loads with an empty host, failing only where it needs the host") {
+    const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
+    const char* mod_directory = std::getenv("OPENEM4_LA_MOD");
+    if (!data_directory || !mod_directory) SKIP("OPENEM4_GAME_DATA and OPENEM4_LA_MOD are not both set");
+
+    struct Totals {
+        std::size_t files = 0, objects = 0, constructed = 0;
+        // Load errors that are unregistered names, by what the name was used as.
+        std::size_t functions = 0, names = 0, types = 0;
+        std::vector<std::string> other;  // Every other load error: "file: message".
+    };
+    script::Host host;  // Registers nothing.
+    script::Runtime runtime(host);
+    const auto load_root = [&](const std::filesystem::path& root) {
+        Totals totals;
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(root / "Scripts")) {
+            std::string extension = entry.path().extension().string();
+            std::ranges::transform(extension, extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (!entry.is_regular_file() || extension != ".script") continue;
+            const std::string logical = "mod:" + std::filesystem::relative(entry.path(), root).generic_string();
+            const std::unique_ptr<script::Module> module = runtime.load(std::span(&root, 1), logical, 1);
+            ++totals.files;
+            totals.objects += module->instances().size();
+            for (const script::Module::Instance& instance : module->instances()) totals.constructed += !instance.error;
+            for (const script::RuntimeError& error : module->errors()) {
+                if (error.fault != Fault::unregistered) totals.other.push_back(entry.path().filename().string() + ": " + error.message);
+                else if (error.message.starts_with("function '")) ++totals.functions;
+                else if (error.message.starts_with("type '")) ++totals.types;
+                else ++totals.names;
+            }
+            REQUIRE(runtime.unload(*module).empty());
+        }
+        return totals;
+    };
+
+    // Objects match the inventory's object declarations. Their constructors call the host
+    // (SetIcon, SetCursor, SetGroupID and ACTOR_* constants), so few construct without one.
+    const Totals data = load_root(data_directory);
+    CHECK(data.files == 134);
+    CHECK(data.objects == 137);
+    CHECK(data.constructed == 2);
+    CHECK(data.functions == 22);
+    CHECK(data.names == 60);
+    CHECK(data.types == 53);
+    // Mission d01 declares a char, not a char array, from a string. Only a body that does not
+    // parse uses it.
+    CHECK(data.other == std::vector<std::string>{"d01.script: cannot convert const char* to char"});
+
+    const Totals mod = load_root(mod_directory);
+    CHECK(mod.files == 117);
+    CHECK(mod.objects == 253);
+    CHECK(mod.constructed == 8);
+    CHECK(mod.functions == 187);
+    CHECK(mod.names == 33);
+    CHECK(mod.types == 25);
+    CHECK(mod.other.empty());
+    CHECK(runtime.live_bytes() == 0);
 }

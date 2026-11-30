@@ -166,6 +166,7 @@ Each row is a construct the corpus relies on, how often, and where. "Files" coun
 | A name used in one file but declared only in another file | 13 names | 7 | BH and MT commands; see section 3. |
 | A name declared nowhere | 13 names | 11 | Including `HINT_M19_ENCLOSEDINTUNNEL` in base mission 19 and `Collider` in mission 10. MT `MTPepperspray` also calls the enumerator `GENDER_FEMALE` as a function. |
 | A statement with no effect | 9 | 7 | Base missions 2, 11, 13, 14, 15, 16 and LA's 16: a bare enumerator, `==` where `=` was meant. |
+| A `char` initialized from a string | 1 (1, 0, 0, 0, 0) | 1 | Mission d01 declares the trigger name `NAME_TRIGGER_HALFWAY` as a `const char`, not a `char` array. C++ rejects it. Only the `OnTrigger` body that does not parse uses it. |
 
 Syntax errors. These 21 function bodies do not parse. The interpreter should not reject a whole file for them. *Inferred:* CINT, which the manual credits, interprets a function body a statement at a time, so the original would fail only when a faulty statement runs. Probe 11 in section 8 checks this.
 
@@ -458,7 +459,7 @@ Nothing in the corpus loads a native library, opens a file, starts a process or 
 | Deleting an engine object | `delete` of a dialog pointer, editor `sprayer` | Editor only. |
 | Reading uninitialized locals | 13 counters in 6 MT command files | MT `EnterHouse`, `heal`, `LASiren`, `LAPoliceStation`, `LABattalionChief`, `LACallPatrolCar`. Zero-initializing locals keeps them working. |
 | Missing return values | 146 functions in 86 files | 8 in Data: `Shoot::CheckPossible`, `UploadVehicle::CheckGroupVisibility`, missions 3, 4, 11, 18, 20, tutorial. The value the engine sees is undefined in C++. |
-| Code that cannot run as written | the 21 bodies with syntax errors; 13 names declared nowhere (11 files); 13 names declared only in another file (7 files) | Data `M19EnterPanelRoom`, missions 8, 9, 10, 15, 19, d01; LA missions 4, 5, 7; MT `mt_missionscript`; hose, wye, rapid deployment, dispatch and siren commands in all four mods. Each must fail at the statement, with its location, without stopping the rest. |
+| Code that cannot run as written | the 21 bodies with syntax errors; one `char` initialized from a string (d01); 13 names declared nowhere (11 files); 13 names declared only in another file (7 files) | Data `M19EnterPanelRoom`, missions 8, 9, 10, 15, 19, d01; LA missions 4, 5, 7; MT `mt_missionscript`; hose, wye, rapid deployment, dispatch and siren commands in all four mods. Each must fail at the statement, with its location, without stopping the rest. |
 | String identity | 921 string `case` labels, 52 string `==` | Every base mission. Must compare text. |
 | Evaluation order | No binary expression modifies a variable that its other operand reads or modifies. | None found. |
 
