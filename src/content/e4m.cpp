@@ -37,12 +37,81 @@ void skip_list(ByteReader& reader, std::size_t entry_size, const char* item) {
     reader.skip(std::size_t{count} * entry_size);
 }
 
-// Two outlines follow the terrain name, each a point list and a bounding box. Their meaning is
-// not established, so they are checked for shape and skipped.
-void skip_outline(ByteReader& reader) {
+// A point list, a closed flag and a bounding box. The flag is one byte followed by three that
+// vary between files.
+void outline(ByteReader& reader, E4mShape& shape) {
     expect_version(reader, 0x102, "outline");
     const std::uint32_t points = reader.count(12, "outline point");
-    reader.skip(std::size_t{points} * 12 + 4 + 24);
+    shape.points.reserve(points);
+    for (std::uint32_t i = 0; i < points; ++i) shape.points.push_back({reader.f32(), reader.f32(), reader.f32()});
+    if (const std::uint8_t closed = reader.u8(); closed > 1) {
+        reader.back(1);
+        reader.fail("outline closed flag " + std::to_string(closed) + " is neither 0 nor 1");
+    } else {
+        shape.closed = closed == 1;
+    }
+    reader.skip(3 + 24);
+}
+
+// A count of records, each at least min_size bytes. Errors name the record that failed.
+template <typename Read>
+void records(ByteReader& reader, std::size_t min_size, const char* what, Read read) {
+    const std::uint32_t count = reader.count(min_size, what);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        try {
+            read();
+        } catch (const Error& error) {
+            throw Error(std::string(what) + " " + std::to_string(i + 1) + " of " + std::to_string(count) + ": " + error.what());
+        }
+    }
+}
+
+// Records after the placed objects start like object records: a version, the record type, an ID,
+// a name and bounds. The section's own version follows.
+constexpr std::size_t record_min = 46;
+
+E4mShape record_start(ByteReader& reader, std::uint32_t type, std::uint32_t version, const char* what) {
+    expect_version(reader, 0x103, what);
+    if (const std::uint32_t stored = reader.u32(); stored != type) {
+        reader.back(4);
+        reader.fail(std::string(what) + " has record type " + std::to_string(stored) + ", expected " + std::to_string(type));
+    }
+    E4mShape shape{.id = reader.u32(), .name = wide(reader), .points = {}, .closed = false};
+    reader.skip(24);
+    expect_version(reader, version, what);
+    return shape;
+}
+
+E4mWater water(ByteReader& reader) {
+    E4mWater result{record_start(reader, 32, 0x105, "water body")};
+    outline(reader, result);
+    reader.skip(12);
+    result.effect = narrow(reader);
+    reader.skip(6);
+    return result;
+}
+
+E4mVirtualObject virtual_object(ByteReader& reader) {
+    E4mVirtualObject result{record_start(reader, 64, 0x104, "virtual object")};
+    reader.skip(4);
+    result.terrain = narrow(reader);
+    outline(reader, result);
+    reader.skip(3);
+    narrow(reader);
+    return result;
+}
+
+// A mode, one value per segment, the speed and a flag. A path's mode is 2 exactly when its
+// outline is closed, and only then does the last point join the first as another segment.
+E4mPath path(ByteReader& reader) {
+    E4mPath result{record_start(reader, 256, 0x105, "path")};
+    outline(reader, result);
+    const std::size_t points = result.points.size();
+    const std::size_t segments = result.closed ? points : (points > 0 ? points - 1 : 0);
+    reader.skip(4 + segments * 4);
+    result.speed = reader.f32();
+    reader.skip(1);
+    return result;
 }
 
 // What follows the shared part of an object record depends on the object's type. Each form
@@ -161,8 +230,11 @@ E4mMap read_e4m(std::span<const std::byte> data) {
     for (std::size_t i = 0; i < samples; ++i) map.heights.push_back(reader.u16());
 
     map.terrain = narrow(reader);
-    skip_outline(reader);
-    skip_outline(reader);
+    // Two outlines whose meaning is not established.
+    for (int i = 0; i < 2; ++i) {
+        E4mShape unused{};
+        outline(reader, unused);
+    }
 
     // The smallest record seen is a plain object with empty names, about 150 bytes.
     const std::uint32_t objects = reader.count(150, "object");
@@ -178,6 +250,10 @@ E4mMap read_e4m(std::span<const std::byte> data) {
             throw Error("object " + std::to_string(i + 1) + " of " + std::to_string(objects) + ": " + error.what());
         }
     }
+
+    records(reader, record_min, "water body", [&] { map.water.push_back(water(reader)); });
+    records(reader, record_min, "virtual object", [&] { map.virtual_objects.push_back(virtual_object(reader)); });
+    records(reader, record_min, "path", [&] { map.paths.push_back(path(reader)); });
     return map;
 }
 }

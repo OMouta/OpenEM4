@@ -46,6 +46,14 @@ struct Bytes {
         for (const char c : value) data.push_back(static_cast<std::byte>(c));
         return *this;
     }
+    Bytes& u8(std::uint8_t value) {
+        data.push_back(static_cast<std::byte>(value));
+        return *this;
+    }
+    Bytes& f32(float value) { return u32(std::bit_cast<std::uint32_t>(value)); }
+    // Map text: length-prefixed with a zero terminator the length does not count.
+    Bytes& wide(std::u16string_view value) { return text(value).u16(0); }
+    Bytes& narrow(std::string_view value) { return u32(static_cast<std::uint32_t>(value.size())).raw(value).u8(0); }
     Bytes& open(std::u16string_view name, std::uint32_t children) { return u32(1).text(name).u32(children); }
     Bytes& integer(std::u16string_view name, std::int32_t value) { return text(name).u32(1).u32(static_cast<std::uint32_t>(value)); }
     Bytes& real(std::u16string_view name, float value) { return text(name).u32(2).u32(std::bit_cast<std::uint32_t>(value)); }
@@ -503,6 +511,63 @@ void map_object(Bytes& file, std::uint32_t type, std::uint32_t id, std::u16strin
     }
 }
 
+// Appends the start shared by the records after the placed objects.
+void record_start(Bytes& file, std::uint32_t type, std::uint32_t id, std::u16string_view name, std::uint32_t version) {
+    file.u32(0x103).u32(type).u32(id).wide(name);
+    for (const float bound : {-1.0f, -2.0f, -3.0f, 1.0f, 2.0f, 3.0f}) file.f32(bound);
+    file.u32(version);
+}
+
+// The flag byte is followed by three bytes the base game fills with 0xA0 or 0xFF.
+void outline(Bytes& file, const std::vector<std::array<float, 3>>& points, bool closed) {
+    file.u32(0x102).u32(static_cast<std::uint32_t>(points.size()));
+    for (const std::array<float, 3>& point : points) {
+        for (const float value : point) file.f32(value);
+    }
+    file.u8(closed ? 1 : 0).u8(0xA0).u8(0xA0).u8(0xA0);
+    for (int i = 0; i < 6; ++i) file.f32(0);
+}
+
+const std::vector<std::array<float, 3>> pond = {{-100, 50, -782}, {300, 50, -782}, {-100, 250, -780}};
+
+// Appends every section after the placed objects that the reader parses. Fields with no known
+// meaning carry values the base game writes.
+void map_sections(Bytes& file) {
+    file.u32(1);
+    record_start(file, 32, 701, u"Pond", 0x105);
+    outline(file, pond, true);
+    file.f32(150).f32(100).u32(0).narrow("River2").u8(1).u32(175).u8(0);
+
+    file.u32(1);
+    record_start(file, 64, 702, u"No Cars", 0x104);
+    file.f32(150).narrow("Road");
+    outline(file, {{0, 0, -782}, {40, 0, -782}, {40, 30, -782}, {0, 30, -782}}, true);
+    file.u8(0).u8(0).u8(1).narrow("cardust01");
+
+    // An open path has a value per segment, a closed one also joins its last point to the first.
+    file.u32(3);
+    record_start(file, 256, 703, u"Person West", 0x105);
+    outline(file, {{10, 10, -782}, {20, 10, -782}, {20, 20, -782}}, false);
+    file.u32(0).f32(1.6f).f32(1.6f).f32(2).u8(1);
+    record_start(file, 256, 704, u"Car Circle 01", 0x105);
+    outline(file, {{0, 0, -782}, {500, 0, -782}, {500, 400, -782}}, true);
+    file.u32(2).f32(120).f32(120).f32(120).f32(7).u8(1);
+    record_start(file, 256, 705, u"Unnamed", 0x105);
+    outline(file, {}, false);
+    file.u32(0).f32(5).u8(1);
+}
+
+// Replaces the one occurrence of a byte pattern, so that a test can damage a single field.
+std::vector<std::byte> replaced(std::vector<std::byte> data, const Bytes& from, const Bytes& to) {
+    const auto found = std::ranges::search(data, from.data);
+    REQUIRE(!found.empty());
+    REQUIRE(std::ranges::search(found.end(), data.end(), from.data.begin(), from.data.end()).empty());
+    const auto at = found.begin() - data.begin();
+    data.erase(found.begin(), found.end());
+    data.insert(data.begin() + at, to.data.begin(), to.data.end());
+    return data;
+}
+
 // A map with a 3 by 2 height grid, so a transposed read cannot pass, and three placed objects.
 Bytes map_file(std::uint32_t revision, std::string_view terrain = "mod:Maps/shared.eft", std::uint32_t third_type = 16, std::uint32_t behaviour = 1) {
     Bytes file;
@@ -522,6 +587,7 @@ Bytes map_file(std::uint32_t revision, std::string_view terrain = "mod:Maps/shar
     map_object(file, 2, 1247, u"mod:Prototypes/Props/crate.e4p", {10.5f, -20, -782}, {31, 32});
     map_object(file, 8, 15434, u"mod:Prototypes/Props/lamp.e4p", {300, 400, -780});
     map_object(file, third_type, 4145, u"mod:Prototypes/Props/crate.e4p", {-5, 6, 7}, {}, {"EnterCar", "MoveTo"}, behaviour);
+    map_sections(file);
     return file.raw(map_trailer);
 }
 
@@ -603,6 +669,59 @@ TEST_CASE("An authored map yields heights, the terrain reference, prototypes and
         Bytes file;
         file.raw("EM3M").u32(0x103).u32(291).u32(0).u32(4097).u32(4097).u32(0);
         REQUIRE_THROWS_WITH(content::read_e4m(file.data), ContainsSubstring("height grid"));
+    }
+}
+
+TEST_CASE("An authored map yields the sections that follow its placed objects") {
+    const std::vector<std::byte> good = map_file(292).data;
+    const content::E4mMap map = content::read_e4m(good);
+
+    REQUIRE(map.water.size() == 1);
+    REQUIRE(map.water[0].id == 701);
+    REQUIRE(map.water[0].name == "Pond");
+    REQUIRE(map.water[0].points == pond);
+    REQUIRE(map.water[0].closed);
+    REQUIRE(map.water[0].effect == "River2");
+
+    REQUIRE(map.virtual_objects.size() == 1);
+    REQUIRE(map.virtual_objects[0].name == "No Cars");
+    REQUIRE(map.virtual_objects[0].terrain == "Road");
+    REQUIRE(map.virtual_objects[0].points.size() == 4);
+
+    REQUIRE(map.paths.size() == 3);
+    REQUIRE(map.paths[0].name == "Person West");
+    REQUIRE_FALSE(map.paths[0].closed);
+    REQUIRE(map.paths[0].speed == 2);
+    REQUIRE(map.paths[1].name == "Car Circle 01");
+    REQUIRE(map.paths[1].closed);
+    REQUIRE(map.paths[1].points.back() == std::array{500.0f, 400.0f, -782.0f});
+    REQUIRE(map.paths[1].speed == 7);
+    REQUIRE(map.paths[2].points.empty());
+    REQUIRE(map.paths[2].speed == 5);
+
+    SECTION("damaged sections name the record") {
+        const auto start = [](std::uint32_t type, std::u16string_view name) {
+            Bytes bytes;
+            bytes.u32(0x103).u32(type).u32(701).wide(name);
+            return bytes;
+        };
+        REQUIRE_THROWS_WITH(content::read_e4m(replaced(good, start(32, u"Pond"), start(64, u"Pond"))),
+                            ContainsSubstring("water body 1 of 1: ") && ContainsSubstring("record type 64, expected 32"));
+
+        Bytes version, newer;
+        version.u32(0x105).u32(0x102).u32(3).f32(-100);
+        newer.u32(0x106).u32(0x102).u32(3).f32(-100);
+        REQUIRE_THROWS_WITH(content::read_e4m(replaced(good, version, newer)), ContainsSubstring("water body version 262 is not supported"));
+
+        Bytes flag, bad_flag;
+        flag.f32(-780).u8(1).u8(0xA0);
+        bad_flag.f32(-780).u8(2).u8(0xA0);
+        REQUIRE_THROWS_WITH(content::read_e4m(replaced(good, flag, bad_flag)), ContainsSubstring("outline closed flag 2 is neither 0 nor 1"));
+
+        Bytes count, huge;
+        count.u32(3).u32(0x103).u32(256);
+        huge.u32(1'000'000).u32(0x103).u32(256);
+        REQUIRE_THROWS_WITH(content::read_e4m(replaced(good, count, huge)), ContainsSubstring("path entries cannot fit"));
     }
 }
 

@@ -23,7 +23,29 @@ struct E4mObject {
     std::vector<std::uint32_t> children;  // IDs of other objects on the map.
 };
 
-// A map up to the end of its placed objects. Later sections are not read yet.
+// A named outline or line drawn in the editor, such as a water body or a path.
+struct E4mShape {
+    std::uint32_t id;
+    std::string name;
+    std::vector<std::array<float, 3>> points;  // Map coordinates in stored order.
+    bool closed;
+};
+
+struct E4mWater : E4mShape {
+    std::string effect;  // A shader in Data's shader.vsf, such as "Liquid4" or "River2".
+};
+
+// An area that sets which moving prototypes may enter it.
+struct E4mVirtualObject : E4mShape {
+    std::string terrain;  // A terrain name from Specs/terrain.xml, such as "Road".
+};
+
+// A route for persons and civilian vehicles.
+struct E4mPath : E4mShape {
+    float speed;  // Around 2 on the paths persons follow and 6 to 8 on those vehicles follow.
+};
+
+// A map up to the end of its placed objects, then the sections the reader understands so far.
 struct E4mMap {
     std::uint32_t revision;  // 291 in most base maps, 292 in Deluxe and mod maps.
 
@@ -45,6 +67,9 @@ struct E4mMap {
     std::string terrain;                  // Logical path of the EFT, e.g. "mod:Maps/campaign.eft".
     std::vector<std::string> prototypes;  // Logical paths, in table order.
     std::vector<E4mObject> objects;
+    std::vector<E4mWater> water;
+    std::vector<E4mVirtualObject> virtual_objects;
+    std::vector<E4mPath> paths;
 };
 
 // Throws Error for malformed input, for revisions other than 291 and 292, and for object
