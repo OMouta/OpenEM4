@@ -527,6 +527,16 @@ TEST_CASE("A terrain file has its tile grid validated against its size and table
     REQUIRE(layout.tile_offset(0, 0) == 1040);
     REQUIRE(layout.tile_offset(2, 1) == 1040 + 5 * 131072);
 
+    // Three columns sit in columns 6 to 8 of the 16-wide square and two rows in rows 7 and 8,
+    // so the map origin is the top left corner of tile (2, 1).
+    REQUIRE(layout.tile_bounds(0, 0) == std::array<float, 4>{-4096, 0, -2048, 2048});
+    REQUIRE(layout.tile_bounds(2, 1) == std::array<float, 4>{0, -2048, 2048, 0});
+    // Mission 01's grid of five by five: objects fit its terrain with the origin at texel
+    // (1536, 1536), the top left corner of tile (3, 3).
+    const content::EftLayout mission{.columns = 5, .rows = 5};
+    REQUIRE(mission.tile_bounds(3, 3) == std::array<float, 4>{0, -2048, 2048, 0});
+    REQUIRE(mission.tile_bounds(0, 0) == std::array<float, 4>{-6144, 4096, -4096, 6144});
+
     REQUIRE_THROWS_WITH(content::read_eft_layout(header, good.size() - 1), ContainsSubstring("should be 787472 bytes"));
     REQUIRE_THROWS_AS(content::read_eft_layout(header.first(1039), good.size()), Error);
 
