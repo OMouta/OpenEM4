@@ -107,8 +107,9 @@ public:
     bool failed() const;
 
     // The world's state as scripts can observe it, as text: simulated time and the next numbers;
-    // entities in spawn order with their components and action queues; timers in start order;
-    // commands not yet run; the command and mission parts; and each loaded file's variables. Floats are written as
+    // entities in spawn order with their components and action queues; who is inside each
+    // trigger; timers in start order; commands not yet run; the command and mission parts; and
+    // each loaded file's variables. Floats are written as
     // their bits. Handles are written as the spawn number of what they name, so the bytes hold
     // no address, identifier slot, hash order or wall-clock time. For comparing runs and
     // platforms; it is not a save. What a pointer points at is not written, only its element.

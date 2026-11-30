@@ -376,6 +376,13 @@ struct Session::State {
         const float period = static_cast<float>(timer.period_ms) / 1000;
         callback(*mission, mission_object, "OnTimer", {script::text(timer.name), period}, "'" + timer.name + "', " + number(period));
     }
+
+    // OnTrigger(const char *trigger, Actor *collider), as 29 installed missions define it. Nothing
+    // is called when an object leaves.
+    void entered(const std::string& trigger, Entity entity) {
+        if (!mission || !loads[*mission].module->defines(mission_object, "OnTrigger")) return;
+        callback(*mission, mission_object, "OnTrigger", {script::text(trigger), handle_of(entity)}, "'" + trigger + "', " + label(world, entity));
+    }
 };
 
 void Session::State::load_world(std::vector<std::filesystem::path> search, const content::E4mMap& map, std::string_view map_name) {
@@ -406,6 +413,17 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
     for (std::size_t i = 0; i < roots.size(); ++i) note(world, "root " + std::to_string(i) + " " + root_label(roots[i]));
     note(world, "step " + number(static_cast<double>(world.step_ms) / 1000) + " s, persons move " + number(world.person_speed) + " units/s, vehicles " +
                     number(world.vehicle_speed));
+    // A person or vehicle the map places inside a trigger is inside from the start and is not
+    // reported (chosen without evidence; probe 17).
+    for (const content::E4mShape& shape : map.triggers) {
+        Trigger trigger{shape.name, {}, {}};
+        for (const auto& point : shape.points) trigger.outline.push_back({point[0], point[1]});
+        for (const Entity entity : world.spawned) {
+            if (enters_triggers(kind(entity)) && inside(trigger, world.registry.get<Position>(entity).value)) trigger.inside.push_back(entity);
+        }
+        note(world, "trigger '" + trigger.name + "': " + std::to_string(trigger.outline.size()) + " points, " + std::to_string(trigger.inside.size()) + " inside");
+        world.triggers.push_back(std::move(trigger));
+    }
     runtime = std::make_unique<script::Runtime>(host);
 }
 
@@ -791,13 +809,17 @@ void Session::State::run(const Order& order) {
 //   1. Actions advance to t: each entity's current action progresses, and one that is done
 //      finishes and the next starts, entities in spawn order. A move asks for its route when it
 //      starts, and moves from the next boundary on.
-//   2. Timers due by t fire, earliest due first, then in start order. A timer started while
+//   2. Triggers report the persons and vehicles that have come inside since the last check
+//      (check_triggers), each to the mission's OnTrigger as it is found.
+//   3. Timers due by t fire, earliest due first, then in start order. A timer started while
 //      timers fire waits for the next tick.
-//   3. Commands stamped t run, in the order issued, each running its callbacks to the end.
-// Actions a callback pushes start when it returns. Nothing depends on container layout or
-// hash order. Scripts, and everything but route jobs, run on the caller's thread.
-// Advancing actions before firing timers, and both before commands, is chosen without evidence
-// (probes 8 and 9).
+//   4. Commands stamped t run, in the order issued, each running its callbacks to the end.
+//      Commands that scripts issue at t, in any step, run here after those already waiting.
+// Actions a callback pushes start when it returns. A pass over entities covers those alive when
+// it begins, skips any deleted during it, and leaves any spawned during it to the next pass.
+// Nothing depends on container layout or hash order. Scripts, and everything but route jobs,
+// run on the caller's thread. Advancing actions before triggers, triggers before timers and all
+// three before commands is chosen without evidence (probes 8, 9 and 17).
 void Session::State::run_commands() {
     while (!pending.empty() && pending.front().due_ms <= world.now_ms) {
         const Order order = std::move(pending.front());
@@ -810,6 +832,7 @@ void Session::State::tick() {
     world.now_ms += world.step_ms;
     if (apply_routes(world) > 0) failed = true;
     advance(world);
+    check_triggers(world, [this](const std::string& trigger, Entity entity) { entered(trigger, entity); });
     const std::uint64_t started_before = world.next_timer;
     while (const std::optional<Timer> timer = fire_timer(world, started_before)) fire(*timer);
     run_commands();
@@ -965,6 +988,11 @@ std::string Session::capture() const {
                 out += "\n";
             }
         }
+    }
+    for (std::size_t i = 0; i < world.triggers.size(); ++i) {
+        out += "trigger " + std::to_string(i) + " '" + world.triggers[i].name + "' inside";
+        for (const Entity entity : world.triggers[i].inside) out += " " + spawn_of(entity);
+        out += "\n";
     }
     std::vector<const Timer*> timers;
     for (const Timer& timer : world.timers) timers.push_back(&timer);

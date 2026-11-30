@@ -92,7 +92,10 @@ Action* asking(World& world, Entity entity) {
 }
 
 // Frees an entity's slot. Its version moves on, so every handle to it fails from now on.
-void destroy(World& world, Entity entity) { world.registry.destroy(entity); }
+void destroy(World& world, Entity entity) {
+    for (Trigger& trigger : world.triggers) std::erase(trigger.inside, entity);
+    world.registry.destroy(entity);
+}
 
 bool made_by(const Journal& journal, Entity entity) { return std::ranges::find(journal.created, entity) != journal.created.end(); }
 }
@@ -129,6 +132,7 @@ void clear(World& world) {
     for (auto&& [id, storage] : world.registry.storage()) storage.shrink_to_fit();
     std::vector<Entity>().swap(world.spawned);
     world.names.clear();
+    std::vector<Trigger>().swap(world.triggers);
     world.next_spawn = 0;
     world.next_id = 1;
     world.now_ms = 0;
@@ -324,6 +328,48 @@ void advance(World& world) {
         if (actions->queue.empty()) world.registry.erase<Actions>(entity);
     }
     settle(world);
+}
+
+bool inside(const Trigger& trigger, Vec3 point) {
+    const std::vector<std::array<float, 2>>& outline = trigger.outline;
+    const double x = point[0], y = point[1];
+    bool in = false;
+    for (std::size_t i = 0, j = outline.size() - 1; i < outline.size(); j = i++) {
+        const bool above_i = outline[i][1] > point[1], above_j = outline[j][1] > point[1];
+        if (above_i == above_j) continue;
+        // The edge from its lower end to its upper end, and the point strictly to its left:
+        // (upper - lower) x (point - lower) > 0. Each product is its own statement so that Clang
+        // cannot fuse it with the comparison into one rounding.
+        const std::array<float, 2>& lower = above_i ? outline[j] : outline[i];
+        const std::array<float, 2>& upper = above_i ? outline[i] : outline[j];
+        const double across = (static_cast<double>(upper[0]) - lower[0]) * (y - lower[1]);
+        const double along = (static_cast<double>(upper[1]) - lower[1]) * (x - lower[0]);
+        if (across > along) in = !in;
+    }
+    return in;
+}
+
+bool enters_triggers(Kind kind) { return kind == Kind::person || kind == Kind::vehicle; }
+
+void check_triggers(World& world, const std::function<void(const std::string& trigger, Entity entity)>& entered) {
+    // Callbacks can delete and spawn, so the pass runs over a copy of the list.
+    const std::vector<Entity> pass = world.spawned;
+    for (std::size_t t = 0; t < world.triggers.size(); ++t) {
+        for (const Entity entity : pass) {
+            if (!alive(world, entity) || !enters_triggers(world.registry.get<Identity>(entity).kind)) continue;
+            Trigger& trigger = world.triggers[t];
+            const bool was = std::ranges::find(trigger.inside, entity) != trigger.inside.end();
+            if (inside(trigger, world.registry.get<Position>(entity).value) == was) continue;
+            if (was) {
+                std::erase(trigger.inside, entity);
+                note(world, "trigger '" + trigger.name + "': " + label(world, entity) + " left");
+                continue;
+            }
+            insert_in_order(world.registry, trigger.inside, entity);
+            note(world, "trigger '" + trigger.name + "': " + label(world, entity) + " entered");
+            entered(std::string(trigger.name), entity);
+        }
+    }
 }
 
 void start_timer(World& world, std::string_view name, float delay, bool repeat) {

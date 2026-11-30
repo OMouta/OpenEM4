@@ -1315,6 +1315,96 @@ object Flood : CommandScript { Flood() { SetValidTargets(ACTOR_FLOOR); } void Pu
 }
 
 namespace {
+content::E4mShape square(std::string name, float left, float bottom, float right, float top) {
+    return {.id = 0, .name = std::move(name), .points = {{left, bottom, -782}, {right, bottom, -782}, {right, top, -782}, {left, top, -782}}, .closed = true};
+}
+
+game::Trigger outline(std::vector<std::array<float, 2>> points) { return {.name = "test", .outline = std::move(points), .inside = {}}; }
+}
+
+TEST_CASE("A point on a trigger's left or lower edge is inside it, and one on its right or upper edge is not") {
+    const game::Trigger box = outline({{100, -50}, {200, -50}, {200, 50}, {100, 50}});
+    CHECK(game::inside(box, {150, 0, 0}));
+    CHECK(game::inside(box, {100, 0, 0}));
+    CHECK(game::inside(box, {150, -50, 0}));
+    CHECK(game::inside(box, {100, -50, 0}));
+    CHECK_FALSE(game::inside(box, {200, 0, 0}));
+    CHECK_FALSE(game::inside(box, {150, 50, 0}));
+    CHECK_FALSE(game::inside(box, {200, 50, 0}));
+    CHECK_FALSE(game::inside(box, {std::nextafter(100.0f, 0.0f), 0, 0}));
+    CHECK(game::inside(box, {std::nextafter(200.0f, 0.0f), 0, 0}));
+    // Height is not looked at, nor the order of the points.
+    CHECK(game::inside(box, {150, 0, 5000}));
+    CHECK(game::inside(outline({{100, 50}, {200, 50}, {200, -50}, {100, -50}}), {100, 0, 0}));
+    // A notch cut into the top of a square, and a slanted edge.
+    const game::Trigger notched = outline({{0, 0}, {30, 0}, {30, 30}, {20, 30}, {15, 10}, {10, 30}, {0, 30}});
+    CHECK(game::inside(notched, {5, 25, 0}));
+    CHECK_FALSE(game::inside(notched, {15, 25, 0}));
+    CHECK(game::inside(notched, {15, 5, 0}));
+    // (12.5, 20) lies on the notch's slanted edge, which bounds the square's left part on its
+    // right.
+    CHECK_FALSE(game::inside(notched, {12.5f, 20, 0}));
+    CHECK(game::inside(notched, {std::nextafter(12.5f, 0.0f), 20, 0}));
+    CHECK_FALSE(game::inside(outline({}), {0, 0, 0}));
+}
+
+TEST_CASE("Triggers report persons and vehicles that come inside to the mission, after actions advance and before timers fire") {
+    const Root root("openem4-game-triggers");
+    root.write("Game/Command/orders.script", orders);
+    root.write("Game/Mission/watch.script", R"(
+object Watch : MissionScript
+{
+	int mEntries;
+	Watch() { mEntries = 0; }
+	void Start() { Mission::StartSingleTimer("Late", 1.f); }
+	void OnTrigger(const char *trigger, Actor *collider) { mEntries++; }
+	void OnTimer(const char *timer, float time) {}
+};
+)");
+    content::E4mMap map = yard();
+    // The walker walks through the gate along y = 0; the van stands in the lot; the crate, an
+    // object, lies in the gate's path but objects do not enter.
+    map.triggers = {square("gate", 100, -50, 200, 50), square("lot", 400, 400, 600, 600)};
+    map.objects[2].position = {150, 0, -782};
+    game::Session session({root.path}, map, "yard");
+    game::World& world = session.world();
+    REQUIRE(lines_from(world, 3, false) == std::vector<std::string>{"trigger 'gate': 4 points, 0 inside", "trigger 'lot': 4 points, 1 inside"});
+    session.load_commands();
+    session.load_mission("mod:Scripts/Game/Mission/watch.script");
+    const std::size_t before = world.trace.size();
+    issue_now(session, "Walk", "walker", 300, 0);
+    session.issue("Walk", "van", 1000, 500, 1000);
+    session.run_until(3000);
+    const std::vector<std::string> lines = lines_from(world, before);
+    REQUIRE(std::vector(lines.begin() + 7, lines.end()) == std::vector<std::string>{
+                // At 1 s the walker stands at x = 100, on the gate's left edge: inside.
+                "1.000 trigger 'gate': #101 'walker' entered",
+                "1.000 enter Watch::OnTrigger('gate', #101 'walker') [load 2]",
+                "1.000 return Watch::OnTrigger",
+                "1.000 timer fire 'Late'",
+                "1.000 enter Watch::OnTimer('Late', 1.000) [load 2]",
+                "1.000 return Watch::OnTimer",
+                "1.000 issue Walk [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #102 'van' at floor (1000.00, 500.00, -782.00)",
+                "1.000 enter Walk::CheckTarget(#102 'van', floor (1000.00, 500.00, -782.00), 0) [load 1]",
+                "1.000 return Walk::CheckTarget = true",
+                "1.000 enter Walk::PushActions(#102 'van', floor (1000.00, 500.00, -782.00), 0) [load 1]",
+                "1.000 push #102 'van' action 2 move to (1000.00, 500.00, -782.00) flag true newlist queue [2]",
+                "1.000 return Walk::PushActions",
+                "1.000 start #102 'van' action 2 move from (500.00, 500.00, -782.00) to (1000.00, 500.00, -782.00)",
+                // The van reaches x = 600, the lot's right edge, after 100 units at 400 a second.
+                // Leaving calls nothing.
+                "1.250 trigger 'lot': #102 'van' left",
+                // At 2 s the walker stands at x = 200, on the gate's right edge: outside.
+                "2.000 trigger 'gate': #101 'walker' left",
+                "2.250 finish #102 'van' action 2 move at (1000.00, 500.00, -782.00)",
+                "3.000 finish #101 'walker' action 1 move at (300.00, 0.00, -782.00)",
+            });
+    const std::string capture = session.capture();
+    CHECK(capture.find("trigger 0 'gate' inside\ntrigger 1 'lot' inside\n") != std::string::npos);
+    CHECK(capture.find("  Watch = {int 1; base mission 0}\n") != std::string::npos);
+}
+
+namespace {
 // The trace from the first order or the mission's constructor on.
 std::vector<std::string> scenario_lines(const game::World& world) {
     std::vector<std::string> lines;

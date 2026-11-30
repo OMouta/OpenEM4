@@ -102,6 +102,14 @@ struct Actions {
 // brings it back under the same identifier and no object made meanwhile can take the slot.
 struct Removed {};
 
+// A trigger the map draws: an outline on the ground that reports the persons and vehicles
+// entering it to the mission (check_triggers states the test).
+struct Trigger {
+    std::string name;
+    std::vector<std::array<float, 2>> outline;  // x and y of each point, in the map's order.
+    std::vector<Entity> inside;                 // In spawn order.
+};
+
 struct Timer {
     std::string name;
     std::int64_t due_ms = 0;
@@ -140,6 +148,7 @@ struct World {
     std::uint64_t next_spawn = 0;
     // The ID the next object a script creates gets. The session starts it after the map's largest.
     std::uint32_t next_id = 1;
+    std::vector<Trigger> triggers;  // In the map's order.
     std::int64_t now_ms = 0;
     // The tick. The baseline gives the original's frame intervals, not its step; 50 ms is chosen
     // (probe 8).
@@ -201,6 +210,21 @@ std::size_t apply_routes(World& world);
 // Moves and waits progress to the world's time, and those done finish and are removed, entities
 // in spawn order.
 void advance(World& world);
+
+// Whether a point lies inside a trigger's outline, seen from above: a ray from the point towards
+// +x crosses the outline an odd number of times. An edge counts when one end lies above the
+// point's y and the other does not, and the point lies strictly left of it, so of a point on the
+// outline, one on a left or lower edge is inside and one on a right or upper edge is not. The
+// last point joins the first. z is not looked at.
+bool inside(const Trigger& trigger, Vec3 point);
+// Whether objects of a kind enter triggers: persons and vehicles, the kinds that move.
+bool enters_triggers(Kind kind);
+// For each trigger in map order, then each person and vehicle in spawn order, compares where the
+// object stands with where it stood at the last check. One that has come inside is traced and
+// passed to entered, which may run a callback; one that has gone out is traced. The pass covers
+// the entities alive when it begins: one deleted during it is skipped, one spawned during it
+// waits for the next check.
+void check_triggers(World& world, const std::function<void(const std::string& trigger, Entity entity)>& entered);
 
 // Starting a timer under a name that is running replaces it.
 void start_timer(World& world, std::string_view name, float seconds, bool repeat);
