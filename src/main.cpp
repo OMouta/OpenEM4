@@ -249,7 +249,7 @@ void view_scene(const ViewerOptions& options) {
     } else {
         add_map(view, options);
     }
-    OrbitCamera camera = view.framing_camera();
+    scene::OrbitCamera camera = view.framing_camera();
     camera.yaw_degrees = options.yaw;
     camera.pitch_degrees = options.pitch;
     if (options.target) camera.target = *options.target;

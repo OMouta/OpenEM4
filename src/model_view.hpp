@@ -2,6 +2,7 @@
 #include "content/map.hpp"
 #include "content/prototype.hpp"
 #include "gpu.hpp"
+#include "scene/camera.hpp"
 #include "scene/math.hpp"
 #include "scene/mesh.hpp"
 #include <cstddef>
@@ -9,14 +10,6 @@
 #include <string>
 #include <utility>
 #include <vector>
-
-// An orbiting camera. Z is up; yaw turns about Z and pitch lifts the eye above the horizon.
-struct OrbitCamera {
-    scene::Vec3 target{0, 0, 0};
-    float distance = 500;
-    float yaw_degrees = 35;
-    float pitch_degrees = 25;
-};
 
 // Draws prototypes placed in a scene, and a map's terrain under them.
 class ModelView {
@@ -33,8 +26,8 @@ public:
     void add_terrain(const content::MapTerrain& map);
 
     // A camera that frames everything placed so far.
-    OrbitCamera framing_camera() const;
-    void draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32 width, Uint32 height, const OrbitCamera& camera);
+    scene::OrbitCamera framing_camera() const;
+    void draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32 width, Uint32 height, const scene::OrbitCamera& camera);
 
 private:
     struct Group {

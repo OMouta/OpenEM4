@@ -157,8 +157,8 @@ void ModelView::place(std::size_t model, const scene::Mat4& world_from_model) {
     }
 }
 
-OrbitCamera ModelView::framing_camera() const {
-    OrbitCamera camera;
+scene::OrbitCamera ModelView::framing_camera() const {
+    scene::OrbitCamera camera;
     if (instances_.empty()) return camera;
     const scene::Vec3 size{high_[0] - low_[0], high_[1] - low_[1], high_[2] - low_[2]};
     camera.target = {(low_[0] + high_[0]) / 2, (low_[1] + high_[1]) / 2, (low_[2] + high_[2]) / 2};
@@ -272,7 +272,7 @@ SDL_GPUTexture* ModelView::upload_texture(SDL_GPUTextureFormat format, Uint32 wi
     return texture;
 }
 
-void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32 width, Uint32 height, const OrbitCamera& camera) {
+void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32 width, Uint32 height, const scene::OrbitCamera& camera) {
     if (!depth_ || depth_width_ != width || depth_height_ != height) {
         if (depth_) SDL_ReleaseGPUTexture(device_, depth_);
         SDL_GPUTextureCreateInfo info{};
@@ -286,15 +286,10 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
         require(depth_, "Create depth target");
     }
 
-    const float yaw = camera.yaw_degrees * std::numbers::pi_v<float> / 180;
-    const float pitch = camera.pitch_degrees * std::numbers::pi_v<float> / 180;
-    const scene::Vec3 eye{camera.target[0] + camera.distance * std::cos(pitch) * std::cos(yaw),
-                          camera.target[1] + camera.distance * std::cos(pitch) * std::sin(yaw),
-                          camera.target[2] + camera.distance * std::sin(pitch)};
     const scene::Mat4 clip_from_world =
-        scene::perspective(35 * std::numbers::pi_v<float> / 180, static_cast<float>(width) / static_cast<float>(height),
+        scene::perspective(scene::OrbitCamera::vertical_fov_degrees * std::numbers::pi_v<float> / 180, static_cast<float>(width) / static_cast<float>(height),
                            camera.distance / 50, camera.distance * 20) *
-        scene::look_at(eye, camera.target, {0, 0, 1});
+        scene::look_at(camera.eye(), camera.target, {0, 0, 1});
 
     SDL_GPUColorTargetInfo target{};
     target.texture = color;
