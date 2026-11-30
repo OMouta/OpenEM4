@@ -4,7 +4,7 @@ T04, 30 November 2026 · Steam Deluxe, English · Supplemental evidence for T04 
 
 ## What was inspected and how
 
-Five content roots: Data and the mods Los Angeles Mod v2.1 (LA), Beaverhead County Modification V1.5 (BH), Montana Mod 2.5 Public (MT) and LA - South Central (SC). LA - South Central - Copy is left out. The map and terrain counts in T04 (57 maps, 42 terrain files) include the copy's three maps and two terrain files.
+Five content roots: Data and the mods Los Angeles Mod v2.1 (LA), Beaverhead County Modification V1.5 (BH), Montana Mod 2.5 Public (MT) and LA - South Central (SC). LA - South Central - Copy is left out, here and in T04.
 
 - Every regular file was grouped by lower-case extension. Its size and first 256 bytes were recorded and classified by magic number, byte-order mark and first XML element. Files starting with the packed container signature were inflated and their payload classified the same way.
 - The repository's readers ran over every `.e4p`, `.v3o` and `.dds` through a scratch program linked against `openem4_content`.
