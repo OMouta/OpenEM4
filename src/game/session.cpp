@@ -45,10 +45,10 @@ std::int32_t actor_flag(Kind kind) { return std::int32_t{1} << static_cast<int>(
 enum MoveMode : std::int32_t { MOVE_ABORT, MOVE_HOUSE_TO_HOUSE, MOVE_HOUSE_TO_POSITION, MOVE_INTO_HOUSE, MOVE_TO_POSITION };
 
 // Callbacks the engine evidently calls on a mission by name (inventory section 3). The world
-// calls the constructor, Start and OnTimer; a trace lists the others a mission defines.
+// calls the constructor, Start, OnTimer and OnTrigger; a trace lists the others a mission defines.
 constexpr std::string_view mission_callbacks[]{
     "GetMissionState", "GetFailReason", "GetFailComment", "GetSuccessComment", "SerializeTo", "SerializeFrom", "OnPreAction", "OnPostAction",
-    "OnAbortAction", "OnPathFinished", "OnTrigger", "OnCameraTransitionFinished", "OnSquadVehicleArrived", "OnSquadArrived", "OnMissionLeft",
+    "OnAbortAction", "OnPathFinished", "OnCameraTransitionFinished", "OnSquadVehicleArrived", "OnSquadArrived", "OnMissionLeft",
     "Update", "OnStartBurning", "OnStopBurning", "OnExplode", "OnPostCommand", "OnCheckCommand", "OnPreCommand", "OnPhysicsEvent",
     "OnCheckMoveCollision", "GetRating", "OnHit", "OnCollision", "OnPersonInjured", "OnPersonKilled", "OnHalt", "OnRedirectVehicle",
     "OnActionTag", "OnCountDownEnded", "OnJumpToEntryPoint", "OnLoadSavegame", "OnUnitSelected", "OnVehicleBrowserOpened",

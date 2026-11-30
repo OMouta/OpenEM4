@@ -1422,6 +1422,8 @@ object Watch : MissionScript
                 "2.250 finish #102 'van' action 2 move at (1000.00, 500.00, -782.00)",
                 "3.000 finish #101 'walker' action 1 move at (300.00, 0.00, -782.00)",
             });
+    // Start, OnTimer and OnTrigger are all called, so the mission has no callback this world leaves out.
+    CHECK(count_lines(world.trace, "not called by this world") == 0);
     const std::string capture = session.capture();
     CHECK(capture.find("trigger 0 'gate' inside\ntrigger 1 'lot' inside\n") != std::string::npos);
     CHECK(capture.find("  Watch = {int 1; base mission 0}\n") != std::string::npos);
