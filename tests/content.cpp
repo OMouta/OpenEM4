@@ -300,6 +300,16 @@ TEST_CASE("The model decoder names what it rejects") {
         REQUIRE(scene::build_mesh(model).groups.size() == 1);
     }
 
+    SECTION("a model may declare no counts") {
+        std::string text(pyramid_text);
+        for (std::size_t header = text.find("[NUM"); header != std::string::npos; header = text.find("[NUM")) {
+            text.erase(header, text.find('\n', header) + 1 - header);
+        }
+        REQUIRE(text.find("[NUM") == std::string::npos);
+        const content::V3oModel model = read(text);
+        REQUIRE(model.vertices.size() == 5);
+        REQUIRE(model.triangles.size() == 6);
+    }
     SECTION("a tool credit line in brackets is not data") {
         REQUIRE(read(with("// authored test model", "[(C) - somebody 2007]")).vertices.size() == 5);
     }
