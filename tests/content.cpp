@@ -1248,6 +1248,23 @@ TEST_CASE("A terrain tile becomes a mesh over the height samples it covers") {
     }
     for (const scene::Vertex& vertex : mesh.vertices) REQUIRE(vertex.normal[2] > 0.9f);
 
+    SECTION("a grid of three by two tiles lies over the heights each tile covers") {
+        // Every sample has its own height, so a vertex's z names the sample: row * 17 + column.
+        for (std::uint16_t sample = 0; sample < 17 * 17; ++sample) map.heights[sample] = static_cast<std::uint16_t>(32512 + 16 * sample);
+        const content::EftLayout grid{.columns = 3, .rows = 2};
+        const auto corner = [&](std::uint32_t column, std::uint32_t row, std::size_t index) {
+            const scene::Vertex vertex = scene::build_terrain_tile(map, grid, column, row).vertices[index];
+            return scene::Vec3{vertex.position[0], vertex.position[1], vertex.position[2]};
+        };
+        // Columns 6 to 8 and rows 7 and 8 of the 16 by 16 square. Vertex 0 is a tile's corner at its
+        // smallest x and largest y, vertex 3 the opposite corner.
+        REQUIRE(grid.tile_bounds(0, 0) == std::array<float, 4>{-4096, 0, -2048, 2048});
+        REQUIRE(corner(0, 0, 0) == scene::Vec3{-4096, 2048, 7 * 17 + 6});
+        REQUIRE(corner(0, 0, 3) == scene::Vec3{-2048, 0, 8 * 17 + 7});
+        REQUIRE(grid.tile_bounds(2, 1) == std::array<float, 4>{0, -2048, 2048, 0});
+        REQUIRE(corner(2, 1, 0) == scene::Vec3{0, 0, 8 * 17 + 8});
+        REQUIRE(corner(2, 1, 3) == scene::Vec3{2048, -2048, 9 * 17 + 9});
+    }
     SECTION("a height grid that does not divide into tiles is rejected") {
         map.height_columns = 18;
         map.heights.assign(18 * 17, 32512);
