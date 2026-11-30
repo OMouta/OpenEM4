@@ -1,8 +1,12 @@
+#include "content/files.hpp"
 #include "heap.hpp"
 #include "script/syntax.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <algorithm>
+#include <cctype>
 #include <cstddef>
+#include <cstdlib>
+#include <filesystem>
 #include <sstream>
 #include <span>
 #include <string>
@@ -466,4 +470,47 @@ TEST_CASE("Every truncated or altered authored script parses or is rejected with
     constexpr std::size_t per_byte = 128;
     const std::span<const std::byte> input = bytes_of(authored);
     REQUIRE(sweep(input, heap_for(input, per_byte), [](std::span<const std::byte> data) { script::parse_script("sweep.script", data); }) == "");
+}
+
+// Needs a lawful installation with Los Angeles Mod v2.1. Set OPENEM4_GAME_DATA to the Data
+// directory and OPENEM4_LA_MOD to the mod directory to run it.
+TEST_CASE("Every installed Data and LA Mod script parses, with the recorded bodies left unparsed") {
+    const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
+    const char* mod_directory = std::getenv("OPENEM4_LA_MOD");
+    if (!data_directory || !mod_directory) SKIP("OPENEM4_GAME_DATA and OPENEM4_LA_MOD are not both set");
+
+    struct Totals {
+        std::size_t files = 0;
+        std::size_t functions = 0;
+        std::vector<std::string> unparsable;  // "file function", sorted.
+    };
+    const auto parse_root = [](const std::filesystem::path& root) {
+        Totals totals;
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(root / "Scripts")) {
+            std::string extension = entry.path().extension().string();
+            std::ranges::transform(extension, extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (!entry.is_regular_file() || extension != ".script") continue;
+            const script::Script script = script::parse_script(entry.path().generic_string(), content::read_file(entry.path()));
+            ++totals.files;
+            const auto count = [&](const script::Function& function) {
+                if (function.error) totals.unparsable.push_back(entry.path().stem().string() + " " + function.name);
+                else ++totals.functions;
+            };
+            for (const script::Item& item : script.items) {
+                if (const auto* function = std::get_if<script::Function>(&item)) count(*function);
+                if (const auto* owner = std::get_if<script::Class>(&item)) std::ranges::for_each(owner->methods, count);
+            }
+        }
+        std::ranges::sort(totals.unparsable);
+        return totals;
+    };
+
+    const Totals data = parse_root(data_directory);
+    REQUIRE(data.files == 134);
+    REQUIRE(data.functions == 1143);
+    REQUIRE(data.unparsable == std::vector<std::string>{"15 OnHit", "8 OnTimer", "9 Start", "M19EnterPanelRoom CheckTarget", "d01 OnTrigger"});
+    const Totals mod = parse_root(mod_directory);
+    REQUIRE(mod.files == 117);
+    REQUIRE(mod.functions == 1164);
+    REQUIRE(mod.unparsable == std::vector<std::string>{"LAWye PushActions", "lamod05 OnPreAction"});
 }

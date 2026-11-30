@@ -26,7 +26,7 @@ Plain statements are observations of the files, the trace or the log. Statements
 
 - 631 scripts, 7.0 MB, 215,056 lines, plus 36 PSCRIPT files that are the engine's own rewrite of 36 mission scripts.
 - No preprocessor directive occurs in any file. The dialect is a small C++ subset: one `object Name : Base { ... };` form, plain functions, `const` globals, enums, `if`, `for`, `while` and `switch`, the usual operators and C-style casts. Templates, namespaces, `new`, `do`, `goto`, the comma operator, `sizeof`, `this`, char literals and string escapes never occur.
-- All 631 files parse with one grammar (section 2) plus named tolerances. 20 function bodies in 19 files hold outright syntax errors, among them base `M19EnterPanelRoom`, missions 8, 9, 15 and d01, and LA mission 5. The interpreter has to load a file whose unexecuted bodies do not parse.
+- All 631 files parse with one grammar (section 2) plus named tolerances. 21 function bodies in 19 files hold outright syntax errors, among them base `M19EnterPanelRoom`, missions 8, 9, 15 and d01, and LA mission 5. The interpreter has to load a file whose unexecuted bodies do not parse.
 - The scripts depend on interpreter behaviour that ISO C++ does not have. In order of reach: locals stay visible after their block closes (1,655 uses in 48 files) and the same name is declared twice in one block (211 times in 81 files); `switch` and `case` on strings (164 switches, 921 labels, 36 files) and `==` on strings (52 in 13 files); class wrappers built from pointers of another class, as in `Vehicle v(Caller)` (4,875 initializations in 581 files); host functions that write through reference out-parameters with no `&` at the call site.
 - 103,410 engine calls: 97,863 calls to 822 functions (4 global functions, the rest in 33 classes) and 5,547 constructions of 16 engine types. 301 engine constants in 37 families. Base move, mission 01 and LA's move need 144 functions and constructors. Adding the next 50 most widely used covers 72 files and 86% of calls; adding 400 covers 514 files.
 - PSCRIPT files are not opaque. Each inflates to its declared size and holds the mission text after the engine's rewrite: a namespace per file, `object` turned into `class CLASS_<Name> : public <Base>`, a base-class constructor call carrying both names, and one global instance named after the object. That rewrite is the clearest description available of how the original turned the dialect into the C++ its interpreter accepted.
@@ -94,7 +94,7 @@ ctor        = Ident "(" ")" block ;
 dtor        = "~" Ident "(" ")" block ;
 enum        = "enum" [ Ident ] "{" Ident [ "=" expr ] { "," Ident [ "=" expr ] } [ "," ] "}" ;
 declaration = specifiers declarator { "," declarator } ";" ;
-function    = specifiers { "*" | "&" } Ident "(" [ params ] ")" ( block | ";" ) ;
+function    = specifiers { "*" | "&" } Ident "(" [ params ] ")" block ;
 specifiers  = { "const" | "static" } type ;
 type        = builtin { builtin } | TypeName [ "::" TypeName ] ;
 builtin     = "void" | "bool" | "char" | "short" | "int" | "float" | "double" | "unsigned" ;
@@ -106,8 +106,7 @@ statement   = block | ";" | declaration | expr ";"
             | "if" "(" expr ")" statement [ "else" statement ]
             | "for" "(" ( declaration | [ expr ] ";" ) [ expr ] ";" [ expr ] ")" statement
             | "while" "(" expr ")" statement
-            | "switch" "(" expr ")" block
-            | "case" expr ":" | "default" ":"
+            | "switch" "(" expr ")" "{" { "case" expr ":" | "default" ":" | statement } "}"
             | "break" ";" | "continue" ";" | "return" [ expr ] ";" ;
 expr        = unary assign-op expr | cond ;              (* assign-op: = += -= *= /= %= &= |= *)
 cond        = binary [ "?" expr ":" expr ] ;
@@ -123,17 +122,17 @@ args        = expr { "," expr } ;
 Notes on the grammar as used:
 
 - Every constructor and destructor takes no parameters, and no constructor has an initializer list. No default argument, out-of-class definition, operator overload, virtual function or multiple inheritance occurs.
-- `type` decides between a declaration and an expression. A statement that starts with two identifiers, or a known type name followed by `*` or `&` and a name, is a declaration. The parser collected type names from the corpus itself; 36 engine type names occur in declarations (section 4).
-- `Vehicle v(Caller);` declares and constructs. The parser tells it from a prototype by whether the parentheses hold a type.
+- `type` decides between a declaration and an expression, and no table of type names is needed to tell them apart. A statement that starts with two names, or with a name, `*` or `&`, a name and then `=`, `;`, `,`, `[` or `(`, is a declaration. A parenthesized name is a cast when a name follows it: all 17 casts to a class or enum type without `*`, such as `(State)value`, are written that way. 36 engine type names occur in declarations (section 4).
+- `Vehicle v(Caller);` declares and constructs. No function is declared without a body, so a declarator with parentheses inside a function never declares one.
 - Array sizes may be left out when an initializer gives them: 7,955 times, nearly all `const char NAME[] = "..."`.
 
 ### Counts
 
-Statements and declarations, all roots: 24,662 `if` (3,243 `else if`, 2,174 `else`), 2,495 `for` (2,477 declaring their variable), 7 `while`, 433 `switch` with 2,918 `case` and 37 `default`, 2,330 `break`, 166 `continue`, 11,680 `return` with a value and 1,353 without. 15,716 local declarations; 4,762 declarations construct from arguments, as in `Person p(Target)`. Appendix A has the full table per root.
+Statements and declarations, all roots: 24,662 `if` (3,243 `else if`, 2,174 `else`), 2,495 `for` (2,477 declaring their variable), 7 `while`, 432 `switch` with 2,915 `case` and 36 `default`, 2,327 `break`, 166 `continue`, 11,676 `return` with a value and 1,353 without. 15,716 local declarations; 4,762 declarations construct from arguments, as in `Person p(Target)`. Appendix A has the full table per root.
 
 Top level: 1,642 `object` declarations, 13 `class X : CommandScript`, 3 `Object`, 6 `struct` without a base, 40 enums (36 at file scope), 8,870 `const` globals, 615 mutable globals (none in Data; LA 41, BH 319, MT 197, SC 58), 65 free function definitions, 20 statements at file scope (one MT file).
 
-Expressions: 101,140 calls, 52,665 `.` and 22,869 `->` member accesses, 279 C-style casts and 17 `reinterpret_cast`, 9,128 subscripts, 4,134 address-of, 199 dereferences.
+Expressions: 101,135 calls, 52,665 `.` and 22,869 `->` member accesses, 279 C-style casts and 17 `reinterpret_cast`, 9,128 subscripts, 4,134 address-of, 199 dereferences.
 
 ### Behaviour the scripts need that ISO C++ does not give
 
@@ -168,7 +167,7 @@ Each row is a construct the corpus relies on, how often, and where. "Files" coun
 | A name declared nowhere | 13 names | 11 | Including `HINT_M19_ENCLOSEDINTUNNEL` in base mission 19 and `Collider` in mission 10. MT `MTPepperspray` also calls the enumerator `GENDER_FEMALE` as a function. |
 | A statement with no effect | 9 | 7 | Base missions 2, 11, 13, 14, 15, 16 and LA's 16: a bare enumerator, `==` where `=` was meant. |
 
-Syntax errors. These 20 function bodies do not parse under any reading. The interpreter should not reject a whole file for them. *Inferred:* CINT, which the manual credits, interprets a function body a statement at a time, so the original would fail only when a faulty statement runs. Probe 11 in section 8 checks this.
+Syntax errors. These 21 function bodies do not parse. The interpreter should not reject a whole file for them. *Inferred:* CINT, which the manual credits, interprets a function body a statement at a time, so the original would fail only when a faulty statement runs. Probe 11 in section 8 checks this.
 
 | File | Function | Fault |
 |---|---|---|
@@ -182,6 +181,7 @@ Syntax errors. These 20 function bodies do not parse under any reading. The inte
 | LA mission 5 | `OnPreAction` | `break; else if` |
 | BH `DispatchCommand_BattalionChiefDispatch` | `PushActions` | a stray `7` before `if` |
 | MT `EnterHouse` | `PushActions` | `case 100` without `:` |
+| MT `MTDummyFreeplay` | `checkBrush` | `default:` after the switch's closing brace |
 
 Never used, so they can wait: the preprocessor, templates, namespaces, `typedef`, `union`, `new`, `sizeof`, `this`, `do`, `goto` and labels, the comma operator, exceptions, function pointers, default arguments, overloaded operators, virtual functions, initializer lists, nested or local classes, bit shifts and `^`, character literals, escapes, wide strings, integer suffixes, `static_cast`, `dynamic_cast`, `const_cast` and functional casts.
 
@@ -458,7 +458,7 @@ Nothing in the corpus loads a native library, opens a file, starts a process or 
 | Deleting an engine object | `delete` of a dialog pointer, editor `sprayer` | Editor only. |
 | Reading uninitialized locals | 13 counters in 6 MT command files | MT `EnterHouse`, `heal`, `LASiren`, `LAPoliceStation`, `LABattalionChief`, `LACallPatrolCar`. Zero-initializing locals keeps them working. |
 | Missing return values | 146 functions in 86 files | 8 in Data: `Shoot::CheckPossible`, `UploadVehicle::CheckGroupVisibility`, missions 3, 4, 11, 18, 20, tutorial. The value the engine sees is undefined in C++. |
-| Code that cannot run as written | the 20 bodies with syntax errors; 13 names declared nowhere (11 files); 13 names declared only in another file (7 files) | Data `M19EnterPanelRoom`, missions 8, 9, 10, 15, 19, d01; LA missions 4, 5, 7; MT `mt_missionscript`; hose, wye, rapid deployment, dispatch and siren commands in all four mods. Each must fail at the statement, with its location, without stopping the rest. |
+| Code that cannot run as written | the 21 bodies with syntax errors; 13 names declared nowhere (11 files); 13 names declared only in another file (7 files) | Data `M19EnterPanelRoom`, missions 8, 9, 10, 15, 19, d01; LA missions 4, 5, 7; MT `mt_missionscript`; hose, wye, rapid deployment, dispatch and siren commands in all four mods. Each must fail at the statement, with its location, without stopping the rest. |
 | String identity | 921 string `case` labels, 52 string `==` | Every base mission. Must compare text. |
 | Evaluation order | No binary expression modifies a variable that its other operand reads or modifies. | None found. |
 
@@ -484,7 +484,7 @@ Each probe is a small authored script in a test mod, run on the hashed executabl
 
 ## Appendix A. Construct counts
 
-Counted on the syntax trees, so comments, strings and the 20 bodies with syntax errors are excluded. "Files" is the number of files with at least one.
+Counted on the syntax trees, so comments, strings and the 21 bodies with syntax errors are excluded. "Files" is the number of files with at least one. The integer literal rows leave out integers in array sizes (Data 20, LA 98, BH 279, MT 286, SC 107) and in enums declared inside an object (Data 9).
 
 | Construct | Data | LA | BH | MT | SC | Files |
 |---|---:|---:|---:|---:|---:|---:|
@@ -520,12 +520,12 @@ Counted on the syntax trees, so comments, strings and the 20 bodies with syntax 
 | expr: binary / | 47 | 9 | 32 | 10 | 10 | 34 |
 | expr: binary < | 1,099 | 463 | 749 | 585 | 278 | 263 |
 | expr: binary <= | 73 | 17 | 125 | 82 | 17 | 93 |
-| expr: binary == | 1,830 | 1,817 | 4,638 | 2,318 | 1,831 | 577 |
+| expr: binary == | 1,830 | 1,817 | 4,638 | 2,313 | 1,831 | 577 |
 | expr: binary > | 288 | 238 | 715 | 303 | 214 | 275 |
 | expr: binary >= | 136 | 48 | 87 | 82 | 25 | 118 |
 | expr: binary \| | 110 | 185 | 260 | 218 | 187 | 294 |
-| expr: binary \|\| | 758 | 1,440 | 3,322 | 1,709 | 1,627 | 587 |
-| expr: call | 16,745 | 17,032 | 32,530 | 20,082 | 14,751 | 631 |
+| expr: binary \|\| | 758 | 1,440 | 3,322 | 1,707 | 1,627 | 587 |
+| expr: call | 16,745 | 17,032 | 32,530 | 20,077 | 14,751 | 631 |
 | expr: call of a script function | 612 | 112 | 1,338 | 411 | 18 | 127 |
 | expr: cast c | 118 | 11 | 95 | 46 | 9 | 50 |
 | expr: cast reinterpret_cast | 9 | 4 | 0 | 4 | 0 | 12 |
@@ -540,7 +540,7 @@ Counted on the syntax trees, so comments, strings and the 20 bodies with syntax 
 | expr: member . | 6,898 | 8,621 | 17,450 | 11,385 | 8,311 | 599 |
 | expr: method call via -> | 4,746 | 4,282 | 6,166 | 3,925 | 3,249 | 612 |
 | expr: method call via . | 6,152 | 8,398 | 16,895 | 10,762 | 8,167 | 599 |
-| expr: parentheses | 321 | 236 | 585 | 419 | 265 | 373 |
+| expr: parentheses | 321 | 236 | 585 | 416 | 265 | 373 |
 | expr: postfix ++ | 1,006 | 362 | 662 | 509 | 219 | 233 |
 | expr: postfix ++/-- used as a value | 12 | 1 | 0 | 0 | 0 | 6 |
 | expr: postfix -- | 24 | 9 | 4 | 8 | 0 | 18 |
@@ -556,16 +556,16 @@ Counted on the syntax trees, so comments, strings and the 20 bodies with syntax 
 | expr: unary ++ | 83 | 32 | 0 | 1 | 0 | 27 |
 | expr: unary - | 351 | 179 | 683 | 348 | 184 | 412 |
 | expr: unary -- | 7 | 2 | 0 | 0 | 0 | 3 |
-| expr: unqualified call f() | 1,312 | 1,797 | 5,872 | 2,747 | 1,859 | 621 |
-| function body with syntax error | 5 | 2 | 4 | 6 | 3 | 19 |
-| lit: decimal integer | 4,630 | 5,017 | 11,633 | 6,608 | 4,096 | 615 |
+| expr: unqualified call f() | 1,312 | 1,797 | 5,872 | 2,742 | 1,859 | 621 |
+| function body with syntax error | 5 | 2 | 4 | 7 | 3 | 19 |
+| lit: decimal integer | 4,630 | 5,017 | 11,633 | 6,600 | 4,096 | 615 |
 | lit: empty string | 24 | 2 | 45 | 0 | 0 | 19 |
 | lit: float with f suffix | 1,526 | 1,242 | 3,073 | 1,575 | 855 | 414 |
 | lit: float without suffix | 14 | 21 | 63 | 73 | 19 | 36 |
 | lit: hex integer | 26 | 11 | 0 | 1 | 0 | 35 |
 | lit: octal integer | 2 | 1 | 0 | 0 | 0 | 3 |
-| lit: string | 4,508 | 4,157 | 8,415 | 6,148 | 3,689 | 546 |
-| lit: true/false | 2,980 | 2,895 | 6,182 | 3,715 | 2,692 | 624 |
+| lit: string | 4,508 | 4,157 | 8,415 | 6,143 | 3,689 | 546 |
+| lit: true/false | 2,980 | 2,895 | 6,182 | 3,714 | 2,692 | 624 |
 | member: access specifier | 2 | 0 | 0 | 0 | 0 | 1 |
 | member: array field | 197 | 37 | 0 | 4 | 0 | 36 |
 | member: const field | 33 | 2 | 0 | 0 | 0 | 9 |
@@ -585,14 +585,14 @@ Counted on the syntax trees, so comments, strings and the 20 bodies with syntax 
 | scope: local used after its block ended | 18 | 437 | 359 | 420 | 421 | 48 |
 | scope: name declared twice in one block | 11 | 31 | 41 | 98 | 30 | 81 |
 | scope: name redeclared after an earlier block's local | 996 | 775 | 1,132 | 833 | 693 | 257 |
-| stmt: block | 5,575 | 3,773 | 6,784 | 4,354 | 2,950 | 631 |
-| stmt: break | 1,320 | 323 | 219 | 450 | 18 | 83 |
-| stmt: case | 1,137 | 351 | 908 | 484 | 38 | 81 |
+| stmt: block | 5,575 | 3,773 | 6,784 | 4,351 | 2,950 | 631 |
+| stmt: break | 1,320 | 323 | 219 | 447 | 18 | 83 |
+| stmt: case | 1,137 | 351 | 908 | 481 | 38 | 81 |
 | stmt: case falls through from previous case | 3 | 0 | 0 | 0 | 0 | 3 |
 | stmt: case label that is a string | 600 | 248 | 0 | 73 | 0 | 36 |
 | stmt: continue | 29 | 2 | 132 | 3 | 0 | 34 |
 | stmt: declaration directly in a switch body | 12 | 1 | 0 | 15 | 0 | 17 |
-| stmt: default | 1 | 1 | 10 | 24 | 1 | 11 |
+| stmt: default | 1 | 1 | 10 | 23 | 1 | 11 |
 | stmt: else | 288 | 330 | 639 | 602 | 315 | 360 |
 | stmt: else if | 774 | 453 | 1,160 | 551 | 305 | 273 |
 | stmt: empty ';' | 5 | 1 | 1 | 0 | 1 | 7 |
@@ -603,9 +603,9 @@ Counted on the syntax trees, so comments, strings and the 20 bodies with syntax 
 | stmt: for without init | 6 | 0 | 0 | 0 | 0 | 2 |
 | stmt: if | 4,303 | 3,857 | 8,719 | 4,603 | 3,180 | 623 |
 | stmt: local declaration | 1,744 | 2,381 | 5,602 | 3,627 | 2,362 | 613 |
-| stmt: return with value | 1,564 | 1,631 | 5,312 | 1,693 | 1,480 | 617 |
+| stmt: return with value | 1,564 | 1,631 | 5,312 | 1,689 | 1,480 | 617 |
 | stmt: return without value | 74 | 136 | 793 | 195 | 155 | 223 |
-| stmt: switch | 164 | 64 | 99 | 103 | 3 | 81 |
+| stmt: switch | 164 | 64 | 99 | 102 | 3 | 81 |
 | stmt: switch on a string | 103 | 49 | 0 | 12 | 0 | 36 |
 | stmt: while | 6 | 0 | 0 | 1 | 0 | 7 |
 | top: Object declaration | 0 | 1 | 1 | 0 | 1 | 3 |
