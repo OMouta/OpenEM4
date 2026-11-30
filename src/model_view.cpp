@@ -349,6 +349,7 @@ ModelView::Texture ModelView::texture_for(const content::TextureFile& file) {
             levels.push_back({data.data() + level.offset, static_cast<Uint32>(level.size)});
         }
         texture = {.texture = upload_texture(format, image.info.width, image.info.height, levels), .alpha = scene::measure_alpha(content::read_dds_alpha(data, image))};
+        texture.alpha.one_bit = image.info.four_cc == "DXT1";
         textures_[key] = texture;
     } catch (const content::Error& error) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Drawing %s in grey: %s", key.c_str(), error.what());

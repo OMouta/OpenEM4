@@ -1888,6 +1888,11 @@ TEST_CASE("A surface's material comes from its SRF values, its texture's alpha a
     REQUIRE(blend(alpha, glass, not_reflecting) == scene::Blend::alpha_blend);
     REQUIRE(blend(surface("1, 0, 0, , 0, 0, 0, 76, 76, 76, 0, 0"), glass, prototype) == scene::Blend::opaque);
     REQUIRE(blend(surface(", 0, 0, , 0, 0, 0, 76, 76, 76, 0, 0"), glass, prototype) == scene::Blend::opaque);
+    // DXT1 texels stored as transparent are cut out whatever the record and prototype say.
+    const scene::TextureAlpha clear_dxt1{.transparent = 1, .partial = 0, .one_bit = true}, solid_dxt1{.transparent = 0, .partial = 0, .one_bit = true};
+    REQUIRE(blend(plain, clear_dxt1, prototype) == scene::Blend::alpha_test);
+    REQUIRE(blend(alpha, clear_dxt1, reflecting) == scene::Blend::alpha_test);
+    REQUIRE(blend(alpha, solid_dxt1, prototype) == scene::Blend::opaque);
 
     REQUIRE(!scene::surface_material(alpha, glass, prototype).two_sided);
     REQUIRE(scene::surface_material(surface("2, 0, 0, , 0, 1, 0, 76, 76, 76, 0, 0"), glass, prototype).two_sided);

@@ -22,6 +22,13 @@ Material surface_material(const content::V3oSurface& surface, const TextureAlpha
     const auto value = [&](std::size_t i) { return i < surface.fields.size() ? std::string_view(surface.fields[i]) : std::string_view(); };
 
     Material material{.blend = Blend::opaque, .two_sided = value(two_sided_field) == "1"};
+    // DXT1 marks a texel transparent only where the source image had alpha. Base surfaces with 0
+    // sample such texels as railings, gratings and broken signs, and ten base prototypes use a
+    // texture transparent at every texel for objects scripts treat as invisible helpers.
+    if (texture.one_bit) {
+        if (texture.transparent > 0) material.blend = Blend::alpha_test;
+        return material;
+    }
     // AlphaReflection makes the alpha weight a reflection, which is not drawn.
     const content::E4pValue* reflection = prototype.root.attribute("AlphaReflection");
     if (value(alpha_field) != "2" || (reflection && *reflection == content::E4pValue(1))) return material;

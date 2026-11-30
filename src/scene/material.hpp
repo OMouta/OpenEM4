@@ -23,14 +23,16 @@ struct Material {
 struct TextureAlpha {
     float transparent = 0;  // Under half alpha: what a cut-out removes.
     float partial = 0;      // From a quarter to three quarters alpha.
+    bool one_bit = false;   // DXT1, whose texels are opaque or stored as transparent and black.
 };
 
 TextureAlpha measure_alpha(std::span<const std::uint8_t> alpha);
 
-// A surface uses its texture's alpha as transparency only where its SRF record holds 2 in the
-// value after 517, fields[6], and its prototype does not set AlphaReflection. It then blends if
-// an eighth or more of the texels are partly transparent, is cut out if any texel is under half
-// alpha, and is otherwise opaque. A 1 in fields[11] draws it from both sides.
+// A DXT1 texture's transparent texels are cut out on every surface. Otherwise a surface uses its
+// texture's alpha as transparency only where its SRF record holds 2 in the value after 517,
+// fields[6], and its prototype does not set AlphaReflection. It then blends if an eighth or more
+// of the texels are partly transparent, is cut out if any texel is under half alpha, and is
+// otherwise opaque. A 1 in fields[11] draws it from both sides.
 Material surface_material(const content::V3oSurface& surface, const TextureAlpha& texture, const content::E4pFile& prototype);
 
 struct DrawKey {
