@@ -5317,6 +5317,11 @@ object Arm : CommandScript
 	Arm() { SetValidTargets(ACTOR_FLOOR); }
 	void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->SetEquipment(EQUIP_SHEARS); }
 };
+object Grab : CommandScript
+{
+	Grab() { SetValidTargets(ACTOR_PERSON); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionLift(ACTION_NEWLIST, Target); }
+};
 )";
 
 // A flat map without navigation: two firefighters, a wreck the map says encloses a person, the
@@ -5349,6 +5354,9 @@ TEST_CASE("The shears cut a wreck open in the time the command gives and free th
     session.load_commands();
     const game::World& world = session.world();
     REQUIRE(session.capture().find("'wreck' 'mod:Prototypes/wreck.e4p' at 43fa0000 00000000 c4438000 flags 00000991 encloses 4") != std::string::npos);
+    // An enclosed person cannot be lifted before it is freed.
+    issue_now(session, "Grab", "idle", "trapped");
+    CHECK(world.trace.back() == "0.000 lift #994 'trapped' by #992 'idle' refused: #994 'trapped' is enclosed in #993 'wreck'");
 
     // Without the shears the command fails at its push and is undone.
     issue_now(session, "Cut", "idle", "wreck");
@@ -5362,10 +5370,10 @@ TEST_CASE("The shears cut a wreck open in the time the command gives and free th
     issue_now(session, "Cut", "idle", "wreck");
     session.move("idle", 0, 300, 8000);
     session.run_until(10000);
-    CHECK(with_word(lines_from(world, before), "action 5 use") == std::vector<std::string>{
-              "0.000 push #992 'idle' action 5 use shears on #993 'wreck' for 6.000 s append queue [3 4 5]",
-              "6.800 start #992 'idle' action 5 use shears on #993 'wreck' for 6.000 s",
-              "8.000 remove #992 'idle' action 5 use: aborted at (560.00, -80.00, -782.00)",
+    CHECK(with_word(lines_from(world, before), "action 6 use") == std::vector<std::string>{
+              "0.000 push #992 'idle' action 6 use shears on #993 'wreck' for 6.000 s append queue [4 5 6]",
+              "6.800 start #992 'idle' action 6 use shears on #993 'wreck' for 6.000 s",
+              "8.000 remove #992 'idle' action 6 use: aborted at (560.00, -80.00, -782.00)",
           });
     CHECK(session.capture().find("flags 00000991 encloses 4") != std::string::npos);
 
@@ -5380,11 +5388,11 @@ TEST_CASE("The shears cut a wreck open in the time the command gives and free th
     session.run_until(50000);
     const std::vector<std::string> lines = lines_from(world, before);
     CHECK(with_word(lines, "use shears on #993") == std::vector<std::string>{
-              "10.000 push #991 'cutter' action 9 use shears on #993 'wreck' for 6.000 s append queue [7 8 9]",
-              "15.700 start #991 'cutter' action 9 use shears on #993 'wreck' for 6.000 s",
-              "30.000 push #991 'cutter' action 12 use shears on #993 'wreck' for 6.000 s append queue [10 11 12]",
+              "10.000 push #991 'cutter' action 10 use shears on #993 'wreck' for 6.000 s append queue [8 9 10]",
+              "15.700 start #991 'cutter' action 10 use shears on #993 'wreck' for 6.000 s",
+              "30.000 push #991 'cutter' action 13 use shears on #993 'wreck' for 6.000 s append queue [11 12 13]",
           });
-    CHECK(with_word(lines, "21.700 free #994 'trapped' from #993 'wreck' (action 9)").size() == 1);
+    CHECK(with_word(lines, "21.700 free #994 'trapped' from #993 'wreck' (action 10)").size() == 1);
     CHECK(with_word(lines, "21.700 place #994 'trapped' at (560.00, -80.00, -782.00)").size() == 1);
     CHECK(with_word(lines, "42.000 use #995 'empty' by #991 'cutter': it encloses no one").size() == 1);
     CHECK(session.capture().find("'wreck' 'mod:Prototypes/wreck.e4p' at 43fa0000 00000000 c4438000 flags 00000990 commands") != std::string::npos);

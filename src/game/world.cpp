@@ -753,6 +753,14 @@ Vec3 door_point(const World& world, Entity vehicle, DoorKind kind, std::optional
     return best;
 }
 
+std::optional<Entity> enclosing(const World& world, Entity person) {
+    for (const Entity vehicle : world.spawned) {
+        const Enclosing* enclosure = world.registry.try_get<Enclosing>(vehicle);
+        if (enclosure && enclosure->person == person && encloses(world, vehicle)) return vehicle;
+    }
+    return std::nullopt;
+}
+
 bool encloses(const World& world, Entity vehicle) {
     const Flags* flags = world.registry.try_get<Flags>(vehicle);
     const Enclosing* enclosing = world.registry.try_get<Enclosing>(vehicle);
@@ -992,6 +1000,7 @@ void lift(World& world, Entity lifter, const Action& action) {
     else if (const Held* held = world.registry.try_get<Held>(person)) refused = label(world, person) + " is held by " + label(world, held->by);
     else if (const Inside* inside = world.registry.try_get<Inside>(person)) refused = label(world, person) + " is inside " + label(world, inside->vehicle);
     else if (const Flags* flags = world.registry.try_get<Flags>(person); flags && (flags->bits & blocked_flag)) refused = label(world, person) + " is blocked";
+    else if (const std::optional<Entity> wreck = enclosing(world, person)) refused = label(world, person) + " is enclosed in " + label(world, *wreck);
     else if (world.registry.all_of<Holding>(lifter)) refused = who + " holds " + label(world, world.registry.get<Holding>(lifter).person);
     else if (const Inside* inside = world.registry.try_get<Inside>(lifter)) refused = who + " is inside " + label(world, inside->vehicle);
     else if (!within_reach(world, lifter, world.registry.get<Position>(person).value)) {
@@ -1083,6 +1092,7 @@ bool start_treatment(World& world, Entity doctor, const Action& action) {
     else if (traits->dead) refused = label(world, patient) + " is dead";
     else if (const Inside* inside = world.registry.try_get<Inside>(patient)) refused = label(world, patient) + " is inside " + label(world, inside->vehicle);
     else if (const Held* held = world.registry.try_get<Held>(patient)) refused = label(world, patient) + " is held by " + label(world, held->by);
+    else if (const std::optional<Entity> wreck = enclosing(world, patient)) refused = label(world, patient) + " is enclosed in " + label(world, *wreck);
     else if (!within_reach(world, doctor, world.registry.get<Position>(patient).value)) {
         char reach[32];
         std::snprintf(reach, sizeof reach, "%.0f", world.enter_reach);

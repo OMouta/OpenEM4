@@ -514,6 +514,9 @@ void release(World& world, Entity holder, std::string_view why);
 // Whether a vehicle still encloses a person: its flags hold OF_PERSON_ENCLOSED and the person it
 // encloses is alive.
 bool encloses(const World& world, Entity vehicle);
+// The vehicle that encloses a person, if one does. An enclosed person can be neither treated nor
+// lifted until the shears free it (chosen without evidence, probe 32).
+std::optional<Entity> enclosing(const World& world, Entity person);
 // Sets a vehicle's passenger or transport seats, traced. Throws std::invalid_argument for fewer
 // seats than persons seated or below 0.
 void set_seats(World& world, Entity vehicle, bool transport, std::int32_t seats);
