@@ -249,12 +249,20 @@ struct Session::State {
         std::optional<Vec3> point;  // Where the floor was clicked.
         std::int32_t child = 0;
         bool scripted = false;
-        // A selection the player makes, or an order given to each object selected when it runs.
+        // A selection the player makes, by the objects' names, or an order given to each object
+        // selected when it runs.
         bool selects = false, to_selection = false;
-        std::vector<Entity> chosen;
+        std::vector<std::string> names;
         // A call made, by its number, or the arrival of its unit.
         std::uint32_t call = 0;
         bool arrives = false;
+        // The player sending the caller home, cancelling its orders, or cancelling a call by its
+        // number.
+        bool homes = false, clears = false;
+        std::uint32_t cancels = 0;
+        // A caller or target that no object was named when the order was given, as a called unit
+        // that has not arrived: looked up when it runs.
+        std::string caller_name, target_name;
     };
     std::vector<Order> pending;
 
@@ -311,6 +319,12 @@ struct Session::State {
     void unload_world();
     void queue(Order order);
     void run(const Order& order);
+    // The objects named so, compared without case, or "#<map ID>", in spawn order.
+    std::vector<Entity> objects_named(std::string_view name) const;
+    // Looks up the caller and target an order names that matched nothing when it was given.
+    // Returns false, traced, if either does not match one object now.
+    bool resolve(Order& order);
+    Order order_to(std::string_view name, std::int64_t due);
     void run_commands();
     void tick();
     // For capture: what a handle names, and a script value.
@@ -624,9 +638,17 @@ struct Session::State {
     // whose prototypes in Data mostly hold none, RTW and NEF among them; any other vehicle takes
     // its prototype's NumPassengers and NumTransports. Where both give them they agree but for
     // DEKONP's passengers, 3 in the spec and 0 in the prototype (chosen, probe 30).
+    // The kind of entry and exit point a vehicle uses, by its class: sea for boats and ships, air
+    // for aircraft, ground otherwise.
+    static content::VehicleKind gate_kind(const Prototype& read) {
+        const content::MoverClass mover = read.mover.value_or(content::MoverClass::car);
+        if (mover == content::MoverClass::boat || mover == content::MoverClass::ship) return content::VehicleKind::sea;
+        return mover == content::MoverClass::airplane ? content::VehicleKind::air : content::VehicleKind::ground;
+    }
+
     Cabin cabin_of(const std::string& logical) {
         const Prototype& read = prototype_of(logical);
-        Cabin cabin{read.passengers, read.transports, false, read.doors, {}, {}};
+        Cabin cabin{read.passengers, read.transports, false, gate_kind(read), read.task_type.value_or(0), read.doors, {}, {}};
         if (const auto spec = spec_seats.find(lower(logical)); spec != spec_seats.end()) std::tie(cabin.passenger_seats, cabin.transport_seats) = spec->second;
         return cabin;
     }
@@ -844,8 +866,7 @@ struct Session::State {
 
     // Makes a call at its tick boundary. The manual charges each vehicle sent and each squad
     // member it carries when it is sent, and does not let the budget go below 0. Refused, it
-    // charges nothing. The vehicle's kind of entry is its class's: sea for boats and ships, air for
-    // aircraft, ground otherwise.
+    // charges nothing.
     void make_call(Call& call) {
         const std::string name = "call " + std::to_string(call.number) + " '" + call.unit + "'";
         note(world, name + " to " + text(call.target));
@@ -870,10 +891,7 @@ struct Session::State {
         }
         if (static_cast<std::int64_t>(crew.size()) > offer->space) return refuse("its crew of " + std::to_string(crew.size()) + " exceeds its " + std::to_string(offer->space) + " seats");
         const Prototype& read = prototype_of(offer->prototype);
-        const content::MoverClass mover = read.mover.value_or(content::MoverClass::car);
-        const content::VehicleKind kind = mover == content::MoverClass::boat || mover == content::MoverClass::ship ? content::VehicleKind::sea
-                                          : mover == content::MoverClass::airplane                                 ? content::VehicleKind::air
-                                                                                                                    : content::VehicleKind::ground;
+        const content::VehicleKind kind = gate_kind(read);
         constexpr const char* kinds[]{"ground", "sea", "air"};
         const std::int32_t type = read.task_type.value_or(0);
         const content::E4mEntryExit* entry = gate(world, false, kind, type);
@@ -901,7 +919,7 @@ struct Session::State {
         note(world, name + " from " + file->logical + " arrives at " + number(static_cast<double>(call.arrives_ms) / 1000) + " at the " + kinds[static_cast<int>(kind)] +
                         " entry " + text(entry->position));
         queue({.due_ms = call.arrives_ms, .number = 0, .command = {}, .caller = floor, .caller_label = "floor", .target = floor, .target_label = "floor", .point = {},
-               .child = 0, .scripted = false, .selects = false, .to_selection = false, .chosen = {}, .call = call.number, .arrives = true});
+               .child = 0, .scripted = false, .selects = false, .to_selection = false, .names = {}, .call = call.number, .arrives = true});
     }
 
     // A called unit comes onto the map: its vehicle at the entry point facing the entry's way,
@@ -942,6 +960,49 @@ struct Session::State {
         settle(world);
         tell("OnSquadVehicleArrived", vehicle);
         for (const Entity person : crew) tell("OnSquadArrived", person);
+    }
+
+    // Vehicles that reached their exit on a return to base leave the map with their occupants,
+    // in the order they reached it. The mission's OnMissionLeft runs for the vehicle, as the
+    // tutorial waits for its RTW to leave, then for each occupant, passengers then transports
+    // (chosen without evidence, probe 31). Nothing is refunded: the manual charges a unit when it
+    // is sent and says nothing of a return (chosen, probe 31).
+    void leave() {
+        std::vector<Entity> leaving;
+        leaving.swap(world.leaving);
+        for (const Entity vehicle : leaving) {
+            if (!alive(world, vehicle)) continue;
+            std::vector<Entity> occupants;
+            if (const Cabin* cabin = world.registry.try_get<Cabin>(vehicle)) {
+                occupants = cabin->passengers;
+                occupants.insert(occupants.end(), cabin->transports.begin(), cabin->transports.end());
+            }
+            note(world, "leave map " + label(world, vehicle) + " at " + text(world.registry.get<Position>(vehicle).value) + ", occupants " + std::to_string(occupants.size()));
+            tell("OnMissionLeft", vehicle);
+            for (const Entity occupant : occupants) tell("OnMissionLeft", occupant);
+            if (alive(world, vehicle)) remove_object(world, vehicle);
+        }
+    }
+
+    // Cancelling a call: before it is made, nothing was charged; while its unit travels, the
+    // charge is refunded and the unit never comes (chosen without evidence: the manual describes
+    // no way to recall a unit on its way, probe 31). A unit on the map is sent home instead.
+    void cancel(Call& call) {
+        const std::string name = "cancel call " + std::to_string(call.number) + " '" + call.unit + "'";
+        switch (call.stage) {
+        case Call::Stage::ordered:
+            call.stage = Call::Stage::cancelled;
+            note(world, name + ": not made, nothing charged");
+            break;
+        case Call::Stage::travelling:
+            call.stage = Call::Stage::cancelled;
+            set_money(world, world.money + call.charged, name + ": on its way, refunded " + std::to_string(call.charged));
+            std::erase_if(pending, [&](const Order& order) { return order.call == call.number && order.arrives; });
+            break;
+        case Call::Stage::arrived: note(world, name + " refused: its unit is on the map; send it home"); break;
+        case Call::Stage::refused:
+        case Call::Stage::cancelled: note(world, name + ": nothing to cancel"); break;
+        }
     }
 };
 
@@ -1515,6 +1576,24 @@ void Session::State::register_host() {
     for (const char* key : {"bool Input::PriorityKeyPressed()", "bool Input::LShiftPressed()", "bool Input::RShiftPressed()"}) {
         add(key, [](HostCall&) -> Value { return false; });
     }
+    // Asked by both installed GoHome commands of every vehicle: this world installs nothing, as a
+    // turntable ladder or a crane would be, and decontaminates no one. Item 3 (c) replaces the
+    // second with decontamination, a later item the first.
+    add("bool Vehicle::IsInstalled()", [this](HostCall& call) -> Value {
+        vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle");
+        return false;
+    });
+    add("bool Vehicle::IsDecontaminating()", [this](HostCall& call) -> Value {
+        vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle");
+        return false;
+    });
+    // A vehicle drives to its exit and leaves the map (World's home moves); 88 installed calls,
+    // all on vehicles in Data's GoHome. A person's return is not implemented.
+    add("void GameObject::PushActionReturnToBase(int)", [this](HostCall& call) -> Value {
+        const Entity entity = vehicle_at(std::get<script::Object>(call.self).handle, "the object");
+        push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::move, .home = true});
+        return {};
+    });
     // C's strcmp: negative, zero or positive, comparing bytes with case (chosen without evidence:
     // scripts test only for 0, on prototype file names; probe 30).
     add("int StrCompare(const char*, const char*)", [](HostCall& call) -> Value {
@@ -1784,6 +1863,10 @@ void Session::State::queue(Order order) {
 }
 
 void Session::State::run(const Order& order) {
+    if (order.cancels != 0) {
+        cancel(calls[order.cancels - 1]);
+        return;
+    }
     if (order.call != 0) {
         Call& call = calls[order.call - 1];
         if (!order.arrives && call.stage == Call::Stage::ordered) make_call(call);
@@ -1792,10 +1875,15 @@ void Session::State::run(const Order& order) {
     }
     // The player's selection replaces the one before; an object deleted since is skipped.
     if (order.selects) {
-        note(world, "selection by the player: " + std::to_string(order.chosen.size()) + " objects");
+        note(world, "selection by the player: " + std::to_string(order.names.size()) + " objects");
         for (const Entity entity : std::vector<Entity>(world.selection)) deselect(world, entity, "the player selected again");
-        for (const Entity entity : order.chosen) {
-            if (!alive(world, entity)) continue;
+        for (const std::string& name : order.names) {
+            const std::vector<Entity> found = objects_named(name);
+            if (found.size() != 1) {
+                note(world, "select '" + name + "' refused: " + std::to_string(found.size()) + " objects are named so");
+                continue;
+            }
+            const Entity entity = found[0];
             if (const std::string refused = select_refusal(world, entity); !refused.empty()) note(world, "select " + label(world, entity) + " refused: " + refused);
             else game::select(world, entity, "the player");
         }
@@ -1804,7 +1892,8 @@ void Session::State::run(const Order& order) {
     // An order without a named object goes to each object selected when it runs, in the order
     // selected, as the player's click on the selection would.
     if (order.to_selection) {
-        if (world.selection.empty()) note(world, "order " + (order.command.empty() ? std::string("to move") : order.command) + " to the selection: nothing is selected");
+        const std::string what = !order.command.empty() ? order.command : order.homes ? "home" : order.clears ? "to cancel" : "to move";
+        if (world.selection.empty()) note(world, "order " + what + " to the selection: nothing is selected");
         for (const Entity entity : std::vector<Entity>(world.selection)) {
             if (!alive(world, entity)) continue;
             Order one = order;
@@ -1825,7 +1914,28 @@ void Session::State::run(const Order& order) {
         note(world, "issue " + order.command + " to " + label(world, order.caller) + ": its target " + order.target_label + " was deleted before the command ran");
         return;
     }
+    // Sent home, a vehicle drives to its exit and leaves; its crew outside stay where they are,
+    // as the manual's return to base speaks of the vehicle alone (chosen, probe 31).
+    if (order.homes) {
+        if (kind(order.caller) != Kind::vehicle) {
+            note(world, "send " + label(world, order.caller) + " home refused: it is not a vehicle");
+            return;
+        }
+        note(world, "send " + label(world, order.caller) + " home");
+        push(world, order.caller, Insert::newlist, Action{.type = Action::Type::move, .home = true});
+        settle(world);
+        return;
+    }
+    if (order.clears) {
+        note(world, "cancel the orders of " + label(world, order.caller));
+        clear_actions(world, order.caller);
+        return;
+    }
     if (order.command.empty()) {
+        if (kind(order.caller) != Kind::person && kind(order.caller) != Kind::vehicle) {
+            note(world, "order " + label(world, order.caller) + " to move refused: it cannot move");
+            return;
+        }
         note(world, "order " + label(world, order.caller) + " to move to " + text(*order.point));
         push(world, order.caller, Insert::newlist, Action{.type = Action::Type::move, .target = *order.point});
         settle(world);
@@ -1888,11 +1998,15 @@ void Session::State::run(const Order& order) {
 //   1. Actions advance to t: each entity's current action progresses, and one that is done
 //      finishes and the next starts, entities in spawn order. A move asks for its route when it
 //      starts, and moves from the next boundary on.
+//      Vehicles that reached their exit on a return to base then leave the map, in the order
+//      they reached it, each with the mission's OnMissionLeft for it and its occupants.
 //   2. Triggers report the persons and vehicles that have come inside since the last check
 //      (check_triggers), each to the mission's OnTrigger as it is found.
 //   3. Timers due by t fire, earliest due first, then in start order. A timer started while
 //      timers fire waits for the next tick.
-//   4. Commands stamped t run, in the order issued, each running its callbacks to the end.
+//   4. Commands stamped t run, in the order issued, each running its callbacks to the end; so
+//      do the player's other orders: selections, calls, cancellations and returns to base, and
+//      a called unit's arrival at its entry point.
 //      Commands that scripts issue at t, in any step, run here after those already waiting.
 // Actions a callback pushes start when it returns. A pass over entities covers those alive when
 // it begins, skips any deleted during it, and leaves any spawned during it to the next pass.
@@ -1901,10 +2015,39 @@ void Session::State::run(const Order& order) {
 // three before commands is chosen without evidence (probes 8, 9 and 17).
 void Session::State::run_commands() {
     while (!pending.empty() && pending.front().due_ms <= world.now_ms) {
-        const Order order = std::move(pending.front());
+        Order order = std::move(pending.front());
         pending.erase(pending.begin());
-        run(order);
+        if (resolve(order)) run(order);
     }
+}
+
+std::vector<Entity> Session::State::objects_named(std::string_view name) const {
+    std::vector<Entity> matches;
+    if (name.starts_with('#')) {
+        for (const Entity entity : world.spawned) {
+            const Identity& identity = world.registry.get<Identity>(entity);
+            if (identity.kind != Kind::floor && "#" + std::to_string(identity.map_id) == name) matches.push_back(entity);
+        }
+    } else if (const auto named = world.names.find(lower(name)); named != world.names.end()) {
+        std::ranges::copy_if(named->second, std::back_inserter(matches), [&](Entity entity) { return entity != floor; });
+    }
+    return matches;
+}
+
+bool Session::State::resolve(Order& order) {
+    const auto look_up = [&](std::string& name, Entity& entity, std::string& shown) {
+        if (name.empty()) return true;
+        const std::vector<Entity> found = objects_named(name);
+        if (found.size() != 1) {
+            note(world, "order to '" + name + "' dropped: " + std::to_string(found.size()) + " objects are named so");
+            return false;
+        }
+        entity = found[0];
+        shown = label(world, entity);
+        name.clear();
+        return true;
+    };
+    return look_up(order.caller_name, order.caller, order.caller_label) && look_up(order.target_name, order.target, order.target_label);
 }
 
 void Session::State::tick() {
@@ -1918,6 +2061,7 @@ void Session::State::tick() {
     if (world.collision) world.collision->step(static_cast<float>(world.step_ms) / 1000);
     // A route job running in serial mode, on this thread, may have asked for an unload.
     checkpoint();
+    leave();
     check_triggers(world, [this](const std::string& trigger, Entity entity) { entered(trigger, entity); });
     const std::uint64_t started_before = world.next_timer;
     while (const std::optional<Timer> timer = fire_timer(world, started_before)) fire(*timer);
@@ -1945,40 +2089,55 @@ std::int64_t boundary(const World& world, std::optional<std::int64_t> at_ms) {
 }
 }
 
-namespace {
-bool names_selection(std::string_view name) { return lower(name) == "selection"; }
+// An order to the object named so at a boundary: to the selection for "selection"; to the one
+// object of that name; or, if none is named so yet, to whichever is when the order runs, as a
+// called unit not yet arrived. Throws std::runtime_error if several are named so.
+Session::State::Order Session::State::order_to(std::string_view name, std::int64_t due) {
+    Order order{.due_ms = due, .number = 0, .command = {}, .caller = floor, .caller_label = "floor", .target = floor, .target_label = "floor"};
+    if (lower(name) == "selection") {
+        order.to_selection = true;
+        return order;
+    }
+    const std::vector<Entity> found = objects_named(name);
+    if (found.size() > 1) throw std::runtime_error(std::to_string(found.size()) + " objects are named '" + std::string(name) + "'");
+    if (found.empty()) {
+        order.caller_name = name;
+        order.caller_label = "'" + std::string(name) + "'";
+    } else {
+        order.caller = found[0];
+        order.caller_label = label(world, order.caller);
+    }
+    return order;
 }
 
 void Session::issue(std::string_view command, std::string_view caller_name, float x, float y, std::optional<std::int64_t> at_ms) {
     State& state = *state_;
-    const World& world = state.world;
-    const std::int64_t due = boundary(world, at_ms);
-    const bool to_selection = names_selection(caller_name);
-    const Entity caller = to_selection ? state.floor : find_object(caller_name);
-    state.queue({.due_ms = due, .number = 0, .command = std::string(command), .caller = caller, .caller_label = label(world, caller), .target = state.floor,
-                 .target_label = "floor", .point = Vec3{x, y, state.ground(x, y)}, .child = 0, .scripted = false, .selects = false, .to_selection = to_selection, .chosen = {}});
+    State::Order order = state.order_to(caller_name, boundary(state.world, at_ms));
+    order.command = command;
+    order.point = Vec3{x, y, state.ground(x, y)};
+    state.queue(std::move(order));
 }
 
 void Session::issue(std::string_view command, std::string_view caller_name, std::string_view target_name, std::optional<std::int64_t> at_ms) {
     State& state = *state_;
-    const World& world = state.world;
-    const std::int64_t due = boundary(world, at_ms);
-    const bool to_selection = names_selection(caller_name);
-    const Entity caller = to_selection ? state.floor : find_object(caller_name);
-    const Entity target = find_object(target_name);
-    state.queue({.due_ms = due, .number = 0, .command = std::string(command), .caller = caller, .caller_label = label(world, caller), .target = target,
-                 .target_label = label(world, target), .point = {}, .child = 0, .scripted = false, .selects = false, .to_selection = to_selection, .chosen = {}});
+    State::Order order = state.order_to(caller_name, boundary(state.world, at_ms));
+    const State::Order target = state.order_to(target_name, order.due_ms);
+    if (target.to_selection) throw std::runtime_error("a command cannot target the selection");
+    order.command = command;
+    order.target = target.caller;
+    order.target_label = target.caller_label;
+    order.target_name = target.caller_name;
+    state.queue(std::move(order));
 }
 
 void Session::move(std::string_view object, float x, float y, std::optional<std::int64_t> at_ms) {
     State& state = *state_;
-    const World& world = state.world;
-    const std::int64_t due = boundary(world, at_ms);
-    const bool to_selection = names_selection(object);
-    const Entity caller = to_selection ? state.floor : find_object(object);
-    if (!to_selection && state.kind(caller) != Kind::person && state.kind(caller) != Kind::vehicle) throw std::runtime_error(label(world, caller) + " cannot move");
-    state.queue({.due_ms = due, .number = 0, .command = {}, .caller = caller, .caller_label = label(world, caller), .target = state.floor, .target_label = "floor",
-                 .point = Vec3{x, y, state.ground(x, y)}, .child = 0, .scripted = false, .selects = false, .to_selection = to_selection, .chosen = {}});
+    State::Order order = state.order_to(object, boundary(state.world, at_ms));
+    if (!order.to_selection && order.caller_name.empty() && state.kind(order.caller) != Kind::person && state.kind(order.caller) != Kind::vehicle) {
+        throw std::runtime_error(order.caller_label + " cannot move");
+    }
+    order.point = Vec3{x, y, state.ground(x, y)};
+    state.queue(std::move(order));
 }
 
 std::uint32_t Session::call(std::string_view unit, float x, float y, std::optional<std::int64_t> at_ms) {
@@ -1987,17 +2146,38 @@ std::uint32_t Session::call(std::string_view unit, float x, float y, std::option
     const auto number = static_cast<std::uint32_t>(state.calls.size() + 1);
     state.calls.push_back({.number = number, .unit = std::string(unit), .target = Vec3{x, y, state.ground(x, y)}});
     state.queue({.due_ms = due, .number = 0, .command = {}, .caller = state.floor, .caller_label = "floor", .target = state.floor, .target_label = "floor", .point = {},
-                 .child = 0, .scripted = false, .selects = false, .to_selection = false, .chosen = {}, .call = number, .arrives = false});
+                 .child = 0, .scripted = false, .selects = false, .to_selection = false, .names = {}, .call = number, .arrives = false});
     return number;
+}
+
+void Session::send_home(std::string_view object, std::optional<std::int64_t> at_ms) {
+    State& state = *state_;
+    State::Order order = state.order_to(object, boundary(state.world, at_ms));
+    order.homes = true;
+    state.queue(std::move(order));
+}
+
+void Session::cancel(std::string_view object, std::optional<std::int64_t> at_ms) {
+    State& state = *state_;
+    State::Order order = state.order_to(object, boundary(state.world, at_ms));
+    order.clears = true;
+    state.queue(std::move(order));
+}
+
+void Session::cancel_call(std::uint32_t call, std::optional<std::int64_t> at_ms) {
+    State& state = *state_;
+    if (call == 0 || call > state.calls.size()) throw std::invalid_argument("no call is numbered " + std::to_string(call));
+    const std::int64_t due = boundary(state.world, at_ms);
+    state.queue({.due_ms = due, .number = 0, .command = {}, .caller = state.floor, .caller_label = "floor", .target = state.floor, .target_label = "floor", .point = {},
+                 .child = 0, .scripted = false, .selects = false, .to_selection = false, .names = {}, .call = 0, .arrives = false, .homes = false, .clears = false,
+                 .cancels = call});
 }
 
 void Session::select(const std::vector<std::string>& objects, std::optional<std::int64_t> at_ms) {
     State& state = *state_;
     const std::int64_t due = boundary(state.world, at_ms);
-    std::vector<Entity> chosen;
-    for (const std::string& name : objects) chosen.push_back(find_object(name));
     state.queue({.due_ms = due, .number = 0, .command = {}, .caller = state.floor, .caller_label = "floor", .target = state.floor, .target_label = "floor", .point = {},
-                 .child = 0, .scripted = false, .selects = true, .to_selection = false, .chosen = std::move(chosen)});
+                 .child = 0, .scripted = false, .selects = true, .to_selection = false, .names = objects});
 }
 
 void Session::run_until(std::int64_t ms) {
@@ -2037,16 +2217,7 @@ void Session::set_speed(int speed) {
 int Session::speed() const { return state_->speed; }
 
 Entity Session::find_object(std::string_view name) const {
-    const World& world = state_->world;
-    std::vector<Entity> matches;
-    if (name.starts_with('#')) {
-        for (const Entity entity : world.spawned) {
-            const Identity& identity = world.registry.get<Identity>(entity);
-            if (identity.kind != Kind::floor && "#" + std::to_string(identity.map_id) == name) matches.push_back(entity);
-        }
-    } else if (const auto named = world.names.find(lower(name)); named != world.names.end()) {
-        std::ranges::copy_if(named->second, std::back_inserter(matches), [&](Entity entity) { return entity != state_->floor; });
-    }
+    const std::vector<Entity> matches = state_->objects_named(name);
     if (matches.size() != 1) throw std::runtime_error(std::to_string(matches.size()) + " objects are named '" + std::string(name) + "'");
     return matches[0];
 }
@@ -2146,6 +2317,7 @@ std::string Session::capture() const {
                     out += " move to " + bits(action.target) + (action.flag ? " flag true" : " flag false");
                     if (action.door) out += " door " + std::to_string(static_cast<int>(*action.door)) + " of " + spawn_of(action.object);
                     if (action.straight) out += " straight";
+                    if (action.home) out += " home";
                     break;
                 case Action::Type::wait: out += " wait " + std::to_string(action.remaining_ms); break;
                 case Action::Type::execute:
@@ -2190,16 +2362,24 @@ std::string Session::capture() const {
     for (const State::Order& order : state.pending) {
         if (order.selects) {
             out += "pending " + std::to_string(order.due_ms) + " select";
-            for (const Entity entity : order.chosen) out += " " + spawn_of(entity);
+            for (const std::string& name : order.names) out += " '" + name + "'";
             out += "\n";
             continue;
         }
-        if (order.call != 0) {
-            out += "pending " + std::to_string(order.due_ms) + (order.arrives ? " arrival of call " : " call ") + std::to_string(order.call) + "\n";
+        if (order.call != 0 || order.cancels != 0) {
+            out += "pending " + std::to_string(order.due_ms) + (order.cancels != 0 ? " cancel of call " : order.arrives ? " arrival of call " : " call ") +
+                   std::to_string(order.call + order.cancels) + "\n";
             continue;
         }
-        out += "pending " + std::to_string(order.due_ms) + " '" + order.command + "' caller " + (order.to_selection ? std::string("selection") : spawn_of(order.caller));
-        out += order.point ? " at " + bits(*order.point) : " target " + spawn_of(order.target);
+        // A caller or target not yet looked up is written by its name.
+        const std::string caller = order.to_selection ? std::string("selection") : !order.caller_name.empty() ? "'" + order.caller_name + "'" : spawn_of(order.caller);
+        const std::string target = !order.target_name.empty() ? "'" + order.target_name + "'" : spawn_of(order.target);
+        if (order.homes || order.clears) {
+            out += "pending " + std::to_string(order.due_ms) + (order.homes ? " home " : " cancel ") + caller + "\n";
+            continue;
+        }
+        out += "pending " + std::to_string(order.due_ms) + " '" + order.command + "' caller " + caller;
+        out += order.point ? " at " + bits(*order.point) : " target " + target;
         out += order.scripted ? " child " + std::to_string(order.child) + " from a script\n" : "\n";
     }
     constexpr const char* stages[]{"ordered", "refused", "travelling", "arrived", "cancelled"};

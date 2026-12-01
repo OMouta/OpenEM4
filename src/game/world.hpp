@@ -114,6 +114,9 @@ struct Action {
     std::optional<DoorKind> door;
     // A move in a straight line whatever the map has, as a called vehicle drives in from its entry.
     bool straight = false;
+    // A return to base: a move to the vehicle's exit point, found when it starts, after which the
+    // vehicle leaves the map.
+    bool home = false;
     bool started = false;
     std::int64_t started_ms = 0;
     Vec3 from{};  // Where a move started.
@@ -173,6 +176,9 @@ struct Waiting {
 struct Cabin {
     std::int32_t passenger_seats = 0, transport_seats = 0;
     bool set = false;  // Changed by a script, and so written in the capture.
+    // The kind of entry and exit point it uses and its type, its prototype's TaskType.
+    content::VehicleKind gate = content::VehicleKind::ground;
+    std::int32_t type = 0;
     std::shared_ptr<const std::vector<Door>> doors;
     std::vector<Entity> passengers, transports;
 };
@@ -268,6 +274,9 @@ struct World {
     std::int64_t money = 0;
     // Where called vehicles enter the map and returning ones leave it, as the map stores them.
     std::vector<content::E4mEntryExit> gates;
+    // Vehicles that reached their exit on a return to base this tick, in the order they reached
+    // it; the session lets them leave the map.
+    std::vector<Entity> leaving;
     // How long a called unit takes from the call to its entry point on a campaign mission, where
     // the manual has it travel from the base on the travel map. Chosen without evidence: the
     // baseline's mission 01 ambulance took 14.5 s from its pick to its stop at a road point, all
@@ -441,6 +450,8 @@ const content::E4mEntryExit* gate(const World& world, bool exit, content::Vehicl
 void set_money(World& world, std::int64_t money, std::string_view why);
 // Puts an object at a point at once, its body and a vehicle's occupants with it, traced.
 void place(World& world, Entity entity, Vec3 at);
+// Removes an object's actions, each traced as removed, as the player cancelling its orders would.
+void clear_actions(World& world, Entity entity);
 // Gives an object a command it does not hold, or takes one away, names compared without case;
 // either is traced, also when it changes nothing.
 void assign_command(World& world, Entity entity, std::string_view command);

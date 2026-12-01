@@ -59,19 +59,21 @@ constexpr const char* usage =
     "  openem4 --run <map> --root <dir> [--root <dir>...] [--mission <logical>]\n"
     "          [--issue <seconds> <command> <object> (<x> <y> | <target>)]... [--move <seconds> <object> <x> <y>]...\n"
     "          [--select <seconds> (<object>[,<object>...] | none)]... [--call <seconds> <unit> <x> <y>]...\n"
+    "          [--home <seconds> <object>]... [--cancel <seconds> (<call> | <object>)]...\n"
     "          --for <seconds> [--frames <per second> | --frames irregular] [--speed <n>] [--workers <n>]\n"
     "          [--triggers origin|shape] [--digest]\n"
     "      Run scripts headless on a map such as mod:Maps/m01.e4m: load every command script and\n"
     "      the mission, if given, and run its Start. At each --issue time, give the command to the\n"
     "      object, named or as #<map ID>, as a click on the floor at (x, y) or on the target object,\n"
     "      named the same way. At each --move time, order the person or vehicle to (x, y) without a\n"
-    "      command. At each --select time, select those objects in place of the selection. An\n"
-    "      --issue or --move to the object 'selection' goes to each object selected then. At each\n"
+    "      command. At each --select time, select those objects in place of the selection. At each\n"
     "      --call time, call the unit of that ID in the unit files to (x, y), as the vehicle\n"
-    "      browser's SEND TO would. Print the trace after the given simulated time, then the host\n"
-    "      functions run, the\n"
-    "      route jobs with their cost and, on a map with navigation, the collision world's bodies and\n"
-    "      the time ticks spend in it. Exit 1 if a callback failed.\n"
+    "      browser's SEND TO would; calls are numbered from 1. At each --home time, send the vehicle\n"
+    "      back to base. At each --cancel time, cancel the call of that number, or the object's\n"
+    "      orders. --issue, --move, --home and --cancel to the object 'selection' go to each object\n"
+    "      selected then. Print the trace after the given simulated time, then the host functions\n"
+    "      run, the route jobs with their cost and, on a map with navigation, the collision world's\n"
+    "      bodies and the time ticks spend in it. Exit 1 if a callback failed.\n"
     "      --frames drives the ticks from frames of real time at a steady rate, or at intervals of\n"
     "      0.1 to 120 ms with a 1.5 s stall every 40 frames, at game speed --speed (1 by default).\n"
     "      Without it, ticks run back to back. --workers runs route jobs on n threads, or with 0 on\n"
@@ -164,6 +166,7 @@ int run_scenario(const std::vector<std::string_view>& args) {
         std::vector<std::string> chosen;  // A --select's objects.
         bool selects = false;
         bool calls = false;  // A --call, whose object is the unit.
+        bool homes = false, cancels = false;
     };
     std::vector<std::filesystem::path> roots;
     std::string mission;
@@ -207,6 +210,9 @@ int run_scenario(const std::vector<std::string_view>& args) {
             order.x = static_cast<float>(std::atof(value().c_str()));
             order.y = static_cast<float>(std::atof(value().c_str()));
             orders.push_back(order);
+        } else if (args[i] == "--home" || args[i] == "--cancel") {
+            const bool home = args[i] == "--home";
+            orders.push_back({std::atof(value().c_str()), {}, value(), 0, 0, {}, {}, false, false, home, !home});
         } else if (args[i] == "--select") {
             Order order{std::atof(value().c_str()), {}, {}, 0, 0, {}, {}, true};
             const std::string names = value();
@@ -245,7 +251,12 @@ int run_scenario(const std::vector<std::string_view>& args) {
     session.load_commands();
     if (!mission.empty()) session.load_mission(mission);
     for (const Order& order : orders) {
-        if (order.calls) session.call(order.object, order.x, order.y, ms(order.at));
+        // A --cancel of a whole number cancels that call; of a name, that object's orders.
+        const bool call_number = !order.object.empty() && std::ranges::all_of(order.object, [](char c) { return c >= '0' && c <= '9'; });
+        if (order.cancels && call_number) session.cancel_call(static_cast<std::uint32_t>(std::atol(order.object.c_str())), ms(order.at));
+        else if (order.cancels) session.cancel(order.object, ms(order.at));
+        else if (order.homes) session.send_home(order.object, ms(order.at));
+        else if (order.calls) session.call(order.object, order.x, order.y, ms(order.at));
         else if (order.selects) session.select(order.chosen, ms(order.at));
         else if (order.command.empty()) session.move(order.object, order.x, order.y, ms(order.at));
         else if (!order.target.empty()) session.issue(order.command, order.object, order.target, ms(order.at));

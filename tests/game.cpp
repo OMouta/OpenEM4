@@ -168,7 +168,10 @@ TEST_CASE("A command's callbacks run in order and its move reaches the clicked p
                     "refused: the floor is not one of Inspect's valid targets",
                     "issue Fly to #101 'walker': no command of that name is loaded",
                 });
-        REQUIRE_THROWS_WITH(session.issue("Walk", "nobody", 0, 0), "0 objects are named 'nobody'");
+        // A name no object has is looked up again when the order runs, and the order is dropped
+        // if it still matches none.
+        issue_now(session, "Walk", "nobody", 0, 0);
+        REQUIRE(session.world().trace.back().ends_with(" order to 'nobody' dropped: 0 objects are named so"));
     }
     SECTION("an object that cannot move makes CheckTarget refuse") {
         const std::size_t before = session.world().trace.size();
@@ -3964,6 +3967,117 @@ TEST_CASE("Scripts create vehicles and persons, place them, charge for them and 
     CHECK(position(session, "bought") == game::Vec3{100, 100, -782});
     CHECK(position(session, "crew") == game::Vec3{100, 100, -782});
     CHECK(world.selection == std::vector<game::Entity>{session.find_object("bought")});
+}
+
+namespace {
+constexpr std::string_view leaving_mission = R"(
+int gLeft;
+int gLastLeft;
+object Leaving : MissionScript
+{
+	void OnMissionLeft(GameObject *o) { gLeft = gLeft + 1; gLastLeft = o->GetID(); }
+};
+)";
+constexpr std::string_view unloading_orders = R"(
+object Out : CommandScript
+{
+	Out() { SetValidTargets(ACTOR_VEHICLE); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Vehicle v(Caller);
+		PersonList seated = v.GetPassengers();
+		seated.GetPerson(0)->PushActionLeaveCar(ACTION_NEWLIST, Caller);
+	}
+};
+)";
+}
+
+TEST_CASE("A unit sent home drives to its exit and leaves with its occupants, refunding nothing, and each kind of cancellation changes state and money as stated") {
+    const Root root("openem4-game-return");
+    prepare_dispatch(root);
+    root.write("Game/Mission/leaving.script", leaving_mission);
+    root.write("Game/Command/unloading.script", unloading_orders);
+    const auto run = [&](jobs::Scheduler* scheduler) {
+        game::Session session({root.path}, depot(), "mod:Maps/depot.e4m", scheduler);
+        session.load_commands();
+        session.load_mission("mod:Scripts/Game/Mission/leaving.script");
+        session.call("PUMPER", 500, 0, 1000);
+        session.call("CAB", 0, 300, 1000);
+        session.cancel_call(2, 3000);  // On its way: refunded.
+        session.call("CAB", 0, 300, 4000);
+        session.cancel_call(3, 2000);  // Before it is made: nothing charged.
+        session.cancel_call(1, 8000);  // On the map: refused.
+        session.cancel("PUMPER", 8000);  // Its drive cleared half-way.
+        session.move("PUMPER", 500, 0, 9000);
+        session.issue("Out", "PUMPER", "PUMPER", 14000);  // One hoseman gets out and stays.
+        session.select({"PUMPER"}, 14500);
+        session.send_home("selection", 15000);
+        session.move("PUMPER", 1000, 500, 16000);  // The return interrupted.
+        session.send_home("PUMPER", 17000);
+        std::vector<std::string> captures;
+        for (const std::int64_t until : {std::int64_t{3000}, std::int64_t{8000}, std::int64_t{16000}, std::int64_t{30000}}) {
+            session.run_until(until);
+            captures.push_back(session.capture());
+        }
+        return std::tuple(session.world().trace, captures, session.world().money, session.failed());
+    };
+    const auto reference = run(nullptr);
+    const std::vector<std::string>& trace = std::get<0>(reference);
+    const std::vector<std::string>& captures = std::get<1>(reference);
+    REQUIRE_FALSE(std::get<3>(reference));
+    const auto has = [&](std::string_view line) { return std::ranges::contains(trace, std::string(line)); };
+    // Each stage and what it cost.
+    CHECK(with_word(trace, " money ") == std::vector<std::string>{
+                "0.000 campaign mission 3: money 2000",
+                "1.000 money 2000 -> 1020: call 1 'PUMPER', vehicle 900, crew 80",
+                "1.000 money 1020 -> 720: call 2 'CAB', vehicle 300, crew 0",
+                "3.000 money 720 -> 1020: cancel call 2 'CAB': on its way, refunded 300",
+            });
+    CHECK(has("2.000 cancel call 3 'CAB': not made, nothing charged"));
+    CHECK_FALSE(has("4.000 call 3 'CAB' to (0.00, 300.00, -782.00)"));
+    CHECK_FALSE(has("6.000 call 2 'CAB' arrives"));
+    CHECK(has("8.000 cancel call 1 'PUMPER' refused: its unit is on the map; send it home"));
+    CHECK(has("8.000 cancel the orders of #802 'PUMPER'"));
+    CHECK(with_word(trace, "8.000 remove #802").size() == 1);
+    CHECK(has("15.000 send #802 'PUMPER' home"));
+    CHECK(has("16.000 remove #802 'PUMPER' action 5 move: aborted at (900.00, 0.00, -782.00)"));
+    CHECK(has("17.000 send #802 'PUMPER' home"));
+    CHECK(with_word(trace, "leave map").size() == 1);
+    CHECK(with_word(trace, "leave map")[0].ends_with("leave map #802 'PUMPER' at (3000.00, 0.00, -782.00), occupants 1"));
+    // The vehicle and the hoseman inside are reported leaving; the one outside stays.
+    CHECK(global(captures.back(), "gLeft") == "gLeft = int 2");
+    CHECK(global(captures.back(), "gLastLeft") == "gLastLeft = int 804");
+    CHECK(captures.back().find("'HOSEMAN' 'mod:Prototypes/hoseman.e4p'") != std::string::npos);
+    CHECK(captures.back().find("\ncall 1 'PUMPER' arrived to 43fa0000 00000000 c4438000 charged 980 arrives 6000 vehicle deleted\n") != std::string::npos);
+    CHECK(captures.back().find("\ncall 2 'CAB' cancelled ") != std::string::npos);
+    CHECK(std::get<2>(reference) == 1020);
+    // The same trace and captures on any number of workers.
+    const std::size_t cores = std::max(1u, std::thread::hardware_concurrency());
+    for (const std::size_t workers : {std::size_t{1}, std::size_t{2}, cores}) {
+        jobs::Scheduler scheduler(workers);
+        INFO(workers << " workers");
+        CHECK(run(&scheduler) == reference);
+    }
+}
+
+TEST_CASE("A vehicle with no exit for its kind fails its return and stays, and in freeplay one that left frees its place at the base") {
+    const Root root("openem4-game-return-freeplay");
+    prepare_dispatch(root);
+    content::E4mMap closed = depot();
+    closed.entries_and_exits.pop_back();
+    game::Session session({root.path}, closed, "mod:Maps/yard.e4m");
+    session.call("PUMPER", 500, 0, 1000);
+    session.send_home("PUMPER", 2000);
+    session.run_until(2000);
+    CHECK(session.world().trace.back() == "2.000 fail #802 'PUMPER' action 3 move: the map has no exit for ground vehicles of type 8");
+    session.load_world({root.path}, depot(), "mod:Maps/yard.e4m");
+    session.call("PUMPER", 500, 0, 1000);
+    session.send_home("PUMPER", 2000);
+    session.call("PUMPER", 500, 0, 20000);
+    session.run_until(20000);
+    const game::World& world = session.world();
+    CHECK(std::ranges::contains(world.trace, std::string("20.000 call 2 'PUMPER' arrives")));
+    CHECK(world.money == 5000 - 2 * 980);
 }
 
 TEST_CASE("Person and Vehicle wrap only objects of their class, casts check the class, and a handle kept past a delete fails") {

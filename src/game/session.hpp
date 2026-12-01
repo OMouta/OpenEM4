@@ -84,9 +84,10 @@ public:
     void load_mission(std::string_view logical);
     // Issues a command as a click on the floor at (x, y) would; the ground gives z. It is stamped
     // with the first tick boundary at or after at_ms, by default the current time, and runs there
-    // after the actions and timers of that time (session.cpp states the order). Throws
-    // std::runtime_error if no single object has the caller's name, and std::invalid_argument for
-    // a time already passed.
+    // after the actions and timers of that time (session.cpp states the order). A name no object
+    // has yet, as a called unit's before it arrives, is looked up when the order runs, which is
+    // dropped, traced, if it still matches no single object. Throws std::runtime_error if several
+    // objects have the caller's name, and std::invalid_argument for a time already passed.
     void issue(std::string_view command, std::string_view caller, float x, float y, std::optional<std::int64_t> at_ms = {});
     // Issues a command as a click on an object would, named as caller is.
     void issue(std::string_view command, std::string_view caller, std::string_view target, std::optional<std::int64_t> at_ms = {});
@@ -103,6 +104,17 @@ public:
     // charged or refused; on a campaign mission the unit arrives at its entry point after
     // World::campaign_travel_ms, in freeplay at once. Returns the call's number, from 1.
     std::uint32_t call(std::string_view unit, float x, float y, std::optional<std::int64_t> at_ms = {});
+    // Sends a vehicle home as the manual's return to base: at the boundary its queue is replaced
+    // by a drive to its exit, after which it leaves the map with its occupants. A person is
+    // refused, traced.
+    void send_home(std::string_view object, std::optional<std::int64_t> at_ms = {});
+    // Cancels an object's orders at the boundary: every action in its queue is removed, a started
+    // one aborted where the object stands.
+    void cancel(std::string_view object, std::optional<std::int64_t> at_ms = {});
+    // Cancels a call at the boundary: before it is made it is dropped, charging nothing; while its
+    // unit travels its charge is refunded; once the unit is on the map it is refused, traced.
+    // Throws std::invalid_argument for a number no call has.
+    void cancel_call(std::uint32_t call, std::optional<std::int64_t> at_ms = {});
     // Runs ticks until the given simulated time, and the commands stamped for it.
     void run_until(std::int64_t ms);
     // The frame driver: runs the ticks that the real time elapsed since the last frame makes

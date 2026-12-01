@@ -56,6 +56,7 @@ constexpr const char* door_names[]{"any door", "passenger door", "rear door", "e
 std::string describe(const Action& action) {
     switch (action.type) {
     case Action::Type::move:
+        if (action.home) return "return to base";
         if (action.door) return "move to " + action.object_label + " " + door_names[static_cast<int>(*action.door)] + (action.flag ? " flag true" : " flag false");
         return "move to " + text(action.target) + (action.flag ? " flag true" : " flag false");
     case Action::Type::wait: return "wait " + seconds(action.remaining_ms) + " s";
@@ -573,6 +574,7 @@ void clear(World& world) {
     world.now_ms = 0;
     world.money = 0;
     std::vector<content::E4mEntryExit>().swap(world.gates);
+    std::vector<Entity>().swap(world.leaving);
     std::vector<Timer>().swap(world.timers);
     world.next_action = 1;
     world.next_timer = 1;
@@ -951,6 +953,15 @@ void settle(World& world) {
                 std::string failure;
                 if (const Inside* inside = world.registry.try_get<Inside>(entity)) failure = "it is inside " + label(world, inside->vehicle);
                 else if (action.door && !alive(world, action.object)) failure = "its target " + action.object_label + " was deleted";
+                // A return to base drives to the exit for the vehicle's kind and type nearest it.
+                if (action.home && failure.empty()) {
+                    constexpr const char* kinds[]{"ground", "sea", "air"};
+                    const Cabin* cabin = world.registry.try_get<Cabin>(entity);
+                    const content::E4mEntryExit* exit = cabin ? gate(world, true, cabin->gate, cabin->type, action.from) : nullptr;
+                    if (!cabin) failure = "it is not a vehicle";
+                    else if (!exit) failure = "the map has no exit for " + std::string(kinds[static_cast<int>(cabin->gate)]) + " vehicles of type " + std::to_string(cabin->type);
+                    else action.target = exit->position;
+                }
                 if (!failure.empty()) {
                     note(world, "fail " + who + " move: " + failure);
                     end();
@@ -1078,9 +1089,19 @@ void progress(World& world, Entity entity, bool& tried) {
     if (!done) return;
     std::string line = "finish " + label(world, entity) + " action " + std::to_string(action.id);
     note(world, action.type == Action::Type::move ? line + " move at " + text(position) : line + " wait");
+    if (action.home) world.leaving.push_back(entity);
     actions->queue.pop_front();
     if (actions->queue.empty()) world.registry.erase<Actions>(entity);
 }
+}
+
+void clear_actions(World& world, Entity entity) {
+    const auto* actions = world.registry.try_get<Actions>(entity);
+    if (!actions) return;
+    touch(world, entity);
+    changed(world);
+    for (const Action& action : actions->queue) note(world, removal(world, entity, action));
+    world.registry.erase<Actions>(entity);
 }
 
 void advance(World& world) {
