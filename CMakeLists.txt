@@ -30,6 +30,21 @@ FetchContent_Declare(stb URL https://codeload.github.com/nothings/stb/tar.gz/6b5
 # Recast & Detour 1.6.0, for walkable navigation (T08).
 FetchContent_Declare(recastnavigation URL https://codeload.github.com/recastnavigation/recastnavigation/tar.gz/6dc1667f580357e8a2154c28b7867bea7e8ad3a7 SOURCE_SUBDIR unused)
 FetchContent_MakeAvailable(SDL Catch2 zlib flecs entt imgui stb recastnavigation)
+# Jolt Physics 5.7.0, for contact between movers (T08). Only the library: as a subproject its
+# build file adds no samples, tests or viewer. Results are the same on every platform and compiler
+# (CROSS_PLATFORM_DETERMINISTIC, which also turns off FMA). On x86-64 it uses SSE2 alone, which
+# every x86-64 processor has; Windows 11 does not require AVX, AVX2, LZCNT, TZCNT or F16C, and its
+# build file sets no instruction set under Ninja anyway. ARM64 uses NEON without options. No GPU
+# compute, debug renderer, profiler or object streams; the dynamic MSVC runtime, as the rest of the
+# build; no link-time optimisation; its own warnings not errors.
+set(CROSS_PLATFORM_DETERMINISTIC ON)
+foreach(option USE_SSE4_1 USE_SSE4_2 USE_AVX USE_AVX2 USE_AVX512 USE_LZCNT USE_TZCNT USE_F16C USE_FMADD JPH_USE_DX12 JPH_USE_VK JPH_USE_MTL JPH_USE_CPU_COMPUTE
+    DEBUG_RENDERER_IN_DEBUG_AND_RELEASE PROFILER_IN_DEBUG_AND_RELEASE ENABLE_OBJECT_STREAM USE_STATIC_MSVC_RUNTIME_LIBRARY INTERPROCEDURAL_OPTIMIZATION
+    ENABLE_ALL_WARNINGS GENERATE_DEBUG_SYMBOLS FLOATING_POINT_EXCEPTIONS_ENABLED ENABLE_INSTALL)
+  set(${option} OFF)
+endforeach()
+FetchContent_Declare(JoltPhysics URL https://codeload.github.com/jrouwe/JoltPhysics/tar.gz/cf16769bb0ede9c45d57d06068ff0689e9702f5c SOURCE_SUBDIR Build SYSTEM)
+FetchContent_MakeAvailable(JoltPhysics)
 
 set(OPENEM4_SHADER_DIR "" CACHE PATH "Optional directory of precompiled shaders")
 set(output_dir "${CMAKE_CURRENT_BINARY_DIR}/bin")
@@ -110,6 +125,7 @@ if(NOT MSVC)
   target_compile_options(recast PRIVATE -ffp-contract=off)
 endif()
 configure_file("${recast_dir}/License.txt" "${output_dir}/licenses/Recast Navigation.txt" COPYONLY)
+configure_file("${joltphysics_SOURCE_DIR}/LICENSE" "${output_dir}/licenses/Jolt Physics.txt" COPYONLY)
 
 enable_testing()
 add_executable(openem4_tests tests/batch.cpp tests/camera.cpp tests/content.cpp tests/ecs.cpp tests/game.cpp tests/heap.cpp tests/jobs.cpp tests/loading.cpp tests/runtime.cpp tests/script.cpp
