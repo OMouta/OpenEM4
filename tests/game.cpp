@@ -4044,7 +4044,9 @@ TEST_CASE("A unit sent home drives to its exit and leaves with its occupants, re
     CHECK(has("17.000 send #802 'PUMPER' home"));
     CHECK(with_word(trace, "leave map").size() == 1);
     CHECK(with_word(trace, "leave map")[0].ends_with("leave map #802 'PUMPER' at (3000.00, 0.00, -782.00), occupants 1"));
-    // The vehicle and the hoseman inside are reported leaving; the one outside stays.
+    // The vehicle and the hoseman inside are reported leaving; the one outside stays. The mission
+    // defines no callback this world does not call.
+    CHECK(with_word(trace, "not called by this world").empty());
     CHECK(global(captures.back(), "gLeft") == "gLeft = int 2");
     CHECK(global(captures.back(), "gLastLeft") == "gLastLeft = int 804");
     CHECK(captures.back().find("'HOSEMAN' 'mod:Prototypes/hoseman.e4p'") != std::string::npos);
