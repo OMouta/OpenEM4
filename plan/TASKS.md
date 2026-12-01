@@ -62,6 +62,7 @@ A one-off local run of both readers over the installed content:
 Signatures and sizes of every file kind, the model variants, the skeletal records and their `.vmo` animation files, and the prototype vocabulary are in [the format inventory](OpenEM4-Format-Inventory.md).
 
 - The 22 files still rejected, by cause: 2 XML prototypes; 6 packed models whose stream stops short of its declared size and 1 plain-text copy of one of them cut off mid-record; 7 DDS images under `.v3o`; 2 copies of a text model with 8 non-text bytes where `[VNUM=1.` belongs; 2 copies with stray bytes before the first header; 1 model with a damaged `CBOX` line; 1 that declares 21 surfaces and holds 2.
+- Later: four of those packed models, three in Data and one in LA - South Central, hold a whole number of 65,536-byte pieces of compressed data and end inside their animation frames, which come last. They now load without the frame the end falls in. What the original does with that frame is not known. A model that ends early anywhere else is still rejected. The count of 22 is from before this.
 - The two unread base prototypes, PersonPhysics and PersonChildPhysics, are UTF-16 XML text under the `.e4p` extension.
 - Vertex animation is read and kept as stored: each `M` record names a frame and the `A` records under it list changed vertices. The positions are offsets from the base vertex: in 223 of the 225 base models with frames, adding them keeps the distances between vertices closer to the base model's than using them in its place, and 99% of base frame positions at vertices more than 10 units from the origin lie closer to zero than to their vertex. Mods often declare a frame count their frames do not match, so the count is not checked.
 - 173 base models are skeletal. Their bones and blended vertices are kept as stored, with vertices in bone space; T05 poses them. Three more base models are cut short inside their animation data. One has stray bytes before its first header.
@@ -240,6 +241,8 @@ Captures, D3D12, read for this:
 - Beaverhead's `amr_paramedic`, with PNG textures, and `northwellmedflight`, with a BMP one, draw textured and upright.
 
 Textures still grey, counting each model of the mods' prototypes under `Prototypes` once: JPEG on 1,538 surfaces, uncompressed DDS on 106, TGA on 4, files not found for 42. SDL reads every PNG and BMP texture, on 6,098 and 57 surfaces. In Data, 41 are not found, 5 are `.tex`, 1 TGA and 1 uncompressed DDS.
+
+Later: JPEG textures decode through stb_image 2.34 (public domain or MIT), revision `6b5799bae8a1fe3792691ef4b72ae26434c3e799`, of which only the JPEG decoder is compiled. TGA model textures go through the corona reader, chosen by the file's extension. Uncompressed DDS of 24 and 32 bits, 1,018 of the 1,020 uncompressed images in Data, LA Mod and LA - South Central, upload as RGBA with the mip levels their files hold. The other two, of 8 and 16 bits, stay grey, as do `.tex` and files not found. LA - South Central's freeplay now loads without a texture warning and places 6,662 of 6,662 objects. Its textures take 1,778 MiB instead of 1,239 and its largest upload frame 159 ms instead of 46: JPEG images upload uncompressed and without mip levels, as PNG ones do. The counts above are from before this.
 
 Still open:
 
