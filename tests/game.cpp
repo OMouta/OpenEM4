@@ -2401,6 +2401,44 @@ constexpr std::string_view test_terrains = R"(<terrains>
 </terrains>
 )";
 
+// Commands written for these tests: open every virtual object named Gate, open the gate and fail,
+// make the caller an offroad vehicle, and turn the light green.
+constexpr std::string_view navigation_orders = R"(
+object OpenGate : CommandScript
+{
+	OpenGate() { SetValidTargets(ACTOR_FLOOR); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		ActorList gates = Game::GetActors("gate");
+		for (int i = 0; i < gates.GetNumActors(); i++) gates.GetActor(i)->SetVirtualObjectTerrain("freely accessible");
+	}
+};
+object OpenGateBadly : CommandScript
+{
+	OpenGateBadly() { SetValidTargets(ACTOR_FLOOR); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		ActorList gates = Game::GetActors("Gate");
+		gates.GetActor(0)->SetVirtualObjectTerrain("Freely accessible");
+		gates.GetActor(1)->SetVirtualObjectTerrain("Freely accessible");
+	}
+};
+object Offroad : CommandScript
+{
+	Offroad() { SetValidTargets(ACTOR_FLOOR); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->SetTerrain(TERRAIN_OFFROAD); }
+};
+object Green : CommandScript
+{
+	Green() { SetValidTargets(ACTOR_FLOOR); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		ActorList lights = Game::GetActors("Light");
+		lights.GetActor(0)->SetVirtualObjectTerrain("Freely accessible");
+	}
+};
+)";
+
 // A file under a root, outside its Scripts directory.
 void put(const Root& root, std::string_view name, std::string_view bytes) {
     const std::filesystem::path file = root.path / name;
@@ -2454,7 +2492,7 @@ content::E4mObject placed(std::uint32_t type, std::uint32_t id, std::string name
     object.name = std::move(name);
     object.prototype = "mod:Prototypes/" + object.name + ".e4p";
     object.position = position;
-    object.commands = {"Walk"};
+    object.commands = {"Walk", "OpenGate", "OpenGateBadly", "Offroad", "Green"};
     object.path = std::move(path);
     return object;
 }
@@ -2474,7 +2512,7 @@ content::E4mMap ladder() {
 
 // A root with the orders, the terrain rules and the car's and truck's prototypes.
 void prepare(const Root& root) {
-    root.write("Game/Command/orders.script", orders);
+    root.write("Game/Command/orders.script", std::string(orders) + std::string(navigation_orders));
     put(root, "Specs/terrain.xml", test_terrains);
     put(root, "Prototypes/car.e4p", prototype_file("mod:Prototypes/car.e4p", 1));
     put(root, "Prototypes/truck.e4p", prototype_file("mod:Prototypes/truck.e4p", 2));
@@ -2688,7 +2726,56 @@ TEST_CASE("A street closed to a vehicle sends it the long way, and with every wa
     }
 }
 
-TEST_CASE("Terrain rates each class: rough ground closed to cars slows trucks") {
+TEST_CASE("A gate a script opens changes a route already asked for, and a failed callback leaves the gate shut") {
+    const Root root("openem4-game-gate");
+    prepare(root);
+    content::E4mMap map = ladder();
+    // A barricade across the dead-end street just south of its junction.
+    map.virtual_objects = {area("Gate", "Barricade", 600, -300, 1000, -100)};
+    game::Session session({root.path}, map, "gate");
+    session.load_commands();
+    game::World& world = session.world();
+    const std::size_t before = world.trace.size();
+
+    SECTION("shut, there is no way to the dead end") {
+        issue_now(session, "Walk", "car", 750, -700);
+        session.run_until(100);
+        REQUIRE(with_word(lines_from(world, before), " fail ") == std::vector<std::string>{
+                    "0.050 fail #301 'car' action 1 move: no route to (750.00, -700.00, -782.00): every way along the streets crosses an area its class may not enter"});
+    }
+    SECTION("opened in the tick the move asks for its route") {
+        session.issue("Walk", "car", 750, -700);
+        session.issue("OpenGate", "car", 0, 0);
+        session.run_until(50);
+        REQUIRE(with_word(lines_from(world, before), "terrain ") == std::vector<std::string>{"0.000 terrain area 0 'Gate': 'Barricade' to 'Freely accessible'"});
+        REQUIRE(with_word(lines_from(world, before), " route ") == std::vector<std::string>{
+                    "0.050 discard route for #301 'car' action 1: the topology changed since it was asked for; asking again",
+                    "0.050 route #301 'car' action 1 by street: 6 points, 3591.42 units",
+                });
+        session.run_until(10000);
+        REQUIRE(position(session, "car") == game::Vec3{750, -700, -782});
+        REQUIRE(session.capture().find("area 0 'Gate' terrain 'Freely accessible'\n") != std::string::npos);
+        REQUIRE(session.executed().at("ActorList Game::GetActors(const char*)") == 1);
+    }
+    SECTION("a callback that opens it and then fails is undone") {
+        issue_now(session, "OpenGateBadly", "car", 0, 0);
+        REQUIRE(lines_from(world, before, false) == std::vector<std::string>{
+                    "issue OpenGateBadly [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #301 'car' at floor (0.00, 0.00, -782.00)",
+                    "enter OpenGateBadly::PushActions(#301 'car', floor (0.00, 0.00, -782.00), 0) [load 1]",
+                    "terrain area 0 'Gate': 'Barricade' to 'Freely accessible'",
+                    "error mod:Scripts/Game/Command/orders.script:46:17: actor 1 of a list of 1 in 'ActorList::GetActor'",
+                    "error   in OpenGateBadly::PushActions at mod:Scripts/Game/Command/orders.script:46:17",
+                    "error   in (host) at mod:Scripts/Game/Command/orders.script:42:7",
+                    "rollback 1 changes",
+                });
+        REQUIRE(session.capture().find("area 0 'Gate' terrain 'Barricade'\n") != std::string::npos);
+        issue_now(session, "Walk", "car", 750, -700);
+        session.run_until(100);
+        REQUIRE(with_word(lines_from(world, before), " fail ").size() == 1);
+    }
+}
+
+TEST_CASE("Terrain rates each class: rough ground closed to cars slows trucks, and SetTerrain changes a car's class") {
     const Root root("openem4-game-classes");
     prepare(root);
     content::E4mMap map = ladder();
@@ -2716,6 +2803,13 @@ TEST_CASE("Terrain rates each class: rough ground closed to cars slows trucks") 
         REQUIRE(std::ranges::count(steps, 20.0f) == 49);
         REQUIRE(std::ranges::count(steps, 10.0f) == 40);
         REQUIRE(with_word(world.trace, "finish #302").back() == "4.500 finish #302 'truck' action 2 move at (-500.00, -100.00, -782.00)");
+    }
+    SECTION("as an offroad vehicle, which the rough ground does not rate, the car goes through") {
+        issue_now(session, "Offroad", "car", 0, 0);
+        REQUIRE(with_word(world.trace, " class ") == std::vector<std::string>{"0.000 class #301 'car': 3"});
+        issue_now(session, "Walk", "car", -500, -100);
+        session.run_until(50);
+        REQUIRE(via(session, "car").size() == 2);
     }
 }
 
@@ -2869,7 +2963,8 @@ TEST_CASE("With the world's host, most installed command and mission objects con
         return totals;
     };
     CHECK(count(data_directory, "Command") == std::vector<std::size_t>{103, 107, 104, 100});
-    CHECK(count(data_directory, "Mission") == std::vector<std::size_t>{25, 25, 7, 6});
+    // Three missions declare ActorList fields, a type T08 registers.
+    CHECK(count(data_directory, "Mission") == std::vector<std::size_t>{25, 25, 10, 9});
     CHECK(count(mod_directory, "Command") == std::vector<std::size_t>{102, 242, 240, 100});
     CHECK(count(mod_directory, "Mission") == std::vector<std::size_t>{15, 11, 8, 12});
 }

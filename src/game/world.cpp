@@ -517,11 +517,30 @@ std::optional<Timer> fire_timer(World& world, std::uint64_t started_before) {
     return fired;
 }
 
+void set_terrain(World& world, std::uint32_t area, std::int32_t terrain) {
+    changed(world);
+    if (world.journal && !world.journal->terrains) world.journal->terrains = world.terrains;
+    const auto name = [&](std::int32_t rule) { return rule < 0 ? std::string("none") : "'" + world.navigation->rules[static_cast<std::size_t>(rule)].name + "'"; };
+    note(world, "terrain area " + std::to_string(area) + " '" + world.navigation->areas[area].name + "': " + name((*world.terrains)[area]) + " to " + name(terrain));
+    auto terrains = std::make_shared<std::vector<std::int32_t>>(*world.terrains);
+    (*terrains)[area] = terrain;
+    world.terrains = std::move(terrains);
+    ++world.topology;
+}
+
+void set_mover(World& world, Entity entity, content::MoverClass mover) {
+    touch(world, entity);
+    changed(world);
+    note(world, "class " + label(world, entity) + ": " + std::to_string(static_cast<int>(mover)));
+    world.registry.get<Identity>(entity).mover = mover;
+    ++world.topology;
+}
+
 void begin(World& world) {
     // No host function starts a callback from inside another: commands that scripts issue run
     // later, with the commands of the tick boundary. So journals do not nest.
     if (world.journal) throw std::logic_error("a callback began while another's changes were being recorded");
-    world.journal = Journal{.entities = {}, .timers = world.timers, .created = {}, .deleted = {}, .changes = 0};
+    world.journal = Journal{.entities = {}, .timers = world.timers, .created = {}, .deleted = {}, .terrains = {}, .changes = 0};
 }
 
 void commit(World& world) {
@@ -557,6 +576,10 @@ std::size_t rollback(World& world) {
         ++world.topology;
     }
     world.timers = std::move(journal.timers);
+    if (journal.terrains) {
+        world.terrains = std::move(*journal.terrains);
+        ++world.topology;
+    }
     return journal.changes;
 }
 }

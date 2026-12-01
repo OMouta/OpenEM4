@@ -152,6 +152,8 @@ struct Journal {
     std::map<Entity, Saved> entities;
     std::vector<Timer> timers;
     std::vector<Entity> created, deleted;  // In the order made and deleted.
+    // The areas' terrains before the callback first changed one.
+    std::optional<std::shared_ptr<const std::vector<std::int32_t>>> terrains;
     std::size_t changes = 0;
 };
 
@@ -198,7 +200,7 @@ struct World {
     jobs::Scheduler* jobs = nullptr;
     // Bumped whenever what routes are computed from changes. A route asked for under another
     // revision is discarded. Spawning or deleting an object bumps it, as obstacles will be built
-    // from the objects.
+    // from the objects; so do a script setting an area's terrain or an object's class.
     std::uint64_t topology = 0;
     // Computes a route from its query on a worker. Tests replace it to hold jobs back.
     std::function<Route(const RouteQuery&)> router = find_route;
@@ -245,6 +247,11 @@ std::size_t apply_routes(World& world);
 // Moves and waits progress to the world's time, and those done finish and are removed, entities
 // in spawn order.
 void advance(World& world);
+
+// Sets the terrain of an area (an index into the navigation's areas) or the class of an object,
+// with a trace line. Either bumps the topology, so routes asked for before are asked for again.
+void set_terrain(World& world, std::uint32_t area, std::int32_t terrain);
+void set_mover(World& world, Entity entity, content::MoverClass mover);
 
 // Whether a point lies inside a trigger's outline (inside() in navigation.hpp). z is not looked at.
 bool inside(const Trigger& trigger, Vec3 point);

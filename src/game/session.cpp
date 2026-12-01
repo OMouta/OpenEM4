@@ -143,6 +143,8 @@ struct Session::State {
         bool told_commands = false, told_class = false;
     };
     std::map<std::string, Prototype> prototypes;  // By logical path.
+    // The names Game::GetActors was asked for, lower case. An ActorList's handle is an index here.
+    std::vector<std::string> actor_lists;
 
     // A command issued and not yet run: a click on the floor or an object, or a command a script
     // issued with Game::ExecuteCommand or an execute action.
@@ -174,6 +176,8 @@ struct Session::State {
     std::function<void(std::string_view, const HostCall&)> on_call;
 
     TypeId actor = 0, game_object = 0, person = 0, vehicle = 0, command_script = 0, mission_script = 0, vector = 0, move_result = 0;
+    // A virtual object, whose handle indexes the navigation's areas, and a list of actors.
+    TypeId virtual_object = 0, actor_list = 0;
 
     void register_host();
     void load_world(std::vector<std::filesystem::path> search, const content::E4mMap& map, std::string_view map_name);
@@ -238,7 +242,17 @@ struct Session::State {
     Entity object_at(const Handle& handle, std::string_view what) const {
         if (handle.type == 0) throw HostError(std::string(what) + " is null");
         if (handle.type == command_script || handle.type == mission_script) throw HostError(std::string(what) + " is a script object, not a world object");
+        if (handle.type == virtual_object || handle.type == actor_list) throw HostError(std::string(what) + " is not an object on the map");
         return entity_of(handle);
+    }
+    // The areas an ActorList holds: the virtual objects of its name, in the map's order.
+    std::vector<std::uint32_t> listed(const HostCall& call) const {
+        const std::string& name = actor_lists.at(std::get<script::Object>(call.self).handle.index);
+        std::vector<std::uint32_t> areas;
+        for (std::uint32_t i = 0; world.navigation && i < world.navigation->areas.size(); ++i) {
+            if (lower(world.navigation->areas[i].name) == name) areas.push_back(i);
+        }
+        return areas;
     }
     Entity self(const HostCall& call) const { return object_at(std::get<script::Object>(call.self).handle, "the object"); }
     Command& command(const HostCall& call) { return commands.at(std::get<script::Object>(call.self).handle.index); }
@@ -558,6 +572,7 @@ void Session::State::unload_world() {
     counted_ms = -1;
     issued = created = 0;
     prototypes.clear();
+    std::vector<std::string>().swap(actor_lists);
     click.reset();
     paused = false;
     speed = 1;
@@ -573,6 +588,9 @@ void Session::State::register_host() {
     // Types without functions, so that a script declaring them loads (mission 01's fields).
     host.add_class("Path");
     host.add_class("GameObjectList");
+    // Scripts reach virtual objects as Actors from an ActorList. No script names VirtualObject.
+    virtual_object = host.add_class("VirtualObject", "Actor");
+    actor_list = host.add_class("ActorList");
     command_script = host.add_class("CommandScript");
     mission_script = host.add_class("MissionScript");
     vector = host.add_struct("struct Vector { float x; float y; float z; };");
@@ -612,10 +630,20 @@ void Session::State::register_host() {
                        "CGROUP_PULLING", "CGROUP_SEARCHLIGHT", "CGROUP_SHIPDROP", "CGROUP_UNLOADVEHICLE"},
                 1);
     enumeration(host, {"CFN_FAIL", "CFN_NEEDED"}, 1);
+    // The classes SetTerrain gives, as their numbers in Specs/terrain.xml's order. Scripts never
+    // use the numbers. TERRAIN_TRACKVEHICLE is taken for the track class, which Data gives trains
+    // (chosen without evidence). TERRAIN_RAISE and TERRAIN_SOFTEN are the editor's brush modes.
+    for (const auto& [name, mover] : {std::pair{"TERRAIN_ANYTHING", content::MoverClass::anything}, std::pair{"TERRAIN_CAR", content::MoverClass::car},
+                                      std::pair{"TERRAIN_OFFROAD", content::MoverClass::offroad}, std::pair{"TERRAIN_TRACKVEHICLE", content::MoverClass::track},
+                                      std::pair{"TERRAIN_BOAT", content::MoverClass::boat}, std::pair{"TERRAIN_TRAFFIC", content::MoverClass::traffic}}) {
+        host.add_constant(name, static_cast<std::int32_t>(mover));
+    }
 
     host.alive = [this](const Handle& handle) {
         if (handle.type == command_script) return handle.index < commands.size() && handle.generation == part_generation();
         if (handle.type == mission_script) return handle.index < missions.size() && handle.generation == part_generation();
+        if (handle.type == virtual_object) return world.navigation && handle.index < world.navigation->areas.size() && handle.generation == part_generation();
+        if (handle.type == actor_list) return handle.index < actor_lists.size() && handle.generation == part_generation();
         const Entity entity = entity_of(handle);
         return alive(world, entity) && type_of(kind(entity)) == handle.type;
     };
@@ -733,6 +761,43 @@ void Session::State::register_host() {
         const Entity entity = spawn(world, Identity{.kind = Kind::object, .map_id = world.next_id++, .name = std::string(call.text(1)), .prototype = prototype}, {}, std::move(held));
         note(world, "create " + label(world, entity) + " from " + prototype + " at " + text(world.registry.get<Position>(entity).value));
         return handle_of(entity);
+    });
+
+    // An area's terrain, by a name in Specs/terrain.xml compared without case. Routes asked for
+    // before are asked for again; a vehicle already on its way keeps its route, and stops short
+    // of an area newly closed to it (chosen without evidence, probe 23).
+    add("void Actor::SetVirtualObjectTerrain(const char*)", [this](HostCall& call) -> Value {
+        const Handle handle = std::get<script::Object>(call.self).handle;
+        if (handle.type != virtual_object) throw HostError(label(world, self(call)) + " is not a virtual object");
+        const std::string name(call.text(0));
+        const std::int32_t terrain = find_terrain(world.navigation->rules, name);
+        if (terrain < 0) throw HostError("no terrain is named '" + name + "'");
+        set_terrain(world, handle.index, terrain);
+        return {};
+    });
+    // An object's class of mover. Base missions 8 and 18 call it on persons and objects too.
+    add("void GameObject::SetTerrain(int)", [this](HostCall& call) -> Value {
+        const std::int32_t value = call.integer(0);
+        if (value < 0 || value >= static_cast<std::int32_t>(content::mover_class_count)) throw HostError("terrain class " + std::to_string(value) + " is not a TERRAIN_* constant");
+        set_mover(world, self(call), static_cast<content::MoverClass>(value));
+        return {};
+    });
+    // The virtual objects of a name, compared without case, in the map's order. Scripts fetch
+    // gates, water areas and spawn markers this way; whether the original also lists objects,
+    // paths or triggers of the name is not known (probe 22).
+    add("ActorList Game::GetActors(const char*)", [this](HostCall& call) -> Value {
+        const std::string name = lower(call.text(0));
+        auto found = std::ranges::find(actor_lists, name);
+        if (found == actor_lists.end()) found = actor_lists.insert(actor_lists.end(), name);
+        const auto index = static_cast<std::uint32_t>(found - actor_lists.begin());
+        return script::Object{actor_list, Handle{actor_list, index, part_generation()}};
+    });
+    add("int ActorList::GetNumActors()", [this](HostCall& call) -> Value { return static_cast<std::int32_t>(listed(call).size()); });
+    add("Actor* ActorList::GetActor(int)", [this](HostCall& call) -> Value {
+        const std::vector<std::uint32_t> areas = listed(call);
+        const std::int32_t i = call.integer(0);
+        if (i < 0 || static_cast<std::size_t>(i) >= areas.size()) throw HostError("actor " + std::to_string(i) + " of a list of " + std::to_string(areas.size()));
+        return script::Object{actor, Handle{virtual_object, areas[static_cast<std::size_t>(i)], part_generation()}};
     });
 
     // Decides how a unit reaches the target of a move. This world has no houses to enter or
@@ -1080,6 +1145,8 @@ std::string Session::State::target(const Handle& handle) const {
     if (!host.alive(handle)) return "stale";
     if (handle.type == command_script) return "command " + std::to_string(handle.index);
     if (handle.type == mission_script) return "mission " + std::to_string(handle.index);
+    if (handle.type == virtual_object) return "area " + std::to_string(handle.index);
+    if (handle.type == actor_list) return "actor list '" + actor_lists[handle.index] + "'";
     return "spawn " + std::to_string(world.registry.get<Identity>(entity_of(handle)).spawn);
 }
 
