@@ -26,6 +26,7 @@ void touch(World& world, Entity entity) {
     if (const auto* cabin = registry.try_get<Cabin>(entity)) saved.cabin = *cabin;
     if (const auto* inside = registry.try_get<Inside>(entity)) saved.inside = *inside;
     if (const auto* traits = registry.try_get<Traits>(entity)) saved.traits = *traits;
+    if (const auto* flags = registry.try_get<Flags>(entity)) saved.flags = *flags;
     world.journal->entities.emplace(entity, std::move(saved));
 }
 
@@ -66,12 +67,14 @@ std::string describe(const Action& action) {
     case Action::Type::enter: return "enter " + action.object_label;
     case Action::Type::leave: return "leave by " + action.object_label;
     case Action::Type::turn: return "turn to " + action.object_label;
+    case Action::Type::equip: return "equip " + std::string(tool_names[static_cast<int>(action.tool)]) + " from " + action.object_label;
+    case Action::Type::unequip: return "unequip";
     case Action::Type::delete_owner: break;
     }
     return "delete owner";
 }
 
-constexpr const char* type_names[]{"move", "wait", "execute", "delete owner", "enter", "leave", "turn"};
+constexpr const char* type_names[]{"move", "wait", "execute", "delete owner", "enter", "leave", "turn", "equip", "unequip"};
 
 std::string queue(const std::deque<Action>& actions) {
     std::string text = "[";
@@ -928,6 +931,48 @@ void turn(World& world, Entity entity, const Action& action) {
     note(world, "turn " + label(world, entity) + " to face " + label(world, action.object) + ": " + text);
     if (world.collision) carry(world, entity);
 }
+
+// Whether a person stands within enter_reach of a point in x and y.
+bool within_reach(const World& world, Entity person, Vec3 point) {
+    const double reach2 = static_cast<double>(world.enter_reach) * world.enter_reach;
+    return distance2_xy(world.registry.get<Position>(person).value, point) <= reach2;
+}
+
+// Takes a tool from a vehicle, standing at its equipment door, or from another object, standing
+// by its origin, at once; the person puts away what it held. The giver keeps its tools, as many
+// persons may take the same one (chosen without evidence, probe 32).
+void equip(World& world, Entity person, const Action& action) {
+    const std::string who = label(world, person);
+    std::string refused;
+    if (!alive(world, action.object)) refused = "its giver " + action.object_label + " was deleted";
+    else if (const Inside* inside = world.registry.try_get<Inside>(person)) refused = who + " is inside " + label(world, inside->vehicle);
+    else if (const Flags* flags = world.registry.try_get<Flags>(action.object); !flags || !(flags->bits & holds(action.tool))) {
+        refused = label(world, action.object) + " holds no " + tool_names[static_cast<int>(action.tool)];
+    } else {
+        const bool door = world.registry.all_of<Cabin>(action.object);
+        const Vec3 at = door ? door_point(world, action.object, DoorKind::equipment, world.registry.get<Position>(person).value) : world.registry.get<Position>(action.object).value;
+        char reach[32];
+        std::snprintf(reach, sizeof reach, "%.0f", world.enter_reach);
+        if (!within_reach(world, person, at)) refused = who + " stands farther than " + reach + " from " + (door ? "the equipment door of " : "") + label(world, action.object);
+    }
+    if (!refused.empty()) {
+        note(world, "equip " + who + " refused: " + refused);
+        return;
+    }
+    set_tool(world, person, action.tool, "from " + label(world, action.object) + ", action " + std::to_string(action.id));
+}
+
+void unequip(World& world, Entity person, const Action& action) { set_tool(world, person, Tool::none, "action " + std::to_string(action.id)); }
+}
+
+void set_tool(World& world, Entity person, Tool tool, std::string_view how) {
+    touch(world, person);
+    changed(world);
+    Tool& held = world.registry.get<Traits>(person).tool;
+    const std::string was = tool_names[static_cast<int>(held)];
+    held = tool;
+    if (tool == Tool::none) note(world, "unequip " + label(world, person) + ": " + was + " (" + std::string(how) + ")");
+    else note(world, "equip " + label(world, person) + " with " + tool_names[static_cast<int>(tool)] + " (" + std::string(how) + ")");
 }
 
 void settle(World& world) {
@@ -990,6 +1035,8 @@ void settle(World& world) {
                 else note(world, "leave " + label(world, entity) + ": it is inside no vehicle");
                 break;
             case Action::Type::turn: turn(world, entity, done); break;
+            case Action::Type::equip: equip(world, entity, done); break;
+            case Action::Type::unequip: unequip(world, entity, done); break;
             default: break;
             }
             if (done.type == Action::Type::delete_owner) break;
@@ -1378,6 +1425,8 @@ std::size_t rollback(World& world) {
         else registry.remove<Selectable>(entity);
         if (saved.traits) registry.emplace_or_replace<Traits>(entity, *saved.traits);
         else registry.remove<Traits>(entity);
+        if (saved.flags) registry.emplace_or_replace<Flags>(entity, *saved.flags);
+        else registry.remove<Flags>(entity);
         // A body goes back with its object, as SetPosition or getting out moved it.
         if (world.collision && registry.all_of<Body>(entity)) carry(world, entity);
     }

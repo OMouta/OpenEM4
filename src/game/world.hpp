@@ -87,6 +87,15 @@ using Registry = entt::basic_registry<Entity>;
 // TARGET_PASSENGERDOOR, TARGET_REARDOOR and TARGET_EQUIPMENTDOOR (door_point says which door).
 enum class DoorKind : std::uint8_t { any, passenger, rear, equipment };
 
+// What a person holds that a vehicle or object gives: the eight items an object's flags say it
+// holds, bits 16 to 23 in this order, as the unit files' equipment lists match them (T08 item 3
+// (c)).
+enum class Tool : std::uint8_t { none, extinguisher, shears, chainsaw, hose, jump_pad, road_block, flash_grenade, axe };
+// The bit of an object's flags that says it holds a tool.
+constexpr std::uint32_t holds(Tool tool) { return std::uint32_t{0x10000} << (static_cast<int>(tool) - 1); }
+// Each tool's name in traces, in the order of Tool.
+inline constexpr const char* tool_names[]{"nothing", "fire extinguisher", "shears", "chain saw", "fire hose", "jump pad", "road block", "flash grenade", "axe"};
+
 // A door of a vehicle's prototype: its Door element's ActionType and the door child's position in
 // the vehicle's model.
 struct Door {
@@ -95,10 +104,11 @@ struct Door {
 };
 
 struct Action {
-    // execute, delete_owner, enter, leave and turn end as they start: execute issues its command,
-    // which runs with the commands of that tick boundary; delete_owner deletes the object; enter
-    // seats it in a vehicle, leave puts it out of one, turn turns it to face an object.
-    enum class Type : std::uint8_t { move, wait, execute, delete_owner, enter, leave, turn };
+    // execute, delete_owner, enter, leave, turn, equip and unequip end as they start: execute
+    // issues its command, which runs with the commands of that tick boundary; delete_owner deletes
+    // the object; enter seats it in a vehicle, leave puts it out of one, turn turns it to face an
+    // object; equip takes a tool from a vehicle or object, unequip puts the tool away.
+    enum class Type : std::uint8_t { move, wait, execute, delete_owner, enter, leave, turn, equip, unequip };
     std::uint32_t id = 0;  // In push order, from 1.
     Type type = Type::wait;
     Vec3 target{};                 // A move's destination.
@@ -112,6 +122,8 @@ struct Action {
     std::int32_t child = 0;
     // A move to a vehicle's door: which door. Its target is found when it starts.
     std::optional<DoorKind> door;
+    // What an equip takes.
+    Tool tool = Tool::none;
     // A move in a straight line whatever the map has, as a called vehicle drives in from its entry.
     bool straight = false;
     // A return to base: a move to the vehicle's exit point, found when it starts, after which the
@@ -191,11 +203,18 @@ struct Inside {
 // A person or vehicle the player may select. The session gives it to squad members and squad
 // vehicles at spawn; SetSelectable changes it.
 struct Selectable {};
-// A person's traits, as the map's traits dialog or its prototype gives them.
+
+// A person's traits, as the map's traits dialog or its prototype gives them, and what it holds.
 struct Traits {
     // The scripts' ROLE_ value: the map's per-object role, else the prototype's Role; -1 if
     // neither gives one.
     std::int32_t role = -1;
+    Tool tool = Tool::none;
+};
+// An object's flags as the map's traits or its prototype's Flags give them (Flags in
+// content::E4mObject). Only objects with some flag set have it.
+struct Flags {
+    std::uint32_t bits = 0;
 };
 
 // A person or vehicle following the path the map gives it, while its action queue is empty.
@@ -231,6 +250,7 @@ struct Saved {
     std::optional<Inside> inside;
     bool selectable = false;
     std::optional<Traits> traits;
+    std::optional<Flags> flags;
 };
 
 // What a script callback changed, so that a callback that fails can be undone. Spawn, action and
@@ -436,6 +456,8 @@ void seat(World& world, Entity person, Entity vehicle, bool transport, std::stri
 // Puts an occupant out beside its vehicle's passenger door, or a transport its rear door, with
 // door_point's first door of the kind.
 void unseat(World& world, Entity person, std::string_view how);
+// Gives a person a tool, none to put it away, traced with how.
+void set_tool(World& world, Entity person, Tool tool, std::string_view how);
 // Sets a vehicle's passenger or transport seats, traced. Throws std::invalid_argument for fewer
 // seats than persons seated or below 0.
 void set_seats(World& world, Entity vehicle, bool transport, std::int32_t seats);

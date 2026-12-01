@@ -29,6 +29,11 @@ struct E4mObject {
     // civilian, 2 squad, 3 gangster, 4 drowning, 5 animal, as the scripts' ROLE_ values (T08 item
     // 3 (c)). 0 for other objects.
     std::uint32_t role = 0;
+    // The object's flags: its prototype's Flags as placed, changed per object in the editor's
+    // traits dialogs. The bits T08 item 3 (c) established are named where the session reads them.
+    std::uint32_t flags = 0;
+    // For a vehicle, the name of the person the editor encloses in it, or empty.
+    std::string enclosed;
 };
 
 // A named outline or line drawn in the editor, such as a water body or a path.

@@ -4732,3 +4732,129 @@ TEST_CASE("A person is of the kind whose unit file lists its prototype, by Data'
     issue_now(session, "Hint", "medic", "rescuer");
     CHECK(global(session.capture(), "gCivil") == "gCivil = false");
 }
+
+namespace {
+// Written for these tests: fetching the shears from a vehicle's equipment door as the installed
+// GetShears does, putting them away, setting equipment, and asking the object flags.
+constexpr std::string_view equipment_orders = R"(
+bool gHasShears;
+bool gBlocked;
+bool gEquipped;
+int gHeld;
+object Fetch : CommandScript
+{
+	Fetch() { SetValidTargets(ACTOR_VEHICLE | ACTOR_OBJECT); }
+	bool CheckTarget(GameObject *Caller, Actor *Target, int childID)
+	{
+		GameObject obj(Target);
+		gHasShears = obj.IsFlagSet(OF_HAS_SHEARS);
+		return Caller->GetEquipment() != EQUIP_SHEARS;
+	}
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Vector TargetPos = Target->GetTargetPoint(Caller, TARGET_EQUIPMENTDOOR);
+		Caller->PushActionMove(ACTION_NEWLIST, TargetPos);
+		Caller->PushActionTurnTo(ACTION_APPEND, Target);
+		Caller->PushActionGetEquipment(ACTION_APPEND, Target, EQUIP_SHEARS);
+	}
+};
+object Stow : CommandScript
+{
+	Stow() { SetValidTargets(ACTOR_PERSON); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionRemoveEquipment(ACTION_NEWLIST); }
+};
+object Look : CommandScript
+{
+	Look() { SetValidTargets(ACTOR_PERSON | ACTOR_VEHICLE); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		GameObject t(Target);
+		gBlocked = t.IsFlagSet(OF_BLOCKED);
+		gEquipped = Caller->IsEquipped();
+		gHeld = Caller->GetEquipment();
+	}
+};
+object Arm : CommandScript
+{
+	Arm() { SetValidTargets(ACTOR_FLOOR); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->SetEquipment(EQUIP_FIREAXE); }
+};
+object ArmBadly : CommandScript
+{
+	ArmBadly() { SetValidTargets(ACTOR_FLOOR); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->SetEquipment(EQUIP_PISTOL); }
+};
+object Unknown : CommandScript
+{
+	Unknown() { SetValidTargets(ACTOR_VEHICLE); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject t(Target); gBlocked = t.IsFlagSet(OF_USABLE); }
+};
+)";
+
+// A flat map without navigation: a firefighter, a person the map flags as blocked, an engine
+// whose prototype holds the shears and whose equipment door is at its back left, and a wagon
+// that holds nothing.
+content::E4mMap equipment_yard() {
+    content::E4mMap map = yard();
+    map.objects = {placed(16, 951, "hand", {0, 0, -782}), placed(16, 952, "pinned", {0, 300, -782}), placed(8, 953, "engine", {500, 0, -782}),
+                   placed(8, 954, "wagon", {-500, 0, -782})};
+    map.objects[1].flags = 0x80000100;
+    map.objects[2].flags = 0x20990;
+    for (content::E4mObject& object : map.objects) object.commands = {"Fetch", "Stow", "Look", "Arm", "ArmBadly", "Unknown"};
+    return map;
+}
+
+void prepare_equipment(const Root& root) {
+    root.write("Game/Command/equipment.script", equipment_orders);
+    for (const char* name : {"hand", "pinned"}) put(root, std::string("Prototypes/") + name + ".e4p", unit_file(std::string("mod:Prototypes/") + name + ".e4p", {{"Role", 2}}));
+    put(root, "Prototypes/engine.e4p", unit_file("mod:Prototypes/engine.e4p", {{"TaskType", 7}, {"Flags", 0x20990}}, {{2, {60, -40, 50}}, {1, {-100, -60, 50}}}));
+    put(root, "Prototypes/wagon.e4p", unit_file("mod:Prototypes/wagon.e4p", {{"TaskType", 7}}));
+}
+}
+
+TEST_CASE("A person fetches the shears at a vehicle's equipment door and puts them away, and the object flags say what an object holds and who is blocked") {
+    const Root root("openem4-game-equipment");
+    prepare_equipment(root);
+    game::Session session({root.path}, equipment_yard(), "freeplay");
+    session.load_commands();
+    const game::World& world = session.world();
+
+    // The wagon holds no shears; the map gives the engine its flags.
+    issue_now(session, "Fetch", "hand", "wagon");
+    CHECK(global(session.capture(), "gHasShears") == "gHasShears = false");
+    std::size_t before = world.trace.size();
+    issue_now(session, "Fetch", "hand", "engine");
+    CHECK(global(session.capture(), "gHasShears") == "gHasShears = true");
+    session.run_until(8000);
+    REQUIRE_FALSE(session.failed());
+    // The equipment door at (-100, -60) in the engine's model, 40 out from its side.
+    CHECK(with_word(lines_from(world, before), "equip ") == std::vector<std::string>{
+              "0.000 push #951 'hand' action 6 equip shears from #953 'engine' append queue [4 5 6]",
+              "4.150 start #951 'hand' action 6 equip shears from #953 'engine'",
+              "4.150 equip #951 'hand' with shears (from #953 'engine', action 6)",
+          });
+    CHECK(position(session, "hand") == game::Vec3{400, -100, -782});
+    issue_now(session, "Look", "hand", "pinned");
+    std::string capture = session.capture();
+    CHECK(global(capture, "gBlocked") == "gBlocked = true");
+    CHECK(global(capture, "gEquipped") == "gEquipped = true");
+    CHECK(global(capture, "gHeld") == "gHeld = int 16384");
+    CHECK(capture.find("'hand' 'mod:Prototypes/hand.e4p' at 43c80000 c2c80000 c4438000 selectable role 2 tool 2 facing ") != std::string::npos);
+    CHECK(capture.find("'pinned' 'mod:Prototypes/pinned.e4p' at 00000000 43960000 c4438000 selectable role 2 flags 80000100 commands") != std::string::npos);
+    CHECK(capture.find("'engine' 'mod:Prototypes/engine.e4p' at 43fa0000 00000000 c4438000 selectable flags 00020990 commands") != std::string::npos);
+
+    // Put away; set directly; a pistol is nothing this world gives, and a flag whose bit is not
+    // established fails rather than guess. Each failure is undone.
+    issue_now(session, "Stow", "hand", "hand");
+    session.run_until(world.now_ms + 50);
+    CHECK(world.trace.back().ends_with("unequip #951 'hand': shears (action 7)"));
+    before = world.trace.size();
+    issue_now(session, "Arm", "hand", 0, 0);
+    CHECK(with_word(lines_from(world, before), "equip #951 'hand' with axe (SetEquipment)").size() == 1);
+    before = world.trace.size();
+    issue_now(session, "ArmBadly", "hand", 0, 0);
+    CHECK(with_word(lines_from(world, before), "EQUIP_PISTOL is nothing a vehicle or object gives in this world").size() == 1);
+    issue_now(session, "Unknown", "hand", "engine");
+    CHECK(with_word(lines_from(world, before), "the bit of the map's object flags that is OF_USABLE has not been established").size() == 1);
+    CHECK(session.capture().find("'hand' 'mod:Prototypes/hand.e4p' at 43c80000 c2c80000 c4438000 selectable role 2 tool 8 facing ") != std::string::npos);
+}

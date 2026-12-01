@@ -127,6 +127,18 @@ constexpr std::int32_t target_value(std::string_view name) {
     }
     return -1;
 }
+std::string point_name(std::int32_t point) {
+    return point >= 0 && static_cast<std::size_t>(point) < std::size(target_names) ? std::string(target_names[point]) : "target point " + std::to_string(point);
+}
+
+// The door of a vehicle a target point names (door_point says which door each is), or none.
+std::optional<DoorKind> door_of(std::int32_t point) {
+    if (point == target_value("TARGET_ANY")) return DoorKind::any;
+    if (point == target_value("TARGET_PASSENGERDOOR")) return DoorKind::passenger;
+    if (point == target_value("TARGET_REARDOOR")) return DoorKind::rear;
+    if (point == target_value("TARGET_EQUIPMENTDOOR")) return DoorKind::equipment;
+    return std::nullopt;
+}
 
 // A vehicle type is its prototype's TaskType, the editor's TaskForce Vehicle Type. In Data each
 // value is held by one kind of vehicle whose file names the constant (T08 item 3). No prototype
@@ -165,9 +177,70 @@ constexpr std::pair<std::string_view, std::string_view> person_types[]{
     {"ENGINEER", "PT_ENGINEER"},
 };
 
+// The scripts' OF_ names, each with the bit of the map's object flags it is where T08 item 3 (c)
+// established it, else 0: OF_BLOCKED on 19 of the 20 persons a debris object blocks,
+// OF_PERSON_ENCLOSED on 579 of the 652 vehicles that name an enclosed person, OF_CUTABLE on
+// trees, bushes and hedges, and the eight OF_HAS_ bits from the unit files' equipment lists.
+constexpr std::pair<std::string_view, std::uint32_t> object_flags[]{
+    {"OF_ACCESSIBLE", 0},
+    {"OF_BLOCKED", 0x80000000u},
+    {"OF_CARRYABLE_BY_BULLDOZER", 0},
+    {"OF_COOLABLE", 0},
+    {"OF_CUTABLE", 0x200},
+    {"OF_FLOTSAM", 0},
+    {"OF_HAS_CHAINSAW", holds(Tool::chainsaw)},
+    {"OF_HAS_FIREAXE", holds(Tool::axe)},
+    {"OF_HAS_FIRE_EXTINGUISHER", holds(Tool::extinguisher)},
+    {"OF_HAS_FLASHGRENADE", holds(Tool::flash_grenade)},
+    {"OF_HAS_HOSE", holds(Tool::hose)},
+    {"OF_HAS_JUMPPAD", holds(Tool::jump_pad)},
+    {"OF_HAS_ROADBLOCK", holds(Tool::road_block)},
+    {"OF_HAS_SHEARS", holds(Tool::shears)},
+    {"OF_HIDDEN", 0},
+    {"OF_PERSON_ENCLOSED", 0x1},
+    {"OF_PULLABLE", 0},
+    {"OF_RECOVERABLE", 0},
+    {"OF_SHOOTABLE", 0},
+    {"OF_TRANSPORTABLE", 0},
+    {"OF_USABLE", 0},
+    {"OF_USABLE_WITH_MEGAPHONE", 0},
+};
+
+// The scripts' EQUIP_ names but EQUIP_NONE, each with the tool it is where a vehicle or object
+// can give it, else Tool::none: what persons hold otherwise, such as a pistol or a TV camera, is
+// not read from the maps and nothing here gives it.
+constexpr std::pair<std::string_view, Tool> equipment[]{
+    {"EQUIP_BOTTLE", Tool::none},         {"EQUIP_CHAINSAW", Tool::chainsaw},       {"EQUIP_DEALERCASE", Tool::none},
+    {"EQUIP_DUMMYRIFLE", Tool::none},     {"EQUIP_EMERGENCY_CASE", Tool::none},     {"EQUIP_FIREAXE", Tool::axe},
+    {"EQUIP_FIREHOSE", Tool::hose},       {"EQUIP_FIRE_EXTINGUISHER", Tool::extinguisher}, {"EQUIP_FLASHGRENADE", Tool::flash_grenade},
+    {"EQUIP_JUMPPAD", Tool::jump_pad},    {"EQUIP_PISTOL", Tool::none},             {"EQUIP_REDIRECTSIGN", Tool::none},
+    {"EQUIP_RIFLE", Tool::none},          {"EQUIP_ROADBLOCK", Tool::road_block},    {"EQUIP_SHEARS", Tool::shears},
+    {"EQUIP_STARTERFLAG", Tool::none},    {"EQUIP_THW_CASE", Tool::none},           {"EQUIP_TVCAMERA", Tool::none},
+};
+
+// The EQUIP_ value of a tool, 0 for none.
+std::int32_t equip_value(Tool tool) {
+    for (std::size_t i = 0; i < std::size(equipment); ++i) {
+        if (tool != Tool::none && equipment[i].second == tool) return std::int32_t{1} << i;
+    }
+    return 0;
+}
+
+// The tool an EQUIP_ value names. Throws HostError for a value no EQUIP_ constant has, or one no
+// vehicle or object gives here.
+Tool tool_of(std::int32_t value) {
+    if (value == 0) return Tool::none;
+    for (std::size_t i = 0; i < std::size(equipment); ++i) {
+        if (value != std::int32_t{1} << i) continue;
+        if (equipment[i].second == Tool::none) throw HostError(std::string(equipment[i].first) + " is nothing a vehicle or object gives in this world");
+        return equipment[i].second;
+    }
+    throw HostError("equipment " + std::to_string(value) + " is not an EQUIP_* constant");
+}
+
 // The engine's action names, which IsCurrentAction takes, for the actions this world has, in the
 // order of Action::Type. Execute and delete owner end as they start; no script names them.
-constexpr std::string_view action_names[]{"EActionMove", "EActionWait", "", "", "EActionEnterCar", "EActionLeaveCar", "EActionTurnTo"};
+constexpr std::string_view action_names[]{"EActionMove", "EActionWait", "", "", "EActionEnterCar", "EActionLeaveCar", "EActionTurnTo", "EActionGetEquipment", "EActionRemoveEquipment"};
 
 // Lists of persons a script holds, as GetPassengers returns them, are kept per world and shared
 // when equal; a world that makes more distinct ones than this fails the call loudly.
@@ -196,6 +269,11 @@ std::string bits(double value) {
     return text;
 }
 std::string bits(Vec3 point) { return bits(point[0]) + " " + bits(point[1]) + " " + bits(point[2]); }
+std::string hex(std::uint32_t value) {
+    char text[16];
+    std::snprintf(text, sizeof text, "%08x", static_cast<unsigned>(value));
+    return text;
+}
 
 // The most real time one frame catches up: 5 ticks at speed 1. Real time beyond it is dropped,
 // so after a stall simulated time falls behind real time, and no tick is skipped or lengthened.
@@ -239,6 +317,7 @@ struct Session::State {
         // A person's Role, a vehicle's TaskType, NumPassengers and NumTransports, and its doors.
         std::optional<std::int32_t> role, task_type;
         std::int32_t passengers = 0, transports = 0;
+        std::uint32_t flags = 0;  // Its Flags, which an object made from it starts with.
         std::shared_ptr<const std::vector<Door>> doors;
         std::optional<content::MoverClass> mover;
         std::vector<content::RouterBox> boxes, physics;
@@ -583,6 +662,7 @@ struct Session::State {
                 read.task_type = integer_attribute(file.root, "TaskType");
                 read.passengers = integer_attribute(file.root, "NumPassengers").value_or(0);
                 read.transports = integer_attribute(file.root, "NumTransports").value_or(0);
+                read.flags = static_cast<std::uint32_t>(integer_attribute(file.root, "Flags").value_or(0));
                 read.doors = std::make_shared<const std::vector<Door>>(doors_of(file.root));
                 for (const content::E4pElement& group : file.root.children) {
                     if (group.name != "animations") continue;
@@ -817,6 +897,7 @@ struct Session::State {
         note(world, "create " + label(world, entity) + " from " + prototype + " at " + text(at));
         if (kind == Kind::vehicle) world.registry.emplace<Cabin>(entity, cabin_of(prototype));
         if (kind == Kind::person) world.registry.emplace<Traits>(entity, traits_of(prototype, 0));
+        if (const std::uint32_t bits = prototype_of(prototype).flags; bits != 0) world.registry.emplace<Flags>(entity, bits);
         if (squad(prototype, kind)) world.registry.emplace<Selectable>(entity);
         if (world.collision) {
             if (const std::optional<std::uint32_t> shape = shape_for(prototype, kind)) embody(world, entity, *shape, rotation);
@@ -1079,6 +1160,7 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
         const Entity entity = spawn(world, Identity{.kind = kind, .map_id = placed.id, .name = placed.name, .prototype = placed.prototype, .mover = {}}, placed.position, std::move(commands));
         if (kind == Kind::vehicle) world.registry.emplace<Cabin>(entity, cabin_of(placed.prototype));
         if (kind == Kind::person) world.registry.emplace<Traits>(entity, traits_of(placed.prototype, placed.role));
+        if (placed.flags != 0) world.registry.emplace<Flags>(entity, placed.flags);
         if ((kind == Kind::person || kind == Kind::vehicle) && squad(placed.prototype, kind)) world.registry.emplace<Selectable>(entity);
         placed_all.emplace_back(entity, &placed);
         if (kind == Kind::person || kind == Kind::vehicle) movers.emplace_back(entity, &placed);
@@ -1275,14 +1357,11 @@ void Session::State::register_host() {
                  "CPE_DROWNING_PERSONS", "CPE_EXTINGUISHABLE_OBJECTS", "CPE_FREE_DLK", "CPE_FREE_HOSE_CONNECTION", "CPE_HOUSE_FOR_JUMPPAD",
                  "CPE_INJURED_PERSON", "CPE_LOCKED_HOUSE", "CPE_NONIJURED_PERSON", "CPE_OBJECTS_PULLABLE", "CPE_REPAIRABLE_CAR",
                  "CPE_USABLE_WM_OBJECTS", "CPE_WOUNDED_SQUAD"});
-    flags(host, {"OF_ACCESSIBLE", "OF_BLOCKED", "OF_CARRYABLE_BY_BULLDOZER", "OF_COOLABLE", "OF_CUTABLE", "OF_FLOTSAM", "OF_HAS_CHAINSAW",
-                 "OF_HAS_FIREAXE", "OF_HAS_FIRE_EXTINGUISHER", "OF_HAS_FLASHGRENADE", "OF_HAS_HOSE", "OF_HAS_JUMPPAD", "OF_HAS_ROADBLOCK",
-                 "OF_HAS_SHEARS", "OF_HIDDEN", "OF_PERSON_ENCLOSED", "OF_PULLABLE", "OF_RECOVERABLE", "OF_SHOOTABLE", "OF_TRANSPORTABLE", "OF_USABLE",
-                 "OF_USABLE_WITH_MEGAPHONE"});
+    // OF_ and EQUIP_ are this host's own bits in the order of their tables, which IsFlagSet and the
+    // equipment calls map to the map's flags and to tools.
+    for (std::size_t i = 0; i < std::size(object_flags); ++i) host.add_constant(object_flags[i].first, std::int32_t{1} << i);
     host.add_constant("EQUIP_NONE", 0);
-    flags(host, {"EQUIP_BOTTLE", "EQUIP_CHAINSAW", "EQUIP_DEALERCASE", "EQUIP_DUMMYRIFLE", "EQUIP_EMERGENCY_CASE", "EQUIP_FIREAXE", "EQUIP_FIREHOSE",
-                 "EQUIP_FIRE_EXTINGUISHER", "EQUIP_FLASHGRENADE", "EQUIP_JUMPPAD", "EQUIP_PISTOL", "EQUIP_REDIRECTSIGN", "EQUIP_RIFLE", "EQUIP_ROADBLOCK",
-                 "EQUIP_SHEARS", "EQUIP_STARTERFLAG", "EQUIP_THW_CASE", "EQUIP_TVCAMERA"});
+    for (std::size_t i = 0; i < std::size(equipment); ++i) host.add_constant(equipment[i].first, std::int32_t{1} << i);
     // Literal group IDs in the scripts run from 19 to 98, which suggests the engine's own groups
     // lie below 19.
     enumeration(host, {"CGROUP_ARREST", "CGROUP_CANNON_WAW", "CGROUP_CARRY_PERSON", "CGROUP_CRANE", "CGROUP_DLK_BASKET", "CGROUP_DOG",
@@ -1606,10 +1685,10 @@ void Session::State::register_host() {
 
     // Questions both installed EnterCar scripts ask of every person or vehicle, about systems
     // this world does not have yet. Each answers what this world holds: nothing here carries,
-    // leads or pulls a person, gives equipment, contaminates, damages or destroys, or switches a
-    // light, and a headless world has no keyboard. The map's per-object equipment, contamination,
-    // energy and light switches are not read; a vehicle's energy is the editor's default, 1000.
-    // The part of T08 item 3 or 4 that adds each system replaces its answer here.
+    // leads or pulls a person, contaminates, damages or destroys, or switches a light, and a
+    // headless world has no keyboard. The map's per-object contamination, energy and light
+    // switches are not read; a vehicle's energy is the editor's default, 1000. The part of T08
+    // item 3 or 4 that adds each system replaces its answer here.
     add("bool Person::IsCarryingPerson()", [this](HostCall& call) -> Value {
         self(call);
         return false;
@@ -1626,9 +1705,10 @@ void Session::State::register_host() {
         self(call);
         return false;
     });
+    // What a person holds, as an EQUIP_ value; other objects hold nothing.
     add("int GameObject::GetEquipment()", [this](HostCall& call) -> Value {
-        self(call);
-        return std::int32_t{0};
+        const Traits* traits = world.registry.try_get<Traits>(self(call));
+        return traits ? equip_value(traits->tool) : std::int32_t{0};
     });
     add("bool GameObject::IsBlueLightEnabled()", [this](HostCall& call) -> Value {
         self(call);
@@ -1786,14 +1866,68 @@ void Session::State::register_host() {
         const Entity entity = self(call);
         if (kind(entity) != Kind::person && kind(entity) != Kind::vehicle) throw HostError(label(world, entity) + " cannot move");
         const Entity target = placed_at(call.handle(1), "the target");
-        if (kind(target) != Kind::vehicle) throw HostError("a move to a target point of " + label(world, target) + " is not implemented, only to a vehicle's door");
         const std::int32_t point = call.integer(2);
-        DoorKind door = DoorKind::any;
-        if (point == target_value("TARGET_PASSENGERDOOR")) door = DoorKind::passenger;
-        else if (point == target_value("TARGET_REARDOOR")) door = DoorKind::rear;
-        else if (point == target_value("TARGET_EQUIPMENTDOOR")) door = DoorKind::equipment;
-        else if (point != target_value("TARGET_ANY")) throw HostError("target point " + std::to_string(point) + " of a vehicle is not implemented");
+        const std::optional<DoorKind> door = kind(target) == Kind::vehicle ? door_of(point) : std::nullopt;
+        if (!door) throw HostError("a move to " + point_name(point) + " of " + label(world, target) + " is not implemented");
         push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::move, .object = target, .object_label = label(world, target), .door = door});
+        return {};
+    });
+    // Where a caller would stand for a target point of a vehicle: door_point's door of the kind
+    // nearest the caller, where a move to it would go if it started now.
+    add("Vector Actor::GetTargetPoint(GameObject*, TargetPoint)", [this](HostCall& call) -> Value {
+        const Entity target = placed_at(std::get<script::Object>(call.self).handle, "the target");
+        const Entity caller = placed_at(call.handle(0), "the caller");
+        const std::int32_t point = call.integer(1);
+        const std::optional<DoorKind> door = kind(target) == Kind::vehicle ? door_of(point) : std::nullopt;
+        if (!door) throw HostError(point_name(point) + " of " + label(world, target) + " is not implemented");
+        return make_vector(call, door_point(world, target, *door, world.registry.get<Position>(caller).value));
+    });
+    // Without its third argument, whose meaning is not known, as false (chosen without evidence).
+    add("void GameObject::PushActionMove(int, Vector)", [this](HostCall& call) -> Value {
+        const Entity entity = self(call);
+        if (kind(entity) != Kind::person && kind(entity) != Kind::vehicle) throw HostError(label(world, entity) + " cannot move");
+        push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::move, .target = point_of(call.arguments[1])});
+        return {};
+    });
+
+    // Flags and equipment. A flag whose bit in the map's object flags is not established fails
+    // the call rather than guess.
+    add("bool GameObject::IsFlagSet(int)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+        const std::int32_t value = call.integer(0);
+        for (std::size_t i = 0; i < std::size(object_flags); ++i) {
+            if (value != std::int32_t{1} << i) continue;
+            if (object_flags[i].second == 0) throw HostError("the bit of the map's object flags that is " + std::string(object_flags[i].first) + " has not been established");
+            const Flags* flags = world.registry.try_get<Flags>(entity);
+            return flags && (flags->bits & object_flags[i].second) != 0;
+        }
+        throw HostError("flag " + std::to_string(value) + " is not an OF_* constant");
+    });
+    add("bool GameObject::IsEquipped()", [this](HostCall& call) -> Value {
+        const Traits* traits = world.registry.try_get<Traits>(self(call));
+        return traits && traits->tool != Tool::none;
+    });
+    add("void GameObject::SetEquipment(int)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+        if (kind(entity) != Kind::person) throw HostError(label(world, entity) + " is not a person");
+        set_tool(world, entity, tool_of(call.integer(0)), "SetEquipment");
+        return {};
+    });
+    // Takes the tool from a vehicle at its equipment door, or from an object by its origin, when
+    // it starts; the command has walked the person there (World's equip).
+    add("void GameObject::PushActionGetEquipment(int, Actor*, int)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the person");
+        if (kind(entity) != Kind::person) throw HostError(label(world, entity) + " is not a person");
+        const Entity giver = placed_at(call.handle(1), "the giver");
+        const Tool tool = tool_of(call.integer(2));
+        if (tool == Tool::none) throw HostError("EQUIP_NONE is no equipment to get");
+        push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::equip, .object = giver, .object_label = label(world, giver), .tool = tool});
+        return {};
+    });
+    add("void GameObject::PushActionRemoveEquipment(int)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the person");
+        if (kind(entity) != Kind::person) throw HostError(label(world, entity) + " is not a person");
+        push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::unequip});
         return {};
     });
     add("void GameObject::PushActionTurnTo(int, Actor*)", [this](HostCall& call) -> Value {
@@ -2363,6 +2497,8 @@ std::string Session::capture() const {
         if (identity.mover) out += " class " + std::to_string(static_cast<int>(*identity.mover));
         if (registry.all_of<Selectable>(entity)) out += " selectable";
         if (const auto* traits = registry.try_get<Traits>(entity); traits && traits->role >= 0) out += " role " + std::to_string(traits->role);
+        if (const auto* traits = registry.try_get<Traits>(entity); traits && traits->tool != Tool::none) out += " tool " + std::to_string(static_cast<int>(traits->tool));
+        if (const auto* flags = registry.try_get<Flags>(entity)) out += " flags " + std::string(hex(flags->bits));
         if (const auto* faces = registry.try_get<Faces>(entity)) out += " facing " + bits(faces->value[0]) + " " + bits(faces->value[1]);
         if (const auto* inside = registry.try_get<Inside>(entity)) out += " inside " + spawn_of(inside->vehicle) + (inside->transport ? " transport" : " passenger");
         const auto* cabin = registry.try_get<Cabin>(entity);
@@ -2405,6 +2541,8 @@ std::string Session::capture() const {
                 case Action::Type::enter: out += " enter " + spawn_of(action.object); break;
                 case Action::Type::leave: out += " leave by " + spawn_of(action.object); break;
                 case Action::Type::turn: out += " turn toward " + spawn_of(action.object); break;
+                case Action::Type::equip: out += " equip " + std::to_string(static_cast<int>(action.tool)) + " from " + spawn_of(action.object); break;
+                case Action::Type::unequip: out += " unequip"; break;
                 }
                 if (action.started) out += " started " + std::to_string(action.started_ms) + " from " + bits(action.from);
                 if (action.route && !action.route->via.empty()) {

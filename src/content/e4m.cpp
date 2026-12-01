@@ -385,7 +385,9 @@ void type_data(ByteReader& reader, E4mObject& object) {
         reader.skip(10);
         path = wide(reader);
         wide(reader);
-        wide(reader);  // Empty or the name of another object on the map.
+        // Empty or the name of a person on the map: 579 of the 652 vehicles that name one hold
+        // the flag OF_PERSON_ENCLOSED, the traits dialog's Enclosed Person.
+        object.enclosed = wide(reader);
         reader.skip(8);
         break;
     case 16: {
@@ -455,7 +457,11 @@ E4mObject object(ByteReader& reader) {
     skip_list(reader, 4, "object list");
     reader.skip(4);
     skip_list(reader, 4, "object list");
-    reader.skip(10);
+    // A byte, the flags, a u32 that is -1 in every installed map and a byte. The flags start as
+    // the prototype's Flags: m01's plank holds its prototype's 160.
+    reader.skip(1);
+    result.flags = reader.u32();
+    reader.skip(5);
     skip_list(reader, 6, "object link");
     reader.skip(2);
     wide(reader);
