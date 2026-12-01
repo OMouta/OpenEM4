@@ -139,9 +139,11 @@ struct Session::State {
     struct Prototype {
         std::vector<std::string> commands;
         std::optional<content::MoverClass> mover;
-        std::vector<content::RouterBox> boxes;
-        std::string error, class_error, box_error;  // Why it gives no commands, no class, or no router boxes.
-        bool told_commands = false, told_class = false, told_boxes = false;
+        std::vector<content::RouterBox> boxes, physics;
+        // Why it gives no commands, no class, no router boxes, or no physics boxes.
+        std::string error, class_error, box_error, physics_error;
+        bool told_commands = false, told_class = false, told_boxes = false, told_physics = false;
+        std::optional<std::uint32_t> shape;  // Its body's shape in the world's collision world.
     };
     std::map<std::string, Prototype> prototypes;  // By logical path.
     // The names Game::GetActors was asked for, lower case. An ActorList's handle is an index here.
@@ -367,8 +369,13 @@ struct Session::State {
                 } catch (const content::Error& error) {
                     read.box_error = error.what();
                 }
+                try {
+                    read.physics = content::physics_boxes(file);
+                } catch (const content::Error& error) {
+                    read.physics_error = error.what();
+                }
             } catch (const content::Error& error) {
-                read.error = read.class_error = read.box_error = error.what();
+                read.error = read.class_error = read.box_error = read.physics_error = error.what();
             }
         }
         return found->second;
@@ -400,6 +407,31 @@ struct Session::State {
         read.told_boxes = true;
         return read.boxes;
     }
+
+    // The shape of the body an object of a prototype gets, if any. A person is an upright cylinder
+    // with the persons' walking radius and height: persons' physics is kept in another file or is
+    // a ragdoll. A vehicle is its physics boxes, or without any a cylinder with the vehicles'
+    // walking radius and height. Any other object is its physics boxes, or has no body (both
+    // chosen without evidence, probe 27).
+    std::optional<std::uint32_t> person_shape, vehicle_shape;
+    std::optional<std::uint32_t> shape_for(const std::string& logical, Kind kind) {
+        if (kind == Kind::person) {
+            if (!person_shape) person_shape = world.collision->shape({{}, person_agent.radius, person_agent.height});
+            return person_shape;
+        }
+        Prototype& read = prototype_of(logical);
+        // A file that cannot be read is told of once already, as giving no commands or class.
+        if (!read.physics_error.empty() && read.error.empty() && !read.told_physics) note(world, "prototype " + logical + " gives no physics boxes: " + read.physics_error);
+        read.told_physics = true;
+        if (!read.shape && !read.physics.empty()) read.shape = world.collision->shape({read.physics, 0, 0});
+        if (read.shape || kind != Kind::vehicle) return read.shape;
+        if (!vehicle_shape) vehicle_shape = world.collision->shape({{}, vehicle_agent.radius, vehicle_agent.height});
+        return vehicle_shape;
+    }
+
+    // Bodies for the objects the map places, in its order: built on a map with navigation, where
+    // movers go by routes and paths.
+    void build_collision(const std::vector<std::pair<Entity, const content::E4mObject*>>& placed);
 
     // What routes and paths read, built when a map has streets, virtual objects or paths: the
     // network, the areas with the terrain rules of Specs/terrain.xml, each person's and vehicle's
@@ -485,12 +517,13 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
     // whether an empty one means none or the prototype's is not known.
     std::size_t counts[6]{};
     floor = spawn(world, Identity{.kind = Kind::floor}, {}, {});
-    std::vector<std::pair<Entity, const content::E4mObject*>> movers;
+    std::vector<std::pair<Entity, const content::E4mObject*>> placed_all, movers;
     for (const content::E4mObject& placed : map.objects) {
         std::vector<std::string> commands = placed.commands.empty() ? commands_of(placed.prototype) : placed.commands;
         const Kind kind = kind_of(placed.type);
         ++counts[static_cast<int>(kind)];
         const Entity entity = spawn(world, Identity{.kind = kind, .map_id = placed.id, .name = placed.name, .prototype = placed.prototype, .mover = {}}, placed.position, std::move(commands));
+        placed_all.emplace_back(entity, &placed);
         if (kind == Kind::person || kind == Kind::vehicle) movers.emplace_back(entity, &placed);
         world.next_id = std::max(world.next_id, placed.id + 1);
     }
@@ -499,7 +532,10 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
     for (std::size_t i = 0; i < roots.size(); ++i) note(world, "root " + std::to_string(i) + " " + root_label(roots[i]));
     note(world, "step " + number(static_cast<double>(world.step_ms) / 1000) + " s, persons move " + number(world.person_speed) + " units/s, vehicles " +
                     number(world.vehicle_speed));
-    if (!map.streets.empty() || !map.virtual_objects.empty() || !map.paths.empty()) build_navigation(map, movers);
+    if (!map.streets.empty() || !map.virtual_objects.empty() || !map.paths.empty()) {
+        build_navigation(map, movers);
+        build_collision(placed_all);
+    }
     // A person or vehicle the map places inside a trigger is inside from the start and is not
     // reported (chosen without evidence; probe 17).
     for (const content::E4mShape& shape : map.triggers) {
@@ -576,6 +612,20 @@ void Session::State::build_navigation(const content::E4mMap& map, const std::vec
     world.navigation = std::move(navigation);
 }
 
+void Session::State::build_collision(const std::vector<std::pair<Entity, const content::E4mObject*>>& placed) {
+    world.collision = std::make_unique<Collision>();
+    std::size_t objects = 0, movers = 0;
+    for (const auto& [entity, object] : placed) {
+        const Kind of = kind(entity);
+        const std::optional<std::uint32_t> shape = shape_for(object->prototype, of);
+        if (!shape) continue;
+        embody(world, entity, *shape, object->rotation);
+        ++(of == Kind::person || of == Kind::vehicle ? movers : objects);
+    }
+    note(world, "collision: bodies for " + std::to_string(objects) + " objects and " + std::to_string(movers) + " persons and vehicles, " +
+                    std::to_string(world.collision->shapes()) + " shapes");
+}
+
 void Session::State::unload_world() {
     unload_asked = false;
     if (!runtime) return;
@@ -605,6 +655,8 @@ void Session::State::unload_world() {
     counted_ms = -1;
     issued = created = 0;
     prototypes.clear();
+    person_shape.reset();
+    vehicle_shape.reset();
     std::vector<std::string>().swap(actor_lists);
     click.reset();
     paused = false;
@@ -793,6 +845,10 @@ void Session::State::register_host() {
         std::vector<std::string> held = commands_of(prototype);
         const Entity entity = spawn(world, Identity{.kind = Kind::object, .map_id = world.next_id++, .name = std::string(call.text(1)), .prototype = prototype}, {}, std::move(held));
         note(world, "create " + label(world, entity) + " from " + prototype + " at " + text(world.registry.get<Position>(entity).value));
+        // Unturned at the origin, as it stands; an undo frees its body with its slot.
+        if (world.collision) {
+            if (const std::optional<std::uint32_t> shape = shape_for(prototype, Kind::object)) embody(world, entity, *shape, {1, 0, 0, 0, 1, 0, 0, 0, 1});
+        }
         return handle_of(entity);
     });
 
@@ -1065,15 +1121,30 @@ void Session::State::run_commands() {
 }
 
 void Session::State::tick() {
+    const auto start = std::chrono::steady_clock::now();
+    const std::chrono::nanoseconds physics_before = world.collision ? world.collision->cost().total : std::chrono::nanoseconds{};
     world.now_ms += world.step_ms;
     if (apply_routes(world) > 0) failed = true;
     advance(world);
+    // Jolt's broad phase catches up with the bodies that moved. No body is dynamic, so the step
+    // changes nothing a script can observe.
+    if (world.collision) world.collision->step(static_cast<float>(world.step_ms) / 1000);
     // A route job running in serial mode, on this thread, may have asked for an unload.
     checkpoint();
     check_triggers(world, [this](const std::string& trigger, Entity entity) { entered(trigger, entity); });
     const std::uint64_t started_before = world.next_timer;
     while (const std::optional<Timer> timer = fire_timer(world, started_before)) fire(*timer);
     run_commands();
+    if (!world.collision) return;
+    // Measured only. A tick an unload ends early is not counted.
+    const std::chrono::nanoseconds physics = world.collision->cost().total - physics_before;
+    const std::chrono::nanoseconds rest = std::chrono::steady_clock::now() - start - physics;
+    TickCosts& ticks = world.ticks;
+    ++ticks.ticks;
+    ticks.physics_total += physics;
+    ticks.physics_worst = std::max(ticks.physics_worst, physics);
+    ticks.rest_total += rest;
+    ticks.rest_worst = std::max(ticks.rest_worst, rest);
 }
 
 namespace {
@@ -1223,6 +1294,7 @@ std::string Session::capture() const {
         out += "entity " + std::to_string(identity.spawn) + " " + kinds[static_cast<int>(identity.kind)] + " #" + std::to_string(identity.map_id) + " '" + identity.name + "' '" +
                identity.prototype + "' at " + bits(registry.get<Position>(entity).value);
         if (identity.mover) out += " class " + std::to_string(static_cast<int>(*identity.mover));
+        if (const auto* faces = registry.try_get<Faces>(entity)) out += " facing " + bits(faces->value[0]) + " " + bits(faces->value[1]);
         if (const auto* commands = registry.try_get<Commands>(entity)) {
             out += " commands";
             for (const std::string& name : commands->names) out += " '" + name + "'";
@@ -1357,7 +1429,7 @@ std::string compare_line(std::string_view a, std::string_view b) {
         std::string_view word = x[i];
         while (!word.empty() && (word.front() == '{' || word.front() == '[')) word.remove_prefix(1);
         if (word == "at" || word == "to" || word == "from" || word == "via") floats = 3;
-        else if (word == "speeds") floats = 2;
+        else if (word == "speeds" || word == "facing") floats = 2;
         else if (word == "float" || word == "double") floats = 1;
     }
     return {};

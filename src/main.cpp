@@ -64,8 +64,9 @@ constexpr const char* usage =
     "      the mission, if given, and run its Start. At each --issue time, give the command to the\n"
     "      object, named or as #<map ID>, as a click on the floor at (x, y). At each --move time,\n"
     "      order the person or vehicle to (x, y) without a command. Print the trace after the given\n"
-    "      simulated time, then the host functions run and the route jobs with their cost. Exit 1\n"
-    "      if a callback failed.\n"
+    "      simulated time, then the host functions run, the route jobs with their cost and, on a map\n"
+    "      with navigation, the collision world's bodies and the time ticks spend in it. Exit 1 if\n"
+    "      a callback failed.\n"
     "      --frames drives the ticks from frames of real time at a steady rate, or at intervals of\n"
     "      0.1 to 120 ms with a 1.5 s stall every 40 frames, at game speed --speed (1 by default).\n"
     "      Without it, ticks run back to back. --workers runs route jobs on n threads, or with 0 on\n"
@@ -224,6 +225,14 @@ int run_scenario(const std::vector<std::string_view>& args) {
                     static_cast<unsigned long long>(routes.asked), static_cast<unsigned long long>(routes.discarded), static_cast<unsigned long long>(routes.straight),
                     static_cast<unsigned long long>(routes.by_street), static_cast<unsigned long long>(routes.over_ground), static_cast<unsigned long long>(routes.failed), mean,
                     ms(routes.street_worst), ground_mean, ms(routes.ground_worst));
+    }
+    if (const game::World& world = session.world(); world.collision && world.ticks.ticks > 0) {
+        const auto ms = [](std::chrono::nanoseconds time) { return std::chrono::duration<double, std::milli>(time).count(); };
+        const game::TickCosts& ticks = world.ticks;
+        const double count = static_cast<double>(ticks.ticks);
+        std::printf("collision: %zu static bodies, %zu movers, %zu shapes, %llu casts; a tick's physics mean %.3f ms, worst %.3f ms; the rest of the tick mean %.3f ms, worst %.3f ms\n",
+                    world.collision->stills(), world.collision->movers(), world.collision->shapes(), static_cast<unsigned long long>(world.collision->cost().casts),
+                    ms(ticks.physics_total) / count, ms(ticks.physics_worst), ms(ticks.rest_total) / count, ms(ticks.rest_worst));
     }
     if (digest) {
         const std::string capture = session.capture();

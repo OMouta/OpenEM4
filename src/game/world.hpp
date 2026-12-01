@@ -1,5 +1,6 @@
 #pragma once
 #include "content/terrain_rules.hpp"
+#include "game/collision.hpp"
 #include "game/navigation.hpp"
 #include "jobs/scheduler.hpp"
 #include <entt/entity/registry.hpp>
@@ -21,8 +22,9 @@
 // every change a script can observe. A move follows a route a job computes: over the streets for
 // a vehicle on a map that has them, over the walkable ground for a person and for a vehicle off
 // the streets on a map with navigation, otherwise a straight line at a fixed speed. Placed
-// objects follow their paths. Vehicle dynamics and physics are not modelled: a mover advances
-// along its route's points at its speed.
+// objects follow their paths. A mover advances along its route's points at its speed. On a map
+// with navigation, objects with a physics shape, persons and vehicles have bodies in a collision
+// world, which follow them. Vehicle dynamics and rigid bodies are not modelled.
 namespace game {
 // What a route is computed from, copied when it is asked for, so that the job reads nothing the
 // simulation goes on to change.
@@ -129,6 +131,17 @@ struct Actions {
 // world's lists and passes, but its slot stays taken until the callback is kept, so that an undo
 // brings it back under the same identifier and no object made meanwhile can take the slot.
 struct Removed {};
+// An object's body in the world's collision world: Jolt's identifier for it and its shape. Freed
+// with the entity's slot, so a deleted object an undo brings back keeps its body.
+struct Body {
+    std::uint32_t id = 0;
+    std::uint32_t shape = 0;
+};
+// Where a vehicle faces, on a map with a collision world: its placed model x axis seen from above,
+// then the way it last tried to move.
+struct Faces {
+    Facing value{1, 0};
+};
 // A person or vehicle following the path the map gives it, while its action queue is empty.
 struct PathFollow {
     std::uint32_t path = 0;  // Into Navigation::paths.
@@ -178,6 +191,13 @@ struct RouteCounts {
     std::chrono::nanoseconds street_total{}, street_worst{}, ground_total{}, ground_worst{};
 };
 
+// What ticks cost on a map with a collision world, the time spent in Jolt apart from the rest,
+// for measuring only.
+struct TickCosts {
+    std::uint64_t ticks = 0;
+    std::chrono::nanoseconds physics_total{}, physics_worst{}, rest_total{}, rest_worst{};
+};
+
 // The world of one loaded map. One World serves every load of a session: unloading empties it
 // and keeps the registry, whose versions then make every identifier of the unloaded world
 // invalid, also once the next world reuses its slots.
@@ -208,7 +228,11 @@ struct World {
     // The terrain rule each area is set to now, or -1. Replaced whole on a change, so that a route
     // job keeps the vector it was asked with.
     std::shared_ptr<const std::vector<std::int32_t>> terrains;
+    // The bodies of objects with a physics shape and of persons and vehicles, on a map with
+    // navigation, where movers go by routes and paths. Null otherwise.
+    std::unique_ptr<Collision> collision;
     RouteCounts routes;
+    TickCosts ticks;
     std::vector<Timer> timers;
     std::uint32_t next_action = 1;
     std::uint64_t next_timer = 1;
@@ -236,6 +260,9 @@ std::string lower(std::string_view text);
 void clear(World& world);
 
 Entity spawn(World& world, Identity identity, Vec3 position, std::vector<std::string> commands);
+// Gives an entity a body of a shape in the world's collision world: kinematic for a person or
+// vehicle, static otherwise, turned by rotation's rows; a vehicle faces its rotation's x axis.
+void embody(World& world, Entity entity, std::uint32_t shape, const std::array<float, 9>& rotation);
 // Deletes an entity with its actions, each traced as removed, and discards its route if one is
 // asked for. Its handle fails from then on. Inside a callback its slot stays taken until the
 // callback is kept (Removed).
@@ -264,8 +291,9 @@ void settle(World& world);
 // where it is.
 std::size_t apply_routes(World& world);
 // Moves and waits progress to the world's time, and those done finish and are removed; an
-// object with no action follows its path. Entities in spawn order; an object reaching the open
-// end of a path that deletes is deleted.
+// object with no action follows its path. Entities in spawn order, each mover's body following it
+// before the next entity's turn; an object reaching the open end of a path that deletes is
+// deleted.
 void advance(World& world);
 
 // Sets the terrain of an area (an index into the navigation's areas) or the class of an object,

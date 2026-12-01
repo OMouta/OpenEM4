@@ -121,11 +121,10 @@ public:
     bool failed() const;
 
     // The world's state as scripts can observe it, as text: simulated time and the next numbers;
-    // entities in spawn order with their components, class, the path each follows and action
-    // queues with the points of routes over streets; each area's terrain; who is inside each
-    // trigger; timers in start order; commands not yet run; the command and mission parts; and
-    // each loaded file's variables. Floats are written as
-    // their bits. Handles are written as the spawn number of what they name, so the bytes hold
+    // entities in spawn order with their components, class, a vehicle's facing, the path each
+    // follows and action queues with the points of routes over streets; each area's terrain; who
+    // is inside each trigger; timers in start order; commands not yet run; the command and mission
+    // parts; and each loaded file's variables. Floats are written as their bits. Handles are written as the spawn number of what they name, so the bytes hold
     // no address, identifier slot, hash order or wall-clock time. For comparing runs and
     // platforms; it is not a save. What a pointer points at is not written, only its element.
     std::string capture() const;
@@ -146,7 +145,7 @@ std::uint64_t digest(std::string_view bytes);
 inline constexpr float position_tolerance = 0.01f;
 
 // Compares two captures: every float or double, written as its bits after "at", "to", "from",
-// "via", "speeds", "float" or "double", within position_tolerance, and every other byte exactly. Returns
-// nothing if they agree, or the first line that differs and why.
+// "via", "speeds", "facing", "float" or "double", within position_tolerance, and every other byte
+// exactly. Returns nothing if they agree, or the first line that differs and why.
 std::string compare_captures(std::string_view expected, std::string_view actual);
 }

@@ -232,10 +232,27 @@ Action* asking(World& world, Entity entity) {
     return actions && actions->queue.front().requested ? &actions->queue.front() : nullptr;
 }
 
-// Frees an entity's slot. Its version moves on, so every handle to it fails from now on.
+// Frees an entity's slot and its body. Its version moves on, so every handle to it fails from now
+// on.
 void destroy(World& world, Entity entity) {
     for (Trigger& trigger : world.triggers) std::erase(trigger.inside, entity);
+    if (const Body* body = world.registry.try_get<Body>(entity)) world.collision->remove(body->id);
     world.registry.destroy(entity);
+}
+
+// Moves an entity's body to where the entity stands, from where it stood; a vehicle that moved
+// turns to face the way it went.
+void carry(World& world, Entity entity, Vec3 from) {
+    const Body* body = world.registry.try_get<Body>(entity);
+    if (!body) return;
+    const Vec3 at = world.registry.get<Position>(entity).value;
+    Facing facing{1, 0};
+    if (auto* faces = world.registry.try_get<Faces>(entity)) {
+        const std::array<double, 3> way{static_cast<double>(at[0]) - from[0], static_cast<double>(at[1]) - from[1], 0};
+        if (const std::optional<Facing> along = facing_along(way)) faces->value = *along;
+        facing = faces->value;
+    }
+    world.collision->move(body->id, at, facing);
 }
 
 bool made_by(const Journal& journal, Entity entity) { return std::ranges::find(journal.created, entity) != journal.created.end(); }
@@ -341,8 +358,11 @@ void clear(World& world) {
             note(world, "discard route for " + label(world, entity) + " action " + std::to_string(move->id) + ": the world is unloading");
         }
     }
-    // Destroying an entity bumps its slot's version, which the registry keeps.
+    // Destroying an entity bumps its slot's version, which the registry keeps. The collision world
+    // goes whole with its bodies.
     world.registry.clear();
+    world.collision.reset();
+    world.ticks = {};
     for (auto&& [id, storage] : world.registry.storage()) storage.shrink_to_fit();
     std::vector<Entity>().swap(world.spawned);
     world.names.clear();
@@ -373,6 +393,15 @@ Entity spawn(World& world, Identity identity, Vec3 position, std::vector<std::st
         changed(world);
     }
     return entity;
+}
+
+void embody(World& world, Entity entity, std::uint32_t shape, const std::array<float, 9>& rotation) {
+    const Kind kind = world.registry.get<Identity>(entity).kind;
+    const bool mover = kind == Kind::person || kind == Kind::vehicle;
+    const Facing facing = kind == Kind::vehicle ? facing_of(rotation) : Facing{1, 0};
+    if (kind == Kind::vehicle) world.registry.emplace<Faces>(entity, facing);
+    const std::uint32_t id = world.collision->add(static_cast<std::uint64_t>(entity), shape, mover, world.registry.get<Position>(entity).value, rotation, facing);
+    world.registry.emplace<Body>(entity, id, shape);
 }
 
 void remove_object(World& world, Entity entity) {
@@ -544,46 +573,57 @@ std::size_t apply_routes(World& world) {
     return failures;
 }
 
+namespace {
+// An entity's tick: its current action progresses, and one that is done finishes; an object with
+// no action follows its path.
+void progress(World& world, Entity entity) {
+    auto* actions = world.registry.try_get<Actions>(entity);
+    if (!actions) {
+        // Path following waits while the object has actions, and goes on from where it then
+        // stands toward the point it made for (chosen without evidence, probe 21).
+        if (auto* following = world.registry.try_get<PathFollow>(entity)) follow(world, entity, *following);
+        return;
+    }
+    if (!actions->queue.front().started) return;
+    Action& action = actions->queue.front();
+    Vec3& position = world.registry.get<Position>(entity).value;
+    bool done = false;
+    if (action.type == Action::Type::move && action.route && !action.route->via.empty()) {
+        done = drive(world, entity, action, *action.route);
+    } else if (action.type == Action::Type::move) {
+        if (!action.route) return;
+        const Route& route = *action.route;
+        const double travelled = static_cast<double>(speed(world, entity)) * static_cast<double>(world.now_ms - action.started_ms) / 1000;
+        done = travelled >= route.length;
+        if (done) {
+            position = route.to;
+        } else {
+            const double fraction = travelled / route.length;
+            for (std::size_t i = 0; i < 3; ++i) {
+                const double moved = route.offset[i] * fraction;
+                position[i] = static_cast<float>(route.from[i] + moved);
+            }
+        }
+    } else {
+        done = world.now_ms - action.started_ms >= action.remaining_ms;
+    }
+    if (!done) return;
+    std::string line = "finish " + label(world, entity) + " action " + std::to_string(action.id);
+    note(world, action.type == Action::Type::move ? line + " move at " + text(position) : line + " wait");
+    actions->queue.pop_front();
+    if (actions->queue.empty()) world.registry.erase<Actions>(entity);
+}
+}
+
 void advance(World& world) {
     // The end of a path can delete an object, so the pass runs over a copy of the list.
     const std::vector<Entity> pass = world.spawned;
     for (const Entity entity : pass) {
         if (!alive(world, entity)) continue;
-        auto* actions = world.registry.try_get<Actions>(entity);
-        if (!actions) {
-            // Path following waits while the object has actions, and goes on from where it then
-            // stands toward the point it made for (chosen without evidence, probe 21).
-            if (auto* following = world.registry.try_get<PathFollow>(entity)) follow(world, entity, *following);
-            continue;
-        }
-        if (!actions->queue.front().started) continue;
-        Action& action = actions->queue.front();
-        Vec3& position = world.registry.get<Position>(entity).value;
-        bool done = false;
-        if (action.type == Action::Type::move && action.route && !action.route->via.empty()) {
-            done = drive(world, entity, action, *action.route);
-        } else if (action.type == Action::Type::move) {
-            if (!action.route) continue;
-            const Route& route = *action.route;
-            const double travelled = static_cast<double>(speed(world, entity)) * static_cast<double>(world.now_ms - action.started_ms) / 1000;
-            done = travelled >= route.length;
-            if (done) {
-                position = route.to;
-            } else {
-                const double fraction = travelled / route.length;
-                for (std::size_t i = 0; i < 3; ++i) {
-                    const double moved = route.offset[i] * fraction;
-                    position[i] = static_cast<float>(route.from[i] + moved);
-                }
-            }
-        } else {
-            done = world.now_ms - action.started_ms >= action.remaining_ms;
-        }
-        if (!done) continue;
-        std::string line = "finish " + label(world, entity) + " action " + std::to_string(action.id);
-        note(world, action.type == Action::Type::move ? line + " move at " + text(position) : line + " wait");
-        actions->queue.pop_front();
-        if (actions->queue.empty()) world.registry.erase<Actions>(entity);
+        const Vec3 from = world.registry.get<Position>(entity).value;
+        progress(world, entity);
+        // A mover's body follows it before the next entity takes its step.
+        if (world.collision && alive(world, entity) && world.registry.get<Position>(entity).value != from) carry(world, entity, from);
     }
     settle(world);
 }

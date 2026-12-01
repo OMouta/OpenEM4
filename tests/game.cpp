@@ -2848,8 +2848,8 @@ TEST_CASE("Terrain rates each class: rough ground closed to cars slows trucks, a
     game::Session session({root.path}, map, "rough");
     session.load_commands();
     game::World& world = session.world();
-    REQUIRE(session.capture().find("entity 1 vehicle #301 'car' 'mod:Prototypes/car.e4p' at c4ed8000 c2c80000 c4438000 class 1 commands") != std::string::npos);
-    REQUIRE(session.capture().find("entity 2 vehicle #302 'truck' 'mod:Prototypes/truck.e4p' at c4ed8000 c2c80000 c4438000 class 2 commands") != std::string::npos);
+    REQUIRE(session.capture().find("entity 1 vehicle #301 'car' 'mod:Prototypes/car.e4p' at c4ed8000 c2c80000 c4438000 class 1 facing 3f800000 00000000 commands") != std::string::npos);
+    REQUIRE(session.capture().find("entity 2 vehicle #302 'truck' 'mod:Prototypes/truck.e4p' at c4ed8000 c2c80000 c4438000 class 2 facing 3f800000 00000000 commands") != std::string::npos);
 
     SECTION("the car goes round, the truck through at half speed") {
         issue_now(session, "Walk", "car", -500, -100);
@@ -3166,6 +3166,67 @@ TEST_CASE("A vehicle drives round a building to reach the street") {
     REQUIRE(position(session, "car") == game::Vec3{500, -150, -782});
 }
 
+TEST_CASE("Objects with a physics shape, persons and vehicles have bodies, which go with deletes, undos and unloads") {
+    const Root root("openem4-game-bodies");
+    root.write("Game/Command/rules.script", std::string(rules) + R"(
+object Undone : CommandScript
+{
+	Undone() { SetValidTargets(ACTOR_FLOOR); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Game::RemoveGameObject(gKept);
+		Game::CreateObject("mod:Prototypes/box.e4p", "box");
+		gKept->PushActionWait(ACTION_NEWLIST, 1.f);
+	}
+};
+)");
+    put(root, "Prototypes/crate.e4p", wall_file("mod:Prototypes/crate.e4p", 60, 60, 40));
+    put(root, "Prototypes/box.e4p", wall_file("mod:Prototypes/box.e4p", 30, 30, 30));
+    // A path gives the map navigation, and so a collision world; yard's walker, van and crate stand
+    // off it.
+    content::E4mMap map = yard();
+    content::E4mPath road{};
+    road.name = "Road";
+    road.points = {{3000, 3000, -782}, {4000, 3000, -782}};
+    road.lane_offsets = {100};
+    road.speed = 8;
+    map.paths = {road};
+    game::Session session({root.path}, map, "bodies");
+    session.load_commands();
+    game::World& world = session.world();
+    REQUIRE(std::ranges::find(world.trace, "0.000 collision: bodies for 1 objects and 2 persons and vehicles, 3 shapes") != world.trace.end());
+    const auto bodies = [&] { return std::pair(world.collision->stills(), world.collision->movers()); };
+    REQUIRE(bodies() == std::pair<std::size_t, std::size_t>(1, 2));
+    // The van has no prototype file, so a cylinder; it faces its rotation's x axis, here none.
+    REQUIRE(session.capture().find("entity 2 vehicle #102 'van' 'mod:Prototypes/van.e4p' at 43fa0000 43fa0000 c4438000 class 1 facing 3f800000 00000000 commands 'Walk'\n") != std::string::npos);
+
+    issue_now(session, "Make", "walker", 0, 0);
+    REQUIRE(bodies() == std::pair<std::size_t, std::size_t>(2, 2));
+    issue_now(session, "Take", "walker", "crate");
+    REQUIRE(bodies() == std::pair<std::size_t, std::size_t>(1, 2));
+
+    // A callback that deletes the van and creates a box, then fails: the box's body goes with it,
+    // and the van comes back with the body it kept.
+    issue_now(session, "KeepTarget", "walker", "van");
+    const std::size_t before = world.trace.size();
+    issue_now(session, "Undone", "walker", 0, 0);
+    REQUIRE(lines_from(world, before, false).back() == "rollback 2 changes");
+    REQUIRE(bodies() == std::pair<std::size_t, std::size_t>(1, 2));
+    REQUIRE(world.registry.all_of<game::Body>(session.find_object("van")));
+    issue_now(session, "Vanish", "walker", 0, 0);
+    REQUIRE(bodies() == std::pair<std::size_t, std::size_t>(1, 1));
+
+    session.unload_world();
+    REQUIRE(world.collision == nullptr);
+    REQUIRE(world.registry.storage<game::Body>().empty());
+    // The next world has the bodies a fresh one has.
+    session.load_world({root.path}, map, "bodies");
+    REQUIRE(bodies() == std::pair<std::size_t, std::size_t>(1, 2));
+    // A map without navigation has no collision world.
+    session.load_world({root.path}, yard(), "yard");
+    REQUIRE(world.collision == nullptr);
+}
+
 TEST_CASE("Routes, detours, gates and paths give the same trace and captures serially and on any number of workers") {
     using std::chrono::nanoseconds;
     const Root root("openem4-game-routes-workers");
@@ -3335,8 +3396,9 @@ TEST_CASE("Installed MoveTo walks a mission 01 worker into both of the map's tri
     game::Session session(roots, mission_01(roots), "mod:Maps/m01.e4m");
     REQUIRE(session.world().trace[4] == "0.000 following paths: persons 34, vehicles 1; naming a path the map lacks 0");
     REQUIRE(session.world().trace[5] == "0.000 walkable ground: 711 router boxes of 606 objects; persons 143 tiles, 1761 polygons; vehicles 72 tiles, 1400 polygons");
-    REQUIRE(session.world().trace[6] == "0.000 trigger 'target_church': 4 points, 6 inside");
-    REQUIRE(session.world().trace[7] == "0.000 trigger 'move_plank': 4 points, 1 inside");
+    REQUIRE(session.world().trace[6] == "0.000 collision: bodies for 633 objects and 106 persons and vehicles, 151 shapes");
+    REQUIRE(session.world().trace[7] == "0.000 trigger 'target_church': 4 points, 6 inside");
+    REQUIRE(session.world().trace[8] == "0.000 trigger 'move_plank': 4 points, 1 inside");
     session.load_commands();
     session.load_mission("mod:Scripts/Game/Mission/1.script");
     session.issue("MoveTo", "worker01", -800, 1100, 1000);
