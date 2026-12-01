@@ -4,6 +4,7 @@
 #include "content/packed.hpp"
 #include "content/effect.hpp"
 #include "content/prototype.hpp"
+#include "content/terrain_rules.hpp"
 #include "content/tga.hpp"
 #include "content/xml.hpp"
 #include "content/vmo.hpp"
@@ -28,6 +29,7 @@
 #include <filesystem>
 #include <fstream>
 #include <numbers>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <stdexcept>
@@ -2495,6 +2497,68 @@ TEST_CASE("A particle prototype loads the effect its ModelName names, as a map o
                         ContainsSubstring("mod:Prototypes/Objects/puffs.e4p: mod:Emitters/puffs.xml: layer 1 has no Type"));
 }
 
+namespace {
+// Two terrains, spaced as the installed file is, with a space before one equals sign.
+constexpr std::string_view terrain_rules_text =
+    "<terrains>\r\n"
+    "\t<terrain name=\"Shallow Ford\">\r\n"
+    "\t\t<car value=\"0.0\" />\r\n"
+    "\t\t<boat value =\"1.0\" />\r\n"
+    "\t\t<track value=\"0.3\" />\t\t\r\n"
+    "\t</terrain>\r\n"
+    "\t\r\n"
+    "\t<terrain name=\"Open\">\r\n"
+    "\t\t<anything value=\"1.0\" />\r\n"
+    "\t\t<traffic value=\"0.5\" />\r\n"
+    "\t</terrain>\r\n"
+    "</terrains>\r\n";
+}
+
+TEST_CASE("Terrain rules rate mover classes, and a prototype's TerrainClass selects its class") {
+    const std::vector<content::TerrainRule> rules = content::read_terrain_rules(utf16(terrain_rules_text).data);
+    const auto factor = [](const content::TerrainRule& rule, content::MoverClass mover) { return rule.factors[static_cast<std::size_t>(mover)]; };
+    REQUIRE(rules.size() == 2);
+    REQUIRE(rules[0].name == "Shallow Ford");
+    REQUIRE(factor(rules[0], content::MoverClass::car) == 0.0f);
+    REQUIRE(factor(rules[0], content::MoverClass::boat) == 1.0f);
+    REQUIRE(factor(rules[0], content::MoverClass::track) == 0.3f);
+    REQUIRE_FALSE(factor(rules[0], content::MoverClass::truck));
+    REQUIRE(rules[1].name == "Open");
+    REQUIRE(factor(rules[1], content::MoverClass::anything) == 1.0f);
+    REQUIRE(factor(rules[1], content::MoverClass::traffic) == 0.5f);
+    REQUIRE(std::ranges::count_if(rules[1].factors, [](const std::optional<float>& value) { return value.has_value(); }) == 2);
+
+    const auto error = [](std::string_view text) { return error_from([&] { content::read_terrain_rules(utf16(text).data); }); };
+    REQUIRE_THAT(error("<terrain name=\"Road\"/>"), ContainsSubstring("expected <terrains>"));
+    REQUIRE_THAT(error("<terrains><rule name=\"Road\"/></terrains>"), ContainsSubstring("terrain 1 is a <rule> element"));
+    REQUIRE_THAT(error("<terrains><terrain/></terrains>"), ContainsSubstring("terrain 1 has no name"));
+    REQUIRE_THAT(error("<terrains><terrain name=\"Road\"/><terrain name=\"Road\"/></terrains>"), ContainsSubstring("terrain 'Road' is listed twice"));
+    REQUIRE_THAT(error("<terrains><terrain name=\"Road\"><hovercraft value=\"1.0\"/></terrain></terrains>"), ContainsSubstring("rates an unknown class 'hovercraft'"));
+    REQUIRE_THAT(error("<terrains><terrain name=\"Road\"><car value=\"1\"/><car value=\"1\"/></terrain></terrains>"), ContainsSubstring("rates car twice"));
+    for (const std::string_view value : {"1.5", "-1", "fast", ""}) {
+        REQUIRE_THAT(error("<terrains><terrain name=\"Road\"><car value=\"" + std::string(value) + "\"/></terrain></terrains>"),
+                     ContainsSubstring("terrain 'Road' has no value from 0 to 1 for car"));
+    }
+
+    // A prototype carrying only a TerrainClass, as the base game's prototypes all carry one.
+    const auto prototype = [](std::int32_t terrain_class) {
+        Bytes file;
+        file.text(u"mod:Prototypes/Vehicles/Water Craft/barge.e4p").u32(1);
+        file.open(u"Prototype", 0).u32(1).integer(u"TerrainClass", terrain_class);
+        return content::read_e4p(file.data);
+    };
+    REQUIRE(content::mover_class(prototype(0)) == content::MoverClass::anything);
+    REQUIRE(content::mover_class(prototype(6)) == content::MoverClass::ship);
+    REQUIRE(content::mover_class(prototype(10)) == content::MoverClass::squad);
+    REQUIRE(content::mover_class(prototype(15)) == content::MoverClass::traffic);
+    REQUIRE_THROWS_WITH(content::mover_class(prototype(16)), ContainsSubstring("mod:Prototypes/Vehicles/Water Craft/barge.e4p has TerrainClass 16, not 0 to 15"));
+    REQUIRE_THROWS_WITH(content::mover_class(prototype(-1)), ContainsSubstring("has TerrainClass -1, not 0 to 15"));
+    Bytes none;
+    none.text(u"mod:Prototypes/Props/crate.e4p").u32(1);
+    none.open(u"Prototype", 0).u32(0);
+    REQUIRE_THROWS_WITH(content::mover_class(content::read_e4p(none.data)), ContainsSubstring("mod:Prototypes/Props/crate.e4p has no integer TerrainClass"));
+}
+
 // Needs a lawful installation. Set OPENEM4_GAME_DATA to its Data directory to run it.
 TEST_CASE("The installed ambulance loads with four wheels and two animated doors") {
     const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
@@ -2587,6 +2651,10 @@ TEST_CASE("Every reader returns or rejects each truncated or altered fixture wit
     SECTION("Emitter XML") {
         const Bytes fixture = utf16(puffs_text);
         REQUIRE(sweep(fixture.data, heap_for(fixture.data, text_heap), [](std::span<const std::byte> data) { content::read_effect(data); }) == "");
+    }
+    SECTION("Terrain rules XML") {
+        const Bytes fixture = utf16(terrain_rules_text);
+        REQUIRE(sweep(fixture.data, heap_for(fixture.data, text_heap), [](std::span<const std::byte> data) { content::read_terrain_rules(data); }) == "");
     }
     SECTION("TGA, plain and run-length encoded") {
         // A pixel takes 4 bytes of RGBA, and a run-length packet of 4 bytes can cover 128 of them.
