@@ -1300,6 +1300,11 @@ std::string Session::capture() const {
             for (const std::string& name : commands->names) out += " '" + name + "'";
         }
         out += "\n";
+        if (const auto* waiting = registry.try_get<Waiting>(entity)) {
+            out += "  waiting behind " + (waiting->behind ? spawn_of(*waiting->behind) : std::string("none")) + " since " + std::to_string(waiting->since_ms) + " through";
+            for (const Entity other : waiting->through) out += " " + spawn_of(other);
+            out += "\n";
+        }
         if (const auto* following = registry.try_get<PathFollow>(entity)) {
             out += "  path '" + world.navigation->paths[following->path].name + "'" + (following->reverse ? " reverse" : " forward") + " next " + std::to_string(following->next) + "\n";
         }

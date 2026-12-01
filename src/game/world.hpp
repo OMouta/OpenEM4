@@ -142,6 +142,13 @@ struct Body {
 struct Faces {
     Facing value{1, 0};
 };
+// A mover held behind another in its way since a time, or going through others, or both (advance
+// states the rule).
+struct Waiting {
+    std::optional<Entity> behind;  // None when nothing holds it.
+    std::int64_t since_ms = 0;
+    std::vector<Entity> through;  // In the order it began to go through them.
+};
 // A person or vehicle following the path the map gives it, while its action queue is empty.
 struct PathFollow {
     std::uint32_t path = 0;  // Into Navigation::paths.
@@ -231,6 +238,12 @@ struct World {
     // The bodies of objects with a physics shape and of persons and vehicles, on a map with
     // navigation, where movers go by routes and paths. Null otherwise.
     std::unique_ptr<Collision> collision;
+    // How far, in map units along its way, a mover stops short of touching another mover in its
+    // way: about 31 cm. Chosen without evidence (probe 27).
+    double contact_gap = 20;
+    // How long a mover waits behind one that stands, with no orders and no path, before it goes
+    // through it. Chosen without evidence (probe 27).
+    std::int64_t stand_ms = 5000;
     RouteCounts routes;
     TickCosts ticks;
     std::vector<Timer> timers;
@@ -294,6 +307,23 @@ std::size_t apply_routes(World& world);
 // object with no action follows its path. Entities in spawn order, each mover's body following it
 // before the next entity's turn; an object reaching the open end of a path that deletes is
 // deleted.
+//
+// Contact, on a map with a collision world, for a mover on a route over streets or ground or on a
+// path (a straight move, as a helicopter's, goes through): its shape, a vehicle's turned to the way
+// it goes, sweeps that way, as far as its step this tick plus contact_gap unless the step ends its
+// move. The first person or vehicle it would touch, by distance and then spawn order, holds it
+// contact_gap short of touching, measured along the sweep, and it waits there (Waiting), traced
+// as "halt"; a mover it overlaps already is not in its way. When nothing holds it, it goes on,
+// traced as "go on". It goes through the one in its way, traced as "pass", until it overlaps it or
+// is clear: when that one waits and following who waits for whom leads back to it, so that no
+// movers wait on each other forever, if it is the first of that ring in spawn order; and when that
+// one stands, with no orders and no path, and has held it for stand_ms, so that a parked car or a
+// person standing in a lane holds traffic for a while and not for good. A mover that does not try
+// to move in a tick stops waiting without a line. The movers that took their step this tick stand
+// where they went, the others where they stood. Halting and going on follow the answer the
+// installed missions' OnCheckMoveCollision gives unless a mission needs another,
+// MCC_HALT_CONTINUE; the shapes, the sweep, the gap, the ring and the wait behind a standing mover
+// are chosen without evidence (probe 27).
 void advance(World& world);
 
 // Sets the terrain of an area (an index into the navigation's areas) or the class of an object,

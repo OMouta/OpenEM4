@@ -171,27 +171,147 @@ double tick_distance(const World& world, double speed) {
     return per_ms * static_cast<double>(world.step_ms);
 }
 
-// A tick along a route's points, at the mover's speed scaled by the terrain it stands in.
-// Returns whether it arrived.
-bool drive(World& world, Entity entity, Action& action, const Route& route) {
+// Whether a mover goes through the one in its way: that one waits, following who waits for whom
+// from it leads back to the mover, and the mover is the first of that ring in spawn order.
+bool goes_through(const World& world, Entity entity, Entity blocker) {
+    const Registry& registry = world.registry;
+    std::vector<Entity> ring{blocker};
+    for (Entity at = blocker;;) {
+        const Waiting* waiting = registry.try_get<Waiting>(at);
+        if (!waiting || !waiting->behind || !alive(world, *waiting->behind)) return false;
+        const Entity next = *waiting->behind;
+        if (next == entity) {
+            const std::uint64_t first = registry.get<Identity>(entity).spawn;
+            return std::ranges::none_of(ring, [&](Entity other) { return registry.get<Identity>(other).spawn < first; });
+        }
+        // A ring the mover is not part of.
+        if (std::ranges::find(ring, next) != ring.end()) return false;
+        ring.push_back(next);
+        at = next;
+    }
+}
+
+// Whether a mover stands: it has no orders and follows no path.
+bool stands(const World& world, Entity entity) { return !world.registry.all_of<Actions>(entity) && !world.registry.all_of<PathFollow>(entity); }
+
+// How far a mover may go of the step from where it stands to at, distance along its way, under
+// the contact rule advance states: the mover that holds it, if any, the movers it goes through,
+// and those it begins to go through now, with why.
+struct Clearance {
+    double distance = 0;
+    std::optional<Entity> behind;
+    std::vector<Entity> through;
+    std::vector<std::pair<Entity, std::string>> began;
+};
+
+Clearance clearance(World& world, Entity entity, Vec3 at, double distance, bool ends) {
+    Clearance result{distance};
+    const Vec3 from = world.registry.get<Position>(entity).value;
+    std::array<double, 3> chord{};
+    double length = 0;
+    for (std::size_t i = 0; i < 3; ++i) {
+        chord[i] = static_cast<double>(at[i]) - from[i];
+        const double square = chord[i] * chord[i];
+        length += square;
+    }
+    length = std::sqrt(length);
+    const double reach = ends ? length : length + world.contact_gap;
+    std::array<double, 3> way{};
+    for (std::size_t i = 0; i < 3; ++i) {
+        const double along = chord[i] / length;
+        way[i] = along * reach;
+    }
+    Facing facing{1, 0};
+    if (const Faces* faces = world.registry.try_get<Faces>(entity)) facing = facing_along(chord).value_or(faces->value);
+    std::vector<Collision::Hit> hits = world.collision->sweep(world.registry.get<Body>(entity).id, facing, way, [&](std::uint64_t other) { return alive(world, static_cast<Entity>(other)); });
+    const auto spawn = [&](std::uint64_t other) { return world.registry.get<Identity>(static_cast<Entity>(other)).spawn; };
+    std::ranges::sort(hits, [&](const Collision::Hit& a, const Collision::Hit& b) { return a.distance != b.distance ? a.distance < b.distance : spawn(a.entity) < spawn(b.entity); });
+    const Waiting* waiting = world.registry.try_get<Waiting>(entity);
+    // It keeps going through those it went through before that its shape still meets ahead.
+    if (waiting) {
+        for (const Entity other : waiting->through) {
+            if (std::ranges::any_of(hits, [&](const Collision::Hit& hit) { return static_cast<Entity>(hit.entity) == other; })) result.through.push_back(other);
+        }
+    }
+    for (const Collision::Hit& hit : hits) {
+        if (hit.distance >= reach) continue;
+        const auto other = static_cast<Entity>(hit.entity);
+        if (result.behind || std::ranges::find(result.through, other) != result.through.end()) continue;
+        std::string why;
+        if (goes_through(world, entity, other)) {
+            why = "each waits for the other";
+        } else if (waiting && waiting->behind == other && stands(world, other) && world.now_ms - waiting->since_ms >= world.stand_ms) {
+            why = "it has stood in the way " + seconds(world.now_ms - waiting->since_ms) + " s";
+        }
+        if (!why.empty()) {
+            result.through.push_back(other);
+            result.began.emplace_back(other, std::move(why));
+            continue;
+        }
+        result.behind = other;
+        result.distance = std::max(0.0, std::min(distance, hit.distance - world.contact_gap));
+    }
+    return result;
+}
+
+// Records whether a mover waits after its step and traces each change.
+void wait_or_go(World& world, Entity entity, const Clearance& clear) {
+    const Waiting* waiting = world.registry.try_get<Waiting>(entity);
+    for (const auto& [other, why] : clear.began) note(world, "pass " + label(world, entity) + " through " + label(world, other) + ": " + why);
+    if (!clear.behind && clear.through.empty()) {
+        if (!waiting) return;
+        world.registry.remove<Waiting>(entity);
+        note(world, "go on " + label(world, entity));
+        return;
+    }
+    const bool held_before = waiting && clear.behind && waiting->behind == clear.behind;
+    if (clear.behind && !held_before) note(world, "halt " + label(world, entity) + " behind " + label(world, *clear.behind) + " at " + text(world.registry.get<Position>(entity).value));
+    world.registry.emplace_or_replace<Waiting>(entity, clear.behind, held_before ? waiting->since_ms : world.now_ms, clear.through);
+}
+
+// Whether contact applies to a mover's step this tick: on a map with a collision world, for a
+// mover with a body that moves.
+bool in_contact(const World& world, Entity entity, Vec3 from, Vec3 at) { return world.collision && world.registry.all_of<Body>(entity) && at != from; }
+
+// A tick along a route's points, at the mover's speed scaled by the terrain it stands in, no
+// nearer to a mover in its way than the contact rule lets it. Returns whether it arrived; tried
+// is set when the contact rule was applied.
+bool drive(World& world, Entity entity, Action& action, const Route& route, bool& tried) {
     Vec3& position = world.registry.get<Position>(entity).value;
     const content::MoverClass mover = *world.registry.get<Identity>(entity).mover;
     const Ground ground = ground_at(world, mover, position);
-    double distance = tick_distance(world, static_cast<double>(speed(world, entity)) * ground.factor);
+    const double step = tick_distance(world, static_cast<double>(speed(world, entity)) * ground.factor);
+    double distance = step;
     Vec3 at = position;
     std::uint32_t next = action.next;
-    const bool arrived = chase(at, next, route.via, distance);
+    bool arrived = chase(at, next, route.via, distance);
     if (!may_enter(world, mover, ground, at, route.terrains.get())) return false;
+    if (!in_contact(world, entity, position, at)) {
+        position = at;
+        action.next = next;
+        return arrived;
+    }
+    tried = true;
+    const Clearance clear = clearance(world, entity, at, step - distance, arrived);
+    if (clear.behind) {
+        at = position;
+        next = action.next;
+        double allowed = clear.distance;
+        arrived = chase(at, next, route.via, allowed);
+    }
     position = at;
     action.next = next;
+    wait_or_go(world, entity, clear);
     return arrived;
 }
 
 // A tick along a path. A vehicle drives its lane as traffic does, at the terrain's factor, and
 // stops short of an area closed to its class; a person walks the path's points and ignores
-// terrain. At the open end of a forward or backward path the object is deleted if the path says
-// so and otherwise stops following it; a loop goes round, a ping-pong path turns back.
-void follow(World& world, Entity entity, PathFollow& following) {
+// terrain. Either goes no nearer to a mover in its way than the contact rule lets it; tried is
+// set when the rule was applied. At the open end of a forward or backward path the object is
+// deleted if the path says so and otherwise stops following it; a loop goes round, a ping-pong
+// path turns back.
+void follow(World& world, Entity entity, PathFollow& following, bool& tried) {
     const PathLine& line = world.navigation->paths[following.path];
     const Identity& identity = world.registry.get<Identity>(entity);
     const bool vehicle = identity.kind == Kind::vehicle;
@@ -199,26 +319,42 @@ void follow(World& world, Entity entity, PathFollow& following) {
     const content::MoverClass mover = identity.mover.value_or(content::MoverClass::traffic);
     const Ground ground = vehicle ? ground_at(world, mover, position) : Ground{};
     const double speed = static_cast<double>(line.speed) * world.path_speed_unit;
-    double distance = tick_distance(world, speed * ground.factor);
-    Vec3 at = position;
-    PathFollow state = following;
-    bool ended = false;
-    // A path whose points all coincide would turn forever; three passes a tick are enough.
-    for (int pass = 0; pass < 3 && !ended; ++pass) {
-        const std::vector<Vec3>& points = vehicle ? line.lane[state.reverse] : line.centre[state.reverse];
-        if (!chase(at, state.next, points, distance)) break;
-        switch (line.mode) {
-        case content::PathMode::loop: state.next = 0; break;
-        case content::PathMode::ping_pong:
-            state.reverse = !state.reverse;
-            state.next = 0;
-            break;
-        default: ended = true; break;
+    struct Walked {
+        Vec3 at;
+        PathFollow state;
+        bool ended = false;
+        double distance = 0;  // What is left of the distance it was given.
+    };
+    const auto walk_path = [&](double distance) {
+        Walked walked{position, following, false, distance};
+        // A path whose points all coincide would turn forever; three passes a tick are enough.
+        for (int pass = 0; pass < 3 && !walked.ended; ++pass) {
+            const std::vector<Vec3>& points = vehicle ? line.lane[walked.state.reverse] : line.centre[walked.state.reverse];
+            if (!chase(walked.at, walked.state.next, points, walked.distance)) break;
+            switch (line.mode) {
+            case content::PathMode::loop: walked.state.next = 0; break;
+            case content::PathMode::ping_pong:
+                walked.state.reverse = !walked.state.reverse;
+                walked.state.next = 0;
+                break;
+            default: walked.ended = true; break;
+            }
         }
+        return walked;
+    };
+    const double step = tick_distance(world, speed * ground.factor);
+    Walked walked = walk_path(step);
+    if (vehicle && !may_enter(world, mover, ground, walked.at)) return;
+    std::optional<Clearance> clear;
+    if (in_contact(world, entity, position, walked.at)) {
+        tried = true;
+        clear = clearance(world, entity, walked.at, step - walked.distance, walked.ended);
+        if (clear->behind) walked = walk_path(clear->distance);
     }
-    if (vehicle && !may_enter(world, mover, ground, at)) return;
-    position = at;
-    following = state;
+    position = walked.at;
+    following = walked.state;
+    if (clear) wait_or_go(world, entity, *clear);
+    const bool ended = walked.ended;
     if (!ended) return;
     note(world, "path end " + label(world, entity) + " '" + line.name + "'" + (line.delete_at_end ? "" : ": stops"));
     if (line.delete_at_end) remove_object(world, entity);
@@ -575,13 +711,13 @@ std::size_t apply_routes(World& world) {
 
 namespace {
 // An entity's tick: its current action progresses, and one that is done finishes; an object with
-// no action follows its path.
-void progress(World& world, Entity entity) {
+// no action follows its path. tried is set when the contact rule was applied to its step.
+void progress(World& world, Entity entity, bool& tried) {
     auto* actions = world.registry.try_get<Actions>(entity);
     if (!actions) {
         // Path following waits while the object has actions, and goes on from where it then
         // stands toward the point it made for (chosen without evidence, probe 21).
-        if (auto* following = world.registry.try_get<PathFollow>(entity)) follow(world, entity, *following);
+        if (auto* following = world.registry.try_get<PathFollow>(entity)) follow(world, entity, *following, tried);
         return;
     }
     if (!actions->queue.front().started) return;
@@ -589,7 +725,7 @@ void progress(World& world, Entity entity) {
     Vec3& position = world.registry.get<Position>(entity).value;
     bool done = false;
     if (action.type == Action::Type::move && action.route && !action.route->via.empty()) {
-        done = drive(world, entity, action, *action.route);
+        done = drive(world, entity, action, *action.route, tried);
     } else if (action.type == Action::Type::move) {
         if (!action.route) return;
         const Route& route = *action.route;
@@ -621,9 +757,12 @@ void advance(World& world) {
     for (const Entity entity : pass) {
         if (!alive(world, entity)) continue;
         const Vec3 from = world.registry.get<Position>(entity).value;
-        progress(world, entity);
+        bool tried = false;
+        progress(world, entity, tried);
+        if (!world.collision || !alive(world, entity)) continue;
+        if (!tried) world.registry.remove<Waiting>(entity);
         // A mover's body follows it before the next entity takes its step.
-        if (world.collision && alive(world, entity) && world.registry.get<Position>(entity).value != from) carry(world, entity, from);
+        if (world.registry.get<Position>(entity).value != from) carry(world, entity, from);
     }
     settle(world);
 }

@@ -2476,8 +2476,8 @@ std::string prototype_file(std::string_view logical, std::uint32_t terrain_class
 }
 
 // A prototype file whose physics object holds one box, width along x, height along y and length
-// along z, standing on the object's origin, with its router collision set.
-std::string wall_file(std::string_view logical, float width, float height, float length) {
+// along z, standing on the object's origin, with its router collision set, and a TerrainClass.
+std::string wall_file(std::string_view logical, float width, float height, float length, std::int32_t terrain_class = 0) {
     std::string out;
     const auto u32 = [&](std::uint32_t value) {
         for (int i = 0; i < 4; ++i) out.push_back(static_cast<char>(value >> (8 * i)));
@@ -2528,7 +2528,7 @@ std::string wall_file(std::string_view logical, float width, float height, float
     integer("collision", 1);
     u32(0);
     u32(1);
-    integer("TerrainClass", 0);
+    integer("TerrainClass", terrain_class);
     return out;
 }
 
@@ -3022,7 +3022,10 @@ void until_done(game::Session& session, std::string_view name, Check&& check) {
 TEST_CASE("A person walks round a wall instead of through it, on a mesh that is the same whatever number of workers builds it") {
     const Root root("openem4-game-wall");
     prepare_walking(root);
-    const content::E4mMap map = walking_map({placed(2, 603, "wall", {300, 0, -782})});
+    content::E4mMap map = walking_map({placed(2, 603, "wall", {300, 0, -782})});
+    // The guard stands aside, within the box the mesh covers: where it stands it would hold the
+    // walker going round the wall.
+    map.objects[1].position = {0, 1000, -782};
     game::Session session({root.path}, map, "wall");
     session.load_commands();
     game::World& world = session.world();
@@ -3227,6 +3230,130 @@ object Undone : CommandScript
     REQUIRE(world.collision == nullptr);
 }
 
+namespace {
+// The lines of a trace from a time on that tell of contact.
+std::vector<std::string> contact_lines(const game::World& world) {
+    std::vector<std::string> lines;
+    for (const std::string& line : world.trace) {
+        if (line.find(" halt ") != std::string::npos || line.find(" pass ") != std::string::npos || line.find(" go on ") != std::string::npos) lines.push_back(line);
+    }
+    return lines;
+}
+
+// The walker and the guard of walking_map, the guard standing where given.
+content::E4mMap meeting_map(std::array<float, 3> guard) {
+    content::E4mMap map = walking_map({});
+    map.objects[1].position = guard;
+    return map;
+}
+}
+
+TEST_CASE("A person stops the gap short of one standing in its way, goes on when it leaves, and goes through it after five seconds") {
+    const Root root("openem4-game-halt");
+    prepare_walking(root);
+    game::Session session({root.path}, meeting_map({500, 0, -782}), "halt");
+    session.load_commands();
+    game::World& world = session.world();
+    session.move("walker", 1000, 0);
+    session.run_until(6000);
+    // Cylinders of radius 20 touch with their centres 40 apart; the walker stops 20 short of that.
+    REQUIRE(contact_lines(world) == std::vector<std::string>{"4.400 halt #601 'walker' behind #602 'guard' at (440.00, 0.00, -782.00)"});
+    REQUIRE(std::abs(position(session, "walker")[0] - 440) < 0.01f);
+    REQUIRE(session.capture().find("  waiting behind 2 since 4400 through\n") != std::string::npos);
+
+    SECTION("the guard leaves") {
+        session.move("guard", 500, 1000);
+        session.run_until(15000);
+        REQUIRE(contact_lines(world) == std::vector<std::string>{
+                    "4.400 halt #601 'walker' behind #602 'guard' at (440.00, 0.00, -782.00)",
+                    "6.400 go on #601 'walker'",
+                });
+        REQUIRE(position(session, "walker") == game::Vec3{1000, 0, -782});
+    }
+    SECTION("the guard stays") {
+        session.run_until(15000);
+        REQUIRE(contact_lines(world) == std::vector<std::string>{
+                    "4.400 halt #601 'walker' behind #602 'guard' at (440.00, 0.00, -782.00)",
+                    "9.400 pass #601 'walker' through #602 'guard': it has stood in the way 5.000 s",
+                    "9.600 go on #601 'walker'",
+                });
+        REQUIRE(position(session, "walker") == game::Vec3{1000, 0, -782});
+    }
+}
+
+TEST_CASE("A car stops the gap short of a parked truck's box, measured along the lane") {
+    const Root root("openem4-game-queue");
+    prepare(root);
+    put(root, "Prototypes/car.e4p", wall_file("mod:Prototypes/car.e4p", 200, 80, 60, 1));
+    put(root, "Prototypes/truck.e4p", wall_file("mod:Prototypes/truck.e4p", 300, 100, 120, 2));
+    content::E4mMap map = ladder();
+    map.objects[1].position = {0, -100, -782};
+    game::Session session({root.path}, map, "queue");
+    session.load_commands();
+    game::World& world = session.world();
+    session.move("car", 1000, -100);
+    session.run_until(8000);
+    // The car's front, 100 units ahead of it, stops 20 short of the truck's rear, 150 behind it.
+    REQUIRE(contact_lines(world).size() == 1);
+    REQUIRE(contact_lines(world)[0].ends_with(" halt #301 'car' behind #302 'truck' at (-270.00, -100.00, -782.00)"));
+    session.run_until(20000);
+    REQUIRE(contact_lines(world).size() == 3);
+    REQUIRE(contact_lines(world)[1].ends_with(" pass #301 'car' through #302 'truck': it has stood in the way 5.000 s"));
+    REQUIRE(position(session, "car") == game::Vec3{1000, -100, -782});
+}
+
+TEST_CASE("Two persons meeting head-on and two crossing resolve the same way on every run and worker count") {
+    const Root root("openem4-game-meet");
+    prepare_walking(root);
+    // Head-on: each waits for the other, and the walker, first in spawn order, goes through.
+    const auto head_on = [&](jobs::Scheduler* scheduler) {
+        game::Session session({root.path}, meeting_map({1000, 0, -782}), "meet", scheduler);
+        session.load_commands();
+        session.move("walker", 1000, 0);
+        session.move("guard", 0, 0);
+        session.run_until(15000);
+        REQUIRE(position(session, "walker") == game::Vec3{1000, 0, -782});
+        REQUIRE(position(session, "guard") == game::Vec3{0, 0, -782});
+        return std::pair(contact_lines(session.world()), session.capture());
+    };
+    // Crossing: they come to the crossing point at one time.
+    const auto crossing = [&](jobs::Scheduler* scheduler) {
+        game::Session session({root.path}, meeting_map({500, -500, -782}), "cross", scheduler);
+        session.load_commands();
+        session.move("walker", 1000, 0);
+        session.move("guard", 500, 500);
+        session.run_until(15000);
+        REQUIRE(position(session, "walker") == game::Vec3{1000, 0, -782});
+        REQUIRE(position(session, "guard") == game::Vec3{500, 500, -782});
+        return std::pair(contact_lines(session.world()), session.capture());
+    };
+    const auto meet = head_on(nullptr);
+    // The walker steps first in each tick, so the guard is the first held; the walker then meets it,
+    // the two wait for each other, and the walker goes through until they overlap.
+    REQUIRE(meet.first == std::vector<std::string>{
+                "4.700 halt #602 'guard' behind #601 'walker' at (530.00, 0.00, -782.00)",
+                "4.750 pass #601 'walker' through #602 'guard': each waits for the other",
+                "4.900 go on #602 'guard'",
+                "4.950 go on #601 'walker'",
+            });
+    const auto cross = crossing(nullptr);
+    // The guard is held short of the walker's way but within its width, so they wait for each other
+    // and the walker goes through.
+    REQUIRE(cross.first == std::vector<std::string>{
+                "4.650 halt #602 'guard' behind #601 'walker' at (500.00, -39.37, -782.00)",
+                "4.750 pass #601 'walker' through #602 'guard': each waits for the other",
+                "4.950 go on #602 'guard'",
+                "5.000 go on #601 'walker'",
+            });
+    for (const std::size_t workers : {std::size_t{1}, std::size_t{2}, std::size_t{16}}) {
+        jobs::Scheduler scheduler(workers);
+        for (int run = 0; run < 3; ++run) {
+            CHECK(head_on(&scheduler) == meet);
+            CHECK(crossing(&scheduler) == cross);
+        }
+    }
+}
+
 TEST_CASE("Routes, detours, gates and paths give the same trace and captures serially and on any number of workers") {
     using std::chrono::nanoseconds;
     const Root root("openem4-game-routes-workers");
@@ -3295,8 +3422,11 @@ namespace {
 // The trace from the first order or the mission's constructor on.
 std::vector<std::string> scenario_lines(const game::World& world) {
     std::vector<std::string> lines;
+    const std::vector<std::string> contact = contact_lines(world);
     for (const std::string& line : world.trace) {
         if (lines.empty() && line.find(" issue ") == std::string::npos && line.find(" enter Mission01::Mission01()") == std::string::npos) continue;
+        // Persons walking their paths meet one another; the scripts' scenarios do not look at that.
+        if (std::ranges::find(contact, line) != contact.end()) continue;
         lines.push_back(line);
     }
     return lines;
@@ -3501,13 +3631,35 @@ TEST_CASE("Installed maps join their streets into one network, and a vehicle dri
     game::Session session(roots, mission_01(roots), "mod:Maps/m01.e4m");
     REQUIRE(session.world().trace[3] == "0.000 navigation: 8 areas, 8 streets in 90 lanes, 0 waterways in 0 lanes, 15 paths");
     session.move("#15434", 2600, -2700, 1000);
-    session.run_until(30000);
+    session.run_until(45000);
     REQUIRE(with_word(session.world().trace, "#15434") == std::vector<std::string>{
                 "1.000 order #15434 'Unnamed' to move to (2600.00, -2700.00, -782.00)",
                 "1.000 push #15434 'Unnamed' action 1 move to (2600.00, -2700.00, -782.00) flag false newlist queue [1]",
                 "1.000 start #15434 'Unnamed' action 1 move from (-503.32, 3679.84, -782.00) to (2600.00, -2700.00, -782.00)",
                 // Round buildings to the street and from it: 9,497.03 units in 15 points with straight legs.
                 "1.050 route #15434 'Unnamed' action 1 by street: 19 points, 9599.60 units",
-                "25.000 finish #15434 'Unnamed' action 1 move at (2600.00, -2700.00, -782.00)",
+                // Persons walking their paths meet it, and three persons and vehicles stand in its
+                // way near the end; without them it arrives at 25.000.
+                "4.800 halt #10444 'Unnamed' behind #15434 'Unnamed' at (534.89, 3013.60, -781.71)",
+                "4.850 pass #15434 'Unnamed' through #10444 'Unnamed': each waits for the other",
+                "4.900 go on #15434 'Unnamed'",
+                "7.650 halt #15434 'Unnamed' behind #2318 'Unnamed' at (516.25, 2107.92, -781.00)",
+                "7.650 halt #2318 'Unnamed' behind #15434 'Unnamed' at (515.08, 1881.27, -781.00)",
+                "7.700 pass #15434 'Unnamed' through #2318 'Unnamed': each waits for the other",
+                "7.750 go on #15434 'Unnamed'",
+                "7.800 halt #15434 'Unnamed' behind #2320 'Unnamed' at (516.58, 2056.65, -781.00)",
+                "7.800 halt #2320 'Unnamed' behind #15434 'Unnamed' at (515.57, 1829.99, -781.00)",
+                "7.850 pass #15434 'Unnamed' through #2320 'Unnamed': each waits for the other",
+                "7.900 go on #15434 'Unnamed'",
+                "9.450 halt #15434 'Unnamed' behind #11951 'Unnamed' at (544.24, 1404.38, -781.00)",
+                "14.450 pass #15434 'Unnamed' through #11951 'Unnamed': it has stood in the way 5.000 s",
+                "14.500 go on #15434 'Unnamed'",
+                "28.550 halt #15434 'Unnamed' behind #6787 'Unnamed' at (2021.80, -2554.82, -782.00)",
+                "33.550 pass #15434 'Unnamed' through #6787 'Unnamed': it has stood in the way 5.000 s",
+                "33.600 go on #15434 'Unnamed'",
+                "33.700 halt #15434 'Unnamed' behind #4136 'Unnamed' at (2088.95, -2571.68, -782.00)",
+                "38.700 pass #15434 'Unnamed' through #4136 'Unnamed': it has stood in the way 5.000 s",
+                "38.800 go on #15434 'Unnamed'",
+                "40.000 finish #15434 'Unnamed' action 1 move at (2600.00, -2700.00, -782.00)",
             });
 }
