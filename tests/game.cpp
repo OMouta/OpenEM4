@@ -2389,6 +2389,337 @@ TEST_CASE("Calibration of position tolerance against trigger entries and arrival
 }
 
 namespace {
+// Terrain rules written for these tests: open ground, a gate and a road block closed to vehicles,
+// a red light that holds only traffic, and rough ground closed to cars and at half speed for
+// trucks.
+constexpr std::string_view test_terrains = R"(<terrains>
+<terrain name="Freely accessible"><car value="1.0"/><truck value="1.0"/><traffic value="1.0"/></terrain>
+<terrain name="Barricade"><car value="0.0"/><truck value="0.0"/><traffic value="0.0"/></terrain>
+<terrain name="Road Block"><car value="0.0"/><truck value="0.0"/><traffic value="0.0"/></terrain>
+<terrain name="TLRed"><car value="1.0"/><truck value="1.0"/><traffic value="0.0"/></terrain>
+<terrain name="Rough"><car value="0.0"/><truck value="0.5"/></terrain>
+</terrains>
+)";
+
+// A file under a root, outside its Scripts directory.
+void put(const Root& root, std::string_view name, std::string_view bytes) {
+    const std::filesystem::path file = root.path / name;
+    std::filesystem::create_directories(file.parent_path());
+    std::ofstream(file, std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+}
+
+// A prototype file holding only a TerrainClass, as tests/content.cpp writes one.
+std::string prototype_file(std::string_view logical, std::uint32_t terrain_class) {
+    std::string out;
+    const auto u32 = [&](std::uint32_t value) {
+        for (int i = 0; i < 4; ++i) out.push_back(static_cast<char>(value >> (8 * i)));
+    };
+    const auto text = [&](std::string_view value) {
+        u32(static_cast<std::uint32_t>(value.size()));
+        for (const char c : value) out += {c, '\0'};
+    };
+    text(logical);
+    u32(1);
+    u32(1);
+    text("Prototype");
+    u32(0);
+    u32(1);
+    text("TerrainClass");
+    u32(1);
+    u32(terrain_class);
+    return out;
+}
+
+content::E4mStreet street(std::vector<std::array<float, 2>> points, float offset = 100, float z = -782) {
+    content::E4mStreet made{};
+    for (const auto& point : points) made.points.push_back({point[0], point[1], z});
+    made.lane_offsets.assign(points.size() - 1, offset);
+    return made;
+}
+
+content::E4mVirtualObject area(std::string name, std::string terrain, float x0, float y0, float x1, float y1) {
+    content::E4mVirtualObject made{};
+    made.name = std::move(name);
+    made.terrain = std::move(terrain);
+    made.height = 512;
+    made.points = {{x0, y0, -782}, {x1, y0, -782}, {x1, y1, -782}, {x0, y1, -782}};
+    made.closed = true;
+    return made;
+}
+
+content::E4mObject placed(std::uint32_t type, std::uint32_t id, std::string name, std::array<float, 3> position, std::string path = {}) {
+    content::E4mObject object{};
+    object.type = type;
+    object.id = id;
+    object.name = std::move(name);
+    object.prototype = "mod:Prototypes/" + object.name + ".e4p";
+    object.position = position;
+    object.commands = {"Walk"};
+    object.path = std::move(path);
+    return object;
+}
+
+// Streets on mission 01's flat ground, each lane 100 units right of its centre line: south (y 0)
+// and north (y 1000) from x -2000 to 2000; west (x -1500) and east (x 1500) between them, whose
+// ends lie on both; a middle street (x 0) from y -1000 to 2000 crossing both; and a dead end south
+// from (800, 0) to (800, -800). A car (class 1) and a truck (class 2) stand on the south street's
+// eastbound lane near its west end.
+content::E4mMap ladder() {
+    content::E4mMap map = yard();
+    map.objects = {placed(8, 301, "car", {-1900, -100, -782}), placed(8, 302, "truck", {-1900, -100, -782})};
+    map.streets = {street({{-2000, 0}, {2000, 0}}),     street({{-2000, 1000}, {2000, 1000}}), street({{-1500, 0}, {-1500, 1000}}),
+                   street({{1500, 0}, {1500, 1000}}),   street({{0, -1000}, {0, 2000}}),       street({{800, 0}, {800, -800}})};
+    return map;
+}
+
+// A root with the orders, the terrain rules and the car's and truck's prototypes.
+void prepare(const Root& root) {
+    root.write("Game/Command/orders.script", orders);
+    put(root, "Specs/terrain.xml", test_terrains);
+    put(root, "Prototypes/car.e4p", prototype_file("mod:Prototypes/car.e4p", 1));
+    put(root, "Prototypes/truck.e4p", prototype_file("mod:Prototypes/truck.e4p", 2));
+}
+
+// The points of the route an object's current move drives through over the streets.
+std::vector<game::Vec3> via(game::Session& session, std::string_view name) {
+    const auto* actions = session.world().registry.try_get<game::Actions>(session.find_object(name));
+    if (!actions || !actions->queue.front().route) return {};
+    return actions->queue.front().route->via;
+}
+
+std::vector<std::string> with_word(const std::vector<std::string>& lines, std::string_view word) {
+    std::vector<std::string> kept;
+    for (const std::string& line : lines) {
+        if (line.find(word) != std::string::npos) kept.push_back(line);
+    }
+    return kept;
+}
+}
+
+TEST_CASE("Streets join where an end lies on another street and where two cross at one height, and turn back only at dead ends") {
+    const content::E4mMap map = ladder();
+    const game::Network network = game::build_network(map.streets, false, {});
+    // The south street is cut where the west, middle, dead-end and east streets meet it, the north
+    // street at three, the middle street at two: 15 stretches, a lane each way.
+    REQUIRE(network.lanes.size() == 30);
+    const auto lane = [&](std::size_t index) { return std::pair{network.lanes[index].stretch.start, network.lanes[index].stretch.end}; };
+    // Eastbound keeps to the south of the centre line, westbound to the north.
+    REQUIRE(lane(0) == std::pair{game::Vec3{-2000, -100, -782}, game::Vec3{-1500, -100, -782}});
+    REQUIRE(lane(1) == std::pair{game::Vec3{-1500, 100, -782}, game::Vec3{-2000, 100, -782}});
+    // The west street northbound starts at its join with the south street, east of its centre.
+    REQUIRE(lane(18) == std::pair{game::Vec3{-1400, 0, -782}, game::Vec3{-1400, 1000, -782}});
+    const auto turns = [&](std::size_t index) {
+        std::vector<std::uint32_t> to;
+        for (std::uint32_t t = network.lanes[index].first_turn; t < network.lanes[index].first_turn + network.lanes[index].turns; ++t) to.push_back(network.turns[t].to);
+        return to;
+    };
+    // At the T-junction the eastbound lane goes on east or turns north, never back.
+    REQUIRE(turns(0) == std::vector<std::uint32_t>{2, 18});
+    // At the crossing with the middle street: on east, south or north.
+    REQUIRE(turns(2) == std::vector<std::uint32_t>{4, 23, 24});
+    // The south street's west end and the dead end's end join nothing: a lane into each turns back.
+    REQUIRE(turns(1) == std::vector<std::uint32_t>{0});
+    REQUIRE(turns(28) == std::vector<std::uint32_t>{29});
+    REQUIRE(network.lanes[28].stretch.end == game::Vec3{700, -800, -782});
+
+    // An end 40 units from a street joins it and moves onto it; one 60 units away does not.
+    const game::Network gaps = game::build_network({street({{0, 0}, {1000, 0}}), street({{500, 40}, {500, 500}}), street({{2000, 0}, {3000, 0}}), street({{2500, 60}, {2500, 500}})}, false, {});
+    REQUIRE(gaps.lanes.size() == 10);
+    REQUIRE(gaps.lanes[4].stretch.start == game::Vec3{600, 0, -782});
+    REQUIRE(gaps.lanes[8].stretch.start == game::Vec3{2600, 60, -782});
+    // Streets crossing 300 units apart in height pass over each other; at one height they join.
+    REQUIRE(game::build_network({street({{0, 0}, {1000, 0}}), street({{500, -500}, {500, 500}}, 100, -482)}, false, {}).lanes.size() == 4);
+    REQUIRE(game::build_network({street({{0, 0}, {1000, 0}}), street({{500, -500}, {500, 500}})}, false, {}).lanes.size() == 8);
+    // Waterways and land streets make separate networks.
+    content::E4mStreet waterway = street({{500, -500}, {500, 500}});
+    waterway.water = true;
+    REQUIRE(game::build_network({street({{0, 0}, {1000, 0}}), waterway}, false, {}).lanes.size() == 2);
+    REQUIRE(game::build_network({street({{0, 0}, {1000, 0}}), waterway}, true, {}).lanes.size() == 2);
+}
+
+TEST_CASE("A vehicle drives the right-hand lane across a T-junction, through a four-way crossing and into a dead end") {
+    const Root root("openem4-game-streets");
+    prepare(root);
+    game::Session session({root.path}, ladder(), "ladder");
+    session.load_commands();
+    game::World& world = session.world();
+    REQUIRE(world.trace[3] == "0.000 navigation: 0 areas, 6 streets in 30 lanes, 0 waterways in 0 lanes, 0 paths");
+
+    SECTION("left at a T-junction") {
+        const std::size_t before = world.trace.size();
+        issue_now(session, "Walk", "car", -1450, 500);
+        session.run_until(50);
+        // Along the eastbound lane, across to the west street's northbound lane, up it and off
+        // the street to the point.
+        REQUIRE(via(session, "car") == std::vector<game::Vec3>{{-1500, -100, -782}, {-1400, 0, -782}, {-1400, 500, -782}, {-1450, 500, -782}});
+        session.run_until(4000);
+        REQUIRE(with_word(lines_from(world, before), "'car' action 1") == std::vector<std::string>{
+                    "0.000 push #301 'car' action 1 move to (-1450.00, 500.00, -782.00) flag true newlist queue [1]",
+                    "0.000 start #301 'car' action 1 move from (-1900.00, -100.00, -782.00) to (-1450.00, 500.00, -782.00)",
+                    "0.050 route #301 'car' action 1 by street: 4 points, 1091.42 units",
+                    // 20 units a tick.
+                    "2.750 finish #301 'car' action 1 move at (-1450.00, 500.00, -782.00)",
+                });
+    }
+    SECTION("through a four-way crossing, straight on and turning") {
+        session.world().registry.get<game::Position>(session.find_object("car")).value = {100, -900, -782};
+        issue_now(session, "Walk", "car", 100, 1900);
+        session.run_until(50);
+        REQUIRE(via(session, "car") == std::vector<game::Vec3>{{100, 0, -782}, {100, 1000, -782}, {100, 1900, -782}});
+        session.world().registry.get<game::Position>(session.find_object("truck")).value = {-1000, -100, -782};
+        issue_now(session, "Walk", "truck", 50, 500);
+        session.run_until(100);
+        REQUIRE(via(session, "truck") == std::vector<game::Vec3>{{0, -100, -782}, {100, 0, -782}, {100, 500, -782}, {50, 500, -782}});
+    }
+    SECTION("east and back west, each on its own side") {
+        issue_now(session, "Walk", "car", 1900, -100);
+        session.run_until(5000);
+        REQUIRE(position(session, "car")[1] == -100);
+        session.run_until(9600);
+        REQUIRE(position(session, "car") == game::Vec3{1900, -100, -782});
+        issue_now(session, "Walk", "car", -1900, 100);
+        session.run_until(9700);
+        // Across to the westbound lane first, then west on it.
+        REQUIRE(via(session, "car").front() == game::Vec3{1900, 100, -782});
+        session.run_until(15000);
+        REQUIRE(position(session, "car")[1] == 100);
+    }
+    SECTION("into a dead end and out") {
+        issue_now(session, "Walk", "car", 750, -700);
+        session.run_until(50);
+        REQUIRE(via(session, "car") == std::vector<game::Vec3>{{-1500, -100, -782}, {0, -100, -782}, {800, -100, -782}, {700, 0, -782}, {700, -700, -782}, {750, -700, -782}});
+        session.run_until(10000);
+        REQUIRE(position(session, "car") == game::Vec3{750, -700, -782});
+        // Out on the northbound lane, then west on the south street's westbound lane.
+        issue_now(session, "Walk", "car", -1900, 100);
+        session.run_until(10050);
+        REQUIRE(via(session, "car")[0] == game::Vec3{900, -700, -782});
+        REQUIRE(via(session, "car")[2] == game::Vec3{800, 100, -782});
+    }
+    SECTION("a street joined to nothing it can be reached from") {
+        content::E4mMap map = ladder();
+        map.streets.push_back(street({{5000, 5000}, {6000, 5000}}));
+        game::Session island({root.path}, map, "island");
+        island.load_commands();
+        const std::size_t before = island.world().trace.size();
+        issue_now(island, "Walk", "car", 5500, 4950);
+        island.run_until(100);
+        REQUIRE(with_word(lines_from(island.world(), before), " fail ") ==
+                std::vector<std::string>{"0.050 fail #301 'car' action 1 move: no route to (5500.00, 4950.00, -782.00): no street joins the start to the target"});
+        REQUIRE(position(island, "car") == game::Vec3{-1900, -100, -782});
+        REQUIRE_FALSE(island.world().registry.all_of<game::Actions>(island.find_object("car")));
+    }
+}
+
+TEST_CASE("Of routes that take equal time, every run takes the same one") {
+    const Root root("openem4-game-equal");
+    prepare(root);
+    // A square block of streets on the centre line, with a street in from the west and one out to
+    // the east: round the north side and round the south side are both 3,800 units.
+    content::E4mMap map = ladder();
+    map.streets = {street({{-500, 500}, {500, 500}}, 0),   street({{-500, -500}, {500, -500}}, 0), street({{-500, -500}, {-500, 500}}, 0),
+                   street({{500, -500}, {500, 500}}, 0),   street({{-1500, 0}, {-500, 0}}, 0),     street({{500, 0}, {1500, 0}}, 0)};
+    map.objects[0].position = {-1400, 0, -782};
+    const auto run = [&](jobs::Scheduler* scheduler) {
+        game::Session session({root.path}, map, "square", scheduler);
+        session.load_commands();
+        issue_now(session, "Walk", "car", 1400, 0);
+        session.run_until(50);
+        REQUIRE(with_word(session.world().trace, " route ") == std::vector<std::string>{"0.050 route #301 'car' action 1 by street: 5 points, 3800.00 units"});
+        return via(session, "car");
+    };
+    const std::vector<game::Vec3> reference = run(nullptr);
+    REQUIRE(reference.size() == 5);
+    for (const std::size_t workers : {std::size_t{1}, std::size_t{2}, std::size_t{16}}) {
+        jobs::Scheduler scheduler(workers);
+        for (int repeat = 0; repeat < 3; ++repeat) CHECK(run(&scheduler) == reference);
+    }
+}
+
+TEST_CASE("A street closed to a vehicle sends it the long way, and with every way closed its move fails") {
+    const Root root("openem4-game-blocked");
+    prepare(root);
+    content::E4mMap map = ladder();
+    map.virtual_objects = {area("Block", "Road Block", -1200, -300, -800, 300)};
+
+    SECTION("the detour") {
+        game::Session session({root.path}, map, "blocked");
+        session.load_commands();
+        const std::size_t before = session.world().trace.size();
+        issue_now(session, "Walk", "car", -500, -100);
+        session.run_until(50);
+        // North up the west street, east along the north street, south down the middle street
+        // and west back to the point.
+        REQUIRE(via(session, "car") == std::vector<game::Vec3>{{-1500, -100, -782}, {-1400, 0, -782}, {-1400, 1000, -782}, {-1500, 900, -782}, {0, 900, -782},
+                                                               {-100, 1000, -782}, {-100, 0, -782}, {0, 100, -782}, {-500, 100, -782}, {-500, -100, -782}});
+        const game::Area& block = session.world().navigation->areas[0];
+        while (session.world().now_ms < 14000) {
+            session.run_until(session.world().now_ms + 50);
+            REQUIRE_FALSE(game::inside(block.outline, position(session, "car")));
+        }
+        REQUIRE(with_word(lines_from(session.world(), before), "'car' action 1") == std::vector<std::string>{
+                    "0.000 push #301 'car' action 1 move to (-500.00, -100.00, -782.00) flag true newlist queue [1]",
+                    "0.000 start #301 'car' action 1 move from (-1900.00, -100.00, -782.00) to (-500.00, -100.00, -782.00)",
+                    "0.050 route #301 'car' action 1 by street: 10 points, 5165.69 units",
+                    "12.950 finish #301 'car' action 1 move at (-500.00, -100.00, -782.00)",
+                });
+    }
+    SECTION("every way closed") {
+        map.virtual_objects.push_back(area("Block 2", "Road Block", -1700, 400, -1300, 600));
+        game::Session session({root.path}, map, "closed");
+        session.load_commands();
+        const std::size_t before = session.world().trace.size();
+        issue_now(session, "Errand", "car", 0, 0);
+        session.run_until(200);
+        // The move ends where the car stands, traced, and the next action starts.
+        REQUIRE(lines_from(session.world(), before, false) == std::vector<std::string>{
+                    "issue Errand [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #301 'car' at floor (0.00, 0.00, -782.00), which it does not hold",
+                    "enter Errand::PushActions(#301 'car', floor (0.00, 0.00, -782.00), 0) [load 1]",
+                    "push #301 'car' action 1 move to (1000.00, 0.00, -782.00) flag false newlist queue [1]",
+                    "push #301 'car' action 2 wait 1.000 s append queue [1 2]",
+                    "push #301 'car' action 3 wait 2.000 s append queue [1 2 3]",
+                    "return Errand::PushActions",
+                    "start #301 'car' action 1 move from (-1900.00, -100.00, -782.00) to (1000.00, 0.00, -782.00)",
+                    "fail #301 'car' action 1 move: no route to (1000.00, 0.00, -782.00): every way along the streets crosses an area its class may not enter",
+                    "start #301 'car' action 2 wait 1.000 s",
+                });
+        REQUIRE(position(session, "car") == game::Vec3{-1900, -100, -782});
+        REQUIRE_FALSE(session.failed());
+    }
+}
+
+TEST_CASE("Terrain rates each class: rough ground closed to cars slows trucks") {
+    const Root root("openem4-game-classes");
+    prepare(root);
+    content::E4mMap map = ladder();
+    map.virtual_objects = {area("Rough", "Rough", -1200, -300, -800, 300)};
+    game::Session session({root.path}, map, "rough");
+    session.load_commands();
+    game::World& world = session.world();
+    REQUIRE(session.capture().find("entity 1 vehicle #301 'car' 'mod:Prototypes/car.e4p' at c4ed8000 c2c80000 c4438000 class 1 commands") != std::string::npos);
+    REQUIRE(session.capture().find("entity 2 vehicle #302 'truck' 'mod:Prototypes/truck.e4p' at c4ed8000 c2c80000 c4438000 class 2 commands") != std::string::npos);
+
+    SECTION("the car goes round, the truck through at half speed") {
+        issue_now(session, "Walk", "car", -500, -100);
+        issue_now(session, "Walk", "truck", -500, -100);
+        session.run_until(50);
+        REQUIRE(via(session, "car").size() == 10);
+        REQUIRE(via(session, "truck") == std::vector<game::Vec3>{{-1500, -100, -782}, {-500, -100, -782}});
+        // 20 units a tick outside, 10 inside.
+        std::vector<float> steps;
+        float last = position(session, "truck")[0];
+        while (session.world().registry.all_of<game::Actions>(session.find_object("truck"))) {
+            session.run_until(world.now_ms + 50);
+            steps.push_back(position(session, "truck")[0] - last);
+            last = position(session, "truck")[0];
+        }
+        REQUIRE(std::ranges::count(steps, 20.0f) == 49);
+        REQUIRE(std::ranges::count(steps, 10.0f) == 40);
+        REQUIRE(with_word(world.trace, "finish #302").back() == "4.500 finish #302 'truck' action 2 move at (-500.00, -100.00, -782.00)");
+    }
+}
+
+namespace {
 // The trace from the first order or the mission's constructor on.
 std::vector<std::string> scenario_lines(const game::World& world) {
     std::vector<std::string> lines;
@@ -2489,8 +2820,8 @@ TEST_CASE("Installed MoveTo walks a mission 01 worker into both of the map's tri
     if (!data_directory) SKIP("OPENEM4_GAME_DATA is not set");
     const std::vector<std::filesystem::path> roots{data_directory};
     game::Session session(roots, mission_01(roots), "mod:Maps/m01.e4m");
-    REQUIRE(session.world().trace[3] == "0.000 trigger 'target_church': 4 points, 6 inside");
-    REQUIRE(session.world().trace[4] == "0.000 trigger 'move_plank': 4 points, 1 inside");
+    REQUIRE(session.world().trace[4] == "0.000 trigger 'target_church': 4 points, 6 inside");
+    REQUIRE(session.world().trace[5] == "0.000 trigger 'move_plank': 4 points, 1 inside");
     session.load_commands();
     session.load_mission("mod:Scripts/Game/Mission/1.script");
     session.issue("MoveTo", "worker01", -800, 1100, 1000);
@@ -2541,4 +2872,54 @@ TEST_CASE("With the world's host, most installed command and mission objects con
     CHECK(count(data_directory, "Mission") == std::vector<std::size_t>{25, 25, 7, 6});
     CHECK(count(mod_directory, "Command") == std::vector<std::size_t>{102, 242, 240, 100});
     CHECK(count(mod_directory, "Mission") == std::vector<std::size_t>{15, 11, 8, 12});
+}
+
+// Needs a lawful installation with Los Angeles Mod v2.1, as above.
+TEST_CASE("Installed maps join their streets into one network, and a vehicle drives across mission 01's map by street") {
+    const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
+    const char* mod_directory = std::getenv("OPENEM4_LA_MOD");
+    if (!data_directory || !mod_directory) SKIP("OPENEM4_GAME_DATA and OPENEM4_LA_MOD are not both set");
+    const std::filesystem::path data = data_directory, mod = mod_directory;
+    const std::vector<content::TerrainRule> rules = content::read_terrain_rules(content::read_file(data / "Specs/terrain.xml"));
+
+    // From the first lane, every lane of a map's land streets can be reached.
+    std::size_t maps = 0, joined = 0;
+    for (const std::filesystem::path& directory : {data / "Maps", mod / "Maps"}) {
+        for (const auto& entry : std::filesystem::directory_iterator(directory)) {
+            if (entry.path().extension() != ".e4m") continue;
+            const game::Navigation navigation = game::build_navigation(content::read_e4m(content::read_file(entry.path())), rules);
+            const game::Network& network = navigation.land;
+            if (network.lanes.empty()) continue;
+            ++maps;
+            std::vector<bool> reached(network.lanes.size());
+            std::vector<std::uint32_t> open{0};
+            reached[0] = true;
+            while (!open.empty()) {
+                const game::Lane& lane = network.lanes[open.back()];
+                open.pop_back();
+                for (std::uint32_t t = lane.first_turn; t < lane.first_turn + lane.turns; ++t) {
+                    if (!reached[network.turns[t].to]) open.push_back(network.turns[t].to);
+                    reached[network.turns[t].to] = true;
+                }
+            }
+            INFO(entry.path().filename().string());
+            CHECK(std::ranges::count(reached, false) == 0);
+            joined += std::ranges::count(reached, false) == 0;
+        }
+    }
+    REQUIRE(maps == 42);
+    REQUIRE(joined == maps);
+
+    const std::vector<std::filesystem::path> roots{data};
+    game::Session session(roots, mission_01(roots), "mod:Maps/m01.e4m");
+    REQUIRE(session.world().trace[3] == "0.000 navigation: 8 areas, 8 streets in 90 lanes, 0 waterways in 0 lanes, 15 paths");
+    session.move("#15434", 2600, -2700, 1000);
+    session.run_until(30000);
+    REQUIRE(with_word(session.world().trace, "#15434") == std::vector<std::string>{
+                "1.000 order #15434 'Unnamed' to move to (2600.00, -2700.00, -782.00)",
+                "1.000 push #15434 'Unnamed' action 1 move to (2600.00, -2700.00, -782.00) flag false newlist queue [1]",
+                "1.000 start #15434 'Unnamed' action 1 move from (-503.32, 3679.84, -782.00) to (2600.00, -2700.00, -782.00)",
+                "1.050 route #15434 'Unnamed' action 1 by street: 15 points, 9497.03 units",
+                "24.750 finish #15434 'Unnamed' action 1 move at (2600.00, -2700.00, -782.00)",
+            });
 }

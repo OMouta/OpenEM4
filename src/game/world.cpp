@@ -78,10 +78,99 @@ std::string removal(World& world, Entity entity, const Action& action) {
 
 float speed(const World& world, Entity entity) { return world.registry.get<Identity>(entity).kind == Kind::vehicle ? world.vehicle_speed : world.person_speed; }
 
-RouteRequest ask_route(World& world, const Action& move) {
+// A vehicle with a class drives on the streets of the map, boats and ships on its waterways;
+// helicopters and persons go straight (persons until pedestrian navigation). Every other class
+// of vehicle, trains among them, drives on land streets (chosen without evidence, probe 18).
+RouteQuery query_for(const World& world, Entity entity, const Action& move) {
+    RouteQuery query{move.from, move.target, {}, {}, nullptr, content::MoverClass::anything};
+    const Identity& identity = world.registry.get<Identity>(entity);
+    if (identity.kind != Kind::vehicle || !world.navigation || !identity.mover || *identity.mover == content::MoverClass::airplane) return query;
+    const bool water = *identity.mover == content::MoverClass::boat || *identity.mover == content::MoverClass::ship;
+    query.navigation = world.navigation;
+    query.terrains = world.terrains;
+    query.network = water ? &world.navigation->water : &world.navigation->land;
+    query.mover = *identity.mover;
+    return query;
+}
+
+RouteRequest ask_route(World& world, Entity entity, const Action& move) {
     RouteRequest request{world.generation, world.topology, {}, std::make_shared<Route>()};
-    request.job = world.jobs->submit([route = request.route, router = world.router, query = RouteQuery{move.from, move.target}] { *route = router(query); });
+    ++world.routes.asked;
+    request.job = world.jobs->submit([route = request.route, router = world.router, query = query_for(world, entity, move)] {
+        const auto start = std::chrono::steady_clock::now();
+        *route = router(query);
+        route->took = std::chrono::steady_clock::now() - start;
+    });
     return request;
+}
+
+// The terrain factor where a vehicle stands, or 1 on a map without areas. A vehicle standing in
+// an area closed to its class drives out of it at full speed, and may move within it.
+struct Ground {
+    float factor = 1;
+    bool closed = false;
+};
+
+Ground ground_at(const World& world, content::MoverClass mover, Vec3 point) {
+    if (!world.navigation || world.navigation->areas.empty()) return {};
+    const float factor = factor_at(*world.navigation, *world.terrains, mover, point);
+    return factor == 0 ? Ground{1, true} : Ground{factor, false};
+}
+
+// Whether a vehicle that stood on ground may move to a point: not into an area closed to its
+// class, unless it is leaving one. It then waits where it is (chosen without evidence, probe 19).
+bool may_enter(const World& world, content::MoverClass mover, Ground ground, Vec3 point) { return ground.closed || !ground_at(world, mover, point).closed; }
+
+// Moves at most distance from at toward points[next], then on through the points after it.
+// Returns whether it passed the last point, with distance left over; otherwise distance is 0.
+bool chase(Vec3& at, std::uint32_t& next, const std::vector<Vec3>& points, double& distance) {
+    while (next < points.size()) {
+        const Vec3 target = points[next];
+        std::array<double, 3> offset{};
+        double length = 0;
+        for (std::size_t i = 0; i < 3; ++i) {
+            offset[i] = static_cast<double>(target[i]) - at[i];
+            const double square = offset[i] * offset[i];
+            length += square;
+        }
+        length = std::sqrt(length);
+        if (length <= distance) {
+            at = target;
+            distance -= length;
+            ++next;
+            continue;
+        }
+        const double fraction = distance / length;
+        for (std::size_t i = 0; i < 3; ++i) {
+            const double moved = offset[i] * fraction;
+            at[i] = static_cast<float>(at[i] + moved);
+        }
+        distance = 0;
+        return false;
+    }
+    return true;
+}
+
+// The distance a mover covers in a tick at speed, in map units.
+double tick_distance(const World& world, double speed) {
+    const double per_ms = speed / 1000;
+    return per_ms * static_cast<double>(world.step_ms);
+}
+
+// A tick of driving along a route over streets, at the vehicle's speed scaled by the terrain it
+// stands in. Returns whether it arrived.
+bool drive(World& world, Entity entity, Action& action, const Route& route) {
+    Vec3& position = world.registry.get<Position>(entity).value;
+    const content::MoverClass mover = *world.registry.get<Identity>(entity).mover;
+    const Ground ground = ground_at(world, mover, position);
+    double distance = tick_distance(world, static_cast<double>(world.vehicle_speed) * ground.factor);
+    Vec3 at = position;
+    std::uint32_t next = action.next;
+    const bool arrived = chase(at, next, route.via, distance);
+    if (!may_enter(world, mover, ground, at)) return false;
+    position = at;
+    action.next = next;
+    return arrived;
 }
 
 // The move at the front of an entity's queue that has asked for a route, if any. Only a started
@@ -113,6 +202,13 @@ Route straight_route(const RouteQuery& query) {
     return route;
 }
 
+Route find_route(const RouteQuery& query) {
+    if (!query.network || query.network->lanes.empty()) return straight_route(query);
+    StreetRoute found = route_streets(*query.navigation, *query.network, *query.terrains, query.mover, query.from, query.to);
+    Route route{query.from, query.to, {}, found.length, std::move(found.via), std::move(found.failure), {}};
+    return route;
+}
+
 std::string lower(std::string_view text) {
     std::string result(text);
     for (char& c : result) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -140,6 +236,9 @@ void clear(World& world) {
     world.next_action = 1;
     world.next_timer = 1;
     world.topology = 0;
+    world.navigation.reset();
+    world.terrains.reset();
+    world.routes = {};
     ++world.generation;
 }
 
@@ -254,7 +353,8 @@ void settle(World& world) {
             else line += describe(action);
             note(world, line);
             if (action.type == Action::Type::move) {
-                action.requested = ask_route(world, action);
+                action.next = 0;
+                action.requested = ask_route(world, entity, action);
                 break;
             }
             if (action.type == Action::Type::wait) break;
@@ -282,8 +382,9 @@ std::size_t apply_routes(World& world) {
         if (request.generation != world.generation) throw std::logic_error("a route request outlived its world");
         if (request.topology != world.topology) {
             world.jobs->cancel(request.job);
+            ++world.routes.discarded;
             note(world, "discard route for " + label(world, entity) + " action " + std::to_string(move->id) + ": the topology changed since it was asked for; asking again");
-            request = ask_route(world, *move);
+            request = ask_route(world, entity, *move);
         }
         try {
             world.jobs->wait(request.job);
@@ -293,6 +394,27 @@ std::size_t apply_routes(World& world) {
             ++failures;
         }
         move->requested.reset();
+        if (!move->route) continue;
+        const Route& route = *move->route;
+        if (!route.failure.empty()) {
+            // Ends where it stands, so that the next action starts (chosen without evidence, probe 23).
+            ++world.routes.failed;
+            note(world, "fail " + label(world, entity) + " action " + std::to_string(move->id) + " move: no route to " + text(move->target) + ": " + route.failure);
+            auto& actions = world.registry.get<Actions>(entity).queue;
+            actions.pop_front();
+            if (actions.empty()) world.registry.erase<Actions>(entity);
+            continue;
+        }
+        if (route.via.empty()) {
+            ++world.routes.straight;
+            continue;
+        }
+        ++world.routes.by_street;
+        world.routes.street_total += route.took;
+        world.routes.street_worst = std::max(world.routes.street_worst, route.took);
+        char length[32];
+        std::snprintf(length, sizeof length, "%.2f", route.length);
+        note(world, "route " + label(world, entity) + " action " + std::to_string(move->id) + " by street: " + std::to_string(route.via.size()) + " points, " + length + " units");
     }
     return failures;
 }
@@ -304,7 +426,9 @@ void advance(World& world) {
         Action& action = actions->queue.front();
         Vec3& position = world.registry.get<Position>(entity).value;
         bool done = false;
-        if (action.type == Action::Type::move) {
+        if (action.type == Action::Type::move && action.route && !action.route->via.empty()) {
+            done = drive(world, entity, action, *action.route);
+        } else if (action.type == Action::Type::move) {
             if (!action.route) continue;
             const Route& route = *action.route;
             const double travelled = static_cast<double>(speed(world, entity)) * static_cast<double>(world.now_ms - action.started_ms) / 1000;
@@ -330,24 +454,7 @@ void advance(World& world) {
     settle(world);
 }
 
-bool inside(const Trigger& trigger, Vec3 point) {
-    const std::vector<std::array<float, 2>>& outline = trigger.outline;
-    const double x = point[0], y = point[1];
-    bool in = false;
-    for (std::size_t i = 0, j = outline.size() - 1; i < outline.size(); j = i++) {
-        const bool above_i = outline[i][1] > point[1], above_j = outline[j][1] > point[1];
-        if (above_i == above_j) continue;
-        // The edge from its lower end to its upper end, and the point strictly to its left:
-        // (upper - lower) x (point - lower) > 0. Each product is its own statement so that Clang
-        // cannot fuse it with the comparison into one rounding.
-        const std::array<float, 2>& lower = above_i ? outline[j] : outline[i];
-        const std::array<float, 2>& upper = above_i ? outline[i] : outline[j];
-        const double across = (static_cast<double>(upper[0]) - lower[0]) * (y - lower[1]);
-        const double along = (static_cast<double>(upper[1]) - lower[1]) * (x - lower[0]);
-        if (across > along) in = !in;
-    }
-    return in;
-}
+bool inside(const Trigger& trigger, Vec3 point) { return inside(trigger.outline, point); }
 
 bool enters_triggers(Kind kind) { return kind == Kind::person || kind == Kind::vehicle; }
 

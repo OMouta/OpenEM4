@@ -1,7 +1,10 @@
 #pragma once
+#include "content/terrain_rules.hpp"
+#include "game/navigation.hpp"
 #include "jobs/scheduler.hpp"
 #include <entt/entity/registry.hpp>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -15,26 +18,38 @@
 
 // The smallest world in which command and mission scripts run headless: entities with positions
 // and action queues in an EnTT registry, simulated time in fixed steps, timers, and a trace of
-// every change a script can observe. A move follows a route a job computes, a straight line at a
-// fixed speed; routing and physics are T08's.
+// every change a script can observe. A move follows a route a job computes: over the streets for
+// a vehicle on a map that has them, otherwise a straight line at a fixed speed. Vehicle dynamics
+// and physics are not modelled: a mover advances along its route's points at its speed.
 namespace game {
-using Vec3 = std::array<float, 3>;
-
 // What a route is computed from, copied when it is asked for, so that the job reads nothing the
-// simulation goes on to change. T08 adds its road and obstacle data here.
+// simulation goes on to change.
 struct RouteQuery {
     Vec3 from{}, to{};
+    // For a vehicle on a map with streets: the navigation, the terrain each area was set to when
+    // the route was asked for, the network the vehicle drives on and its class. Without a
+    // network the route is the straight line.
+    std::shared_ptr<const Navigation> navigation;
+    std::shared_ptr<const std::vector<std::int32_t>> terrains;
+    const Network* network = nullptr;
+    content::MoverClass mover = content::MoverClass::anything;
 };
 
-// The path a move follows. The stand-in for T08's routing is the straight line, with the offset
-// and length a move needs.
+// The path a move follows: the straight line, with the offset and length a move needs, or the
+// points it drives through over the streets.
 struct Route {
     Vec3 from{}, to{};
     std::array<double, 3> offset{};
     double length = 0;
+    std::vector<Vec3> via;  // Over the streets: the points after from, the last being to. Empty for the straight line.
+    std::string failure;    // Why no route was found. The move then ends where the mover stands.
+    std::chrono::nanoseconds took{};  // How long the job took, for measuring only.
 };
 
 Route straight_route(const RouteQuery& query);
+// Over the network the query names, or the straight line without one or on a network with no
+// streets (chosen without evidence, probe 18).
+Route find_route(const RouteQuery& query);
 
 // A route asked of a job for a move that has started. It is applied at the next tick boundary,
 // which waits for it (session.cpp states the order).
@@ -77,6 +92,7 @@ struct Action {
     // A started move's route, first as asked for, then as applied. A move without one stays.
     std::optional<RouteRequest> requested;
     std::shared_ptr<const Route> route;
+    std::uint32_t next = 0;  // On a route over streets, the point of its via it drives toward.
 };
 
 // Components. Every entity has Identity and Position, Commands if it holds any, and Actions while
@@ -87,6 +103,10 @@ struct Identity {
     std::uint32_t map_id = 0;  // The ID the map gives it, or the world for an object a script creates.
     std::string name;
     std::string prototype;
+    // The class of mover terrains rate it as: its prototype's TerrainClass, which SetTerrain
+    // changes. Looked up for persons and vehicles on maps with streets, areas or paths only, where
+    // it decides something.
+    std::optional<content::MoverClass> mover;
 };
 struct Position {
     Vec3 value{};
@@ -135,6 +155,13 @@ struct Journal {
     std::size_t changes = 0;
 };
 
+// Route jobs asked for and applied, and what the applied ones cost, for measuring only: none of
+// it reaches the trace or the capture.
+struct RouteCounts {
+    std::uint64_t asked = 0, discarded = 0, straight = 0, by_street = 0, failed = 0;
+    std::chrono::nanoseconds street_total{}, street_worst{};
+};
+
 // The world of one loaded map. One World serves every load of a session: unloading empties it
 // and keeps the registry, whose versions then make every identifier of the unloaded world
 // invalid, also once the next world reuses its slots.
@@ -156,6 +183,12 @@ struct World {
     // Map units per second. Chosen without evidence; T08 replaces them with the original's movement.
     float person_speed = 100;
     float vehicle_speed = 400;
+    // What routes read. Null on a map without streets, areas or paths.
+    std::shared_ptr<const Navigation> navigation;
+    // The terrain rule each area is set to now, or -1. Replaced whole on a change, so that a route
+    // job keeps the vector it was asked with.
+    std::shared_ptr<const std::vector<std::int32_t>> terrains;
+    RouteCounts routes;
     std::vector<Timer> timers;
     std::uint32_t next_action = 1;
     std::uint64_t next_timer = 1;
@@ -164,11 +197,11 @@ struct World {
     // Runs route jobs; the session sets it.
     jobs::Scheduler* jobs = nullptr;
     // Bumped whenever what routes are computed from changes. A route asked for under another
-    // revision is discarded. T08's road and obstacle data will be built from the objects, so
-    // spawning or deleting one bumps it; T08 adds what else it reads, such as a blocked street.
+    // revision is discarded. Spawning or deleting an object bumps it, as obstacles will be built
+    // from the objects.
     std::uint64_t topology = 0;
     // Computes a route from its query on a worker. Tests replace it to hold jobs back.
-    std::function<Route(const RouteQuery&)> router = straight_route;
+    std::function<Route(const RouteQuery&)> router = find_route;
     // Issues the command of an execute action as it starts; the session sets it.
     std::function<void(Entity owner, const Action& execute)> execute;
 };
@@ -204,18 +237,16 @@ void push(World& world, Entity entity, Insert mode, Action action);
 void settle(World& world);
 // Applies the routes asked for at the last tick boundary, entities in spawn order, waiting for
 // each job that has not finished. A route asked for before the topology changed is discarded with
-// a trace line and asked for again, and that job is waited for here. Returns how many route jobs
-// failed; each is traced, and its move stays where it is.
+// a trace line and asked for again, and that job is waited for here. A route over streets is
+// traced; a move for which no route was found is traced and ends where the mover stands, and the
+// next action starts. Returns how many route jobs failed; each is traced, and its move stays
+// where it is.
 std::size_t apply_routes(World& world);
 // Moves and waits progress to the world's time, and those done finish and are removed, entities
 // in spawn order.
 void advance(World& world);
 
-// Whether a point lies inside a trigger's outline, seen from above: a ray from the point towards
-// +x crosses the outline an odd number of times. An edge counts when one end lies above the
-// point's y and the other does not, and the point lies strictly left of it, so of a point on the
-// outline, one on a left or lower edge is inside and one on a right or upper edge is not. The
-// last point joins the first. z is not looked at.
+// Whether a point lies inside a trigger's outline (inside() in navigation.hpp). z is not looked at.
 bool inside(const Trigger& trigger, Vec3 point);
 // Whether objects of a kind enter triggers: persons and vehicles, the kinds that move.
 bool enters_triggers(Kind kind);

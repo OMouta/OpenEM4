@@ -57,12 +57,15 @@ constexpr const char* usage =
     "      Print a script's objects, functions with their parameters and globals, and the function\n"
     "      bodies that do not parse.\n"
     "  openem4 --run <map> --root <dir> [--root <dir>...] [--mission <logical>]\n"
-    "          [--issue <seconds> <command> <object> <x> <y>]... --for <seconds>\n"
-    "          [--frames <per second> | --frames irregular] [--speed <n>] [--workers <n>] [--digest]\n"
+    "          [--issue <seconds> <command> <object> <x> <y>]... [--move <seconds> <object> <x> <y>]...\n"
+    "          --for <seconds> [--frames <per second> | --frames irregular] [--speed <n>] [--workers <n>]\n"
+    "          [--digest]\n"
     "      Run scripts headless on a map such as mod:Maps/m01.e4m: load every command script and\n"
     "      the mission, if given, and run its Start. At each --issue time, give the command to the\n"
-    "      object, named or as #<map ID>, as a click on the floor at (x, y). Print the trace after\n"
-    "      the given simulated time, then the host functions run. Exit 1 if a callback failed.\n"
+    "      object, named or as #<map ID>, as a click on the floor at (x, y). At each --move time,\n"
+    "      order the person or vehicle to (x, y) without a command. Print the trace after the given\n"
+    "      simulated time, then the host functions run and the route jobs with their cost. Exit 1\n"
+    "      if a callback failed.\n"
     "      --frames drives the ticks from frames of real time at a steady rate, or at intervals of\n"
     "      0.1 to 120 ms with a 1.5 s stall every 40 frames, at game speed --speed (1 by default).\n"
     "      Without it, ticks run back to back. --workers runs route jobs on n threads, or with 0 on\n"
@@ -148,7 +151,7 @@ void drive(game::Session& session, std::string_view rate, std::int64_t end) {
 int run_scenario(const std::vector<std::string_view>& args) {
     struct Order {
         double at;
-        std::string command, object;
+        std::string command, object;  // No command for a --move.
         float x, y;
     };
     std::vector<std::filesystem::path> roots;
@@ -171,6 +174,11 @@ int run_scenario(const std::vector<std::string_view>& args) {
             mission = value();
         } else if (args[i] == "--issue") {
             Order order{std::atof(value().c_str()), value(), value(), 0, 0};
+            order.x = static_cast<float>(std::atof(value().c_str()));
+            order.y = static_cast<float>(std::atof(value().c_str()));
+            orders.push_back(order);
+        } else if (args[i] == "--move") {
+            Order order{std::atof(value().c_str()), {}, value(), 0, 0};
             order.x = static_cast<float>(std::atof(value().c_str()));
             order.y = static_cast<float>(std::atof(value().c_str()));
             orders.push_back(order);
@@ -197,12 +205,23 @@ int run_scenario(const std::vector<std::string_view>& args) {
     game::Session session(roots, e4m, map, &scheduler);
     session.load_commands();
     if (!mission.empty()) session.load_mission(mission);
-    for (const Order& order : orders) session.issue(order.command, order.object, order.x, order.y, ms(order.at));
+    for (const Order& order : orders) {
+        if (order.command.empty()) session.move(order.object, order.x, order.y, ms(order.at));
+        else session.issue(order.command, order.object, order.x, order.y, ms(order.at));
+    }
     session.set_speed(speed);
     if (frames.empty()) session.run_until(ms(duration));
     else drive(session, frames, ms(duration));
     for (const std::string& line : session.world().trace) std::printf("%s\n", line.c_str());
     for (const auto& [signature, count] : session.executed()) std::printf("executed %zu %s\n", count, signature.c_str());
+    // Wall-clock costs, printed apart from the trace, which they must not reach.
+    if (const game::RouteCounts& routes = session.world().routes; routes.asked > 0) {
+        const auto ms = [](std::chrono::nanoseconds time) { return std::chrono::duration<double, std::milli>(time).count(); };
+        const double mean = routes.by_street > 0 ? ms(routes.street_total) / static_cast<double>(routes.by_street) : 0;
+        std::printf("routes asked %llu, discarded %llu, straight %llu, by street %llu, none found %llu; by street mean %.3f ms, worst %.3f ms\n",
+                    static_cast<unsigned long long>(routes.asked), static_cast<unsigned long long>(routes.discarded), static_cast<unsigned long long>(routes.straight),
+                    static_cast<unsigned long long>(routes.by_street), static_cast<unsigned long long>(routes.failed), mean, ms(routes.street_worst));
+    }
     if (digest) {
         const std::string capture = session.capture();
         std::printf("digest %016llx of %zu bytes at %.3f s\n", static_cast<unsigned long long>(game::digest(capture)), capture.size(),

@@ -1,6 +1,7 @@
 #include "game/session.hpp"
 #include "content/e4p.hpp"
 #include "content/files.hpp"
+#include "content/terrain_rules.hpp"
 #include <algorithm>
 #include <bit>
 #include <cctype>
@@ -134,7 +135,14 @@ struct Session::State {
     std::optional<Vec3> click;  // The floor point of the command being issued.
     std::map<std::string, std::size_t> executed;
     bool failed = false;
-    std::map<std::string, std::vector<std::string>> prototype_commands;  // By logical path.
+    // What a prototype file gives the objects made from it, read once.
+    struct Prototype {
+        std::vector<std::string> commands;
+        std::optional<content::MoverClass> mover;
+        std::string error, class_error;  // Why it gives no commands, or no class.
+        bool told_commands = false, told_class = false;
+    };
+    std::map<std::string, Prototype> prototypes;  // By logical path.
 
     // A command issued and not yet run: a click on the floor or an object, or a command a script
     // issued with Game::ExecuteCommand or an execute action.
@@ -344,18 +352,48 @@ struct Session::State {
                .target_label = target_label, .point = {}, .child = child, .scripted = true});
     }
 
-    // What an object made from a prototype holds: the prototype's E4P commands.
-    const std::vector<std::string>& commands_of(const std::string& prototype) {
-        auto [found, added] = prototype_commands.try_emplace(prototype);
+    Prototype& prototype_of(const std::string& logical) {
+        auto [found, added] = prototypes.try_emplace(logical);
         if (added) {
+            Prototype& read = found->second;
             try {
-                collect_commands(content::read_e4p(content::read_file(content::find_logical(roots, prototype))).root, "", found->second);
+                const content::E4pFile file = content::read_e4p(content::read_file(content::find_logical(roots, logical)));
+                collect_commands(file.root, "", read.commands);
+                try {
+                    read.mover = content::mover_class(file);
+                } catch (const content::Error& error) {
+                    read.class_error = error.what();
+                }
             } catch (const content::Error& error) {
-                note(world, "prototype " + prototype + " gives no commands: " + error.what());
+                read.error = read.class_error = error.what();
             }
         }
         return found->second;
     }
+
+    // What an object made from a prototype holds: the prototype's E4P commands.
+    const std::vector<std::string>& commands_of(const std::string& logical) {
+        Prototype& read = prototype_of(logical);
+        if (!read.error.empty() && !read.told_commands) note(world, "prototype " + logical + " gives no commands: " + read.error);
+        read.told_commands = true;
+        return read.commands;
+    }
+
+    // The class of mover a prototype's TerrainClass gives. A vehicle whose prototype gives none
+    // is a car and a person a civilian (chosen without evidence).
+    content::MoverClass class_of(const std::string& logical, Kind kind) {
+        Prototype& read = prototype_of(logical);
+        if (read.mover) return *read.mover;
+        const content::MoverClass fallback = kind == Kind::vehicle ? content::MoverClass::car : content::MoverClass::civilian;
+        if (!read.told_class) note(world, "prototype " + logical + " gives no terrain class: " + read.class_error + "; it moves as class " + std::to_string(static_cast<int>(fallback)));
+        read.told_class = true;
+        return fallback;
+    }
+
+    // What routes and paths read, built when a map has streets, virtual objects or paths: the
+    // network, the areas with the terrain rules of Specs/terrain.xml, and each person's and
+    // vehicle's class.
+    void build_navigation(const content::E4mMap& map, const std::vector<std::pair<Entity, const content::E4mObject*>>& movers);
 
     Load& load(std::string_view logical) {
         const std::filesystem::path file = content::find_logical(roots, logical);
@@ -437,11 +475,13 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
     // whether an empty one means none or the prototype's is not known.
     std::size_t counts[6]{};
     floor = spawn(world, Identity{.kind = Kind::floor}, {}, {});
+    std::vector<std::pair<Entity, const content::E4mObject*>> movers;
     for (const content::E4mObject& placed : map.objects) {
         std::vector<std::string> commands = placed.commands.empty() ? commands_of(placed.prototype) : placed.commands;
         const Kind kind = kind_of(placed.type);
         ++counts[static_cast<int>(kind)];
-        spawn(world, Identity{.kind = kind, .map_id = placed.id, .name = placed.name, .prototype = placed.prototype}, placed.position, std::move(commands));
+        const Entity entity = spawn(world, Identity{.kind = kind, .map_id = placed.id, .name = placed.name, .prototype = placed.prototype, .mover = {}}, placed.position, std::move(commands));
+        if (kind == Kind::person || kind == Kind::vehicle) movers.emplace_back(entity, &placed);
         world.next_id = std::max(world.next_id, placed.id + 1);
     }
     note(world, "map " + std::string(map_name) + ": " + std::to_string(map.objects.size()) + " objects, " + std::to_string(counts[static_cast<int>(Kind::person)]) +
@@ -449,6 +489,7 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
     for (std::size_t i = 0; i < roots.size(); ++i) note(world, "root " + std::to_string(i) + " " + root_label(roots[i]));
     note(world, "step " + number(static_cast<double>(world.step_ms) / 1000) + " s, persons move " + number(world.person_speed) + " units/s, vehicles " +
                     number(world.vehicle_speed));
+    if (!map.streets.empty() || !map.virtual_objects.empty() || !map.paths.empty()) build_navigation(map, movers);
     // A person or vehicle the map places inside a trigger is inside from the start and is not
     // reported (chosen without evidence; probe 17).
     for (const content::E4mShape& shape : map.triggers) {
@@ -461,6 +502,30 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
         world.triggers.push_back(std::move(trigger));
     }
     runtime = std::make_unique<script::Runtime>(host);
+}
+
+void Session::State::build_navigation(const content::E4mMap& map, const std::vector<std::pair<Entity, const content::E4mObject*>>& movers) {
+    std::vector<content::TerrainRule> rules;
+    std::string missing;
+    try {
+        rules = content::reading("mod:Specs/terrain.xml", [&] { return content::read_terrain_rules(content::read_file(content::find_logical(roots, "mod:Specs/terrain.xml"))); });
+    } catch (const content::Error& error) {
+        missing = error.what();
+    }
+    auto navigation = std::make_shared<Navigation>(game::build_navigation(map, std::move(rules)));
+    const auto streets = [&](bool water) { return std::ranges::count_if(map.streets, [&](const content::E4mStreet& street) { return street.water == water && street.points.size() >= 2; }); };
+    note(world, "navigation: " + std::to_string(navigation->areas.size()) + " areas, " + std::to_string(streets(false)) + " streets in " + std::to_string(navigation->land.lanes.size()) +
+                    " lanes, " + std::to_string(streets(true)) + " waterways in " + std::to_string(navigation->water.lanes.size()) + " lanes, " + std::to_string(navigation->paths.size()) + " paths");
+    if (!missing.empty() && !navigation->areas.empty()) note(world, "no terrain rules, so areas restrict nothing: " + missing);
+    for (std::size_t i = 0; i < navigation->areas.size(); ++i) {
+        if (navigation->terrains[i] < 0 && missing.empty()) note(world, "area " + std::to_string(i) + " '" + navigation->areas[i].name + "' names a terrain the rules lack");
+    }
+    for (const auto& [entity, placed] : movers) {
+        Identity& identity = world.registry.get<Identity>(entity);
+        identity.mover = class_of(placed->prototype, identity.kind);
+    }
+    world.terrains = std::make_shared<const std::vector<std::int32_t>>(navigation->terrains);
+    world.navigation = std::move(navigation);
 }
 
 void Session::State::unload_world() {
@@ -492,7 +557,7 @@ void Session::State::unload_world() {
     next_order = 0;
     counted_ms = -1;
     issued = created = 0;
-    prototype_commands.clear();
+    prototypes.clear();
     click.reset();
     paused = false;
     speed = 1;
@@ -819,6 +884,12 @@ void Session::State::run(const Order& order) {
         note(world, "issue " + order.command + " to " + label(world, order.caller) + ": its target " + order.target_label + " was deleted before the command ran");
         return;
     }
+    if (order.command.empty()) {
+        note(world, "order " + label(world, order.caller) + " to move to " + text(*order.point));
+        push(world, order.caller, Insert::newlist, Action{.type = Action::Type::move, .target = *order.point});
+        settle(world);
+        return;
+    }
     const auto found = by_name.find(lower(order.command));
     if (found == by_name.end()) {
         note(world, "issue " + order.command + " to " + label(world, order.caller) + ": no command of that name is loaded");
@@ -937,6 +1008,16 @@ void Session::issue(std::string_view command, std::string_view caller_name, std:
                  .target_label = label(world, target), .point = {}, .child = 0, .scripted = false});
 }
 
+void Session::move(std::string_view object, float x, float y, std::optional<std::int64_t> at_ms) {
+    State& state = *state_;
+    const World& world = state.world;
+    const std::int64_t due = boundary(world, at_ms);
+    const Entity caller = find_object(object);
+    if (state.kind(caller) != Kind::person && state.kind(caller) != Kind::vehicle) throw std::runtime_error(label(world, caller) + " cannot move");
+    state.queue({.due_ms = due, .number = 0, .command = {}, .caller = caller, .caller_label = label(world, caller), .target = state.floor, .target_label = "floor",
+                 .point = Vec3{x, y, state.ground(x, y)}, .child = 0, .scripted = false});
+}
+
 void Session::run_until(std::int64_t ms) {
     State& state = *state_;
     state.guarded([&] {
@@ -1041,6 +1122,7 @@ std::string Session::capture() const {
         const Identity& identity = registry.get<Identity>(entity);
         out += "entity " + std::to_string(identity.spawn) + " " + kinds[static_cast<int>(identity.kind)] + " #" + std::to_string(identity.map_id) + " '" + identity.name + "' '" +
                identity.prototype + "' at " + bits(registry.get<Position>(entity).value);
+        if (identity.mover) out += " class " + std::to_string(static_cast<int>(*identity.mover));
         if (const auto* commands = registry.try_get<Commands>(entity)) {
             out += " commands";
             for (const std::string& name : commands->names) out += " '" + name + "'";
@@ -1058,8 +1140,19 @@ std::string Session::capture() const {
                 case Action::Type::delete_owner: out += " delete owner"; break;
                 }
                 if (action.started) out += " started " + std::to_string(action.started_ms) + " from " + bits(action.from);
+                if (action.route && !action.route->via.empty()) {
+                    out += " street next " + std::to_string(action.next);
+                    for (const Vec3& point : action.route->via) out += " via " + bits(point);
+                }
                 out += "\n";
             }
+        }
+    }
+    if (world.navigation) {
+        for (std::size_t i = 0; i < world.navigation->areas.size(); ++i) {
+            const std::int32_t terrain = (*world.terrains)[i];
+            out += "area " + std::to_string(i) + " '" + world.navigation->areas[i].name + "' terrain " +
+                   (terrain < 0 ? std::string("none") : "'" + world.navigation->rules[static_cast<std::size_t>(terrain)].name + "'") + "\n";
         }
     }
     for (std::size_t i = 0; i < world.triggers.size(); ++i) {
@@ -1160,7 +1253,7 @@ std::string compare_line(std::string_view a, std::string_view b) {
         if (x[i] != y[i]) return differ;
         std::string_view word = x[i];
         while (!word.empty() && (word.front() == '{' || word.front() == '[')) word.remove_prefix(1);
-        if (word == "at" || word == "to" || word == "from") floats = 3;
+        if (word == "at" || word == "to" || word == "from" || word == "via") floats = 3;
         else if (word == "speeds") floats = 2;
         else if (word == "float" || word == "double") floats = 1;
     }

@@ -90,6 +90,10 @@ public:
     void issue(std::string_view command, std::string_view caller, float x, float y, std::optional<std::int64_t> at_ms = {});
     // Issues a command as a click on an object would, named as caller is.
     void issue(std::string_view command, std::string_view caller, std::string_view target, std::optional<std::int64_t> at_ms = {});
+    // Orders a person or vehicle to (x, y) on the ground without a command: at the boundary, in
+    // the commands' turn, a move replaces its queue as PushActionMove with ACTION_NEWLIST would.
+    // For harnesses, since the installed MoveTo cannot yet move a vehicle.
+    void move(std::string_view object, float x, float y, std::optional<std::int64_t> at_ms = {});
     // Runs ticks until the given simulated time, and the commands stamped for it.
     void run_until(std::int64_t ms);
     // The frame driver: runs the ticks that the real time elapsed since the last frame makes
@@ -117,7 +121,8 @@ public:
     bool failed() const;
 
     // The world's state as scripts can observe it, as text: simulated time and the next numbers;
-    // entities in spawn order with their components and action queues; who is inside each
+    // entities in spawn order with their components, class and action queues with the points of
+    // routes over streets; each area's terrain; who is inside each
     // trigger; timers in start order; commands not yet run; the command and mission parts; and
     // each loaded file's variables. Floats are written as
     // their bits. Handles are written as the spawn number of what they name, so the bytes hold
@@ -141,7 +146,7 @@ std::uint64_t digest(std::string_view bytes);
 inline constexpr float position_tolerance = 0.01f;
 
 // Compares two captures: every float or double, written as its bits after "at", "to", "from",
-// "speeds", "float" or "double", within position_tolerance, and every other byte exactly. Returns
+// "via", "speeds", "float" or "double", within position_tolerance, and every other byte exactly. Returns
 // nothing if they agree, or the first line that differs and why.
 std::string compare_captures(std::string_view expected, std::string_view actual);
 }
