@@ -775,7 +775,7 @@ Access rules:
 - `Specs/terrain.xml`, in Data only, lists 28 terrains. Each gives classes of mover a value of 0, 0.3, 0.5 or 1, which the manual calls how fast a prototype may move on the area. 14 classes appear in all 28 terrains, `diver` in 27 and `anything` in 5. All 5,262 terrain names in the maps match one exactly.
 - A prototype's `TerrainClass` selects its class, numbered in the file's order with `anything` first. Only 0 to 6 and 8 to 10 occur across the 11,802 installed prototypes. In Data, 1 is on civil cars, 2 on 20 emergency vehicles, 3 on two more, 4 on trains, 5 on the fire boat and m08's floating barrel, 6 on ships, 8 on helicopters, 9 on civilians and animals, 10 on squad members, and 0 on objects, houses and vehicle parts.
 - Scripts change both at run time. `SetTerrain` with `TERRAIN_CAR`, `TERRAIN_BOAT`, `TERRAIN_OFFROAD`, `TERRAIN_TRAFFIC`, `TERRAIN_ANYTHING` or `TERRAIN_TRACKVEHICLE` changes an object's class; no script defines their numbers. `SetVirtualObjectTerrain` with a terrain name occurs 256 times, most of them opening and closing station gates in LA Mod, South Central and BH. `TLRed` gives traffic 0 and car 1, so a red light stops traffic and not emergency vehicles, and `Road Block` gives both 0. No prototype holds traffic, and BH's siren control script sets civilian cars back to `TERRAIN_TRAFFIC` once they rejoin their path, so cars in traffic get that class from something the files do not show.
-- Objects block routes as well. The manual says a prototype's physics geometry is a barricade for the route finder when its `router collision` box is checked, and 6,589 prototypes hold `RouterCollisions`. Not read.
+- Objects block routes as well. The manual says a prototype's physics geometry is a barricade for the route finder when its `router collision` box is checked, and 6,589 prototypes hold `RouterCollisions`. Read since: see the block on obstacles below.
 - Virtual objects overlap. On a 200-unit grid over every map, 33.0% of points lie in at least one and 12.0% in two or more. The manual says a blocking value wins. In 14 of the 17 places where `Freely accessible` crosses `Deep Water`, its outline lies 109 to 986 units above the water's outline z plus the water's height, as a bridge deck would. So height decides which areas apply, in a way the files do not give; the reader returns the height. 67% of grid points lie in no virtual object, and nothing says which terrain applies there.
 
 Chosen without evidence, marked in the code: `mover_class` accepts 7 and 11 to 15 and names them by the file's order. A closed street keeps its closed flag without a lane offset for the closing segment, as the one installed has none.
@@ -801,8 +801,8 @@ Vehicles. A ground vehicle's move asks for a route over the land network, a boat
 - Shortest by travel time: Dijkstra over lanes, each part's length over its terrain factor, and the first route found among equal ones, by cost and then lane index. The same query gives the same route on any worker. U-turns only where a street ends without joining another.
 - A tick moves a vehicle on a street route its speed, 400 units a second, times the factor of the terrain it stands in, through the route's points. It does not move into an area closed to its class: it waits where it is. One standing in such an area moves out of it at full speed, and the router does not count the closed areas a vehicle stands in.
 - A move for which no route is found is traced, `fail #301 'car' action 1 move: no route to (…): every way along the streets crosses an area its class may not enter` or `...: no street joins the start to the target`, and ends where the vehicle stands; the next action starts. A route over streets is traced as `route #301 'car' action 1 by street: 4 points, 1091.42 units`.
-- Helicopters, persons and vehicles on maps without streets keep the straight line and ignore terrain, with the operations of T07, so their moves are bit for bit as before.
-- Vehicle dynamics, turning circles, collisions between movers and the prototypes' `RouterCollisions` are not modelled: a vehicle advances along its route's points.
+- Helicopters, persons and vehicles on maps without streets keep the straight line and ignore terrain, with the operations of T07, so their moves are bit for bit as before. Since the block on obstacles below, persons, and vehicles off the streets, go over the walkable ground.
+- Vehicle dynamics, turning circles and collisions between movers are not modelled: a vehicle advances along its route's points. The prototypes' `RouterCollisions` were not read; they are since the block on obstacles below.
 
 Access rules. An area applies to points inside its outline in x and y from 100 units below the outline's lowest point to its highest point plus the virtual object's height. The base maps' bridges need the height: campaign's `barricade_below_bridge` areas and m13's `bridge_barricade` stop 66 to 239 units below the street on the deck, and a `lariver_barricade` lies 263 units below an LA freeplay street. Where areas overlap the lowest factor wins, so a closed one does, as the manual says. Where no area lies, and for a class a terrain gives no value, the factor is 1. Terrain names compare without case: Data's mission 13 sets `freely accessible`, LA's stations `Freely Accessible`, and the file has `Freely accessible`.
 
@@ -870,7 +870,124 @@ Still open:
 
 - The comparison with the original, which the T08 checkbox needs with Recast & Detour's pedestrian navigation; probes 18 to 23 settle the choices above.
 - macOS: the hosted run has to build these commits with Apple Clang and pass. The route and path arithmetic is IEEE operations in separate statements as T07's; not checked there.
-- Entry and exit points, landing stages, waiting points, stopping points, `RouterCollisions` and the routes of persons and helicopters are not used.
+- Entry and exit points, landing stages, waiting points, stopping points and the routes of helicopters are not used. `RouterCollisions` and persons' routes are since the block on obstacles below.
+
+The T08 checkbox stays open.
+
+**Item 1, obstacles and walkable navigation, Windows.** `content::router_boxes` reads the boxes a prototype's physics geometry gives the route finder. Recast & Detour build a navigation mesh of the walkable ground for each map, one for persons and one for vehicles, and search it (`src/game/walk.*`). Persons route over theirs instead of the straight line; ground vehicles drive over the other to and from the streets, and on maps without streets. Street routing is as the block above describes. The sources were the 11,802 binary prototypes and 50 maps of Data and the four mods, the editor manual, and throwaway C++ tools outside the repository linking the content library. `ctest --preset native` passes; with both game variables set, 160 of 161 cases pass and the symbolic-link case skips.
+
+What the prototypes store for obstacles:
+
+- 6,639 prototypes hold a `PhysicsObject` and a `RouterCollisions` element, and none holds one without the other. In 562 the physics object names another file in `FileRef`: 557 persons and five ladders that firefighters carry. The other 6,077 hold `RigidBody` elements of `Geom` elements: one body in 5,985, every one at the origin with the identity rotation, several in 63 and none in 29.
+- In each of the 6,077, every `Collision` entry names an existing body and geom, counted from 0, and there are as many entries as geoms. `collision` is 1 on 23,925 of all 24,671 entries and 0 on 746, which 710 prototypes hold: among them prototypes named as walkable escalators and gangways, a gate floor, an airport roof, bridge decks, the floors of open houses, burned spots and debris 4 units high, and 172 pieces of equipment. Read as the editor's router collision box, set on 1; comparing saved files with the box cleared would confirm it (probe 24).
+- Geoms of class 1, 13,691 of 13,889, have a width, height and length; the 14 of class 2 a radius; the 160 of class 3 and 24 of class 4 a radius and a length.
+- Where a box lies. Over the 4,547 single-body prototypes with unturned boxes and a model that is not skeletal, taking width, height and length as full extents along x, y and z and adding the physics object's `modelTransX`, `Y` and `Z` to each geom's position, the union of boxes shares its median edges with the model's vertex box: within 0.5% of the model's size in x, 2.7% in y, 0.0% in z. Its mean overlap with that box is 0.61; the next axis order gives 0.31 and leaving out `modelTrans` 0.21. Boxes often cover less than the model: at the 90th percentile the boxes' least x lies 33% of the model's size inside it.
+- Turns, in radians. Roll turns a box about z: of the 17,665 placed objects whose prototype's boxes are turned only by Roll or Pitch, 6,065 match their stored bounds within 1 unit in x and y with Roll about z, 5,309 with Roll about x and 1,877 unturned. Data's airliner's two wing boxes, at y ±400 with Roll −0.38 and +0.39, sweep back only if Roll turns counter-clockwise looking down z, and that sign matches 6,065 objects against 5,929. Yaw about x and Pitch about y fit best, 61 of the 153 placed objects whose boxes only Yaw turns against 25 with Yaw about z, but their signs and the order of the three turns are not settled (probe 24).
+- Placing. A placed object's nine rotation values are rows applied to columns, as the renderer places models. On Data's 28 maps 32,622 of the 52,076 placed objects that have router boxes match the bounds the map stores for them within 1 unit in x and y; with the rotation transposed 14,019 do, with the boxes not moved by `modelTrans` 13,372, and with the boxes' own turns transposed 32,509. A test asserts 52,076 and 32,622. The stored bounds take in more than the physics: over the 50 maps, of objects whose physics is unturned 76,975 of 111,166 match within 1 unit, and the physics lies inside the bounds at the 10th and 90th percentiles in x and y.
+- A prototype's own `Collision` attribute is 1 on 10,659 and 0 on 1,143; 98 with 0 have router entries set. Routing does not read it (chosen, probe 24).
+
+What the simulation does:
+
+- The mesh is built from the height grid, two triangles to each 64-unit cell, and the router boxes of every object the map places other than persons and vehicles. A box closes the ground under the hull of its eight corners seen from above, grown by half a cell, from a mover's height below its lowest corner up to its highest, so a mover passes under a box only with room to stand. Recast then shrinks the walkable ground by the mover's radius. It covers the box round the map's objects, paths, streets, virtual objects and triggers, 1,000 units wider on each side, within the grid's square.
+- Each walkable cell carries the set of virtual objects over it, as `covers` decides, numbered within its tile, so a polygon never straddles an area's edge; a table per tile turns a polygon's number back into areas. A query rates a polygon by the least factor of its areas for the mover's class: closed is not passed, a lower factor costs length over factor, and areas closed to the mover that it stands in are left out, as on the streets. `SetVirtualObjectTerrain` and `SetTerrain` change the rating without a rebuild and bump the topology as before, so a route asked for earlier is discarded and asked for again.
+- A person's move asks for a route over the persons' mesh. Its start and target move onto the mesh within 200 units across and 400 up or down. Detour's A* finds the polygons; their corners, pulled tight, are the route's points, each at the ground's height there, and the last is the target where the target lies on the mesh. The trace gives `route #601 'walker' action 1 over the ground: 4 points, 1266.27 units`. A move without a route fails as a vehicle's does, `fail … move: no route to (…): ` and one of `no way over the ground joins the start to the target`, `every way over the ground crosses an area its class may not enter`, `the target lies in an area its class may not enter`, `the start is not on walkable ground`, `the target is not on walkable ground`, `the search ran out of nodes` or `the way passes more than 16384 polygons`, and the next action starts.
+- A person moves along its route's points at 100 units a second times the factor of the terrain where it stands, and does not step into an area closed to its class, as vehicles. A route found while an area was already closed went round it; where the mesh's cells meet its edge the route can run along that edge, and the mover is not held there. Persons on paths walk their points and ignore terrain, as before.
+- A ground vehicle's route chooses the street to join and leave as before, by the straight line to it; the leg onto that street and the leg off it to the target go over the vehicles' mesh, and on a map without streets the whole move does. A leg with an end the mesh does not reach within 400 units up or down, such as a street on an overpass, stays straight. Boats and ships keep straight legs, the mesh being the ground under the water, and helicopters fly straight.
+- A map without streets, virtual objects or paths builds nothing and its moves are T07's straight lines, as before; of the 50 installed maps only Montana's freeplay is one.
+- Each tile is built from the input alone, on the scheduler's workers through `jobs::parallel_for`, and the tiles are added in order. A test builds the same map serially and on 1, 2 and 16 workers and compares every tile's bytes. Objects a script creates or deletes later leave the mesh as it is; spawning and deleting still bump the topology. The trace's load lines gain `walkable ground: 711 router boxes of 606 objects; persons 143 tiles, 1761 polygons; vehicles 72 tiles, 1400 polygons` (mission 01), and a missing or malformed prototype gives `prototype … gives no router boxes: …` once.
+- The capture writes `ground next` for a route over the ground alone, `street next` for one over the streets. `openem4 --run` counts routes over the ground with their mean and worst cost.
+
+Mesh parameters, persons and vehicles:
+
+| Parameter | Persons | Vehicles | From |
+|---|---:|---:|---|
+| Radius | 20 | 45 | Persons: between half the depth (22) and half the width (67) of the stored bounds of the 2,606 placed persons facing x, chosen (probe 25). Vehicles: half the median width of the 4,732 placed vehicles facing x, 90.5. |
+| Height | 110 | 126 | The median of 11,374 placed persons' stored bounds; the 90th percentile of 10,912 vehicles'. |
+| Climb | 30 | 30 | Chosen. Only the ground is rasterized, so it matters only where the ground steps. |
+| Slope | 45° | 45° | Recast's default, chosen; 1.4% of the installed grid cells are steeper, and 53 of 22,271 placed persons and vehicles stand on such a cell. |
+| Cell, cell height | 10, 2 | 15, 2 | Radius over a whole number of cells. |
+| Tile | 128 cells | 128 cells | 1,280 and 1,920 units; a border of the radius and 3 cells. |
+| Regions, contours | | | Watershed, Recast's demo values: islands under 64 cells dropped, regions under 400 merged, edges simplified within 1.3 cells, not split; 6 vertices a polygon; no detail mesh. Monotone partitioning built LA freeplay's persons' mesh 25% faster and gave routes 3% longer. |
+| Ends of a route | 200 across, 400 up or down | as persons' | Chosen (probe 25). |
+| Search | 65,535 nodes, 16,384 polygons | as persons' | Detour's node limit; none of the 1,800 random routes measured below reached either. |
+
+Chosen without evidence, each marked in the code, the probes in [inventory section 8](OpenEM4-Script-Inventory.md):
+
+- The axes, signs and order of Yaw and Pitch; spheres and capsules as the boxes round them, capsules along z; the body transform of multi-body prototypes; the prototype's `Collision` not read; persons and vehicles not obstacles; objects created or deleted later not changing the mesh (probe 24).
+- The persons' radius, the climb, the slope, how far a route's ends move onto the mesh, the mesh's extent, a route running along a closed area's edge not being held there, and the person's terrain factor and stop (probe 25).
+- Legs over the vehicles' mesh to the street chosen by the straight line, legs whose ends the mesh does not reach staying straight, and boats' legs staying straight (probe 26).
+
+Dependency: Recast & Detour 1.6.0 (zlib licence), the commit of tag `v1.6.0`, `6dc1667f580357e8a2154c28b7867bea7e8ad3a7`, from codeload. 16 sources are compiled: Recast's heightfield, area, filter, region, contour and polygon mesh sources and Detour's mesh, mesh builder, query and node sources. Recast's layers and detail meshes, DetourCrowd, DetourTileCache, the debug utilities and the demo are not. `DT_VIRTUAL_QUERYFILTER` gives the queries a filter of their own, `DT_POLYREF64` 64-bit polygon references. The licence is in `bin/licenses/Recast Navigation.txt`.
+
+Checks against installed content, on the meshes as the session builds them. A point is on a mesh when a polygon lies under it within the climb, 30 units, above or below.
+
+| Check | Mission 01 | LA freeplay | South Central freeplay |
+|---|---:|---:|---:|
+| Samples every 100 units along the ground paths only persons follow, on the persons' mesh | 1,048 of 1,057 (99.1%) | 3,124 of 3,127 (99.9%) | no such path |
+| Random ground points in the mesh's extent, on the persons' mesh | 85.2% | 76.3% | 79.0% |
+| The same on the vehicles' mesh | 82.0% | 70.7% | 73.5% |
+| Placed persons on the persons' mesh | 65 of 75 | 352 of 360 | 718 of 1,005 |
+| Of them, those within 30 units of the ground | 65 of 71 | 352 of 357 | 718 of 910 |
+| Placed vehicles on the vehicles' mesh | 31 of 31 | 785 of 798 | 577 of 614 |
+| Houses, and objects of at least 300 by 300 units, with every box centre off the persons' mesh | 50 of 50 | 168 of 168 | 247 of 247 |
+| Lane points every 100 units on the vehicles' mesh | 724 of 724 | 7,634 of 7,810 | 9,609 of 9,758 |
+
+The footprint check takes, on the ground, the centre of each box whose top lies above the ground and whose bottom lies less than a person's height above it. Boxes wholly under the ground close nothing; South Central has 34, floors of an open house, a fire station and a bridge.
+
+- Mission 01. Of its nine paths only persons follow, two are birds' paths 1,690 units above the ground, whose four birds stand 800 up; along the seven others 1,048 of 1,057 samples lie on the persons' mesh, and the 9 off it lie within a radius of a house or a road sign. Of its 75 placed persons, 10 stand off the mesh: the 4 birds, 3 within a radius of a fence or park object, 2 inside a mission object and 1 inside debris.
+- LA freeplay. The 3 path samples off the mesh lie inside boxes of street objects. Of the 176 lane points off the vehicles' mesh, 148 lie on lanes more than 30 units above the ground, overpasses and ramps the ground mesh does not hold.
+- South Central's freeplay has no path that only persons follow. 160 of its placed persons, 26 of its vehicles and 85 of its lane points stand inside one box of `SoFi_Piece1.e4p` that reaches from 2 to 1,121 units above the ground, round a stadium; 95 more persons stand over 30 units above the ground, on things the ground mesh does not hold. Whether the original routes round that box is probe 24's question.
+
+Costs, Windows, 16 hardware threads, Release, the default 15 workers, on an idle machine:
+
+| Map | Router boxes | Persons' mesh: tiles, polygons, build serially / on 15 workers | Vehicles' mesh | Memory | A person's route, mean / worst | Vehicles' legs, added to the street search |
+|---|---|---|---|---:|---|---|
+| Mission 01 | 711 of 606 objects | 143, 1,761, 0.70 / 0.10 s | 72, 1,400, 0.38 / 0.05 s | 0.6 MiB | 0.12 / 0.37 ms, 299 of 300 pairs | 0.11 / 0.21 ms over 0.02 / 0.11 ms, 299 |
+| LA freeplay | 4,347 of 3,609 | 674, 13,950, 2.98 / 0.35 s | 321, 10,888, 1.59 / 0.18 s | 4.4 MiB | 0.38 / 1.74 ms, 215 | 0.14 / 0.34 ms over 0.08 / 0.17 ms, 225 |
+| South Central freeplay | 4,552 of 3,936 | 635, 13,780, 3.05 / 0.36 s | 302, 11,538, 1.60 / 0.19 s | 4.5 MiB | 0.50 / 2.52 ms, 248 | 0.14 / 0.32 ms over 0.11 / 0.54 ms, 259 |
+
+Memory is the tiles' data, Detour's tile records and the tables of areas; Recast's working data for a tile is freed when the tile is done and was not measured.
+
+The routes are between random points on each mesh, which can lie on islands or in areas closed to the class, so not every pair has a route. Building both meshes of a large map serially takes 4 to 5 seconds, 0.5 seconds on 15 workers. Rasterizing the ground and building the compact heightfield take half of it, regions 28%, the rest a tenth or less each. Dropping Recast's span filters, which a single ground surface hardly needs, saved 7% and changed 14 of 13,950 polygons; they are kept. The cheapest larger change would be a coarser person cell of 20 units, about four times fewer cells, at the price of narrow gaps: a 60-unit door would close. Setting up Detour's query of 65,535 nodes takes 0.04 ms of each route. No cache was added.
+
+An authored street map loads with both meshes in about 40 ms, ten sessions of the equal-routes test taking 0.38 s; those maps span 6,000 by 5,000 units. `openem4_tests` takes 11 s against 7.3 s before this block.
+
+Persons ordered round buildings, the last two scenarios below: on mission 01, #3065 at (-3665.77, 2215.32) sent to (-252, 1828), 3,436 units in a straight line that crosses ground off the mesh for about three quarters of its length, walks 5,092.01 units through 16 points and arrives at 51.950. On LA freeplay, #353360 `ccarp_15a` at (-6902.20, 7832.20) sent to (-8489, 2653), 5,417 units straight with over half that line off the mesh, walks 11,174.60 units through 16 points and arrives at 112.750. The routes cost 0.50 and 0.63 ms.
+
+Digests at revision `5ff0086`, each scenario unframed and at 30, 60, 144 and irregular frames at speeds 1 and 2, serially and on 1, 2 and 16 workers, and with the default worker count: 37 runs a scenario, the route costs line left out.
+
+| Scenario | Orders | Digest before | Digest | Capture bytes |
+|---|---|---|---|---:|
+| Base `MoveTo` | as in T07 | `fa3755b2c84931fa` | `fa3755b2c84931fa` | 142,302 |
+| Interrupted | as in T07 | `49fec4b5bf8ff945` | `49fec4b5bf8ff945` | 142,302 |
+| LA Mod first | as in T07 | `a2c70f52bb9d2305` | `a2c70f52bb9d2305` | 253,630 |
+| Data on a vehicle | as in T07 | `47b237049bf3d49f` | `47b237049bf3d49f` | 142,298 |
+| LA on a vehicle | as in T07 | `c439fe969be5d642` | `c439fe969be5d642` | 253,626 |
+| Mission 01 | as in T07 | `021e2fb4d7598c49` | `021e2fb4d7598c49` | 143,802 |
+| Mission 01 triggers | as in T07 | `a543508af0dad370` | `a543508af0dad370` | 143,817 |
+| m01 by street | as above | `70dea98701456062` | `70dea98701456062` | 142,301 |
+| LA freeplay by street | as above | `2781aa32a7fb38c1` | `65b0fac6154d03cc` | 855,273 |
+| LA freeplay paths | as above | `ea8eb88da8166483` | `ea8eb88da8166483` | 860,734 |
+| m01 person round buildings | `--move 1 #3065 -252 1828 --for 70`, Data | | `b008cbc4e2933c1c` | 142,300 |
+| LA freeplay person round buildings | `mod:Maps/freeplay.e4m`, LA and Data, `--move 1 #353360 -8489 2653 --for 130` | | `042b8e3132b667a0` | 853,254 |
+
+The capture holds no mesh, and in nine of the ten earlier scenarios nothing it holds changed: each person or vehicle ordered there has reached its target, at the same point, by the time of the capture, or in the two vehicle scenarios does not move, the installed `MoveTo` stopping at the `Vehicle` constructor; persons and vehicles on paths move as before. LA freeplay by street changed because #192014 is still driving at 120 s: its legs to and from the streets go round buildings, 56 points and 55,105.35 units instead of 44 and 52,466.78, so it stands elsewhere and the capture writes more route points. #67492's route has 22 points and 31,807.70 units instead of 21 and 31,806.70, and it still arrives at 80.550.
+
+Every trace changed. Each gains the `walkable ground` line at load. worker01's orders gain a `route … over the ground` line each; its way to (-1100, 1000) and to (-1500, 800) is straight, and its way to (-800, 1100) bends at two corners, 719.39 units, so in Mission 01 triggers it enters `target_church` at 3.850 and `move_plank` at 5.850 instead of 4.100 and 5.950, and still arrives at 8.200. The m01 lorry's route has 19 points and 9,599.60 units instead of 15 and 9,497.03 and arrives at 25.000 instead of 24.750.
+
+The frame-rate test prints the same `T07 digests: trace a3b15c9751529f5d, capture at 6 s 635ab6971bb9bcaa, at 12 s e8e7158ebff59061` line: its map has no navigation.
+
+macOS. For Apple Clang on ARM64 to give the same meshes and routes, it must do the same single-precision IEEE operations as MSVC on x64. The Recast and Detour sources and `walk.cpp`, which inlines Detour's arithmetic, build with `-ffp-contract=off` outside MSVC, and nothing builds with fast-math. The two C libraries may still round `cosf` in Recast's slope test, and `std::cos` and `std::sin` for turned boxes, differently in the last place; that would change a triangle's walkability or a box's corner only at an exact edge. Nothing depends on addresses or hash order: tiles are added in order, and the hull of a box sorts distinct points. Nothing compares meshes between platforms yet: a digest of the authored test mesh printed into ctest's output, as the `T07 digests` line is, would show it.
+
+Not done:
+
+- The comparison with the original, which the checkbox needs; probes 24 to 26 settle the choices above.
+- Raised walkable surfaces: bridge decks, floors and roofs. The mesh holds only the ground, so a person cannot cross a river by a bridge whose deck the ground mesh does not hold, and a person standing on one routes from the ground below it within 400 units.
+- Movers as obstacles, steering, avoidance and contact (the Jolt task).
+- Helicopters still fly straight; boats' legs to and from waterways stay straight.
+- The street to join is still chosen by the straight line to it: 25 of 300 random LA freeplay vehicle routes fail because the vehicle cannot reach that street over the ground, where another street might be reachable.
+- No picture of a mesh over a map: the checks above stand in for one. Drawing the polygons over the terrain in the viewer would be the next step if a doubt remains.
+- macOS: the hosted run has to build these commits and pass; the meshes have not been compared between platforms.
 
 The T08 checkbox stays open.
 

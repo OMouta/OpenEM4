@@ -204,7 +204,7 @@ How the kinds are told apart:
 - **Particle references** come in three forms. 292 prototypes have `isparticle` 1 and a `ModelName` with no prefix or extension; 290 of those name a file in `Emitters` in their own root or Data. `Explosion/Emitter` names `mod:/Emitter/<file>.xml` in 1,811 prototypes; no root has an `Emitter` directory, and 1,658 of the 1,814 file names are in `Emitters`. `FireChild/LargeFire` and `SmallFire` name an emitter by bare name in `Effect`; 8,264 of 8,330 name a file in `Emitters`.
 - **Animations** are `animations/animation` entries and the default in `defanim`. In prototypes whose model has vertex animation, 1,179 of 1,200 `animation` names are frame names in that model without the frame number.
 
-The engine reads the root's `ModelName`, `isparticle`, `defanim`, `AlphaReflection`, `TerrainClass` and the modes in `animations`; for every `Child` directly under a top-level element, `Filename`, `PosX`, `PosY`, `PosZ` and `Rotation`; and each light's type, visibility, flashing, corona and lit polygons, as the T05 notes describe. A child that fails to load is reported and left out. Nothing else is read yet.
+The engine reads the root's `ModelName`, `isparticle`, `defanim`, `AlphaReflection`, `TerrainClass` and the modes in `animations`; for every `Child` directly under a top-level element, `Filename`, `PosX`, `PosY`, `PosZ` and `Rotation`; and each light's type, visibility, flashing, corona and lit polygons, as the T05 notes describe. A child that fails to load is reported and left out. Since T08 it also reads the `RouterCollisions` entries and the `PhysicsObject` bodies and geoms they name (`content::router_boxes`; the T08 notes give the evidence). Nothing else is read yet.
 
 ## Maps and terrain
 
@@ -276,6 +276,6 @@ Changing one property at a time in the editor and comparing the saved files woul
 
 - V3O: the fourth value after the texture coordinates in `D`; the values after the surface number in `P`; the `SRF` values other than name and texture, including `517` and the colour triple; the `N` record; `CBOX` against `BOX`; the `M` value; the eight values after a bone's matrix.
 - VMO: the 17 bytes after an animation name and the 24 bytes per frame, both zero in every file; whether frame times are milliseconds.
-- E4P: `Flags`, `EditingNotes`, `Placement`, `ShadowCull`; the classes of `TerrainClass` 7 and 11 to 15, which no prototype uses; light `lighttype`, `lightvis`, `color` encoding and the units of `flashfreq` and `flashoffs`; `Geom` `class` and `collMode`; `RouterCollisions`; door `ActionType` and `Type`; `contvol`; `JumppadTarget` `m00`–`m08`; animation `mode` and `speed`; `Resistance/Type` `index`.
+- E4P: `Flags`, `EditingNotes`, `Placement`, `ShadowCull`; the classes of `TerrainClass` 7 and 11 to 15, which no prototype uses; light `lighttype`, `lightvis`, `color` encoding and the units of `flashfreq` and `flashoffs`; `Geom` `collMode`, the axes, signs and order of `Yaw` and `Pitch`, and the shapes of classes 2 to 4; the prototype's `Collision`; door `ActionType` and `Type`; `contvol`; `JumppadTarget` `m00`–`m08`; animation `mode` and `speed`; `Resistance/Type` `index`.
 - Emitter XML: units of rates, lifetimes, sizes and colours.
 - E4M: the open items in the T04 and T08 notes.

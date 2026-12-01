@@ -27,9 +27,9 @@ struct RouterBox {
 // - Classes 2 (radius) and 3 and 4 (radius and length) give the box around a sphere and around a
 //   capsule along the geom's z, the caps included (chosen; probe 24).
 // - A body's x, y and z and the rows R0 to R8 place its geoms. Every single-body prototype has
-//   the identity at the origin; for the 62 with several bodies this is chosen.
-// - A physics object whose FileRef names another file, as the 562 persons' and five carried
-//   ladders' do, gives no boxes.
+//   the identity at the origin; for the 63 with several bodies this is chosen.
+// - A physics object whose FileRef names another file, as 557 persons' and five carried ladders'
+//   do, gives no boxes.
 //
 // Throws Error for an entry naming a body or geom that does not exist, a geom of another class or
 // a missing number.
