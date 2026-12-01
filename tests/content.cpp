@@ -4,6 +4,7 @@
 #include "content/packed.hpp"
 #include "content/effect.hpp"
 #include "content/prototype.hpp"
+#include "content/router.hpp"
 #include "content/terrain_rules.hpp"
 #include "content/tga.hpp"
 #include "content/xml.hpp"
@@ -28,6 +29,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <numbers>
 #include <optional>
 #include <ranges>
@@ -2631,6 +2633,152 @@ TEST_CASE("Terrain rules rate mover classes, and a prototype's TerrainClass sele
     none.text(u"mod:Prototypes/Props/crate.e4p").u32(1);
     none.open(u"Prototype", 0).u32(0);
     REQUIRE_THROWS_WITH(content::mover_class(content::read_e4p(none.data)), ContainsSubstring("mod:Prototypes/Props/crate.e4p has no integer TerrainClass"));
+}
+
+namespace {
+// A kiosk whose physics object has two bodies: the first holds a box turned a quarter about z, a
+// floor slab, a sphere and a capsule, the second a cube and is moved and turned. Its router
+// entries name each geom, the floor with collision 0, and then the entry given, if any.
+Bytes kiosk_prototype(std::optional<std::array<std::int32_t, 3>> extra = {}, std::int32_t third_class = 2, bool sized = true, bool elsewhere = false) {
+    Bytes file;
+    file.text(u"mod:Prototypes/Props/kiosk.e4p").u32(1);
+    file.open(u"Prototype", 2);
+    file.open(u"PhysicsObject", 2);
+    const auto geom = [&](std::int32_t kind, std::array<float, 3> at, float roll, std::initializer_list<std::pair<std::u16string_view, float>> sizes) {
+        file.open(u"Geom", 0).u32(static_cast<std::uint32_t>(7 + sizes.size()));
+        file.integer(u"class", kind).real(u"x", at[0]).real(u"y", at[1]).real(u"z", at[2]).real(u"Yaw", 0).real(u"Pitch", 0).real(u"Roll", roll);
+        for (const auto& [name, value] : sizes) file.real(name, value);
+    };
+    const auto body = [&](std::uint32_t geoms, std::array<float, 3> at, std::array<float, 9> rows) {
+        file.open(u"RigidBody", geoms);
+        return [=, &file] {
+            file.u32(12).real(u"x", at[0]).real(u"y", at[1]).real(u"z", at[2]);
+            for (std::size_t i = 0; i < 9; ++i) file.real(u"R" + std::u16string(1, static_cast<char16_t>(u'0' + i)), rows[i]);
+        };
+    };
+    const auto first = body(4, {0, 0, 0}, {1, 0, 0, 0, 1, 0, 0, 0, 1});
+    if (sized) geom(1, {100, 0, 0}, std::numbers::pi_v<float> / 2, {{u"width", 200.0f}, {u"height", 40.0f}, {u"length", 100.0f}});
+    else geom(1, {100, 0, 0}, std::numbers::pi_v<float> / 2, {{u"height", 40.0f}, {u"length", 100.0f}});
+    geom(1, {0, 0, -45}, 0, {{u"width", 400.0f}, {u"height", 400.0f}, {u"length", 10.0f}});
+    geom(third_class, {0, 100, 0}, 0, {{u"radius", 30.0f}});
+    geom(3, {-100, 0, 0}, 0, {{u"radius", 10.0f}, {u"length", 80.0f}});
+    first();
+    const auto second = body(1, {500, 0, 0}, {0, -1, 0, 1, 0, 0, 0, 0, 1});
+    geom(1, {100, 0, 0}, 0, {{u"width", 20.0f}, {u"height", 20.0f}, {u"length", 20.0f}});
+    second();
+    file.u32(elsewhere ? 4 : 3).real(u"modelTransX", 10).real(u"modelTransY", -20).real(u"modelTransZ", 50);
+    if (elsewhere) file.string(u"FileRef", u"mod:Prototypes/Persons/PersonPhysics.e4p");
+    const std::vector<std::array<std::int32_t, 3>> entries = [&] {
+        std::vector<std::array<std::int32_t, 3>> made{{0, 0, 1}, {0, 1, 0}, {0, 2, 1}, {0, 3, 1}, {1, 0, 1}};
+        if (extra) made.push_back(*extra);
+        return made;
+    }();
+    file.open(u"RouterCollisions", static_cast<std::uint32_t>(entries.size()));
+    for (const auto& [body_index, geom_index, collision] : entries) file.open(u"Collision", 0).u32(3).integer(u"body", body_index).integer(u"geom", geom_index).integer(u"collision", collision);
+    file.u32(0);
+    file.u32(0);
+    return file;
+}
+}
+
+TEST_CASE("A prototype's router collisions give the boxes of the physics geoms they name, placed in model space") {
+    const std::vector<content::RouterBox> boxes = content::router_boxes(content::read_e4p(kiosk_prototype().data));
+    // The floor slab's entry has collision 0.
+    REQUIRE(boxes.size() == 4);
+    using Catch::Approx;
+    const auto near = [](const std::array<float, 3>& a, std::array<float, 3> b) { return a[0] == Approx(b[0]).margin(1e-4) && a[1] == Approx(b[1]).margin(1e-4) && a[2] == Approx(b[2]).margin(1e-4); };
+    // Geom position plus modelTrans; width, height and length along x, y and z, halved.
+    REQUIRE(near(boxes[0].centre, {110, -20, 50}));
+    REQUIRE(boxes[0].half == std::array<float, 3>{100, 20, 50});
+    // A quarter turn of Roll about z takes the box's x axis onto the model's y axis.
+    const std::array<float, 9>& turn = boxes[0].rotation;
+    REQUIRE(near({turn[0], turn[3], turn[6]}, {0, 1, 0}));
+    REQUIRE(near({turn[1], turn[4], turn[7]}, {-1, 0, 0}));
+    REQUIRE(near({turn[2], turn[5], turn[8]}, {0, 0, 1}));
+    // The sphere and the capsule as the boxes around them, the capsule along z with its caps.
+    REQUIRE(near(boxes[1].centre, {10, 80, 50}));
+    REQUIRE(boxes[1].half == std::array<float, 3>{30, 30, 30});
+    REQUIRE(near(boxes[2].centre, {-90, -20, 50}));
+    REQUIRE(boxes[2].half == std::array<float, 3>{10, 10, 50});
+    // The second body moves its cube to (500, 0, 0) and turns it a quarter, rows applied to columns.
+    REQUIRE(near(boxes[3].centre, {510, 80, 50}));
+    REQUIRE(near({boxes[3].rotation[0], boxes[3].rotation[1], boxes[3].rotation[3]}, {0, -1, 1}));
+
+    // Physics kept in another file, as persons' is, gives none; so does a prototype without physics.
+    REQUIRE(content::router_boxes(content::read_e4p(kiosk_prototype({}, 2, true, true).data)).empty());
+    REQUIRE(content::router_boxes(content::read_e4p(crate_prototype().data)).empty());
+
+    const auto error = [](const Bytes& file) { return error_from([&] { content::router_boxes(content::read_e4p(file.data)); }); };
+    REQUIRE(error(kiosk_prototype(std::array<std::int32_t, 3>{2, 0, 1})) == "mod:Prototypes/Props/kiosk.e4p: router collision 6 names body 2 of 2");
+    REQUIRE(error(kiosk_prototype(std::array<std::int32_t, 3>{0, 4, 1})) == "mod:Prototypes/Props/kiosk.e4p: router collision 6 names geom 4 of 4 in body 0");
+    // An entry with collision 0 is not looked at.
+    REQUIRE(error(kiosk_prototype(std::array<std::int32_t, 3>{0, 4, 0})).empty());
+    REQUIRE(error(kiosk_prototype({}, 5)) == "mod:Prototypes/Props/kiosk.e4p: router collision 3's geom has class 5, not 1 to 4");
+    REQUIRE(error(kiosk_prototype({}, 2, false)) == "mod:Prototypes/Props/kiosk.e4p: router collision 1's geom has no number width");
+}
+
+// Needs a lawful installation. Set OPENEM4_GAME_DATA to its Data directory to run it.
+TEST_CASE("The installed prototypes' router boxes, placed as the maps place their objects, fill the maps' stored bounds") {
+    const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
+    if (!data_directory) SKIP("OPENEM4_GAME_DATA is not set");
+    const std::filesystem::path data = data_directory;
+    const std::array<std::filesystem::path, 1> roots{data};
+
+    std::size_t prototypes = 0, with_boxes = 0, boxes = 0;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(data / "Prototypes")) {
+        if (entry.path().extension() != ".e4p") continue;
+        const std::vector<std::byte> bytes = content::read_file(entry.path());
+        if (bytes.size() > 1 && bytes[0] == std::byte{0xFF}) continue;  // The two XML physics files.
+        const std::vector<content::RouterBox> read = content::router_boxes(content::read_e4p(bytes));
+        ++prototypes;
+        with_boxes += !read.empty();
+        boxes += read.size();
+    }
+    REQUIRE(prototypes == 4293);
+    REQUIRE(with_boxes == 2335);
+    REQUIRE(boxes == 4872);
+
+    // A placed object's boxes, turned by its rotation's rows and moved to its position, against the
+    // bounds the map stores for it, in x and y. With the object's rotation transposed 14,019
+    // match, and with the boxes not moved by modelTrans 13,372 (T08).
+    std::map<std::string, std::vector<content::RouterBox>> by_prototype;
+    std::size_t placed = 0, matched = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(data / "Maps")) {
+        if (entry.path().extension() != ".e4m") continue;
+        const content::E4mMap map = content::read_e4m(content::read_file(entry.path()));
+        for (const content::E4mObject& object : map.objects) {
+            if (object.type != 2 && object.type != 4 && object.type != 8192) continue;
+            auto [found, added] = by_prototype.try_emplace(object.prototype);
+            if (added) {
+                try {
+                    found->second = content::router_boxes(content::read_e4p(content::read_file(content::find_logical(roots, object.prototype))));
+                } catch (const Error&) {
+                }
+            }
+            if (found->second.empty()) continue;
+            std::array<float, 4> extent{1e30f, 1e30f, -1e30f, -1e30f};
+            for (const content::RouterBox& box : found->second) {
+                for (int corner = 0; corner < 8; ++corner) {
+                    std::array<float, 3> model = box.centre;
+                    for (std::size_t axis = 0; axis < 3; ++axis) {
+                        const float along = (corner >> axis & 1 ? 1.0f : -1.0f) * box.half[axis];
+                        for (std::size_t row = 0; row < 3; ++row) model[row] += box.rotation[row * 3 + axis] * along;
+                    }
+                    for (std::size_t row = 0; row < 2; ++row) {
+                        float world = object.position[row];
+                        for (std::size_t k = 0; k < 3; ++k) world += object.rotation[row * 3 + k] * model[k];
+                        extent[row] = std::min(extent[row], world);
+                        extent[row + 2] = std::max(extent[row + 2], world);
+                    }
+                }
+            }
+            ++placed;
+            matched += std::abs(extent[0] - object.bounds[0]) < 1 && std::abs(extent[1] - object.bounds[1]) < 1 && std::abs(extent[2] - object.bounds[3]) < 1 &&
+                       std::abs(extent[3] - object.bounds[4]) < 1;
+        }
+    }
+    REQUIRE(placed == 52076);
+    REQUIRE(matched == 32622);
 }
 
 // Needs a lawful installation. Set OPENEM4_GAME_DATA to its Data directory to run it.
