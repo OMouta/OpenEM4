@@ -5,6 +5,9 @@
 namespace content {
 namespace {
 constexpr std::size_t max_depth = 16;
+// Stands for a character above 127, which only a comment may hold: the freeplay parameter files'
+// comments are German in Windows-1252.
+constexpr char not_ascii = '\x01';
 
 class Parser {
 public:
@@ -27,8 +30,15 @@ public:
 private:
     [[noreturn]] void fail(const std::string& what) const { throw Error("XML at character " + std::to_string(at_) + ": " + what); }
 
+    // White space and the comments between elements, which the freeplay parameter files hold.
     void space() {
-        while (at_ < text_.size() && (text_[at_] == ' ' || text_[at_] == '\t' || text_[at_] == '\r' || text_[at_] == '\n')) ++at_;
+        for (;;) {
+            while (at_ < text_.size() && (text_[at_] == ' ' || text_[at_] == '\t' || text_[at_] == '\r' || text_[at_] == '\n')) ++at_;
+            if (text_.compare(at_, 4, "<!--") != 0) return;
+            const std::size_t end = text_.find("-->", at_ + 4);
+            if (end == std::string::npos) fail("a comment is not closed");
+            at_ = end + 3;
+        }
     }
 
     void expect(char c) {
@@ -63,6 +73,7 @@ private:
             if (end == std::string::npos) fail("an attribute value is not closed");
             std::string value = text_.substr(at_, end - at_);
             if (value.find_first_of("<&") != std::string::npos) fail("attribute '" + attribute + "' holds markup, which is not supported");
+            if (value.find(not_ascii) != std::string::npos) fail("attribute '" + attribute + "' holds text that is not ASCII, which is not supported");
             at_ = end + 1;
             result.attributes.emplace_back(std::move(attribute), std::move(value));
         }
@@ -76,7 +87,7 @@ private:
             space();
             if (text_.compare(at_, 2, "</") == 0) break;
             if (at_ >= text_.size() || text_[at_] != '<') fail("element '" + result.name + "' holds text, which is not supported");
-            if (text_.compare(at_, 2, "<!") == 0 || text_.compare(at_, 2, "<?") == 0) fail("comments and processing instructions are not supported");
+            if (text_.compare(at_, 2, "<!") == 0 || text_.compare(at_, 2, "<?") == 0) fail("declarations and processing instructions are not supported");
             result.children.push_back(element(depth + 1));
         }
         at_ += 2;
@@ -105,8 +116,8 @@ XmlElement read_xml(std::span<const std::byte> data) {
     text.reserve(utf16 ? data.size() / 2 : data.size());
     for (std::size_t i = utf16 ? 2 : 0; i < data.size(); i += utf16 ? 2 : 1) {
         const std::uint32_t unit = std::to_integer<std::uint32_t>(data[i]) | (utf16 ? std::to_integer<std::uint32_t>(data[i + 1]) << 8 : 0);
-        if (unit == 0 || unit > 0x7F) throw Error("XML character " + std::to_string(text.size()) + " is not ASCII, which is not supported");
-        text.push_back(static_cast<char>(unit));
+        if (unit == 0 || unit == static_cast<unsigned char>(not_ascii)) throw Error("XML character " + std::to_string(text.size()) + " is a control character, which is not supported");
+        text.push_back(unit > 0x7F ? not_ascii : static_cast<char>(unit));
     }
     return Parser(std::move(text)).document();
 }

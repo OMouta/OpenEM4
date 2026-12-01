@@ -1,0 +1,49 @@
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace content {
+// What a unit is in the missions one block of its file names. Each root's Units directory holds a
+// unit.xml per unit, under Vehicles, Personnel and Equipment, then a group and a folder; the
+// original reads Data's and the mod's (the EngineProbe trace), and LA Mod gives its prices.
+struct UnitOffer {
+    // Mission indexes as Specs/campaign.xml numbers them: 1 to 20, 21 the tutorial, 23 to 25 the
+    // Deluxe missions, 26 on LA Mod's. 22 is in every freeplay block that offers the unit in
+    // freeplay and in no campaign list, so it is read as freeplay.
+    std::vector<std::uint32_t> missions;
+    std::string prototype;  // A vehicle's prototype; a person's at upgrade level 0, without the alternative.
+    std::int32_t price = 0;
+    std::int32_t space = 0, loadspace = 0;  // A vehicle's passenger and transport seats.
+    // The personnel units a vehicle carries, by ID, each with its defaultcount, 0 where none is given.
+    std::vector<std::pair<std::string, std::int32_t>> crew;
+    bool hidden = false;  // Left out of the vehicle browser: the FMB and RL, which other vehicles bring.
+};
+
+// A unit: its ID, and the blocks of its campaign and freeplay sections. Not read: speed, count,
+// equipment and sendmode, and a person's prototypes at levels 1 to 3 and its alternative.
+struct Unit {
+    std::string id;
+    std::vector<UnitOffer> campaign, freeplay;
+};
+
+// Throws Error for a root other than <unit> without an id, or a value that is not a whole number.
+Unit read_unit(std::span<const std::byte> data);
+
+// A mission of Specs/campaign.xml: its index, map and budget.
+struct CampaignMission {
+    std::uint32_t index = 0;
+    std::string map;
+    std::int32_t budget = 0;
+};
+std::vector<CampaignMission> read_campaign(std::span<const std::byte> data);
+
+// Specs/freeplaybase.xml: how many of each vehicle prototype the freeplay base holds.
+std::vector<std::pair<std::string, std::int32_t>> read_freeplay_base(std::span<const std::byte> data);
+
+// A freeplay parameter file's StartBudget. Throws Error if it has none.
+std::int32_t read_start_budget(std::span<const std::byte> data);
+}

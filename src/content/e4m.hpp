@@ -105,6 +105,12 @@ struct E4mEntryExit {
     // How far along the direction an entering vehicle drives from the position. Exits hold 0 or
     // values that were never written.
     float length;
+    // The vehicle type the point is for, a prototype's TaskType, or 500 for any. Twelve maps, Data's
+    // and the mods' freeplay and multiplayer maps and the campaign map, number 21 to 23 ground
+    // entries with the types of the ground vehicles the unit files offer, and LA Mod's and South
+    // Central's freeplay maps 1 to 3 ground exits; every other point holds 500 but the tutorial's
+    // exit, whose bits are 0xBAADF00D.
+    std::uint32_t vehicle_type;
 };
 
 // A texture laid over part of the ground.

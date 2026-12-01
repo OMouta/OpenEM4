@@ -1,0 +1,107 @@
+#include "content/units.hpp"
+#include "content/error.hpp"
+#include "content/xml.hpp"
+#include <algorithm>
+#include <charconv>
+#include <string_view>
+
+namespace content {
+namespace {
+std::int32_t whole(std::string_view text, std::string_view what) {
+    while (!text.empty() && text.front() == ' ') text.remove_prefix(1);
+    while (!text.empty() && text.back() == ' ') text.remove_suffix(1);
+    std::int32_t value = 0;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (text.empty() || error != std::errc{} || end != text.data() + text.size()) throw Error(std::string(what) + " '" + std::string(text) + "' is not a whole number");
+    return value;
+}
+
+const std::string& needed(const XmlElement& element, std::string_view attribute) {
+    const std::string* value = element.attribute(attribute);
+    if (!value) throw Error("<" + element.name + "> has no " + std::string(attribute));
+    return *value;
+}
+
+std::int32_t value_of(const XmlElement& element) { return whole(needed(element, "value"), element.name); }
+
+UnitOffer offer(const XmlElement& missions) {
+    UnitOffer result;
+    const std::string_view list = needed(missions, "value");
+    for (std::size_t at = 0; at < list.size();) {
+        const std::size_t end = std::min(list.find_first_of(" \t", at), list.size());
+        if (end > at) result.missions.push_back(static_cast<std::uint32_t>(whole(list.substr(at, end - at), "mission")));
+        at = end + 1;
+    }
+    for (const XmlElement& field : missions.children) {
+        if (field.name == "prototype") {
+            result.prototype = needed(field, "name");
+        } else if (field.name == "prototypes") {
+            for (const XmlElement& level : field.children) {
+                const std::string* number = level.attribute("level");
+                if (level.name == "prototype" && number && whole(*number, "level") == 0) result.prototype = needed(level, "name");
+            }
+        } else if (field.name == "price") {
+            result.price = value_of(field);
+        } else if (field.name == "space") {
+            result.space = value_of(field);
+        } else if (field.name == "loadspace") {
+            result.loadspace = value_of(field);
+        } else if (field.name == "hidden") {
+            result.hidden = value_of(field) != 0;
+        } else if (field.name == "personnel") {
+            for (const XmlElement& member : field.children) {
+                std::int32_t count = 0;
+                for (const XmlElement& part : member.children) {
+                    if (part.name == "defaultcount") count = value_of(part);
+                }
+                result.crew.emplace_back(needed(member, "id"), count);
+            }
+        }
+    }
+    return result;
+}
+}
+
+Unit read_unit(std::span<const std::byte> data) {
+    const XmlElement root = read_xml(data);
+    if (root.name != "unit") throw Error("a unit file starts with <" + root.name + ">, expected <unit>");
+    Unit unit{needed(root, "id"), {}, {}};
+    for (const XmlElement& section : root.children) {
+        if (section.name != "campaign" && section.name != "freeplay") continue;
+        for (const XmlElement& missions : section.children) {
+            if (missions.name == "missions") (section.name == "campaign" ? unit.campaign : unit.freeplay).push_back(offer(missions));
+        }
+    }
+    return unit;
+}
+
+std::vector<CampaignMission> read_campaign(std::span<const std::byte> data) {
+    const XmlElement root = read_xml(data);
+    if (root.name != "campaign") throw Error("a campaign file starts with <" + root.name + ">, expected <campaign>");
+    std::vector<CampaignMission> missions;
+    for (const XmlElement& mission : root.children) {
+        if (mission.name != "mission") continue;
+        const std::string* budget = mission.attribute("budget");
+        missions.push_back({static_cast<std::uint32_t>(whole(needed(mission, "index"), "index")), needed(mission, "map"), budget ? whole(*budget, "budget") : 0});
+    }
+    return missions;
+}
+
+std::vector<std::pair<std::string, std::int32_t>> read_freeplay_base(std::span<const std::byte> data) {
+    const XmlElement root = read_xml(data);
+    if (root.name != "freeplaybase") throw Error("a freeplay base file starts with <" + root.name + ">, expected <freeplaybase>");
+    std::vector<std::pair<std::string, std::int32_t>> vehicles;
+    for (const XmlElement& vehicle : root.children) {
+        if (vehicle.name == "vehicle") vehicles.emplace_back(needed(vehicle, "prototype"), whole(needed(vehicle, "count"), "count"));
+    }
+    return vehicles;
+}
+
+std::int32_t read_start_budget(std::span<const std::byte> data) {
+    const XmlElement root = read_xml(data);
+    for (const XmlElement& setting : root.children) {
+        if (setting.name == "StartBudget") return value_of(setting);
+    }
+    throw Error("<" + root.name + "> has no StartBudget");
+}
+}

@@ -215,10 +215,7 @@ E4mEntryExit entry_exit(ByteReader& reader) {
     result.position = {reader.f32(), reader.f32(), reader.f32()};
     result.direction = {reader.f32(), reader.f32(), reader.f32()};
     result.length = reader.f32();
-    // 500 on most. Twelve maps, Data's campaign, freeplay and multiplayer maps among them, hold 21
-    // to 23 ground entries numbered from 1 to 24, 101, 200 and 300, which fits the dialog's list
-    // of ground vehicles. What a number names is not established.
-    reader.skip(4);
+    result.vehicle_type = reader.u32();
     return result;
 }
 

@@ -18,7 +18,7 @@ struct XmlElement {
 
 // Reads the root element of an XML file in UTF-16 with a byte-order mark, as the installed emitter
 // files are, or in ASCII. Handles what those files hold: an XML declaration, elements, double-
-// quoted attributes and whitespace between them. Throws Error for anything else, for text other
-// than ASCII and for elements nested deeper than 16.
+// quoted attributes, and white space and comments between them. Throws Error for anything else,
+// for text other than ASCII outside comments and for elements nested deeper than 16.
 XmlElement read_xml(std::span<const std::byte> data);
 }

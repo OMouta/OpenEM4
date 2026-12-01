@@ -1,4 +1,5 @@
 #include "content/error.hpp"
+#include "content/files.hpp"
 #include "content/jpeg.hpp"
 #include "content/map.hpp"
 #include "content/packed.hpp"
@@ -7,6 +8,7 @@
 #include "content/router.hpp"
 #include "content/terrain_rules.hpp"
 #include "content/tga.hpp"
+#include "content/units.hpp"
 #include "content/xml.hpp"
 #include "content/vmo.hpp"
 #include "scene/animation.hpp"
@@ -33,6 +35,7 @@
 #include <numbers>
 #include <optional>
 #include <ranges>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -2419,13 +2422,108 @@ TEST_CASE("An XML file reads as nested elements with attributes, in UTF-16 or AS
     REQUIRE_THAT(error("<a>words</a>"), ContainsSubstring("holds text"));
     REQUIRE_THAT(error("<a></b>"), ContainsSubstring("closed by another name"));
     REQUIRE_THAT(error("<a x=\"1></a>"), ContainsSubstring("not closed"));
-    REQUIRE_THAT(error("<a><!-- note --></a>"), ContainsSubstring("comments"));
+    // Comments between elements are skipped, also with text above 127 in them, as the freeplay
+    // parameter files' German comments have.
+    const content::XmlElement commented = content::read_xml(utf16("<!-- h\xF6her --><a>\n<!-- one --><b/><!-- two --></a><!-- end -->").data);
+    REQUIRE(commented.children.size() == 1);
+    REQUIRE_THAT(error("<a><!-- open </a>"), ContainsSubstring("comment is not closed"));
+    REQUIRE_THAT(error("<a><!DOCTYPE a></a>"), ContainsSubstring("declarations"));
     REQUIRE_THAT(error("<a/><b/>"), ContainsSubstring("follows the root"));
     REQUIRE_THAT(error("<a x=\"&amp;\"/>"), ContainsSubstring("markup"));
-    REQUIRE_THAT(error("<a>\xE9</a>"), ContainsSubstring("not ASCII"));
+    REQUIRE_THAT(error("<a x=\"\xE9\"/>"), ContainsSubstring("not ASCII"));
+    REQUIRE_THAT(error("<a>\xE9</a>"), ContainsSubstring("holds text"));
     std::string deep;
     for (int i = 0; i < 17; ++i) deep += "<a>";
     REQUIRE_THAT(error(deep), ContainsSubstring("nest deeper"));
+}
+
+TEST_CASE("A unit file reads into the missions each block offers the unit in, its prototype, price, seats and crew") {
+    // Written for this test in the layout of the installed unit files.
+    const std::string_view truck = R"(<unit id="PUMPER">
+	<campaign>
+		<missions value = "3 7  12">
+			<prototype name="mod:Prototypes/Vehicles/pumper.e4p" />
+			<price value="900" /><speed value="80" /><space value="3" /><loadspace value="1" /><hidden value="0" />
+			<personnel><unit id="HOSEMAN"><defaultcount value="2" /></unit><unit id="MEDIC" /></personnel>
+			<equipment />
+		</missions>
+		<missions value="" />
+	</campaign>
+	<freeplay>
+		<missions value="22"><prototype name="mod:Prototypes/Vehicles/pumper.e4p" /><count value="4" /><price value="700" /><hidden value="1" /></missions>
+	</freeplay>
+</unit>)";
+    const content::Unit unit = content::read_unit(bytes_of(truck));
+    REQUIRE(unit.id == "PUMPER");
+    REQUIRE(unit.campaign.size() == 2);
+    REQUIRE(unit.campaign[0].missions == std::vector<std::uint32_t>{3, 7, 12});
+    REQUIRE(unit.campaign[0].prototype == "mod:Prototypes/Vehicles/pumper.e4p");
+    REQUIRE(unit.campaign[0].price == 900);
+    REQUIRE((unit.campaign[0].space == 3 && unit.campaign[0].loadspace == 1 && !unit.campaign[0].hidden));
+    REQUIRE(unit.campaign[0].crew == std::vector<std::pair<std::string, std::int32_t>>{{"HOSEMAN", 2}, {"MEDIC", 0}});
+    REQUIRE(unit.campaign[1].missions.empty());
+    REQUIRE(unit.freeplay.size() == 1);
+    REQUIRE((unit.freeplay[0].price == 700 && unit.freeplay[0].hidden));
+
+    const std::string_view hoseman = R"(<unit id="HOSEMAN"><campaign><missions value="3"><prototypes>
+		<prototype name="mod:Prototypes/Persons/hoseman_up.e4p" level="1"/><prototype name="mod:Prototypes/Persons/hoseman.e4p" alternative="mod:Prototypes/Persons/hosewoman.e4p" level="0"/>
+	</prototypes><price value="40" /><space value="1" /></missions></campaign></unit>)";
+    const content::Unit person = content::read_unit(bytes_of(hoseman));
+    REQUIRE(person.campaign[0].prototype == "mod:Prototypes/Persons/hoseman.e4p");
+    REQUIRE(person.campaign[0].price == 40);
+
+    const auto error = [](std::string_view text) { return error_from([&] { content::read_unit(bytes_of(text)); }); };
+    REQUIRE_THAT(error("<units/>"), ContainsSubstring("expected <unit>"));
+    REQUIRE_THAT(error("<unit/>"), ContainsSubstring("<unit> has no id"));
+    REQUIRE_THAT(error("<unit id=\"A\"><campaign><missions value=\"1 x\"/></campaign></unit>"), ContainsSubstring("mission 'x' is not a whole number"));
+    REQUIRE_THAT(error("<unit id=\"A\"><freeplay><missions value=\"22\"><price value=\"1.5\"/></missions></freeplay></unit>"), ContainsSubstring("price '1.5'"));
+
+    const std::vector<content::CampaignMission> campaign = content::read_campaign(bytes_of(
+        "<campaign><mission name=\"ONE\" index=\"1\" budget=\"7500\" map=\"mod:Maps/one.e4m\"/><mission index = \"23\" map=\"mod:Maps/two.e4m\" transevac=\"1\"/></campaign>"));
+    REQUIRE(campaign.size() == 2);
+    REQUIRE((campaign[0].index == 1 && campaign[0].map == "mod:Maps/one.e4m" && campaign[0].budget == 7500));
+    REQUIRE((campaign[1].index == 23 && campaign[1].budget == 0));
+    REQUIRE(content::read_freeplay_base(bytes_of("<freeplaybase><vehicle prototype=\"mod:a.e4p\" count=\"3\" /></freeplaybase>")) ==
+            std::vector<std::pair<std::string, std::int32_t>>{{"mod:a.e4p", 3}});
+    REQUIRE(content::read_start_budget(bytes_of("<freeplayparameters>\n\t<!-- comment -->\n\t<BuyFactor value=\"10.0\"/><StartBudget value=\"75000\"/></freeplayparameters>")) == 75000);
+    REQUIRE_THAT(error_from([] { content::read_start_budget(bytes_of("<freeplayparameters/>")); }), ContainsSubstring("has no StartBudget"));
+}
+
+// Needs a lawful installation. Set OPENEM4_GAME_DATA to its Data directory, and OPENEM4_LA_MOD to
+// the Los Angeles Mod's, to run it.
+TEST_CASE("The installed unit files and campaign spec read, and LA Mod prices its own units") {
+    const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
+    const char* mod_directory = std::getenv("OPENEM4_LA_MOD");
+    if (!data_directory || !mod_directory) SKIP("OPENEM4_GAME_DATA and OPENEM4_LA_MOD are not both set");
+    const auto count = [](const std::filesystem::path& root) {
+        std::map<std::string, std::size_t> kinds;
+        std::map<std::string, content::Unit> units;
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(root / "Units")) {
+            if (entry.path().filename() != "unit.xml") continue;
+            const content::Unit unit = content::read_unit(content::read_file(entry.path()));
+            ++kinds[std::filesystem::relative(entry.path(), root / "Units").begin()->string()];
+            units.emplace(entry.path().parent_path().filename().string(), unit);
+        }
+        return std::pair(kinds, units);
+    };
+    const auto [data_kinds, data_units] = count(data_directory);
+    REQUIRE(data_kinds == std::map<std::string, std::size_t>{{"Equipment", 8}, {"Personnel", 13}, {"Vehicles", 29}});
+    const content::UnitOffer& rtw = data_units.at("020RTW").campaign.at(0);
+    REQUIRE(rtw.price == 500);
+    REQUIRE(rtw.crew == std::vector<std::pair<std::string, std::int32_t>>{{"DOCTOR", 1}, {"PARAMEDICS", 1}});
+    REQUIRE(data_units.at("020RTW").freeplay.at(0).missions.back() == 22);
+    const auto [la_kinds, la_units] = count(mod_directory);
+    REQUIRE(la_kinds == std::map<std::string, std::size_t>{{"Personnel", 44}, {"Vehicles", 96}});
+    // LA Mod empties the base game's units at their paths and adds its own; the manual's prices are these.
+    REQUIRE(la_units.at("010NEF").campaign.at(0).missions.empty());
+    REQUIRE(la_units.at("070ambulance01").campaign.at(0).price == 600);
+    REQUIRE(la_units.at("110fireengine1").campaign.at(0).price == 2000);
+
+    const std::vector<content::CampaignMission> campaign = content::read_campaign(content::read_file(std::filesystem::path(data_directory) / "Specs" / "campaign.xml"));
+    REQUIRE(campaign.size() == 24);
+    REQUIRE((campaign[0].index == 1 && campaign[0].map == "mod:Maps/m01.e4m" && campaign[0].budget == 7500));
+    REQUIRE(content::read_start_budget(content::read_file(std::filesystem::path(data_directory) / "Specs" / "fp_params_endless.xml")) == 75000);
+    REQUIRE(content::read_freeplay_base(content::read_file(std::filesystem::path(data_directory) / "Specs" / "freeplaybase.xml")).size() == 25);
 }
 
 TEST_CASE("An emitter file reads into layers, from curves or from start and end values") {
@@ -2828,6 +2926,11 @@ TEST_CASE("The installed maps and terrain rules hold the navigation records coun
 
     // Data's 28 maps; default.e4m lies in a directory of its own and is not read.
     std::size_t maps = 0, streets = 0, water_streets = 0, closed_paths = 0, vehicle_spawns = 0, person_spawns = 0, entries = 0, entries_driving_in = 0;
+    // Ground entries numbered for one vehicle type, and the numbers used: the TaskType values of
+    // Data's vehicles, ground vehicles but for 22, the RHC. Every other entry and every exit is
+    // numbered 500 but one exit whose number was never written.
+    std::size_t typed_entries = 0, typed_exits = 0;
+    std::set<std::uint32_t> entry_types;
     std::array<std::size_t, 4> modes{};
     std::array<std::size_t, 3> kinds{}, stops{};
     std::array<std::size_t, 9> waiting_types{};
@@ -2847,6 +2950,12 @@ TEST_CASE("The installed maps and terrain rules hold the navigation records coun
             if (!point.exit) {
                 ++entries;
                 entries_driving_in += point.length > 0;
+                if (point.kind == content::VehicleKind::ground && point.vehicle_type != 500) {
+                    ++typed_entries;
+                    entry_types.insert(point.vehicle_type);
+                }
+            } else if (point.vehicle_type != 500) {
+                ++typed_exits;
             }
         }
         for (const content::E4mWaitingPoint& point : map.waiting_points) ++waiting_types.at(point.type);
@@ -2862,6 +2971,9 @@ TEST_CASE("The installed maps and terrain rules hold the navigation records coun
     REQUIRE(kinds == std::array<std::size_t, 3>{138, 10, 46});
     REQUIRE(entries == 140);
     REQUIRE(entries_driving_in == 138);
+    REQUIRE(typed_entries == 90);
+    REQUIRE(entry_types == std::set<std::uint32_t>{1, 2, 3, 4, 5, 6, 7, 8, 11, 13, 14, 15, 17, 18, 19, 20, 21, 22, 23, 24, 101, 200, 300});
+    REQUIRE(typed_exits == 1);
     REQUIRE(waiting_types == std::array<std::size_t, 9>{306, 0, 0, 0, 0, 72, 20, 9, 10});
     REQUIRE(stops == std::array<std::size_t, 3>{15, 5, 3});
 }
