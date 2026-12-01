@@ -67,3 +67,27 @@ TEST_CASE("Zoom stays within limits") {
     camera.zoom(1.0e9f);
     REQUIRE(camera.distance == 1.0e6f);
 }
+
+TEST_CASE("The far plane reaches the whole scene however far the camera zooms in") {
+    const scene::Vec3 low{-16000, -16000, -800}, high{16000, 16000, 200};
+    scene::OrbitCamera camera{.target = {0, 0, -780}, .distance = 120, .yaw_degrees = 0, .pitch_degrees = 10};
+
+    // Zoomed in on the middle of a map, the far plane used to sit 20 times the zoom distance away.
+    const scene::ClipPlanes close = scene::clip_planes(camera, low, high);
+    REQUIRE(close.near_plane == Approx(2.4f));
+    const scene::Vec3 eye = camera.eye();
+    for (int corner = 0; corner < 8; ++corner) {
+        const scene::Vec3 point{(corner & 1) ? high[0] : low[0], (corner & 2) ? high[1] : low[1], (corner & 4) ? high[2] : low[2]};
+        const float distance = std::sqrt((point[0] - eye[0]) * (point[0] - eye[0]) + (point[1] - eye[1]) * (point[1] - eye[1]) +
+                                         (point[2] - eye[2]) * (point[2] - eye[2]));
+        REQUIRE(close.far_plane > distance);
+    }
+
+    // From outside the scene it still reaches the far side.
+    camera.distance = 100000;
+    REQUIRE(scene::clip_planes(camera, low, high).far_plane > 100000 + 16000);
+
+    // Before anything is placed there are no bounds to reach.
+    const scene::ClipPlanes empty = scene::clip_planes(camera, {1e30f, 1e30f, 1e30f}, {-1e30f, -1e30f, -1e30f});
+    REQUIRE(empty.far_plane == Approx(camera.distance * 20));
+}

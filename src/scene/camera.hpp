@@ -50,4 +50,24 @@ struct OrbitCamera {
 private:
     static float radians(float degrees) { return degrees * std::numbers::pi_v<float> / 180; }
 };
+
+struct ClipPlanes {
+    float near_plane, far_plane;
+};
+
+// Clip distances for a scene whose bounds are low and high. The far plane reaches the corner
+// farthest from the eye, so zooming in does not cut off what lies behind the target. The near
+// plane follows the zoom, which keeps depth precise where the camera is looking. With no bounds
+// yet (low above high), the far plane follows the zoom as well.
+inline ClipPlanes clip_planes(const OrbitCamera& camera, const Vec3& low, const Vec3& high) {
+    const Vec3 eye = camera.eye();
+    float farthest_squared = 0;
+    for (int axis = 0; axis < 3; ++axis) {
+        if (low[axis] > high[axis]) return {camera.distance / 50, camera.distance * 20};
+        const float reach = std::max(std::abs(eye[axis] - low[axis]), std::abs(eye[axis] - high[axis]));
+        farthest_squared += reach * reach;
+    }
+    // The margin covers effects that rise a little outside the bounds of the models.
+    return {camera.distance / 50, std::max(1.1f * std::sqrt(farthest_squared), camera.distance * 2)};
+}
 }

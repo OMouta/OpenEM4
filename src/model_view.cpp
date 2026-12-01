@@ -386,9 +386,10 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
 
     using scene::operator-;  // Vec3 is a std::array, so lookup does not find it in scene.
     const scene::Vec3 eye = camera.eye();
+    const scene::ClipPlanes planes = scene::clip_planes(camera, low_, high_);
     const scene::Mat4 clip_from_world =
         scene::perspective(scene::OrbitCamera::vertical_fov_degrees * std::numbers::pi_v<float> / 180, static_cast<float>(width) / static_cast<float>(height),
-                           camera.distance / 50, camera.distance * 20) *
+                           planes.near_plane, planes.far_plane) *
         scene::look_at(eye, camera.target, {0, 0, 1});
     // The camera's axes, which sprites face along.
     const scene::Vec3 forward = scene::normalized(camera.target - eye);
