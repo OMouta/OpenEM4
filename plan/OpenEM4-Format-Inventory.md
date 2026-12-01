@@ -204,11 +204,11 @@ How the kinds are told apart:
 - **Particle references** come in three forms. 292 prototypes have `isparticle` 1 and a `ModelName` with no prefix or extension; 290 of those name a file in `Emitters` in their own root or Data. `Explosion/Emitter` names `mod:/Emitter/<file>.xml` in 1,811 prototypes; no root has an `Emitter` directory, and 1,658 of the 1,814 file names are in `Emitters`. `FireChild/LargeFire` and `SmallFire` name an emitter by bare name in `Effect`; 8,264 of 8,330 name a file in `Emitters`.
 - **Animations** are `animations/animation` entries and the default in `defanim`. In prototypes whose model has vertex animation, 1,179 of 1,200 `animation` names are frame names in that model without the frame number.
 
-The engine reads the root's `ModelName`, `isparticle`, `defanim`, `AlphaReflection` and the modes in `animations`; for every `Child` directly under a top-level element, `Filename`, `PosX`, `PosY`, `PosZ` and `Rotation`; and each light's type, visibility, flashing, corona and lit polygons, as the T05 notes describe. A child that fails to load is reported and left out. Nothing else is read yet.
+The engine reads the root's `ModelName`, `isparticle`, `defanim`, `AlphaReflection`, `TerrainClass` and the modes in `animations`; for every `Child` directly under a top-level element, `Filename`, `PosX`, `PosY`, `PosZ` and `Rotation`; and each light's type, visibility, flashing, corona and lit polygons, as the T05 notes describe. A child that fails to load is reported and left out. Nothing else is read yet.
 
 ## Maps and terrain
 
-E4M: 55 files (Data 29 including `default.e4m`, LA 18, BH 3, MT 2, SC 3), all starting `EM3M`. EFT: 40 files (Data 29, LA 6, BH 2, MT 1, SC 2), each starting with 32-bit 0, `01 01 00 00`, then the tile columns and rows. Layouts, units and axis order are in the T04 notes. `Maps/empty.lit` starts `VLIT` and `Maps/empty.v3d` is text starting `[VNUM=1.72]`; neither is read.
+E4M: 55 files (Data 29 including `default.e4m`, LA 18, BH 3, MT 2, SC 3), all starting `EM3M`. EFT: 40 files (Data 29, LA 6, BH 2, MT 1, SC 2), each starting with 32-bit 0, `01 01 00 00`, then the tile columns and rows. Layouts, units and axis order are in the T04 notes, which list the sections after the placed objects. The section of type 4096 holds the emergency vehicles' streets; the T08 notes give the evidence and the fields read from streets, paths, spawn, entry and exit, waiting and stopping points. `Specs/terrain.xml`, root `terrains` and in Data only, rates 16 classes of mover on 28 terrains; `read_terrain_rules` reads it. `Maps/empty.lit` starts `VLIT` and `Maps/empty.v3d` is text starting `[VNUM=1.72]`; neither is read.
 
 ## Textures
 
@@ -276,6 +276,6 @@ Changing one property at a time in the editor and comparing the saved files woul
 
 - V3O: the fourth value after the texture coordinates in `D`; the values after the surface number in `P`; the `SRF` values other than name and texture, including `517` and the colour triple; the `N` record; `CBOX` against `BOX`; the `M` value; the eight values after a bone's matrix.
 - VMO: the 17 bytes after an animation name and the 24 bytes per frame, both zero in every file; whether frame times are milliseconds.
-- E4P: `Flags`, `EditingNotes`, `Placement`, `TerrainClass`, `ShadowCull`; light `lighttype`, `lightvis`, `color` encoding and the units of `flashfreq` and `flashoffs`; `Geom` `class` and `collMode`; `RouterCollisions`; door `ActionType` and `Type`; `contvol`; `JumppadTarget` `m00`–`m08`; animation `mode` and `speed`; `Resistance/Type` `index`.
+- E4P: `Flags`, `EditingNotes`, `Placement`, `ShadowCull`; the classes of `TerrainClass` 7 and 11 to 15, which no prototype uses; light `lighttype`, `lightvis`, `color` encoding and the units of `flashfreq` and `flashoffs`; `Geom` `class` and `collMode`; `RouterCollisions`; door `ActionType` and `Type`; `contvol`; `JumppadTarget` `m00`–`m08`; animation `mode` and `speed`; `Resistance/Type` `index`.
 - Emitter XML: units of rates, lifetimes, sizes and colours.
-- E4M: the open items in the T04 notes.
+- E4M: the open items in the T04 and T08 notes.
