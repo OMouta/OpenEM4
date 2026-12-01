@@ -486,6 +486,12 @@ Each probe is a small authored script in a test mod, run on the hashed executabl
 15. **Created objects.** `Game::CreateObject` and `CreatePerson` with a prototype and a name, then `GetID`, `GetPosition` and `HasCommand` logged before any `SetPosition`; the same twice in one callback and once in a callback that then fails. Decides where a new object stands, which IDs new objects get, which commands they hold, and whether a failed callback keeps them.
 16. **Commands that scripts issue.** A command that logs in `CheckPossible`, `CheckTarget` and `PushActions` and pushes a wait with `ACTION_NEWLIST`, issued with `Game::ExecuteCommand` from another command's `PushActions` that logs before and after the call and then pushes its own move with `ACTION_APPEND`; then the same through `PushActionExecuteCommand`. Decides whether the issued command runs inside the call or after the issuing callback, and which of its callbacks run.
 17. **Triggers.** A mission whose `OnTrigger` logs its arguments, the collider's position and `System::GetTickCount`, on a flat map with a square trigger; a person walked across one edge at a shallow angle, a person stopped with its origin exactly on an edge, a vehicle driven through a corner, an object created inside, and a person standing inside at load. Decides which point of an object is tested against which outline, when entry is reported relative to movement, timers and commands, whether leaving is reported, and what objects placed or created inside report.
+18. **Streets.** In the editor's `Router tests` dialog or in the game, route a car across authored T-junctions whose side street ends 20, 50 and 150 units short of the main street, across two streets that cross without an end at one height, and under an overpass; start it 10 and 500 units off the nearest street, and once behind an area closed to it; order it to a point behind it on its own street and to the end of a dead end; watch the lane it takes at corners and through junctions. A train ordered on a map with streets, and a car on a map without any. Decides the join distance and height, crossings, how a vehicle joins and leaves the streets, where it may turn back, the lane through corners and junctions, which classes drive on streets and what a vehicle does without them.
+19. **Terrain values.** A car driven across ground with no virtual object, across overlapping `Land` and `Road`, and across an area whose terrain gives its class no value; a car timed across a terrain rated 0.5; a road block set across a street ahead of a car already driving it, and a car standing in an area closed to it ordered out. Decides the factor where no area lies, how values combine where areas overlap, the value for a class a terrain does not rate, where along the way the factor changes speed, and whether a car stops short of a closed area, inside it or reroutes.
+20. **Height.** A car over the bridge decks of m13 and the campaign map, a boat under them, and a car along the LA freeplay street that passes over a `lariver_barricade`. Decides how an area's outline height and its Height select the points it applies to.
+21. **Paths.** Clear `Delete at end` on a forward path in the editor and compare the saved maps, then watch a car reach its end in the game; time a car and a person along a path of known length at its stored speed; order a car on a path elsewhere and watch whether it returns to its path; note which side of a ping-pong path a placed car starts on; drive a car on a path and one not on a path into a `TLRed` area. Decides the byte, the unit of a path's speed, what an order does to path following, the starting direction, and whether cars on paths move as traffic.
+22. **Actors by name.** `Game::GetActors` with a name shared by a virtual object, a person and a path, logging `GetNumActors` and each actor's `GetType`; the same with the name in another case. Decides which actors the list holds, in which order, and whether names compare without case.
+23. **Routes that cannot be found or change.** Order a car to a point every way to which is closed, logging `GetNumActions` and its position; close a gate on a car's route after it has started. Decides whether a move without a route ends, waits or drives as near as it can, and whether a route being driven is computed again when terrain changes.
 
 ## 9. Headless scenarios and host coverage
 
@@ -503,13 +509,13 @@ Every `.script` under each root's `Scripts/Game/Command` and `Scripts/Game/Missi
 
 | Root | Command files | Objects constructed | Mission files | Objects constructed |
 |---|---:|---:|---:|---:|
-| Data | 103 | 104 of 107 | 25 | 7 of 25 |
+| Data | 103 | 104 of 107 | 25 | 10 of 25 |
 | LA | 102 | 240 of 242 | 15 | 8 of 11 |
 | BH | 150 | 624 of 627 | 4 | none declared |
 | MT | 113 | 351 of 353 | 3 | 0 of 1 |
 | SC | 106 | 271 of 274 | 4 | none declared |
 
-Every object that does not construct declares a field of an unregistered type: `TargetPoint` (`PutInCar`, `MD03PutInCar`) and `VehicleType` (`Install`) in every root's commands; `OpenHouse` (8 Data missions, 2 LA), `PersonList` (6, 1), `ActorList` (3 Data) and `FireObject` (1 Data) in missions; `GameDialog` in MT's.
+Every object that does not construct declares a field of an unregistered type: `TargetPoint` (`PutInCar`, `MD03PutInCar`) and `VehicleType` (`Install`) in every root's commands; `OpenHouse` (8 Data missions, 2 LA), `PersonList` (6, 1) and `FireObject` (1 Data) in missions; `GameDialog` in MT's. Three Data missions failed on `ActorList` fields until T08 registered the type.
 
 ## Appendix A. Construct counts
 

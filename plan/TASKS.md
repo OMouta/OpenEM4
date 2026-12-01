@@ -91,7 +91,7 @@ Maps and terrain, same build. The readers take content roots in a caller-chosen 
 |---|---:|---|---|
 | Water bodies (32) | 274 | Effect names such as `Liquid4` and `River2` are shaders in Data's shader.vsf. Mission 20 activates `s2_liquid`. | name, outline, effect |
 | Virtual objects (64) | 5,262 | Every terrain name is in Specs/terrain.xml. Mission 11 collects obstacles on `area roof`. | name, outline, terrain, height |
-| Paths (256) | 1,516 | 79 of the 322 names in m01 to m20 appear in their scripts, for example `PathList("run_worker01")`. Speed has a median of 7 (quartiles 6 and 8) on paths vehicles follow and 2.0 (1.9 and 2.0) on those persons follow; the manual gives 6 to 9 and 1.7 to 2.0. | name, points, mode, lane offsets, speed |
+| Paths (256) | 1,516 | 79 of the 322 names in m01 to m20 appear in their scripts, for example `PathList("run_worker01")`. Speed has a median of 7 (quartiles 6 and 8) on paths vehicles follow and 2.0 (1.9 and 2.0) on those persons follow; the manual gives 6 to 9 and 1.7 to 2.0. | name, points, mode, lane offsets, speed, delete at end |
 | Fire objects (128) | 66 | All 64 base materials are in Specs/materials.xml and all 69 effect names are files in Emitters. | name, position, material |
 | Two lists | 0 | Empty in every map. | rejected unless empty |
 | Triggers (2048) | 414 | 60 of the 70 names in m01 to m20 appear in their scripts, for example `target_church` in mission 1's `OnTrigger`. | name, outline |
@@ -745,7 +745,7 @@ Still open:
 
 Requires T04, T06 and T07. Compare individual systems before diagnosing whole-mission failures.
 
-**Item 1, content side, Windows: what the maps and specs store for navigation.** `read_e4m` now returns streets, path modes, lane offsets, entry and exit points, and more fields of spawn points, waiting points, stopping points and virtual objects. `read_terrain_rules` reads `Specs/terrain.xml`, and `mover_class` maps a prototype's `TerrainClass` to a class of mover. Routing and movement come next; `World::router` still moves in straight lines. The sources were the 54 supported maps, Data's Specs, the installed scripts, the editor manual and the editor's own dialog definitions in `Data/UI/Dialogs` (`street.xml`, `path.xml`, `spawn.xml`, `entryexit.xml`, `WaitingPointEditor.xml`, `stoppoint.xml`, `vobject.xml`). The dialogs name the fields the editor shows. The options of their radio groups are not in the files. Throwaway scripts outside the repository did the counting, and a C++ run of `read_e4m` over the 54 maps gives the same totals. `ctest --preset native` passes; with both game variables set, 142 of 143 cases pass and the symbolic-link case skips.
+**Item 1, content side, Windows: what the maps and specs store for navigation.** `read_e4m` now returns streets, path modes, lane offsets, entry and exit points, and more fields of spawn points, waiting points, stopping points and virtual objects. `read_terrain_rules` reads `Specs/terrain.xml`, and `mover_class` maps a prototype's `TerrainClass` to a class of mover. Routing and movement over this data are the next block's. The sources were the 54 supported maps, Data's Specs, the installed scripts, the editor manual and the editor's own dialog definitions in `Data/UI/Dialogs` (`street.xml`, `path.xml`, `spawn.xml`, `entryexit.xml`, `WaitingPointEditor.xml`, `stoppoint.xml`, `vobject.xml`). The dialogs name the fields the editor shows. The options of their radio groups are not in the files. Throwaway scripts outside the repository did the counting, and a C++ run of `read_e4m` over the 54 maps gives the same totals. `ctest --preset native` passes; with both game variables set, 142 of 143 cases pass and the symbolic-link case skips.
 
 Streets, the records of type 4096 that the T04 notes call lines:
 
@@ -761,7 +761,7 @@ Paths:
 
 - Modes 0 to 3 are the manual's Forward, Backward, Loop and PingPong, on 1,190, 25, 116 and 185 paths. Vehicles placed on mode 0 paths stand right of the stored direction in 862 of 871 cases and on mode 1 paths left of it in 190 of 191, so mode 1 runs the points in reverse. Spawn points on mode 0 paths lie nearest the first point in 503 of 531, and on mode 1 paths nearest the last in 27 of 27. Mode 2 is closed on all 116 and no other mode ever is. Mode 3, PingPong by elimination, is open on all 185, and objects on it stand on both sides: vehicles 4 and 2, persons 247 and 190.
 - The value per segment is the same lane offset. Vehicles placed on a path stand at a median 1.01 of their segment's value (quartiles 0.94 and 1.08) on mode 0 paths and 0.96 on mode 1. On paths only vehicles follow the median value is 131 (quartiles 121 and 149), on paths only persons follow 14 (0.9 and 34). Persons do not keep to one side: on mode 0 paths 1,001 stand right and 710 left, at 0.5 to 3.4 times the value (quartiles).
-- The last byte is 1 on 1,279 paths and 0 on 237, of which 207 are followed by no placed object or spawn point. The path dialog's one checkbox, `Delete at end`, would fit. Scripts move actors along paths with either value. Not read.
+- The last byte is 1 on 1,279 paths and 0 on 237, of which 207 are followed by no placed object or spawn point. The path dialog's one checkbox, `Delete at end`, would fit. Scripts move actors along paths with either value. Read since as that flag (next block).
 
 Spawn, entry and exit, waiting and stopping points. Labels from the editor's dialogs are in code type.
 
@@ -788,6 +788,91 @@ Routing can rely on street centre lines with a lane offset per segment and the w
 - Whether terrain names match regardless of case. Open an LA Mod fire station gate in the game; its script sets `Freely Accessible`, which the file spells `Freely accessible`.
 - How cars in traffic get the traffic class, whether forward and backward paths delete at the end without `Delete at end`, and the spawn interval. Change one field at a time in the editor's path and spawn dialogs and compare the saved maps.
 - What the per-vehicle entry numbers name.
+
+The next block makes each of these choices except the spawn interval and the entry numbers, marks it in the code and names the probe that would settle it.
+
+**Item 1, road routing, access rules and paths, Windows.** `src/game/navigation.*` builds, when a map has streets, virtual objects or paths, what routes and path followers read: the land and water networks, the areas with the rule each applies, and each path's lines. It is plain data built once per load and shared with route jobs through a `shared_ptr`, so workers read it without locks. The terrain each area is set to is a separate vector that a change replaces whole; a job keeps the one it was asked with. Each person and vehicle gets the class its prototype's `TerrainClass` gives. On a map with none of the three nothing is built, no class is looked up, and the world behaves as before: every authored trace and the `T07 digests` line are unchanged.
+
+Joins. A street's end joins the nearest segment of another street within 50 units in x and y, moving onto it, and two streets join where their segments cross; both only where their heights there differ by 100 units or less. Over the 50 maps of Data and the four mods, of 1,382 crossings 1,347 differ in height by 50 units or less, 2 by 50 to 100 and 33 by 200 to 500, which are overpasses; of 1,351 ends within 150 units of another street, 1,209 differ by 1 unit or less. With crossings joined, every one of the 49 maps with land streets makes one network at 50 units; without them, 23 of the 28 base maps did (item 1 above). The 42 maps of Data and LA Mod are asserted in a test: from the first lane every lane is reached. Nodes are street points, joined ends and crossings; each stretch between two nodes has a lane each way, right of the centre line by its segment's lane offset.
+
+Vehicles. A ground vehicle's move asks for a route over the land network, a boat's or ship's over the water network:
+
+- Straight onto the nearest street that a straight line reaches, to one of its two lanes, without crossing an area closed to the vehicle's class; along lanes; through junctions as a straight line from one lane's end to the next lane's start; then from the street nearest the target that a straight line leaves the same way, straight to the target. Either lane may be joined, so a vehicle can start in either direction.
+- Shortest by travel time: Dijkstra over lanes, each part's length over its terrain factor, and the first route found among equal ones, by cost and then lane index. The same query gives the same route on any worker. U-turns only where a street ends without joining another.
+- A tick moves a vehicle on a street route its speed, 400 units a second, times the factor of the terrain it stands in, through the route's points. It does not move into an area closed to its class: it waits where it is. One standing in such an area moves out of it at full speed, and the router does not count the closed areas a vehicle stands in.
+- A move for which no route is found is traced, `fail #301 'car' action 1 move: no route to (…): every way along the streets crosses an area its class may not enter` or `...: no street joins the start to the target`, and ends where the vehicle stands; the next action starts. A route over streets is traced as `route #301 'car' action 1 by street: 4 points, 1091.42 units`.
+- Helicopters, persons and vehicles on maps without streets keep the straight line and ignore terrain, with the operations of T07, so their moves are bit for bit as before.
+- Vehicle dynamics, turning circles, collisions between movers and the prototypes' `RouterCollisions` are not modelled: a vehicle advances along its route's points.
+
+Access rules. An area applies to points inside its outline in x and y from 100 units below the outline's lowest point to its highest point plus the virtual object's height. The base maps' bridges need the height: campaign's `barricade_below_bridge` areas and m13's `bridge_barricade` stop 66 to 239 units below the street on the deck, and a `lariver_barricade` lies 263 units below an LA freeplay street. Where areas overlap the lowest factor wins, so a closed one does, as the manual says. Where no area lies, and for a class a terrain gives no value, the factor is 1. Terrain names compare without case: Data's mission 13 sets `freely accessible`, LA's stations `Freely Accessible`, and the file has `Freely accessible`.
+
+Script calls, registered in `session.cpp` with undo on a failed callback:
+
+- `void Actor::SetVirtualObjectTerrain(const char*)` sets an area's terrain; 253 calls across the installed roots.
+- `ActorList Game::GetActors(const char*)`, `int ActorList::GetNumActors()` and `Actor* ActorList::GetActor(int)`, which scripts use to reach virtual objects. The list holds the virtual objects of the name, compared without case, in the map's order, as handles of a `VirtualObject` class derived from `Actor`; the capture writes them as `area <n>`.
+- `void GameObject::SetTerrain(int)` with `TERRAIN_ANYTHING`, `TERRAIN_CAR`, `TERRAIN_OFFROAD`, `TERRAIN_TRACKVEHICLE`, `TERRAIN_BOAT` or `TERRAIN_TRAFFIC` sets an object's class. Base missions 8 and 18 call it on persons and objects as well as vehicles.
+- Either change is traced (`terrain area 0 'Gate': 'Barricade' to 'Freely accessible'`, `class #301 'car': 3`) and bumps the topology, so a route asked for before it is discarded at the next boundary and asked for again, T07's mechanism. A failed callback restores the terrains and classes it changed. A route already applied is kept.
+- Registering `ActorList` lets three more base missions construct, 10 of 25, which the Data row of inventory section 9 now gives.
+
+Paths. A person or vehicle the map places on a path follows it from load, at the path's stored speed times 50 units a second, while its action queue is empty:
+
+- It makes for the end of the segment of its line nearest it, in the stored direction, or the reverse for a backward path. A vehicle on a ping-pong path takes the direction whose lane passes nearer.
+- Forward and backward paths run to their open end, where the object is deleted (`path end #401 'stroller' 'Walk East'`, then `delete`) if the path's `Delete at end` flag is set, and otherwise stops following it (`...: stops`). Loops go round; ping-pong paths turn back onto the other lane.
+- Persons walk the path's own points and ignore terrain. Vehicles keep right of each segment at its lane offset, move as the traffic class, at the terrain's factor, and stop short of an area closed to traffic: a `TLRed` area holds them until a script sets it open.
+- An order takes an object off its path while its actions run; once they are done it makes from where it stands for the point it made for.
+- `read_e4m` returns the last byte of a path as `delete_at_end`. It is set on every path whose objects the base missions keep with `Path::SetOnFinishDeleteObject(false)`: `run_worker01` and `run_worker02` in m01, the dealer, civilian and cutscene paths of m03. In the 50 maps, 8 of the 782 vehicles and 10 of the 1,294 persons on forward and backward paths are on paths with it cleared.
+
+The capture writes each person's and vehicle's class, the path each object follows with its direction and next point, the points of each street route still being driven (`via`, compared within the position tolerance), and each area's terrain. `openem4 --run` gains `--move <s> <object> <x> <y>`, which orders a person or vehicle without a command, since the installed `MoveTo` still stops at the unregistered `Vehicle(GameObject*)` constructor for vehicles; and after the trace it prints the route jobs asked for, discarded, applied straight or by street and failed, with the mean and worst cost of street routes. The costs never reach the trace or the capture.
+
+Tests, authored maps only: a network test (joins at 40 and not 60 units, an overpass 300 units up, U-turns only at dead ends, lanes either side); a T-junction, straight through and turning at a four-way crossing, east then west along one street on each side, into a dead end and out; equal routes round a square block, the same on 3 runs each with 1, 2 and 16 workers; a road block forcing a 5,166-unit detour that never enters it, and a move that fails with every way closed while the next action starts; a gate shut, opened by `SetVirtualObjectTerrain` in the tick the route is asked for (`discard`, then a route through it), and opened by a callback that then fails and is undone; rough ground closed to a car and at half speed for a truck (49 ticks of 20 units, 40 of 10), and the car through it after `SetTerrain(TERRAIN_OFFROAD)`; forward, backward, stopping, loop and ping-pong paths with an order in between; a red light holding traffic until a script opens it; and a scenario of a gate, a detour, a path and two reroutes giving the same trace and captures serially and on 1, 2 and the machine's 16 workers, unframed, at 60 frames and at irregular frames. With both game variables set, 152 of 153 cases pass and the symbolic-link case skips; `ctest --preset native` passes.
+
+Installed content, Windows, at revision `ca30de2`. Each scenario runs `openem4 --run ... --digest` unframed and at 30, 60, 144 and irregular frames at speeds 1 and 2, serially and on 1, 2 and 16 workers, and with the default worker count: 37 byte-identical outputs a scenario, the route costs line left out.
+
+| Scenario | Orders | T07 digest | Digest | Capture bytes |
+|---|---|---|---|---:|
+| Base `MoveTo` | as in T07 | `8170cdff39ec0055` | `fa3755b2c84931fa` | 142,302 |
+| Interrupted | as in T07 | `09d5c5f76f562acc` | `49fec4b5bf8ff945` | 142,302 |
+| LA Mod first | as in T07 | `3f7c4732d67cd18a` | `a2c70f52bb9d2305` | 253,630 |
+| Data on a vehicle | as in T07 | `83931dfbbbf98314` | `47b237049bf3d49f` | 142,298 |
+| LA on a vehicle | as in T07 | `4e5344564787653f` | `c439fe969be5d642` | 253,626 |
+| Mission 01 | as in T07 | `483459c8e12841ea` | `021e2fb4d7598c49` | 143,802 |
+| Mission 01 triggers | as in T07 | `4e26ac32ee539c23` | `a543508af0dad370` | 143,817 |
+| m01 by street | `--move 1 #15434 2600 -2700 --for 60`, Data | | `70dea98701456062` | 142,301 |
+| LA freeplay by street | `mod:Maps/freeplay.e4m`, LA and Data, `--move 1 #67492 -12000 9000 --move 1 #192014 11000 -12000 --for 120` | | `2781aa32a7fb38c1` | 854,901 |
+| LA freeplay paths | the same map, `--for 60` | | `ea8eb88da8166483` | 860,734 |
+
+Every T07 digest changed, persons' scenarios included, for three reasons: the capture now writes the class of m01's 75 persons and 31 vehicles, its 8 areas' terrains and the paths of the 35 objects that follow them; those 34 persons and one vehicle move along their paths, so their positions differ; and the traces gain the navigation and path lines at load, and in the mission scenarios `OnTrigger` for two path walkers entering `target_church` at 2.950 and 8.500. worker01's lines are as before, which the installed tests assert. The vehicle scenarios still stop at the `Vehicle` constructor in `MoveTo`, so the lorry does not move in them.
+
+- m01: the lorry #15434 drives 9,497.03 units by street in 15 points and arrives at 24.750 s; one route, 0.040 ms.
+- LA freeplay: #67492 drives 31,806.70 units in 21 points and arrives at 80.550 s; #192014 52,466.78 units in 44 points. Two routes, a mean of 0.096 ms and a worst of 0.104 ms. Load and 60 s of game time take about 2 s with `--run`.
+- LA freeplay, 200 orders from a scratch harness, each a vehicle not on a path sent to another such vehicle's position between 1.0 and 3.0 s: 200 routes asked, none discarded, 198 by street and 1 not found, its target a boat's position in the port's water at z -1253. Serially a route cost 0.085 ms on average and 0.214 ms at worst; on 15 workers 0.099 and 0.314 ms; both runs gave the capture digest `2810373dce12e731` at 120 s, which took 3.1 s.
+- Paths over the first minute. m01: 34 persons on ping-pong paths, 9 of which turn back, none deleted; one vehicle on a loop, which goes round. LA freeplay: of 109 persons on forward paths 11 are deleted at the end, of 47 on loops 10 go round and the 8 on `docker`, whose stored speed is 0, stand still, and the one on a ping-pong path turns back; of 72 vehicles on forward paths 47 are deleted, and the one on a loop goes round. No vehicle on a path stood still for a second.
+
+What broke: with only the nearest street joined, 16 of the 200 LA freeplay orders found no route, each because the straight line between a car and its nearest street crossed a `lariver_barricade`; no lane crosses one. The router now joins the nearest street a straight line reaches.
+
+No station gate. LA freeplay holds no `fs_vogate` areas; its stations have `No vehicles` and `Person only` areas. The command that opens gates, `DummyGates` in `LAFireStation.script`, needs `Game::GetGameObjects`, `GameObjectList`, `GetUserData`, `SetUserData` and `SetAnimation`, none registered, so no installed script opens a gate in a way this runtime reaches. The authored gate test covers the behaviour.
+
+Spawning is left out. The two floats after a spawn point's type fit `Interval` then `Variance`: in the 50 maps the first is never 0, the second is 5 on 598 of 674, and the first is at least the second on 650. But which of the two bytes after them is `Enabled at start` is not established: they are 1 and 1 on 611, 1 and 0 on 52, 0 and 0 on 9, 0 and 1 on 2, and no installed script enables a spawn point by a call that can be tied to a map. Spawning also needs random draws, the variance and the per-prototype probability, and the world has no random generator. The reader leaves the fields unread.
+
+Path calls left out, none needed by these scenarios: `SetObjectPath` (273 calls), `PushActionUsePath` (198), `HasObjectPath` (181), `PathList` and `GetPath` (127 and 128), `RemoveObjectPath` (78), `SetPausePath` (25), `GetObjectPath` (16), `Path::SetOnFinishDeleteObject` (13), `IsForwardOnPath`, `SetEscapePath` and `SetStandardPath`.
+
+Chosen without evidence, each marked in the code, the probes in [inventory section 8](OpenEM4-Script-Inventory.md):
+
+- The 50-unit join, the 100-unit height difference, joining at crossings, U-turns only at dead ends, a straight line from lane to lane at corners and junctions, joining and leaving at the nearest street a straight line reaches, the straight line on a map without streets, and trains on land streets (probe 18).
+- The factor 1 where no area lies and for a class a terrain does not rate, the lowest factor where areas overlap, a vehicle waiting short of an area newly closed to it and leaving one it stands in, and the factor sampled where it stands each tick (probe 19).
+- The 100 units below an area's outline (probe 20).
+- The `Delete at end` byte, 50 units a second per unit of path speed, vehicles on paths as traffic, the starting direction, and path following waiting for actions (probe 21).
+- `GetActors` returning only virtual objects (probe 22).
+- A move without a route ending, and a route kept when terrain changes after it was applied (probe 23).
+- A vehicle whose prototype gives no class is a car and a person a civilian; `TERRAIN_TRACKVEHICLE` is the track class.
+
+Still open:
+
+- The comparison with the original, which the T08 checkbox needs with Recast & Detour's pedestrian navigation; probes 18 to 23 settle the choices above.
+- macOS: the hosted run has to build these commits with Apple Clang and pass. The route and path arithmetic is IEEE operations in separate statements as T07's; not checked there.
+- Entry and exit points, landing stages, waiting points, stopping points, `RouterCollisions` and the routes of persons and helicopters are not used.
+
+The T08 checkbox stays open.
 
 - [ ] Load authored civilian paths, emergency streets, spawns, virtual objects and access rules. Verify one-way endpoint deletion, looping, blocked streets, intersections, station aprons and class-specific access. Combine Recast & Detour walkable navigation with EM4 road routing.
 - [ ] Integrate Jolt where physical interaction affects supported scenarios. Compare obstacle contact, vehicle stopping position, moving attachments and collision-trigger timing to the reference.
