@@ -5426,3 +5426,65 @@ TEST_CASE("Treating, carrying, loading and arresting give the same trace and cap
         return record;
     });
 }
+
+// Needs a lawful installation, as above: the three scenarios of T08 item 3 part (c) through the
+// installed Data commands.
+TEST_CASE("Installed commands hand a patient to an RTW that leaves, put an arrested dealer into an STW that leaves, and free a person from a wreck") {
+    const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
+    if (!data_directory) SKIP("OPENEM4_GAME_DATA is not set");
+    const std::vector<std::filesystem::path> roots{data_directory};
+    const auto play = [&](std::string_view map_name, const std::function<void(game::Session&)>& orders, std::int64_t until) {
+        const content::E4mMap map = content::read_e4m(content::read_file(content::find_logical(roots, map_name)));
+        auto session = std::make_unique<game::Session>(roots, map, map_name);
+        session->load_commands();
+        orders(*session);
+        session->run_until(until);
+        return session;
+    };
+
+    const auto medical = play("mod:Maps/m15.e4m", [](game::Session& session) {
+        session.load_mission("mod:Scripts/Game/Mission/15.script");
+        session.call("RTW", -1500, -1350, 1000);
+        session.call("NEF", -1500, -1600, 1000);
+        session.issue("EmptyCar", "#121018", "#121018", 50000);
+        session.issue("EmptyCar", "#121021", "#121021", 50000);
+        session.issue("Heal", "#121022", "#93573", 52000);
+        session.issue("Lift", "#121020", "#93573", 110000);
+        session.issue("EnterCar", "#121020", "#121018", 125000);
+        session.issue("EnterCar", "#121019", "#121018", 140000);
+        session.issue("GoHome", "#121018", "#121018", 160000);
+    }, 200000);
+    const std::vector<std::string>& m = medical->world().trace;
+    CHECK(with_word(m, "treat #93573 'Unnamed' by #121022 'DOCTOR' (action 12): life 619.80, gain 6.00 a second").size() == 1);
+    CHECK(with_word(m, "124.250 carry #93573 'Unnamed' by #121020 'PARAMEDICS' (action 15)").size() == 1);
+    CHECK(with_word(m, "126.400 enter #93573 'Unnamed' into #121018 'RTW' (action 18 by #121020 'PARAMEDICS'): transport 1 of 1").size() == 1);
+    CHECK(with_word(m, "198.600 leave map #121018 'RTW'").size() == 1);
+    CHECK(with_word(m, "198.600 return Mission15::OnMissionLeft").size() == 4);
+
+    const auto police = play("mod:Maps/m03.e4m", [](game::Session& session) {
+        session.call("STW", -1200, -1500, 1000);
+        session.issue("EmptyCar", "STW", "STW", 60000);
+        session.issue("Arrest", "POLICEMAN", "dealer1", 62000);
+        session.issue("PutInCar", "POLICEMAN", "STW", 80000);
+        session.issue("EnterCar", "POLICEMAN", "STW", 95000);
+        session.issue("GoHome", "STW", "STW", 110000);
+    }, 140000);
+    const std::vector<std::string>& p = police->world().trace;
+    CHECK(with_word(p, "64.400 start #137909 'POLICEMAN' action 6 arrest #27362 'dealer1' fight true").size() == 1);
+    CHECK(with_word(p, "82.400 enter #27362 'dealer1' into #137908 'STW' (action 9 by #137909 'POLICEMAN'): transport 1 of 2").size() == 1);
+    CHECK(with_word(p, "139.600 leave map #137908 'STW' at (-12348.62, -1607.56, -782.00), occupants 2").size() == 1);
+    CHECK_FALSE(police->failed());
+
+    const auto rescue = play("mod:Maps/freeplay.e4m", [](game::Session& session) {
+        session.call("RW", -8450, 7150, 1000);
+        session.issue("EmptyCar", "RW", "RW", 70000);
+        session.issue("GetShears", "FIREFIGHTER", "RW", 72000);
+        session.issue("UseShears", "FIREFIGHTER", "ccar_12", 80000);
+        session.issue("RemoveEquipment", "FIREFIGHTER", "FIREFIGHTER", 100000);
+    }, 101000);
+    const std::vector<std::string>& r = rescue->world().trace;
+    CHECK(with_word(r, "73.350 equip #642985 'FIREFIGHTER' with shears (from #642984 'RW', action 7)").size() == 1);
+    CHECK(with_word(r, "99.350 free #294875 'ccarp_12' from #294872 'ccar_12' (action 10)").size() == 1);
+    CHECK(with_word(r, "100.000 unequip #642985 'FIREFIGHTER': shears (action 11)").size() == 1);
+    CHECK_FALSE(rescue->failed());
+}
