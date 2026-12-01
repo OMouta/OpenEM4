@@ -315,13 +315,14 @@ std::size_t apply_routes(World& world);
 // it goes, sweeps that way, as far as its step this tick plus contact_gap unless the step ends its
 // move. The first person or vehicle it would touch, by distance and then spawn order, holds it
 // contact_gap short of touching, measured along the sweep, and it waits there (Waiting), traced
-// as "halt"; a mover it overlaps already is not in its way. When nothing holds it, it goes on,
-// traced as "go on". It goes through the one in its way, traced as "pass", until it overlaps it or
-// is clear: when that one waits and following who waits for whom leads back to it, so that no
+// as "halt"; a mover it overlaps already is not in its way. It goes through the one in its way,
+// traced as "pass", until its step no longer leads into that one: when that one waits and
+// following who waits for whom leads back to it, so that no
 // movers wait on each other forever, if it is the first of that ring in spawn order; and when that
 // one stands, with no orders and no path, and has held it for stand_ms, so that a parked car or a
-// person standing in a lane holds traffic for a while and not for good. A mover that does not try
-// to move in a tick stops waiting without a line. The movers that took their step this tick stand
+// person standing in a lane holds traffic for a while and not for good. When nothing holds it and
+// it goes through nothing, it goes on, traced as "go on". A mover that does not try to move in a
+// tick stops waiting without a line. The movers that took their step this tick stand
 // where they went, the others where they stood. Halting and going on follow the answer the
 // installed missions' OnCheckMoveCollision gives unless a mission needs another,
 // MCC_HALT_CONTINUE; the shapes, the sweep, the gap, the ring and the wait behind a standing mover

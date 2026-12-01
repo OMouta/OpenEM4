@@ -3275,7 +3275,7 @@ TEST_CASE("A person stops the gap short of one standing in its way, goes on when
         REQUIRE(contact_lines(world) == std::vector<std::string>{
                     "4.400 halt #601 'walker' behind #602 'guard' at (440.00, 0.00, -782.00)",
                     "9.400 pass #601 'walker' through #602 'guard': it has stood in the way 5.000 s",
-                    "9.600 go on #601 'walker'",
+                    "10.050 go on #601 'walker'",
                 });
         REQUIRE(position(session, "walker") == game::Vec3{1000, 0, -782});
     }
@@ -3329,12 +3329,12 @@ TEST_CASE("Two persons meeting head-on and two crossing resolve the same way on 
     };
     const auto meet = head_on(nullptr);
     // The walker steps first in each tick, so the guard is the first held; the walker then meets it,
-    // the two wait for each other, and the walker goes through until they overlap.
+    // the two wait for each other, and the walker goes through until it is past the guard.
     REQUIRE(meet.first == std::vector<std::string>{
                 "4.700 halt #602 'guard' behind #601 'walker' at (530.00, 0.00, -782.00)",
                 "4.750 pass #601 'walker' through #602 'guard': each waits for the other",
                 "4.900 go on #602 'guard'",
-                "4.950 go on #601 'walker'",
+                "5.150 go on #601 'walker'",
             });
     const auto cross = crossing(nullptr);
     // The guard is held short of the walker's way but within its width, so they wait for each other
@@ -3343,7 +3343,7 @@ TEST_CASE("Two persons meeting head-on and two crossing resolve the same way on 
                 "4.650 halt #602 'guard' behind #601 'walker' at (500.00, -39.37, -782.00)",
                 "4.750 pass #601 'walker' through #602 'guard': each waits for the other",
                 "4.950 go on #602 'guard'",
-                "5.000 go on #601 'walker'",
+                "5.100 go on #601 'walker'",
             });
     for (const std::size_t workers : {std::size_t{1}, std::size_t{2}, std::size_t{16}}) {
         jobs::Scheduler scheduler(workers);
@@ -3675,24 +3675,22 @@ TEST_CASE("Installed maps join their streets into one network, and a vehicle dri
                 // parked near its target; without them it arrives at 25.000.
                 "4.800 halt #10444 'Unnamed' behind #15434 'Unnamed' at (534.89, 3013.60, -781.71)",
                 "4.850 pass #15434 'Unnamed' through #10444 'Unnamed': each waits for the other",
-                "4.900 go on #15434 'Unnamed'",
+                "5.200 go on #15434 'Unnamed'",
                 "7.650 halt #15434 'Unnamed' behind #2318 'Unnamed' at (516.25, 2107.92, -781.00)",
                 "7.650 halt #2318 'Unnamed' behind #15434 'Unnamed' at (515.08, 1881.27, -781.00)",
                 "7.700 pass #15434 'Unnamed' through #2318 'Unnamed': each waits for the other",
-                "7.750 go on #15434 'Unnamed'",
                 "7.800 halt #15434 'Unnamed' behind #2320 'Unnamed' at (516.58, 2056.65, -781.00)",
                 "7.800 halt #2320 'Unnamed' behind #15434 'Unnamed' at (515.57, 1829.99, -781.00)",
                 "7.850 pass #15434 'Unnamed' through #2320 'Unnamed': each waits for the other",
-                "7.900 go on #15434 'Unnamed'",
+                "7.950 go on #15434 'Unnamed'",
                 "9.450 halt #15434 'Unnamed' behind #11951 'Unnamed' at (544.24, 1404.38, -781.00)",
                 "14.450 pass #15434 'Unnamed' through #11951 'Unnamed': it has stood in the way 5.000 s",
-                "14.500 go on #15434 'Unnamed'",
+                "14.850 go on #15434 'Unnamed'",
                 "28.550 halt #15434 'Unnamed' behind #6787 'Unnamed' at (2021.80, -2554.82, -782.00)",
                 "33.550 pass #15434 'Unnamed' through #6787 'Unnamed': it has stood in the way 5.000 s",
-                "33.600 go on #15434 'Unnamed'",
                 "33.700 halt #15434 'Unnamed' behind #4136 'Unnamed' at (2088.95, -2571.68, -782.00)",
                 "38.700 pass #15434 'Unnamed' through #4136 'Unnamed': it has stood in the way 5.000 s",
-                "38.800 go on #15434 'Unnamed'",
+                "39.450 go on #15434 'Unnamed'",
                 "40.000 finish #15434 'Unnamed' action 1 move at (2600.00, -2700.00, -782.00)",
             });
 }

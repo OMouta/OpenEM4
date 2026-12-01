@@ -221,19 +221,18 @@ std::vector<Collision::Hit> Collision::sweep(std::uint32_t body, Facing facing, 
         length += square;
     }
     length = std::sqrt(length);
-    // A compound shape can be hit once for each of its parts; the nearest counts.
+    // A compound shape can be hit once for each of its parts; the nearest counts. A hit at the
+    // start is a shape it overlaps already.
     std::map<std::uint64_t, double> nearest;
     for (const JPH::ShapeCastResult& hit : collector.mHits) {
-        // A hit at the start is a shape it overlaps already.
-        if (hit.mFraction <= 0) continue;
         const std::uint64_t entity = bodies.GetUserData(hit.mBodyID2);
         if (!counts(entity)) continue;
-        const double distance = static_cast<double>(hit.mFraction) * length;
+        const double distance = hit.mFraction <= 0 ? 0.0 : static_cast<double>(hit.mFraction) * length;
         const auto [found, added] = nearest.try_emplace(entity, distance);
         if (!added) found->second = std::min(found->second, distance);
     }
     std::vector<Hit> hits;
-    for (const auto& [entity, distance] : nearest) hits.push_back({entity, distance});
+    for (const auto& [entity, distance] : nearest) hits.push_back({entity, distance, distance == 0});
     return hits;
 }
 

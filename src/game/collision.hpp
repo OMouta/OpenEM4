@@ -61,11 +61,13 @@ public:
 
     // The movers whose shapes the shape of body, turned to facing, would meet if moved from where
     // it stands by way, a vector in map units: the entity of each and how far along way the shapes
-    // touch, in map units. Movers the shape already overlaps where it stands are left out, and so
-    // are those counts rejects. Unordered.
+    // touch, in map units, or, at distance 0, one it overlaps already and way leads further into.
+    // One it overlaps that way leads out of is not met. Those counts rejects are left out.
+    // Unordered.
     struct Hit {
         std::uint64_t entity = 0;
         double distance = 0;
+        bool overlapping = false;
     };
     std::vector<Hit> sweep(std::uint32_t body, Facing facing, const std::array<double, 3>& way, const std::function<bool(std::uint64_t entity)>& counts);
 

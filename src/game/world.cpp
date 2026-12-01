@@ -227,14 +227,16 @@ Clearance clearance(World& world, Entity entity, Vec3 at, double distance, bool 
     const auto spawn = [&](std::uint64_t other) { return world.registry.get<Identity>(static_cast<Entity>(other)).spawn; };
     std::ranges::sort(hits, [&](const Collision::Hit& a, const Collision::Hit& b) { return a.distance != b.distance ? a.distance < b.distance : spawn(a.entity) < spawn(b.entity); });
     const Waiting* waiting = world.registry.try_get<Waiting>(entity);
-    // It keeps going through those it went through before that its shape still meets ahead.
+    // It keeps going through those it went through before that its shape still overlaps or meets
+    // ahead.
     if (waiting) {
         for (const Entity other : waiting->through) {
             if (std::ranges::any_of(hits, [&](const Collision::Hit& hit) { return static_cast<Entity>(hit.entity) == other; })) result.through.push_back(other);
         }
     }
     for (const Collision::Hit& hit : hits) {
-        if (hit.distance >= reach) continue;
+        // One it overlaps already is not in its way.
+        if (hit.overlapping || hit.distance >= reach) continue;
         const auto other = static_cast<Entity>(hit.entity);
         if (result.behind || std::ranges::find(result.through, other) != result.through.end()) continue;
         std::string why;
