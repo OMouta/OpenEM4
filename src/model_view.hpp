@@ -2,6 +2,7 @@
 #include "gpu.hpp"
 #include "jobs/scheduler.hpp"
 #include "loader.hpp"
+#include "scene/batch.hpp"
 #include "scene/camera.hpp"
 #include "scene/light.hpp"
 #include "scene/material.hpp"
@@ -65,14 +66,17 @@ public:
     UploadStats upload_stats() const;
 
     // What the last draw had placed, drew and left out as out of view. Draw calls are counted as
-    // they are issued: one for each surface of a placed part, and one for each run of sprites,
-    // which is a particle layer, a corona or a light's lit polygons.
+    // they are issued: one for the surfaces of placed parts that share a mesh, texture and
+    // pipeline, one for each blended surface, and one for each run of sprites, which is a
+    // particle layer, a corona or a light's lit polygons.
     struct DrawStats {
-        std::size_t objects = 0;     // Placed, not counting the terrain.
+        std::size_t objects = 0;          // Placed, not counting the terrain.
         std::size_t objects_in_view = 0;  // With a part, layer or light in view.
-        std::size_t surfaces[3]{};   // Draw calls by blend: opaque, cut out, blended.
-        std::size_t sprites = 0;     // Draw calls.
-        std::size_t pipelines = 0;   // Pipelines bound.
+        std::size_t calls[3]{};           // Draw calls of surfaces by blend: opaque, cut out, blended.
+        std::size_t surfaces[3]{};        // Surfaces drawn by blend.
+        std::size_t sprites = 0;          // Draw calls.
+        std::size_t pipelines = 0;        // Pipelines bound.
+        bool placed_order = false;        // Opaque and cut-out surfaces drew in the order placed, unbatched.
         std::size_t particle_layers = 0, particles = 0, coronas = 0, lit = 0;
         std::size_t culled_parts = 0, culled_layers = 0, culled_lights = 0;  // Lights that are on.
     };
@@ -101,10 +105,21 @@ private:
         scene::Blend blend;  // alpha_blend or additive.
     };
 
+    // A vertex buffer refilled every frame through a transfer buffer of the same size.
+    struct FrameBuffer {
+        SDL_GPUBuffer* buffer{};
+        SDL_GPUTransferBuffer* staging{};
+        Uint32 capacity{};  // In bytes, of both.
+    };
+
     void place(const load::Place& place);
     SDL_GPUTexture* texture(std::size_t number) const { return number == load::grey ? fallback_texture_ : textures_[number]; }
     SDL_GPUTexture* solid_texture(const Uint8 (&rgba)[4]);
     void upload_poses(SDL_GPUCommandBuffer* commands, float seconds);
+    // Maps a frame buffer's staging for size bytes, growing both first if they are smaller.
+    std::byte* map(FrameBuffer& frame, Uint32 size);
+    // Unmaps it and records the copy of size bytes into the buffer.
+    void upload(SDL_GPUCommandBuffer* commands, const FrameBuffer& frame, Uint32 size);
     // Uploads the runs one after another.
     void upload_sprites(SDL_GPUCommandBuffer* commands, std::span<const std::span<const scene::SpriteVertex>> runs);
 
@@ -114,9 +129,7 @@ private:
     SDL_GPUGraphicsPipeline* pipelines_[3][2]{};
     SDL_GPUGraphicsPipeline* sprite_pipelines_[2]{};  // Mixed by alpha, then added.
     SDL_GPUTexture* white_texture_{};
-    SDL_GPUBuffer* sprite_vertices_{};
-    SDL_GPUTransferBuffer* sprite_staging_{};
-    Uint32 sprite_capacity_{};  // In bytes, of both buffers.
+    FrameBuffer sprites_, instance_data_;
     SDL_GPUSampler* repeat_sampler_{};
     SDL_GPUSampler* clamp_sampler_{};
     SDL_GPUTexture* fallback_texture_{};
@@ -175,6 +188,10 @@ private:
         std::size_t particles = 0, first_vertex = 0;
     };
     std::vector<ParticleLayer> layers_;  // Kept between frames for their vertices' memory.
+    // Surfaces within 16 units of each other keep the order they were placed in. A view whose depth
+    // steps span that, such as one 100 units from its target that sees 20,000 units away, draws in
+    // the order placed.
+    scene::SurfaceBatches batches_{16};
     scene::Vec3 low_{1e30f, 1e30f, 1e30f}, high_{-1e30f, -1e30f, -1e30f};  // Everything placed, for the clip planes.
     // What framing_camera frames: the terrain if the scene has one, otherwise everything placed.
     scene::Vec3 frame_low_{1e30f, 1e30f, 1e30f}, frame_high_{-1e30f, -1e30f, -1e30f};

@@ -122,11 +122,14 @@ void Overlay::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32
         ImGui::Text("Memory   %8.0f MiB      %8.0f MiB peak", load.memory, load.peak_memory);
         ImGui::Separator();
         ImGui::Text("Objects  %8zu          %8zu in view", drawn.objects, drawn.objects_in_view);
-        ImGui::Text("Draws    %8zu          %8zu opaque", drawn.surfaces[0] + drawn.surfaces[1] + drawn.surfaces[2] + drawn.sprites, drawn.surfaces[0]);
+        ImGui::Text("Draws    %8zu          %8zu opaque", drawn.calls[0] + drawn.calls[1] + drawn.calls[2] + drawn.sprites, drawn.calls[0]);
+        ImGui::Text("                           %8zu cut-out", drawn.calls[1]);
+        ImGui::Text("                           %8zu blended", drawn.calls[2]);
+        ImGui::Text("                           %8zu sprites", drawn.sprites);
+        ImGui::Text("Surfaces %8zu          %8zu opaque", drawn.surfaces[0] + drawn.surfaces[1] + drawn.surfaces[2], drawn.surfaces[0]);
         ImGui::Text("                           %8zu cut-out", drawn.surfaces[1]);
         ImGui::Text("                           %8zu blended", drawn.surfaces[2]);
-        ImGui::Text("                           %8zu sprites", drawn.sprites);
-        ImGui::Text("Pipelines%8zu", drawn.pipelines);
+        ImGui::Text("Pipelines%8zu          %s", drawn.pipelines, drawn.placed_order ? "in placed order" : "batched");
         ImGui::Text("Effects  %8zu layers   %8zu particles", drawn.particle_layers, drawn.particles);
         ImGui::Text("Lights   %8zu coronas  %8zu lit", drawn.coronas, drawn.lit);
         ImGui::Text("Culled   %8zu parts    %8zu layers", drawn.culled_parts, drawn.culled_layers);

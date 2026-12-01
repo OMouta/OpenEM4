@@ -1,4 +1,5 @@
 #include "model_view.hpp"
+#include "scene/batch.hpp"
 #include "scene/visibility.hpp"
 #include <algorithm>
 #include <cmath>
@@ -13,27 +14,30 @@
 #include <variant>
 #include <vector>
 
-namespace {
-struct DrawUniforms {
-    scene::Mat4 clip_from_model;
-    scene::Mat4 world_from_model;
-};
-}
-
-
 ModelView::ModelView(const Gpu& gpu, SDL_GPUTextureFormat color_format, jobs::Scheduler& scheduler) : device_(gpu.device), scheduler_(scheduler) {
     depth_format_ = SDL_GPUTextureSupportsFormat(device_, SDL_GPU_TEXTUREFORMAT_D32_FLOAT, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET)
                         ? SDL_GPU_TEXTUREFORMAT_D32_FLOAT
                         : SDL_GPU_TEXTUREFORMAT_D24_UNORM;
 
-    SDL_GPUShader* vertex = gpu.shader("model", SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
+    SDL_GPUShader* vertex = gpu.shader("model", SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
     SDL_GPUShader* fragment = gpu.shader("model", SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
-    const SDL_GPUVertexBufferDescription buffer{.slot = 0, .pitch = sizeof(scene::Vertex), .input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX, .instance_step_rate = 0};
-    const SDL_GPUVertexAttribute attributes[]{
+    const SDL_GPUVertexBufferDescription buffers[]{
+        {.slot = 0, .pitch = sizeof(scene::Vertex), .input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX, .instance_step_rate = 0},
+        {.slot = 1, .pitch = sizeof(scene::InstanceData), .input_rate = SDL_GPU_VERTEXINPUTRATE_INSTANCE, .instance_step_rate = 0},
+    };
+    std::vector<SDL_GPUVertexAttribute> attributes{
         {.location = 0, .buffer_slot = 0, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, .offset = offsetof(scene::Vertex, position)},
         {.location = 1, .buffer_slot = 0, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, .offset = offsetof(scene::Vertex, normal)},
         {.location = 2, .buffer_slot = 0, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, .offset = offsetof(scene::Vertex, uv)},
     };
+    for (Uint32 column = 0; column < 4; ++column) {
+        attributes.push_back({.location = 3 + column, .buffer_slot = 1, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4,
+                              .offset = static_cast<Uint32>(offsetof(scene::InstanceData, clip_from_model) + column * 4 * sizeof(float))});
+    }
+    for (Uint32 column = 0; column < 3; ++column) {
+        attributes.push_back({.location = 7 + column, .buffer_slot = 1, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3,
+                              .offset = static_cast<Uint32>(offsetof(scene::InstanceData, world_rotation) + column * 3 * sizeof(float))});
+    }
     SDL_GPUColorTargetDescription target{};
     target.format = color_format;
     target.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
@@ -48,10 +52,10 @@ ModelView::ModelView(const Gpu& gpu, SDL_GPUTextureFormat color_format, jobs::Sc
     SDL_GPUGraphicsPipelineCreateInfo desc{};
     desc.vertex_shader = vertex;
     desc.fragment_shader = fragment;
-    desc.vertex_input_state.vertex_buffer_descriptions = &buffer;
-    desc.vertex_input_state.num_vertex_buffers = 1;
-    desc.vertex_input_state.vertex_attributes = attributes;
-    desc.vertex_input_state.num_vertex_attributes = 3;
+    desc.vertex_input_state.vertex_buffer_descriptions = buffers;
+    desc.vertex_input_state.num_vertex_buffers = 2;
+    desc.vertex_input_state.vertex_attributes = attributes.data();
+    desc.vertex_input_state.num_vertex_attributes = static_cast<Uint32>(attributes.size());
     desc.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
     // Models wind counter-clockwise seen from outside, in the right-handed space the camera uses.
     desc.rasterizer_state.front_face = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
@@ -88,7 +92,9 @@ ModelView::ModelView(const Gpu& gpu, SDL_GPUTextureFormat color_format, jobs::Sc
     desc.vertex_shader = vertex;
     desc.fragment_shader = fragment;
     desc.vertex_input_state.vertex_buffer_descriptions = &sprite_buffer;
+    desc.vertex_input_state.num_vertex_buffers = 1;
     desc.vertex_input_state.vertex_attributes = sprite_attributes;
+    desc.vertex_input_state.num_vertex_attributes = 3;
     desc.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
     desc.depth_stencil_state.enable_depth_write = false;
     target.blend_state.enable_blend = true;
@@ -124,8 +130,10 @@ ModelView::~ModelView() {
     SDL_WaitForGPUIdle(device_);
     if (fallback_texture_) SDL_ReleaseGPUTexture(device_, fallback_texture_);
     if (white_texture_) SDL_ReleaseGPUTexture(device_, white_texture_);
-    if (sprite_vertices_) SDL_ReleaseGPUBuffer(device_, sprite_vertices_);
-    if (sprite_staging_) SDL_ReleaseGPUTransferBuffer(device_, sprite_staging_);
+    for (const FrameBuffer* frame : {&sprites_, &instance_data_}) {
+        if (frame->buffer) SDL_ReleaseGPUBuffer(device_, frame->buffer);
+        if (frame->staging) SDL_ReleaseGPUTransferBuffer(device_, frame->staging);
+    }
     for (SDL_GPUGraphicsPipeline* pipeline : sprite_pipelines_) {
         if (pipeline) SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
     }
@@ -383,40 +391,49 @@ scene::OrbitCamera ModelView::framing_camera() const {
     return camera;
 }
 
+std::byte* ModelView::map(FrameBuffer& frame, Uint32 size) {
+    if (size > frame.capacity) {
+        if (frame.buffer) SDL_ReleaseGPUBuffer(device_, frame.buffer);
+        if (frame.staging) SDL_ReleaseGPUTransferBuffer(device_, frame.staging);
+        frame.capacity = std::max(size, 2 * frame.capacity);
+        SDL_GPUBufferCreateInfo info{};
+        info.usage = SDL_GPU_BUFFERUSAGE_VERTEX;
+        info.size = frame.capacity;
+        frame.buffer = SDL_CreateGPUBuffer(device_, &info);
+        require(frame.buffer, "Create frame buffer");
+        SDL_GPUTransferBufferCreateInfo staging{};
+        staging.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+        staging.size = frame.capacity;
+        frame.staging = SDL_CreateGPUTransferBuffer(device_, &staging);
+        require(frame.staging, "Create frame staging buffer");
+    }
+    // Cycling gives fresh memory and buffers while the GPU may still read the previous frame's.
+    auto* memory = static_cast<std::byte*>(SDL_MapGPUTransferBuffer(device_, frame.staging, true));
+    require(memory, "Map frame staging buffer");
+    return memory;
+}
+
+void ModelView::upload(SDL_GPUCommandBuffer* commands, const FrameBuffer& frame, Uint32 size) {
+    SDL_UnmapGPUTransferBuffer(device_, frame.staging);
+    SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
+    const SDL_GPUTransferBufferLocation source{.transfer_buffer = frame.staging, .offset = 0};
+    const SDL_GPUBufferRegion destination{.buffer = frame.buffer, .offset = 0, .size = size};
+    SDL_UploadToGPUBuffer(copy, &source, &destination, true);
+    SDL_EndGPUCopyPass(copy);
+}
+
 void ModelView::upload_sprites(SDL_GPUCommandBuffer* commands, std::span<const std::span<const scene::SpriteVertex>> runs) {
     std::size_t bytes = 0;
     for (const std::span<const scene::SpriteVertex> run : runs) bytes += run.size_bytes();
     const auto size = static_cast<Uint32>(bytes);
     if (size == 0) return;
-    if (size > sprite_capacity_) {
-        if (sprite_vertices_) SDL_ReleaseGPUBuffer(device_, sprite_vertices_);
-        if (sprite_staging_) SDL_ReleaseGPUTransferBuffer(device_, sprite_staging_);
-        sprite_capacity_ = std::max(size, 2 * sprite_capacity_);
-        SDL_GPUBufferCreateInfo info{};
-        info.usage = SDL_GPU_BUFFERUSAGE_VERTEX;
-        info.size = sprite_capacity_;
-        sprite_vertices_ = SDL_CreateGPUBuffer(device_, &info);
-        require(sprite_vertices_, "Create sprite buffer");
-        SDL_GPUTransferBufferCreateInfo staging{};
-        staging.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
-        staging.size = sprite_capacity_;
-        sprite_staging_ = SDL_CreateGPUTransferBuffer(device_, &staging);
-        require(sprite_staging_, "Create sprite staging buffer");
-    }
-    // Cycling gives fresh memory and buffers while the GPU may still read the previous frame's.
-    auto* memory = static_cast<std::byte*>(SDL_MapGPUTransferBuffer(device_, sprite_staging_, true));
-    require(memory, "Map sprite staging buffer");
+    std::byte* memory = map(sprites_, size);
     for (const std::span<const scene::SpriteVertex> run : runs) {
         if (run.empty()) continue;
         std::memcpy(memory, run.data(), run.size_bytes());
         memory += run.size_bytes();
     }
-    SDL_UnmapGPUTransferBuffer(device_, sprite_staging_);
-    SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
-    const SDL_GPUTransferBufferLocation source{.transfer_buffer = sprite_staging_, .offset = 0};
-    const SDL_GPUBufferRegion destination{.buffer = sprite_vertices_, .offset = 0, .size = size};
-    SDL_UploadToGPUBuffer(copy, &source, &destination, true);
-    SDL_EndGPUCopyPass(copy);
+    upload(commands, sprites_, size);
 }
 
 void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32 width, Uint32 height, const scene::OrbitCamera& camera, float seconds,
@@ -467,6 +484,7 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
     part_visible_.assign(placed_parts_.size(), 0);
     poser_wanted_.assign(posers_.size(), 0);
     std::vector<char> object_in_view(instances_.size());
+    float farthest_squared = 0;  // From the eye to a corner of a part in view.
     for (std::size_t i = 0; i < placed_parts_.size(); ++i) {
         const PlacedPart& placed = placed_parts_[i];
         if (placed.bounds.empty()) continue;
@@ -475,6 +493,12 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
             continue;
         }
         part_visible_[i] = object_in_view[placed.instance] = 1;
+        for (int corner = 0; corner < 8; ++corner) {
+            const scene::Vec3 point{(corner & 1) ? placed.bounds.high[0] : placed.bounds.low[0], (corner & 2) ? placed.bounds.high[1] : placed.bounds.low[1],
+                                    (corner & 4) ? placed.bounds.high[2] : placed.bounds.low[2]};
+            const scene::Vec3 offset = point - eye;
+            farthest_squared = std::max(farthest_squared, scene::dot(offset, offset));
+        }
         const load::Part& part = models_[placed.model].parts[placed.part];
         if (part.vertices < poser_of_buffer_.size() && poser_of_buffer_[part.vertices] != load::none) poser_wanted_[poser_of_buffer_[part.vertices]] = 1;
     }
@@ -535,26 +559,26 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
     }
     lap(times_.particles);
 
-    // One draw per surface of each placed part in view. Blended ones are sorted by the centre of
-    // their surface, the smallest unit drawn in one call; their triangles keep the file's order.
-    // Each particle layer, corona and light's lit polygons is one more draw.
-    struct PartDraw {
-        const load::Part* part;
-        DrawUniforms uniforms;
-    };
-    struct Draw {
-        std::size_t part_draw;  // The sprite draw instead, for a draw without a group.
+    // Opaque and cut-out surfaces of parts in view draw first, batched by pipeline, texture and
+    // mesh, each batch as one instanced call with its parts in the order placed. Blended surfaces
+    // follow with particle layers, coronas and lit polygons, from far to near by their centres: a
+    // blended surface is the smallest unit drawn in one call, and its triangles keep the file's order.
+    struct Blended {
+        std::size_t draw;  // Instance data for a surface; the sprite draw for a draw without a group.
         const load::Group* group;
+        std::size_t vertices, indices;
     };
-    std::vector<PartDraw> part_draws;
-    std::vector<Draw> draws;
-    std::vector<scene::DrawKey> keys;
+    std::vector<scene::SurfaceKey> surface_keys;
+    std::vector<std::size_t> surface_parts;  // The placed part of each.
+    std::vector<Blended> blended;
+    std::vector<scene::DrawKey> blended_keys;
+    std::vector<std::size_t> blended_parts;  // The placed part of each blended surface.
     std::vector<scene::SpriteVertex> sprite_vertices;  // Of coronas and lit polygons.
     std::vector<SpriteDraw> sprite_draws;
     const auto add_sprite_draw = [&](std::size_t first, std::size_t count, SDL_GPUTexture* texture, scene::Blend blend, scene::Vec3 centre) {
         sprite_draws.push_back({.first_vertex = static_cast<Uint32>(first), .vertex_count = static_cast<Uint32>(count), .texture = texture, .blend = blend});
-        draws.push_back({.part_draw = sprite_draws.size() - 1, .group = nullptr});
-        keys.push_back({.blend = blend, .centre = centre});
+        blended.push_back({.draw = sprite_draws.size() - 1, .group = nullptr, .vertices = 0, .indices = 0});
+        blended_keys.push_back({.blend = blend, .centre = centre});
     };
     std::size_t next_layer = 0, next_light = 0;
     for (std::size_t n = 0; n < placed_parts_.size(); ++n) {
@@ -570,12 +594,22 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
             add_sprite_draw(layer.first_vertex, layer.vertices.size(), texture(part.effect_textures[i]),
                             part.effect->layers[i].additive ? scene::Blend::additive : scene::Blend::alpha_blend, layer.centre);
         }
-        if (part_visible_[n]) {
-            part_draws.push_back({.part = &part, .uniforms = {.clip_from_model = clip_from_world * world_from_part, .world_from_model = world_from_part}});
-            for (const load::Group& group : part.groups) {
-                draws.push_back({.part_draw = part_draws.size() - 1, .group = &group});
-                keys.push_back({.blend = group.material.blend, .centre = world_from_part.transform_point(group.centre)});
+        for (const load::Group& group : part_visible_[n] ? std::span(part.groups) : std::span<const load::Group>()) {
+            if (group.material.blend == scene::Blend::alpha_blend) {
+                blended.push_back({.draw = blended_parts.size(), .group = &group, .vertices = part.vertices, .indices = part.indices});
+                blended_keys.push_back({.blend = group.material.blend, .centre = world_from_part.transform_point(group.centre)});
+                blended_parts.push_back(n);
+                continue;
             }
+            surface_keys.push_back({.blend = group.material.blend,
+                                    .two_sided = group.material.two_sided,
+                                    .texture = group.texture,
+                                    .clamp = group.clamp,
+                                    .vertices = part.vertices,
+                                    .indices = part.indices,
+                                    .first_index = group.first_index,
+                                    .index_count = group.index_count});
+            surface_parts.push_back(n);
         }
         for (; next_light < placed_lights_.size() && placed_lights_[next_light].placed_part == n; ++next_light) {
             if (!light_visible_[next_light]) continue;
@@ -609,8 +643,43 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
         }
     }
     lap(times_.list);
-    const std::vector<std::uint32_t> order = scene::draw_order(keys, eye);
+    // Instanced draws of opaque and cut-out surfaces: batches, unless a depth step spans their reach
+    // at the farthest surface in view, then runs of one key in the order placed.
+    struct Run {
+        scene::SurfaceKey key;
+        Uint32 first, count;  // Of the instance data.
+    };
+    std::vector<Run> runs;
+    std::vector<std::size_t> run_parts;  // The placed part of each instance.
+    drawn_.placed_order = !(scene::depth_step(planes, std::sqrt(farthest_squared)) < batches_.reach());
+    if (!drawn_.placed_order) {
+        batches_.clear();
+        for (std::size_t i = 0; i < surface_keys.size(); ++i) batches_.add(surface_keys[i], placed_parts_[surface_parts[i]].bounds);
+        for (const std::uint32_t number : batches_.order()) {
+            const scene::SurfaceBatches::Batch& batch = batches_.batches()[number];
+            runs.push_back({.key = batch.key, .first = static_cast<Uint32>(run_parts.size()), .count = static_cast<Uint32>(batch.surfaces.size())});
+            for (const std::uint32_t surface : batch.surfaces) run_parts.push_back(surface_parts[surface]);
+        }
+    } else {
+        for (std::size_t i = 0; i < surface_keys.size(); ++i) {
+            if (runs.empty() || runs.back().key != surface_keys[i]) runs.push_back({.key = surface_keys[i], .first = static_cast<Uint32>(i), .count = 0});
+            ++runs.back().count;
+        }
+        run_parts = surface_parts;
+    }
+    const std::vector<std::uint32_t> order = scene::draw_order(blended_keys, eye);
     lap(times_.order);
+    // The instance data: each batch's surfaces in turn, then each blended surface's.
+    const std::size_t instances = run_parts.size() + blended_parts.size();
+    if (instances > 0) {
+        const auto size = static_cast<Uint32>(instances * sizeof(scene::InstanceData));
+        auto* data = reinterpret_cast<scene::InstanceData*>(map(instance_data_, size));
+        for (std::size_t i = 0; i < run_parts.size(); ++i) data[i] = scene::instance_data(clip_from_world, placed_parts_[run_parts[i]].world_from_part);
+        for (std::size_t i = 0; i < blended_parts.size(); ++i) {
+            data[run_parts.size() + i] = scene::instance_data(clip_from_world, placed_parts_[blended_parts[i]].world_from_part);
+        }
+        upload(commands, instance_data_, size);
+    }
     sprite_runs.emplace_back(sprite_vertices);
     upload_sprites(commands, sprite_runs);
     lap(times_.upload);
@@ -628,52 +697,67 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
     depth.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
     depth.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
     SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(commands, &target, 1, &depth);
+    // What is bound, so that only changes are recorded. A pipeline change forgets the rest.
     SDL_GPUGraphicsPipeline* bound_pipeline = nullptr;
-    std::size_t bound_part_draw = part_draws.size();
+    std::size_t bound_vertices = load::none, bound_indices = load::none;
+    SDL_GPUTextureSamplerBinding bound_texture{};
+    const auto bind_pipeline = [&](SDL_GPUGraphicsPipeline* pipeline) {
+        if (pipeline == bound_pipeline) return false;
+        SDL_BindGPUGraphicsPipeline(pass, pipeline);
+        ++drawn_.pipelines;
+        bound_pipeline = pipeline;
+        bound_vertices = bound_indices = load::none;
+        bound_texture = {};
+        return true;
+    };
+    const auto bind_texture = [&](SDL_GPUTexture* texture, SDL_GPUSampler* sampler) {
+        if (texture == bound_texture.texture && sampler == bound_texture.sampler) return;
+        bound_texture = {.texture = texture, .sampler = sampler};
+        SDL_BindGPUFragmentSamplers(pass, 0, &bound_texture, 1);
+    };
+    const auto bind_surface = [&](const scene::Material& material, std::size_t vertices, std::size_t indices, std::size_t texture_number, bool clamp) {
+        if (bind_pipeline(pipelines_[static_cast<int>(material.blend)][material.two_sided])) {
+            // The shader's cut-off, padded to the 16 bytes of its constant buffer.
+            const float cutoff[4]{material.blend == scene::Blend::alpha_test ? 0.5f : 0.0f};
+            SDL_PushGPUFragmentUniformData(commands, 0, cutoff, sizeof cutoff);
+        }
+        if (vertices != bound_vertices) {
+            const SDL_GPUBufferBinding bindings[]{{.buffer = buffers_[vertices], .offset = 0}, {.buffer = instance_data_.buffer, .offset = 0}};
+            SDL_BindGPUVertexBuffers(pass, 0, bindings, 2);
+            bound_vertices = vertices;
+        }
+        if (indices != bound_indices) {
+            const SDL_GPUBufferBinding binding{.buffer = buffers_[indices], .offset = 0};
+            SDL_BindGPUIndexBuffer(pass, &binding, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+            bound_indices = indices;
+        }
+        bind_texture(texture(texture_number), clamp ? clamp_sampler_ : repeat_sampler_);
+    };
+    for (const Run& run : runs) {
+        const scene::SurfaceKey& key = run.key;
+        bind_surface({.blend = key.blend, .two_sided = key.two_sided}, key.vertices, key.indices, key.texture, key.clamp);
+        SDL_DrawGPUIndexedPrimitives(pass, key.index_count, run.count, key.first_index, 0, run.first);
+        ++drawn_.calls[static_cast<int>(key.blend)];
+        drawn_.surfaces[static_cast<int>(key.blend)] += run.count;
+    }
     for (const std::uint32_t index : order) {
-        const Draw& draw = draws[index];
+        const Blended& draw = blended[index];
         if (!draw.group) {
-            const SpriteDraw& sprite = sprite_draws[draw.part_draw];
-            SDL_GPUGraphicsPipeline* pipeline = sprite_pipelines_[sprite.blend == scene::Blend::additive];
-            if (pipeline != bound_pipeline) {
-                SDL_BindGPUGraphicsPipeline(pass, pipeline);
-                ++drawn_.pipelines;
+            const SpriteDraw& sprite = sprite_draws[draw.draw];
+            if (bind_pipeline(sprite_pipelines_[sprite.blend == scene::Blend::additive])) {
                 SDL_PushGPUVertexUniformData(commands, 0, &clip_from_world, sizeof clip_from_world);
-                const SDL_GPUBufferBinding vertices{.buffer = sprite_vertices_, .offset = 0};
+                const SDL_GPUBufferBinding vertices{.buffer = sprites_.buffer, .offset = 0};
                 SDL_BindGPUVertexBuffers(pass, 0, &vertices, 1);
-                bound_pipeline = pipeline;
-                bound_part_draw = part_draws.size();
             }
-            const SDL_GPUTextureSamplerBinding binding{.texture = sprite.texture, .sampler = clamp_sampler_};
-            SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
+            bind_texture(sprite.texture, clamp_sampler_);
             SDL_DrawGPUPrimitives(pass, sprite.vertex_count, 1, sprite.first_vertex, 0);
             ++drawn_.sprites;
             continue;
         }
-        const scene::Material& material = draw.group->material;
-        SDL_GPUGraphicsPipeline* pipeline = pipelines_[static_cast<int>(material.blend)][material.two_sided];
-        if (pipeline != bound_pipeline) {
-            SDL_BindGPUGraphicsPipeline(pass, pipeline);
-            ++drawn_.pipelines;
-            // The shader's cut-off, padded to the 16 bytes of its constant buffer.
-            const float cutoff[4]{material.blend == scene::Blend::alpha_test ? 0.5f : 0.0f};
-            SDL_PushGPUFragmentUniformData(commands, 0, cutoff, sizeof cutoff);
-            bound_pipeline = pipeline;
-            bound_part_draw = part_draws.size();
-        }
-        if (draw.part_draw != bound_part_draw) {
-            const PartDraw& part_draw = part_draws[draw.part_draw];
-            SDL_PushGPUVertexUniformData(commands, 0, &part_draw.uniforms, sizeof part_draw.uniforms);
-            const SDL_GPUBufferBinding vertices{.buffer = buffers_[part_draw.part->vertices], .offset = 0};
-            const SDL_GPUBufferBinding indices{.buffer = buffers_[part_draw.part->indices], .offset = 0};
-            SDL_BindGPUVertexBuffers(pass, 0, &vertices, 1);
-            SDL_BindGPUIndexBuffer(pass, &indices, SDL_GPU_INDEXELEMENTSIZE_32BIT);
-            bound_part_draw = draw.part_draw;
-        }
-        const SDL_GPUTextureSamplerBinding binding{.texture = texture(draw.group->texture), .sampler = draw.group->clamp ? clamp_sampler_ : repeat_sampler_};
-        SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
-        SDL_DrawGPUIndexedPrimitives(pass, draw.group->index_count, 1, draw.group->first_index, 0, 0);
-        ++drawn_.surfaces[static_cast<int>(material.blend)];
+        bind_surface(draw.group->material, draw.vertices, draw.indices, draw.group->texture, draw.group->clamp);
+        SDL_DrawGPUIndexedPrimitives(pass, draw.group->index_count, 1, draw.group->first_index, 0, static_cast<Uint32>(run_parts.size() + draw.draw));
+        ++drawn_.calls[static_cast<int>(scene::Blend::alpha_blend)];
+        ++drawn_.surfaces[static_cast<int>(scene::Blend::alpha_blend)];
     }
     SDL_EndGPURenderPass(pass);
     lap(times_.record);

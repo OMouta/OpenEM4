@@ -213,11 +213,12 @@ void measure_frames(const Gpu& gpu, const ModelView& view, const ViewerOptions& 
     SDL_Log("Measured %zu frames, time advancing a 60th of a second a frame; mean and slowest in ms:", options.measure);
     for (std::size_t i = 0; i < parts; ++i) SDL_Log("  %-9s %8.2f %8.2f", names[i], sum[i] / static_cast<double>(options.measure), slowest[i]);
     const ModelView::DrawStats& drawn = view.draw_stats();
-    SDL_Log("  last frame: %zu objects, %zu in view, %zu draw calls, %zu opaque, %zu cut out, %zu blended, %zu sprites, %zu pipelines bound, %zu particle "
-            "layers, %zu particles, %zu coronas, %zu lit; culled %zu parts, %zu layers, %zu lights",
-            drawn.objects, drawn.objects_in_view, drawn.surfaces[0] + drawn.surfaces[1] + drawn.surfaces[2] + drawn.sprites, drawn.surfaces[0], drawn.surfaces[1],
-            drawn.surfaces[2], drawn.sprites, drawn.pipelines, drawn.particle_layers, drawn.particles, drawn.coronas, drawn.lit, drawn.culled_parts,
-            drawn.culled_layers, drawn.culled_lights);
+    SDL_Log("  last frame: %zu objects, %zu in view; %zu draw calls, %zu opaque, %zu cut out, %zu blended, %zu sprites; %zu surfaces, %zu opaque, %zu cut "
+            "out, %zu blended, %s; %zu pipelines bound; %zu particle layers, %zu particles, %zu coronas, %zu lit; culled %zu parts, %zu layers, %zu lights",
+            drawn.objects, drawn.objects_in_view, drawn.calls[0] + drawn.calls[1] + drawn.calls[2] + drawn.sprites, drawn.calls[0], drawn.calls[1], drawn.calls[2],
+            drawn.sprites, drawn.surfaces[0] + drawn.surfaces[1] + drawn.surfaces[2], drawn.surfaces[0], drawn.surfaces[1], drawn.surfaces[2],
+            drawn.placed_order ? "in placed order" : "batched", drawn.pipelines, drawn.particle_layers, drawn.particles, drawn.coronas, drawn.lit,
+            drawn.culled_parts, drawn.culled_layers, drawn.culled_lights);
 }
 
 // A camera that frames what is placed so far, turned and aimed as the options ask.
