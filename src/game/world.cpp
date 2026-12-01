@@ -213,7 +213,9 @@ struct Clearance {
     std::vector<std::pair<Entity, std::string>> began;
 };
 
-Clearance clearance(World& world, Entity entity, Vec3 at, double distance, bool ends) {
+// heading is the object a move to a door makes for: a mover is never held by what it is heading to,
+// which the walkable meshes leave out, so a straight way to a vehicle's door may run through it.
+Clearance clearance(World& world, Entity entity, Vec3 at, double distance, bool ends, std::optional<Entity> heading = {}) {
     Clearance result{distance};
     const Vec3 from = world.registry.get<Position>(entity).value;
     std::array<double, 3> chord{};
@@ -233,7 +235,10 @@ Clearance clearance(World& world, Entity entity, Vec3 at, double distance, bool 
     Facing facing{1, 0};
     if (const Faces* faces = world.registry.try_get<Faces>(entity)) facing = facing_along(chord).value_or(faces->value);
     // A person inside a vehicle is met by no mover; its body stays where it got in.
-    const auto counts = [&](std::uint64_t other) { return alive(world, static_cast<Entity>(other)) && !world.registry.all_of<Inside>(static_cast<Entity>(other)); };
+    const auto counts = [&](std::uint64_t other) {
+        const auto met = static_cast<Entity>(other);
+        return alive(world, met) && !world.registry.all_of<Inside>(met) && met != heading;
+    };
     std::vector<Collision::Hit> hits = world.collision->sweep(world.registry.get<Body>(entity).id, facing, way, counts);
     const auto spawn = [&](std::uint64_t other) { return world.registry.get<Identity>(static_cast<Entity>(other)).spawn; };
     std::ranges::sort(hits, [&](const Collision::Hit& a, const Collision::Hit& b) { return a.distance != b.distance ? a.distance < b.distance : spawn(a.entity) < spawn(b.entity); });
@@ -305,7 +310,7 @@ bool drive(World& world, Entity entity, Action& action, const Route& route, bool
         return arrived;
     }
     tried = true;
-    const Clearance clear = clearance(world, entity, at, step - distance, arrived);
+    const Clearance clear = clearance(world, entity, at, step - distance, arrived, action.door ? std::optional(action.object) : std::nullopt);
     if (clear.behind) {
         at = position;
         next = action.next;

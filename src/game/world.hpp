@@ -363,7 +363,8 @@ std::size_t apply_routes(World& world);
 // it goes, sweeps that way, as far as its step this tick plus contact_gap unless the step ends its
 // move. The first person or vehicle it would touch, by distance and then spawn order, holds it
 // contact_gap short of touching, measured along the sweep, and it waits there (Waiting), traced
-// as "halt"; a mover it overlaps already is not in its way. It goes through the one in its way,
+// as "halt"; a mover it overlaps already is not in its way, nor is the vehicle whose door it
+// makes for, which the walkable meshes leave out of its route. It goes through the one in its way,
 // traced as "pass", until its step no longer leads into that one: when that one waits and
 // following who waits for whom leads back to it, so that no
 // movers wait on each other forever, if it is the first of that ring in spawn order; and when that

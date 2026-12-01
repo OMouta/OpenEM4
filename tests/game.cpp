@@ -3924,6 +3924,25 @@ TEST_CASE("A person in a vehicle is in no trigger and in no mover's way, and the
     }
 }
 
+TEST_CASE("A person walking to a vehicle's door is not held by that vehicle when its way runs through it") {
+    const Root root("openem4-game-door-way");
+    prepare_walking(root);
+    prepare_car_park(root);
+    content::E4mMap map = walking_map({placed(8, 704, "van", {500, 0, -782})});
+    // North of the van, whose passenger door is on its south side: the straight way to the door
+    // passes 50 units from the van's origin, inside its cylinder and the walker's radius.
+    map.objects[0].position = {500, 400, -782};
+    map.objects[0].commands = {"Board"};
+    put(root, "Prototypes/walker.e4p", unit_file("mod:Prototypes/walker.e4p", {{"Role", 1}, {"TerrainClass", 9}}));
+    game::Session session({root.path}, map, "door", nullptr);
+    session.load_commands();
+    session.issue("Board", "walker", "van", 100);
+    session.run_until(12000);
+    const game::World& world = session.world();
+    CHECK(contact_lines(world).empty());
+    CHECK(with_word(world.trace, " enter #601") == std::vector<std::string>{"4.950 enter #601 'walker' into #704 'van' (action 3): passenger 1 of 2"});
+}
+
 namespace {
 // The trace from the first order or the mission's constructor on.
 std::vector<std::string> scenario_lines(const game::World& world) {
@@ -4088,7 +4107,8 @@ TEST_CASE("Installed EnterCar, MoveTo and EmptyCar take the tutorial's engineer 
     const auto has = [&](std::string_view line) { return std::ranges::find(world.trace, line) != world.trace.end(); };
     CHECK(has("1.000 issue EnterCar [load 10 mod:Scripts/Game/Command/entercar.script from root 0] to #16272 'engineer' at #2440 'engineer_vehicle'"));
     CHECK(has("1.000 start #16272 'engineer' action 1 move from (363.49, 2636.53, -782.00) to (707.95, 2529.09, -782.00)"));
-    CHECK(has("9.600 enter #16272 'engineer' into #2440 'engineer_vehicle' (action 3): passenger 1 of 1"));
+    // The FGRI does not hold him on his way to its door.
+    CHECK(has("4.650 enter #16272 'engineer' into #2440 'engineer_vehicle' (action 3): passenger 1 of 1"));
     CHECK(has("12.050 route #2440 'engineer_vehicle' action 4 by street: 14 points, 6564.36 units"));
     CHECK(has("33.400 finish #2440 'engineer_vehicle' action 4 move at (-640.00, -980.00, -782.00)"));
     CHECK(has("45.000 leave #16272 'engineer' from #2440 'engineer_vehicle' (action 6) at (-710.71, -1054.65, -782.00)"));
