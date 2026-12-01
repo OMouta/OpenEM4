@@ -9,6 +9,7 @@ namespace content {
 bool is_packed(std::span<const std::byte> data);
 
 // The payload. Throws Error if the stream is damaged or does not inflate to exactly the size the
-// header declares.
-std::vector<std::byte> inflate_packed(std::span<const std::byte> data);
+// header declares. With cut given, a stream that ends before that size returns what it holds and
+// sets *cut.
+std::vector<std::byte> inflate_packed(std::span<const std::byte> data, bool* cut = nullptr);
 }

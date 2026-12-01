@@ -24,7 +24,8 @@ bool is_packed(std::span<const std::byte> data) {
 }
 
 // Layout: signature, 4 bytes, inflated size, 8 bytes, then one zlib stream to end of file.
-std::vector<std::byte> inflate_packed(std::span<const std::byte> data) {
+std::vector<std::byte> inflate_packed(std::span<const std::byte> data, bool* cut) {
+    if (cut) *cut = false;
     if (data.size() < header_size) throw Error("packed file is shorter than its header");
     const std::size_t declared = u32_at(data, 8);
     const std::size_t compressed = data.size() - header_size;
@@ -51,6 +52,13 @@ std::vector<std::byte> inflate_packed(std::span<const std::byte> data) {
     // deflate block and checksum. zlib reports those as Z_BUF_ERROR, so the declared size
     // decides completeness.
     if (status != Z_STREAM_END && status != Z_BUF_ERROR) throw Error("packed stream is damaged: " + damage);
+    // Three base-game models and one of a mod end early: each holds a whole number of 65,536-byte
+    // pieces of compressed data and stops inside its last animation frames.
+    if (cut && status == Z_BUF_ERROR && produced < declared && unread == 0) {
+        payload.resize(produced);
+        *cut = true;
+        return payload;
+    }
     if (produced != declared) {
         throw Error("packed file inflated to " + std::to_string(produced) + " bytes, header declares " + std::to_string(declared));
     }

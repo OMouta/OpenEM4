@@ -314,6 +314,23 @@ TEST_CASE("An authored model decodes the same from text and from the packed cont
     }
 }
 
+TEST_CASE("A packed model whose data ends early loads without the frame the end falls in") {
+    std::string text(pyramid_text);
+    text += "M, lift0, 30\r\nA, 5, 0, 0, 900, 0, 0, 256\r\nM, lift1, 30\r\nA, 5, 0, 0, 100, 0, 0, 256\r\nA, 4, 0, 0, 100, 0, 0, 256\r\n";
+    Bytes container = packed(text);
+    container.data.resize(container.data.size() - 4 - 12);  // The checksum and the end of the last record.
+    const content::V3oModel model = content::read_v3o(container.data);
+    REQUIRE(model.triangles.size() == 6);
+    REQUIRE(model.muscle_frames.size() == 1);
+    REQUIRE(model.muscle_frames[0].name == "lift0");
+
+    // Other readers of the container want every byte, and a model cut anywhere else is an error.
+    REQUIRE_THROWS_WITH(content::inflate_packed(container.data), ContainsSubstring("header declares"));
+    Bytes cut_mesh = packed(pyramid_text);
+    cut_mesh.data.resize(cut_mesh.data.size() - 4 - 100);
+    REQUIRE_THROWS_WITH(content::read_v3o(cut_mesh.data), ContainsSubstring("outside its animation frames"));
+}
+
 TEST_CASE("The model decoder names what it rejects") {
     const auto with = [](std::string_view from, std::string_view to) {
         std::string text(pyramid_text);

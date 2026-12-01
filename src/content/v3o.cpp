@@ -274,10 +274,19 @@ V3oModel read_v3o(std::span<const std::byte> data) {
     // Mods ship DDS images under this extension, some of them in the packed container.
     constexpr std::string_view dds_signature = "DDS ";
     if (is_packed(data)) {
-        const std::vector<std::byte> payload = inflate_packed(data);
-        const std::string_view text(reinterpret_cast<const char*>(payload.data()), payload.size());
+        bool cut = false;
+        const std::vector<std::byte> payload = inflate_packed(data, &cut);
+        std::string_view text(reinterpret_cast<const char*>(payload.data()), payload.size());
         if (text.starts_with(dds_signature)) throw Error("a packed DDS image, not a model");
-        return Parser(text).parse();
+        if (!cut) return Parser(text).parse();
+        // The installed models whose data ends early all end inside their animation frames, which
+        // come last. Such a model loads without the frame the end falls in.
+        text = text.substr(0, text.rfind('\n') + 1);
+        const std::string_view last = text.substr(text.rfind('\n', text.size() < 2 ? 0 : text.size() - 2) + 1);
+        if (!last.starts_with("A,") && !last.starts_with("M,")) throw Error("packed model ends early, outside its animation frames");
+        V3oModel model = Parser(text).parse();
+        model.muscle_frames.pop_back();
+        return model;
     }
     if (data.size() > max_text_size) throw Error("V3O text exceeds " + std::to_string(max_text_size) + " bytes");
     const std::string_view text(reinterpret_cast<const char*>(data.data()), data.size());
