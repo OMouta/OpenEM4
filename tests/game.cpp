@@ -2970,14 +2970,15 @@ TEST_CASE("Traffic on a path waits at a red light until a script turns it green"
 
 namespace {
 // A root as prepare makes it, with a civilian walker, a squad member and walls: a wall 100 units
-// thick in x and 1,000 long in y, a barrier as thick and 5,000 long, and the sides and ends of a
-// pen 400 units square.
+// thick in x and 1,000 long in y, a barrier as thick and 5,000 long, a depot of 600 by 200, and
+// the sides and ends of a pen 400 units square.
 void prepare_walking(const Root& root) {
     prepare(root);
     put(root, "Prototypes/walker.e4p", prototype_file("mod:Prototypes/walker.e4p", 9));
     put(root, "Prototypes/guard.e4p", prototype_file("mod:Prototypes/guard.e4p", 10));
     put(root, "Prototypes/wall.e4p", wall_file("mod:Prototypes/wall.e4p", 100, 1000, 200));
     put(root, "Prototypes/barrier.e4p", wall_file("mod:Prototypes/barrier.e4p", 100, 5000, 200));
+    put(root, "Prototypes/depot.e4p", wall_file("mod:Prototypes/depot.e4p", 600, 200, 300));
     put(root, "Prototypes/side.e4p", wall_file("mod:Prototypes/side.e4p", 20, 420, 200));
     put(root, "Prototypes/end.e4p", wall_file("mod:Prototypes/end.e4p", 420, 20, 200));
 }
@@ -3025,7 +3026,7 @@ TEST_CASE("A person walks round a wall instead of through it, on a mesh that is 
     game::Session session({root.path}, map, "wall");
     session.load_commands();
     game::World& world = session.world();
-    REQUIRE(with_word(world.trace, "walkable ground") == std::vector<std::string>{"0.000 walkable ground: 1 router boxes of 1 objects; persons 9 tiles, 22 polygons"});
+    REQUIRE(with_word(world.trace, "walkable ground") == std::vector<std::string>{"0.000 walkable ground: 1 router boxes of 1 objects; persons 9 tiles, 22 polygons; vehicles 4 tiles, 19 polygons"});
 
     const std::size_t before = world.trace.size();
     issue_now(session, "Walk", "walker", 600, 0);
@@ -3051,6 +3052,7 @@ TEST_CASE("A person walks round a wall instead of through it, on a mesh that is 
         jobs::Scheduler scheduler(workers);
         game::Session other({root.path}, map, "wall", &scheduler);
         CHECK(tiles_of(*other.world().navigation->persons) == reference);
+        CHECK(tiles_of(*other.world().navigation->vehicles) == tiles_of(*world.navigation->vehicles));
     }
 }
 
@@ -3140,6 +3142,28 @@ TEST_CASE("A door a script unlocks changes a person's route already asked for") 
         session.run_until(7000);
         REQUIRE(position(session, "walker") == game::Vec3{600, 0, -782});
     }
+}
+
+TEST_CASE("A vehicle drives round a building to reach the street") {
+    const Root root("openem4-game-depot");
+    prepare_walking(root);
+    content::E4mMap map = ladder();
+    // South of the south street, behind a depot from x -1300 to -700 and y -500 to -300.
+    map.objects[0].position = {-1000, -800, -782};
+    map.objects.push_back(placed(2, 303, "depot", {-1000, -400, -782}));
+    game::Session session({root.path}, map, "depot");
+    session.load_commands();
+    issue_now(session, "Walk", "car", 500, -150);
+    session.run_until(50);
+    const std::vector<game::Vec3> route = via(session, "car");
+    // Round a corner of the depot, the car's radius clear of it, then along the eastbound lane.
+    const auto corner = std::ranges::find_if(route, [](const game::Vec3& point) { return point[0] <= -1345 || point[0] >= -655; });
+    REQUIRE(corner != route.end());
+    REQUIRE((*corner)[1] < -300);
+    REQUIRE(std::ranges::find(route, game::Vec3{500, -100, -782}) != route.end());
+    REQUIRE(route.back() == game::Vec3{500, -150, -782});
+    until_done(session, "car", [](game::Vec3 at) { REQUIRE_FALSE((at[0] > -1300 && at[0] < -700 && at[1] > -500 && at[1] < -300)); });
+    REQUIRE(position(session, "car") == game::Vec3{500, -150, -782});
 }
 
 TEST_CASE("Routes, detours, gates and paths give the same trace and captures serially and on any number of workers") {
@@ -3310,7 +3334,7 @@ TEST_CASE("Installed MoveTo walks a mission 01 worker into both of the map's tri
     const std::vector<std::filesystem::path> roots{data_directory};
     game::Session session(roots, mission_01(roots), "mod:Maps/m01.e4m");
     REQUIRE(session.world().trace[4] == "0.000 following paths: persons 34, vehicles 1; naming a path the map lacks 0");
-    REQUIRE(session.world().trace[5] == "0.000 walkable ground: 711 router boxes of 606 objects; persons 143 tiles, 1761 polygons");
+    REQUIRE(session.world().trace[5] == "0.000 walkable ground: 711 router boxes of 606 objects; persons 143 tiles, 1761 polygons; vehicles 72 tiles, 1400 polygons");
     REQUIRE(session.world().trace[6] == "0.000 trigger 'target_church': 4 points, 6 inside");
     REQUIRE(session.world().trace[7] == "0.000 trigger 'move_plank': 4 points, 1 inside");
     session.load_commands();
@@ -3420,7 +3444,8 @@ TEST_CASE("Installed maps join their streets into one network, and a vehicle dri
                 "1.000 order #15434 'Unnamed' to move to (2600.00, -2700.00, -782.00)",
                 "1.000 push #15434 'Unnamed' action 1 move to (2600.00, -2700.00, -782.00) flag false newlist queue [1]",
                 "1.000 start #15434 'Unnamed' action 1 move from (-503.32, 3679.84, -782.00) to (2600.00, -2700.00, -782.00)",
-                "1.050 route #15434 'Unnamed' action 1 by street: 15 points, 9497.03 units",
-                "24.750 finish #15434 'Unnamed' action 1 move at (2600.00, -2700.00, -782.00)",
+                // Round buildings to the street and from it: 9,497.03 units in 15 points with straight legs.
+                "1.050 route #15434 'Unnamed' action 1 by street: 19 points, 9599.60 units",
+                "25.000 finish #15434 'Unnamed' action 1 move at (2600.00, -2700.00, -782.00)",
             });
 }

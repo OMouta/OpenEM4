@@ -403,7 +403,8 @@ struct Session::State {
 
     // What routes and paths read, built when a map has streets, virtual objects or paths: the
     // network, the areas with the terrain rules of Specs/terrain.xml, each person's and vehicle's
-    // class, the placed objects that follow paths, and the ground persons walk.
+    // class, the placed objects that follow paths, and the ground persons walk and vehicles drive
+    // off the streets.
     void build_navigation(const content::E4mMap& map, const std::vector<std::pair<Entity, const content::E4mObject*>>& movers);
 
     Load& load(std::string_view logical) {
@@ -567,8 +568,10 @@ void Session::State::build_navigation(const content::E4mMap& map, const std::vec
         for (const content::RouterBox& box : boxes) input.obstacles.push_back(place_box(box, placed));
     }
     navigation->persons = std::make_shared<const WalkMesh>(build_walk_mesh(input, person_agent, *world.jobs));
+    navigation->vehicles = std::make_shared<const WalkMesh>(build_walk_mesh(input, vehicle_agent, *world.jobs));
     const auto described = [](const WalkMesh& mesh) { return std::to_string(mesh.tiles) + " tiles, " + std::to_string(mesh.polygons) + " polygons"; };
-    note(world, "walkable ground: " + std::to_string(input.obstacles.size()) + " router boxes of " + std::to_string(blocking) + " objects; persons " + described(*navigation->persons));
+    note(world, "walkable ground: " + std::to_string(input.obstacles.size()) + " router boxes of " + std::to_string(blocking) + " objects; persons " + described(*navigation->persons) +
+                    "; vehicles " + described(*navigation->vehicles));
     world.terrains = std::make_shared<const std::vector<std::int32_t>>(navigation->terrains);
     world.navigation = std::move(navigation);
 }

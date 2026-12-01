@@ -433,10 +433,12 @@ WalkRoute walk(const Navigation& navigation, const WalkMesh& mesh, const std::ve
     query.findNearestPoly(end, reach, &open, &last, end_on);
     if (!first) {
         route.failure = "the start is not on walkable ground";
+        route.start_off = true;
         return route;
     }
     if (!last) {
         route.failure = "the target is not on walkable ground";
+        route.end_off = true;
         return route;
     }
     const dtMeshTile* tile = nullptr;

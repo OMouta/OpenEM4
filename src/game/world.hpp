@@ -19,10 +19,10 @@
 // The smallest world in which command and mission scripts run headless: entities with positions
 // and action queues in an EnTT registry, simulated time in fixed steps, timers, and a trace of
 // every change a script can observe. A move follows a route a job computes: over the streets for
-// a vehicle on a map that has them, over the walkable ground for a person on a map with
-// navigation, otherwise a straight line at a fixed speed. Placed objects follow their paths.
-// Vehicle dynamics and physics are not modelled: a mover advances along its route's points at its
-// speed.
+// a vehicle on a map that has them, over the walkable ground for a person and for a vehicle off
+// the streets on a map with navigation, otherwise a straight line at a fixed speed. Placed
+// objects follow their paths. Vehicle dynamics and physics are not modelled: a mover advances
+// along its route's points at its speed.
 namespace game {
 // What a route is computed from, copied when it is asked for, so that the job reads nothing the
 // simulation goes on to change.
@@ -30,7 +30,8 @@ struct RouteQuery {
     Vec3 from{}, to{};
     // For a person or vehicle on a map with navigation: the navigation, the terrain each area was
     // set to when the route was asked for and the mover's class; the network a vehicle drives on;
-    // and the mesh a person walks. Without a network or a mesh the route is the straight line.
+    // and the mesh it walks, a person's or, off the streets, a ground vehicle's. Without a network
+    // or a mesh the route is the straight line.
     std::shared_ptr<const Navigation> navigation;
     std::shared_ptr<const std::vector<std::int32_t>> terrains;
     const Network* network = nullptr;
@@ -53,8 +54,9 @@ struct Route {
 };
 
 Route straight_route(const RouteQuery& query);
-// Over the network the query names; over the mesh it names without a network or on a network with
-// no streets; the straight line without either (chosen without evidence, probe 18).
+// Over the network the query names, with the legs to and from it over the mesh it names; over the
+// mesh alone without a network or on a network with no streets; the straight line without either
+// (chosen without evidence, probe 18).
 Route find_route(const RouteQuery& query);
 
 // A route asked of a job for a move that has started. It is applied at the next tick boundary,

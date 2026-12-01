@@ -105,8 +105,9 @@ struct Navigation {
     Network land, water;
     std::vector<PathLine> paths;
     Heights heights;
-    // The ground persons walk (walk.hpp). The session builds it; build_navigation leaves it empty.
-    std::shared_ptr<const WalkMesh> persons;
+    // The ground persons walk and vehicles drive off the streets (walk.hpp). The session builds
+    // them; build_navigation leaves them empty.
+    std::shared_ptr<const WalkMesh> persons, vehicles;
 };
 
 // Joins the streets of one kind, land or water, into a network. An end joins the nearest segment

@@ -80,8 +80,9 @@ std::string removal(World& world, Entity entity, const Action& action) {
 float speed(const World& world, Entity entity) { return world.registry.get<Identity>(entity).kind == Kind::vehicle ? world.vehicle_speed : world.person_speed; }
 
 // A person walks the persons' mesh. A vehicle with a class drives on the streets of the map, boats
-// and ships on its waterways; helicopters go straight. Every other class of vehicle, trains among
-// them, drives on land streets (chosen without evidence, probe 18).
+// and ships on its waterways, and every other class, trains among them, on land streets, over
+// the vehicles' mesh off them (chosen without evidence, probe 18). Boats and ships go straight to
+// and from their waterways, as the mesh is the ground under the water; helicopters go straight.
 RouteQuery query_for(const World& world, Entity entity, const Action& move) {
     RouteQuery query{move.from, move.target, {}, {}, nullptr, nullptr, content::MoverClass::anything};
     const Identity& identity = world.registry.get<Identity>(entity);
@@ -96,6 +97,7 @@ RouteQuery query_for(const World& world, Entity entity, const Action& move) {
     }
     const bool water = *identity.mover == content::MoverClass::boat || *identity.mover == content::MoverClass::ship;
     query.network = water ? &world.navigation->water : &world.navigation->land;
+    if (!water) query.walk = world.navigation->vehicles.get();
     return query;
 }
 
@@ -255,16 +257,68 @@ Route straight_route(const RouteQuery& query) {
 Route find_route(const RouteQuery& query) {
     Route route{query.from, query.to, {}, 0, {}, {}, {}, false};
     route.terrains = query.terrains;
+    const auto walked = [&](Vec3 from, Vec3 to) { return walk(*query.navigation, *query.walk, *query.terrains, query.mover, from, to); };
     if (query.network && !query.network->lanes.empty()) {
         StreetRoute found = route_streets(*query.navigation, *query.network, *query.terrains, query.mover, query.from, query.to);
         route.by_street = true;
-        route.via = std::move(found.via);
-        route.length = found.length;
         route.failure = std::move(found.failure);
+        if (!route.failure.empty() || !query.walk) {
+            route.via = std::move(found.via);
+            route.length = found.length;
+            return route;
+        }
+        // The street to join and leave is chosen as before, by the straight line to it; the legs
+        // to it and from it then go over the vehicles' mesh. A leg with an end the mesh does not
+        // reach, such as a street on an overpass, stays a straight line, as before (both chosen
+        // without evidence, probe 26). found.via ends at the target; the point before it is where
+        // the vehicle leaves the street.
+        const std::vector<Vec3>& lanes = found.via;
+        std::vector<Vec3> via;
+        const auto append = [&](const std::vector<Vec3>& points) {
+            for (const Vec3& point : points) {
+                if (point != (via.empty() ? query.from : via.back())) via.push_back(point);
+            }
+        };
+        if (lanes.size() == 1) {
+            WalkRoute only = walked(query.from, query.to);
+            if (!only.failure.empty()) route.failure = "over the ground: " + only.failure;
+            append(only.via);
+        } else {
+            if (query.from != lanes.front()) {
+                WalkRoute onto = walked(query.from, lanes.front());
+                if (onto.start_off || onto.end_off) {
+                    onto = {{lanes.front()}, 0, {}, false, false};
+                } else if (!onto.failure.empty()) {
+                    route.failure = "onto the street: " + onto.failure;
+                    return route;
+                }
+                append(onto.via);
+            }
+            append(std::vector<Vec3>(lanes.begin(), lanes.end() - 1));
+            if (lanes[lanes.size() - 2] != query.to) {
+                WalkRoute off = walked(lanes[lanes.size() - 2], query.to);
+                if (off.start_off || off.end_off) {
+                    off = {{query.to}, 0, {}, false, false};
+                } else if (!off.failure.empty()) {
+                    route.failure = "off the street: " + off.failure;
+                    return route;
+                }
+                append(off.via);
+            }
+        }
+        if (!route.failure.empty()) return route;
+        Vec3 last = query.from;
+        for (const Vec3& point : via) {
+            const Route leg = straight_route(RouteQuery{last, point, {}, {}, nullptr, nullptr, content::MoverClass::anything});
+            route.length += leg.length;
+            last = point;
+        }
+        if (via.empty()) via.push_back(query.to);
+        route.via = std::move(via);
         return route;
     }
     if (query.walk) {
-        WalkRoute found = walk(*query.navigation, *query.walk, *query.terrains, query.mover, query.from, query.to);
+        WalkRoute found = walked(query.from, query.to);
         route.via = std::move(found.via);
         route.length = found.length;
         route.failure = std::move(found.failure);

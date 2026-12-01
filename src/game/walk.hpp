@@ -13,9 +13,9 @@
 
 class dtNavMesh;
 
-// The ground persons walk: a Recast navigation mesh built from a map's height grid and the router
-// boxes of its placed objects, which Detour searches. T08 in plan/TASKS.md gives the evidence for
-// each choice marked here.
+// The ground persons walk and vehicles drive off the streets: a Recast navigation mesh built from
+// a map's height grid and the router boxes of its placed objects, which Detour searches. T08 in
+// plan/TASKS.md gives the evidence for each choice marked here.
 namespace game {
 // The mover a mesh is built for, in map units, and the cells Recast samples the ground in. A
 // tile is that many cells a side.
@@ -31,6 +31,9 @@ struct Agent {
 // (chosen without evidence, probe 25). The climb of 30 units and the slope of 45 degrees, Recast's
 // default, are chosen; 1.4% of the installed maps' grid cells are steeper.
 inline constexpr Agent person_agent{.radius = 20, .height = 110, .climb = 30, .slope = 45, .cell = 10, .cell_height = 2, .tile = 128};
+// Vehicles: half the median width of the 4,732 placed vehicles facing x, 90.5 units, and the
+// 90th percentile of all placed vehicles' height, 126. Climb and slope as persons'.
+inline constexpr Agent vehicle_agent{.radius = 45, .height = 126, .climb = 30, .slope = 45, .cell = 15, .cell_height = 2, .tile = 128};
 
 // What a mesh is built from.
 struct WalkInput {
@@ -70,6 +73,7 @@ struct WalkRoute {
     std::vector<Vec3> via;  // The points after the start, the last the end. Empty if none.
     double length = 0;      // Along via from the start.
     std::string failure;    // Why there is none.
+    bool start_off = false, end_off = false;  // The failure is that this end lies too far from the mesh.
 };
 
 // The quickest way over the mesh: Detour's A* over polygons, each part's length over the terrain
