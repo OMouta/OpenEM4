@@ -253,7 +253,7 @@ Tool tool_of(std::int32_t value) {
 
 // The engine's action names, which IsCurrentAction takes, for the actions this world has, in the
 // order of Action::Type. Execute and delete owner end as they start; no script names them.
-constexpr std::string_view action_names[]{"EActionMove", "EActionWait", "", "", "EActionEnterCar", "EActionLeaveCar", "EActionTurnTo", "EActionGetEquipment", "EActionRemoveEquipment", "EActionTreatPerson", "EActionLiftPerson", "EActionPutInCar"};
+constexpr std::string_view action_names[]{"EActionMove", "EActionWait", "", "", "EActionEnterCar", "EActionLeaveCar", "EActionTurnTo", "EActionGetEquipment", "EActionRemoveEquipment", "EActionTreatPerson", "EActionLiftPerson", "EActionPutInCar", "EActionArrest"};
 
 // Lists of persons a script holds, as GetPassengers returns them, are kept per world and shared
 // when equal; a world that makes more distinct ones than this fails the call loudly.
@@ -1366,6 +1366,7 @@ void Session::State::register_host() {
         "bool BasketDown; };");
 
     host.add_constant("NULL", 0);
+    host.add_constant("PERSONSTATE_NORMAL", 0);
     enumeration(host, {"ACTION_NEWLIST", "ACTION_APPEND", "ACTION_INSERT", "ACTION_INSERTAFTERFIRST", "ACTION_REPLACEFIRST"}, 0);
     for (std::size_t i = 0; i < std::size(actor_names); ++i) host.add_constant(actor_names[i], std::int32_t{1} << i);
     enumeration(host, {"MOVE_ABORT", "MOVE_HOUSE_TO_HOUSE", "MOVE_HOUSE_TO_POSITION", "MOVE_INTO_HOUSE", "MOVE_TO_POSITION"}, 0);
@@ -2044,6 +2045,31 @@ void Session::State::register_host() {
         push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::load, .object = car, .object_label = label(world, car)});
         return {};
     });
+    // Arrests the person when it ends, the command having walked the officer beside it (World's
+    // arrest). The third argument, whether to fight, is kept and printed: gangsters are not
+    // simulated, so nobody fights back.
+    add("void GameObject::PushActionArrest(int, Actor*, bool)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the officer");
+        if (kind(entity) != Kind::person) throw HostError(label(world, entity) + " is not a person");
+        const Entity target = placed_at(call.handle(1), "the person");
+        if (kind(target) != Kind::person) throw HostError(label(world, target) + " is not a person");
+        push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::arrest, .flag = call.boolean(2), .object = target, .object_label = label(world, target)});
+        return {};
+    });
+    add("bool Person::IsArrested()", [traits_of_self](HostCall& call) -> Value { return traits_of_self(call).arrested; });
+    // PERSONSTATE_NORMAL for a person who is not injured, dead, arrested or held; 1, this host's
+    // own value, otherwise. Scripts name no other state (chosen without evidence, probe 34).
+    add("int Person::GetState()", [this, traits_of_self](HostCall& call) -> Value {
+        const Traits& traits = traits_of_self(call);
+        const bool normal = !traits.injured && !traits.dead && !traits.arrested && !world.registry.all_of<Held>(self(call));
+        return std::int32_t{normal ? 0 : 1};
+    });
+    // No object's physics is simulated in this world (T08 item 2): the part that adds rigid bodies
+    // replaces this answer.
+    add("bool GameObject::IsPhysicsSimulationEnabled()", [this](HostCall& call) -> Value {
+        self(call);
+        return false;
+    });
     // This world has no houses to enter, so no one is in one: entering houses is a later part's.
     add("int Person::GetEnteredHouseID()", [this](HostCall& call) -> Value {
         self(call);
@@ -2628,10 +2654,10 @@ std::string Session::capture() const {
             for (const std::string& name : commands->names) out += " '" + name + "'";
         }
         out += "\n";
-        // A person's injury and treatment, once anything differs from a whole, uninjured person.
+        // A person's injury, treatment and arrest, once anything differs from a whole, free person.
         if (const auto* traits = registry.try_get<Traits>(entity);
-            traits && (traits->injured || traits->dead || traits->classified || traits->life != world.max_life || traits->health != world.max_life)) {
-            out += "  condition injured " + std::to_string(traits->injured) + " dead " + std::to_string(traits->dead) + " classified " + std::to_string(traits->classified) +
+            traits && (traits->injured || traits->dead || traits->classified || traits->arrested || traits->life != world.max_life || traits->health != world.max_life)) {
+            out += "  condition injured " + std::to_string(traits->injured) + " dead " + std::to_string(traits->dead) + " classified " + std::to_string(traits->classified) + " arrested " + std::to_string(traits->arrested) +
                    " life " + bits(traits->life) + " health " + bits(traits->health) + " drain " + bits(traits->drain) + " gain " + bits(traits->gain) + "\n";
         }
         if (cabin && (!cabin->passengers.empty() || !cabin->transports.empty())) {
@@ -2672,6 +2698,7 @@ std::string Session::capture() const {
                 case Action::Type::heal: out += " heal " + spawn_of(action.object); break;
                 case Action::Type::lift: out += " lift " + spawn_of(action.object); break;
                 case Action::Type::load: out += " load into " + spawn_of(action.object); break;
+                case Action::Type::arrest: out += " arrest " + spawn_of(action.object) + (action.flag ? " fight true" : " fight false") + " " + std::to_string(action.remaining_ms); break;
                 }
                 if (action.started) out += " started " + std::to_string(action.started_ms) + " from " + bits(action.from);
                 if (action.route && !action.route->via.empty()) {

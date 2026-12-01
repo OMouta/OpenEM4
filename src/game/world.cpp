@@ -75,12 +75,13 @@ std::string describe(const Action& action) {
     case Action::Type::heal: return "treat " + action.object_label;
     case Action::Type::lift: return "lift " + action.object_label;
     case Action::Type::load: return "put in " + action.object_label;
+    case Action::Type::arrest: return "arrest " + action.object_label + (action.flag ? " fight true" : " fight false");
     case Action::Type::delete_owner: break;
     }
     return "delete owner";
 }
 
-constexpr const char* type_names[]{"move", "wait", "execute", "delete owner", "enter", "leave", "turn", "equip", "unequip", "heal", "lift", "load"};
+constexpr const char* type_names[]{"move", "wait", "execute", "delete owner", "enter", "leave", "turn", "equip", "unequip", "heal", "lift", "load", "arrest"};
 
 std::string queue(const std::deque<Action>& actions) {
     std::string text = "[";
@@ -630,7 +631,13 @@ void remove_object(World& world, Entity entity) {
         std::erase(inside->transport ? cabin.transports : cabin.passengers, entity);
         note(world, "unseat " + label(world, entity) + " from " + label(world, vehicle) + ": deleted");
     }
-    if (world.registry.all_of<Holding>(entity)) release(world, entity, "its holder was deleted");
+    if (const Holding* holding = world.registry.try_get<Holding>(entity)) {
+        // Led by no one, an arrested person is free again (chosen without evidence, probe 34).
+        const Entity person = holding->person;
+        release(world, entity, "its holder was deleted");
+        touch(world, person);
+        if (Traits* traits = world.registry.try_get<Traits>(person)) traits->arrested = false;
+    }
     if (const Held* held = world.registry.try_get<Held>(entity)) release(world, held->by, "it was deleted");
     if (const Cabin* cabin = world.registry.try_get<Cabin>(entity)) {
         // A copy, as each delete takes its occupant off the lists.
@@ -1116,6 +1123,42 @@ bool treat(World& world, Entity doctor, const Action& action) {
     return traits.life >= world.max_life;
 }
 
+// Why an officer cannot arrest a person now, or nothing: the person must be alive, uninjured,
+// not arrested, held by no one and outside any vehicle, and the officer free and within
+// enter_reach of it.
+std::string arrest_refusal(const World& world, Entity officer, const Action& action) {
+    const std::string who = label(world, officer);
+    const Entity person = action.object;
+    if (!alive(world, person)) return "its person " + action.object_label + " was deleted";
+    const Traits* traits = world.registry.try_get<Traits>(person);
+    if (!traits) return label(world, person) + " is not a person";
+    if (traits->injured) return label(world, person) + " is injured";
+    if (traits->arrested) return label(world, person) + " is arrested already";
+    if (const Held* held = world.registry.try_get<Held>(person)) return label(world, person) + " is held by " + label(world, held->by);
+    if (const Inside* inside = world.registry.try_get<Inside>(person)) return label(world, person) + " is inside " + label(world, inside->vehicle);
+    if (world.registry.all_of<Holding>(officer)) return who + " holds " + label(world, world.registry.get<Holding>(officer).person);
+    if (const Inside* inside = world.registry.try_get<Inside>(officer)) return who + " is inside " + label(world, inside->vehicle);
+    if (!within_reach(world, officer, world.registry.get<Position>(person).value)) {
+        char reach[32];
+        std::snprintf(reach, sizeof reach, "%.0f", world.enter_reach);
+        return who + " stands farther than " + reach + " from " + label(world, person);
+    }
+    return {};
+}
+
+// An arrest runs World::arrest_ms, the person free meanwhile; at its end, if the person can
+// still be arrested, the officer leads it, and it is arrested from then on (chosen without
+// evidence, probe 34).
+void complete_arrest(World& world, Entity officer, const Action& action) {
+    if (const std::string refused = arrest_refusal(world, officer, action); !refused.empty()) {
+        note(world, "arrest " + action.object_label + " by " + label(world, officer) + " failed: " + refused);
+        return;
+    }
+    hold(world, officer, action.object, true, "action " + std::to_string(action.id));
+    touch(world, action.object);
+    world.registry.get<Traits>(action.object).arrested = true;
+}
+
 // A tick of an injured person's life draining, until it dies.
 void drain(World& world, Entity person, Traits& traits) {
     touch(world, person);
@@ -1210,6 +1253,16 @@ void settle(World& world) {
             if (action.type == Action::Type::wait) break;
             if (action.type == Action::Type::heal) {
                 if (start_treatment(world, entity, action)) break;
+                end();
+                continue;
+            }
+            if (action.type == Action::Type::arrest) {
+                if (const std::string refused = arrest_refusal(world, entity, action); refused.empty()) {
+                    action.remaining_ms = world.arrest_ms;
+                    break;
+                } else {
+                    note(world, "arrest " + action.object_label + " by " + label(world, entity) + " refused: " + refused);
+                }
                 end();
                 continue;
             }
@@ -1334,8 +1387,12 @@ void progress(World& world, Entity entity, bool& tried) {
     std::string line = "finish " + label(world, entity) + " action " + std::to_string(action.id);
     note(world, action.type == Action::Type::move ? line + " move at " + text(position) : line + " " + type_names[static_cast<int>(action.type)]);
     if (action.home) world.leaving.push_back(entity);
+    // Completing an arrest removes the person's actions, which can move this queue in the
+    // registry's storage, so the finished action leaves the queue first.
+    const Action finished = std::move(action);
     actions->queue.pop_front();
     if (actions->queue.empty()) world.registry.erase<Actions>(entity);
+    if (finished.type == Action::Type::arrest) complete_arrest(world, entity, finished);
 }
 }
 

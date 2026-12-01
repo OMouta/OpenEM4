@@ -110,8 +110,8 @@ struct Action {
     // deletes the object; enter seats it in a vehicle, leave puts it out of one, turn turns it to
     // face an object; equip takes a tool from a vehicle or object, unequip puts the tool away;
     // lift picks up a person and load puts the person held into a vehicle. heal treats a person
-    // until its life is whole.
-    enum class Type : std::uint8_t { move, wait, execute, delete_owner, enter, leave, turn, equip, unequip, heal, lift, load };
+    // until its life is whole; arrest takes World::arrest_ms, then the officer leads the person.
+    enum class Type : std::uint8_t { move, wait, execute, delete_owner, enter, leave, turn, equip, unequip, heal, lift, load, arrest };
     std::uint32_t id = 0;  // In push order, from 1.
     Type type = Type::wait;
     Vec3 target{};                 // A move's destination.
@@ -217,6 +217,8 @@ struct Traits {
     // treated, which stops the loss for good, classifies it and gives it back gain a second up to
     // World::max_life. At no life it is dead, and stays injured. Created persons are uninjured.
     bool injured = false, dead = false, classified = false;
+    // Arrested by an officer, who leads it until it is put into a vehicle, where it stays arrested.
+    bool arrested = false;
     float life = 1000, health = 1000, drain = 0, gain = 0;
 };
 // An object's flags as the map's traits or its prototype's Flags give them (Flags in
@@ -367,6 +369,9 @@ struct World {
     // A person's full life and health: the traits dialog's default and every uninjured placed
     // person's value; the maps store no maximum (chosen, probe 33).
     float max_life = 1000;
+    // How long an arrest takes before the officer leads the person away. Chosen without evidence
+    // (probe 34).
+    std::int64_t arrest_ms = 3000;
     // Whether triggers test a mover's shape rather than its origin (in_trigger). Kept across loads.
     bool trigger_shapes = false;
     RouteCounts routes;

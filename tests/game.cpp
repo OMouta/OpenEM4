@@ -4960,7 +4960,7 @@ TEST_CASE("An injured person loses life until treated; treatment classifies it a
     CHECK(position(session, "doc") == game::Vec3{260, 0, -782});
     CHECK(check("patient") == "gHealing = true, gInjured = true, gClassified = true, gDead = false, gLife = float 444959a4");
     CHECK(check("faint") == "gHealing = false, gInjured = true, gClassified = false, gDead = true, gLife = float 00000000");
-    CHECK(session.capture().find("  condition injured 1 dead 1 classified 0 life 00000000 health 00000000 drain 3f800000 gain 41a00000\n") != std::string::npos);
+    CHECK(session.capture().find("  condition injured 1 dead 1 classified 0 arrested 0 life 00000000 health 00000000 drain 3f800000 gain 41a00000\n") != std::string::npos);
 
     // Ordered away at 5 s, the doctor leaves the patient classified, its life no longer draining.
     session.move("doc", -500, 0, 5000);
@@ -5149,5 +5149,130 @@ TEST_CASE("A team lifts a person and carries it, gets into a vehicle with it in 
     // Nobody is left held: the dead person sits in the coupe, the carried one in the van.
     CHECK(world.registry.view<game::Holding>().empty());
     CHECK(world.registry.view<game::Held>().empty());
-    CHECK(session.capture().find("  condition injured 1 dead 1 classified 0 life 00000000") != std::string::npos);
+    CHECK(session.capture().find("  condition injured 1 dead 1 classified 0 arrested 0 life 00000000") != std::string::npos);
+}
+
+namespace {
+// Written for these tests: arresting a person as the installed Arrest does and putting it into a
+// car as PutInCar does, and reading its state.
+constexpr std::string_view arrest_orders = R"(
+int gState;
+bool gArrested;
+bool gLinked;
+int gArrestedID;
+object Cuff : CommandScript
+{
+	Cuff() { SetValidTargets(ACTOR_PERSON); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Caller->PushActionMove(ACTION_NEWLIST, Target, TARGET_FOLLOW);
+		Person t(Target);
+		Caller->PushActionArrest(ACTION_APPEND, Target, t.GetRole() == ROLE_GANGSTER);
+	}
+};
+object Jail : CommandScript
+{
+	Jail() { SetValidTargets(ACTOR_VEHICLE); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Vector TargetPos = Target->GetTargetPoint(Caller, TARGET_REARDOOR);
+		Caller->PushActionMove(ACTION_NEWLIST, TargetPos);
+		Caller->PushActionTurnTo(ACTION_APPEND, Target);
+		Caller->PushActionPutInCar(ACTION_APPEND, Target);
+	}
+};
+object Gone : CommandScript
+{
+	Gone() { SetValidTargets(ACTOR_PERSON | ACTOR_VEHICLE); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject doomed(Target); Game::RemoveGameObject(&doomed); }
+};
+object State : CommandScript
+{
+	State() { SetValidTargets(ACTOR_PERSON); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Person p(Caller);
+		Person t(Target);
+		gState = t.GetState();
+		gArrested = t.IsArrested();
+		gLinked = p.IsLinkedWithPerson();
+		gArrestedID = p.GetArrestedID();
+	}
+};
+)";
+
+// A flat map without navigation: two officers, two gangsters by the map's role and a patrol car
+// with one transport seat and its rear door at its back.
+content::E4mMap beat() {
+    content::E4mMap map = yard();
+    map.objects = {placed(16, 981, "cop", {0, 0, -782}),    placed(16, 982, "cop2", {0, -400, -782}), placed(16, 983, "crook", {300, 0, -782}),
+                   placed(16, 984, "crook2", {300, -400, -782}), placed(8, 985, "patrol", {-500, 0, -782})};
+    for (content::E4mObject& object : map.objects) object.commands = {"Cuff", "Jail", "Gone", "State"};
+    map.objects[2].role = map.objects[3].role = 3;
+    return map;
+}
+
+void prepare_beat(const Root& root) {
+    root.write("Game/Command/arrest.script", arrest_orders);
+    for (const char* name : {"cop", "cop2"}) put(root, std::string("Prototypes/") + name + ".e4p", unit_file(std::string("mod:Prototypes/") + name + ".e4p", {{"Role", 2}}));
+    for (const char* name : {"crook", "crook2"}) put(root, std::string("Prototypes/") + name + ".e4p", unit_file(std::string("mod:Prototypes/") + name + ".e4p", {{"Role", 1}}));
+    put(root, "Prototypes/patrol.e4p", unit_file("mod:Prototypes/patrol.e4p", {{"TaskType", 17}, {"NumPassengers", 2}, {"NumTransports", 1}}, {{2, {60, -40, 50}}, {3, {-150, 0, 60}}}));
+}
+}
+
+TEST_CASE("An officer arrests a gangster after the arrest's time and leads it into a patrol car; ordered away it arrests no one, and deleted it frees its prisoner") {
+    const Root root("openem4-game-arrest");
+    prepare_beat(root);
+    game::Session session({root.path}, beat(), "freeplay");
+    session.load_commands();
+    const game::World& world = session.world();
+    const auto state = [&](std::string_view officer, std::string_view person) {
+        issue_now(session, "State", officer, person);
+        const std::string capture = session.capture();
+        return global(capture, "gState") + ", " + global(capture, "gArrested") + ", " + global(capture, "gLinked") + ", " + global(capture, "gArrestedID");
+    };
+    CHECK(state("cop", "crook") == "gState = int 0, gArrested = false, gLinked = false, gArrestedID = int -1");
+
+    // Ordered away during the arrest, the officer arrests no one.
+    std::size_t before = world.trace.size();
+    issue_now(session, "Cuff", "cop2", "crook2");
+    session.move("cop2", 0, -700, 4000);
+    session.run_until(9000);
+    CHECK(with_word(lines_from(world, before), "action 2 arrest") == std::vector<std::string>{
+              "0.000 push #982 'cop2' action 2 arrest #984 'crook2' fight true append queue [1 2]",
+              "2.600 start #982 'cop2' action 2 arrest #984 'crook2' fight true",
+              "4.000 remove #982 'cop2' action 2 arrest: aborted at (260.00, -400.00, -782.00)",
+          });
+    CHECK(state("cop2", "crook2") == "gState = int 0, gArrested = false, gLinked = false, gArrestedID = int -1");
+
+    // Arrested after 3 s beside it, the gangster is led into the car's transport seat.
+    before = world.trace.size();
+    issue_now(session, "Cuff", "cop", "crook");
+    session.run_until(15000);
+    CHECK(state("cop", "crook") == "gState = int 1, gArrested = true, gLinked = true, gArrestedID = int 983");
+    CHECK(session.capture().find(" leads 3 ") != std::string::npos);
+    issue_now(session, "Jail", "cop", "patrol");
+    session.run_until(30000);
+    CHECK(with_word(lines_from(world, before), "crook' ") == std::vector<std::string>{
+              "9.000 push #981 'cop' action 4 move beside #983 'crook' flag false newlist queue [4]",
+              "9.000 push #981 'cop' action 5 arrest #983 'crook' fight true append queue [4 5]",
+              "11.600 start #981 'cop' action 5 arrest #983 'crook' fight true",
+              "14.600 lead #983 'crook' by #981 'cop' (action 5)",
+              "24.500 release #983 'crook' from #981 'cop': put into #985 'patrol'",
+              "24.500 enter #983 'crook' into #985 'patrol' (action 8 by #981 'cop'): transport 1 of 1",
+          });
+    CHECK(state("cop", "crook") == "gState = int 1, gArrested = true, gLinked = false, gArrestedID = int -1");
+
+    // An officer deleted while it leads frees its prisoner; a car deleted takes its prisoner along.
+    before = world.trace.size();
+    issue_now(session, "Cuff", "cop2", "crook2");
+    session.run_until(40000);
+    CHECK(state("cop2", "crook2") == "gState = int 1, gArrested = true, gLinked = true, gArrestedID = int 984");
+    issue_now(session, "Gone", "cop", "cop2");
+    CHECK(state("cop", "crook2") == "gState = int 0, gArrested = false, gLinked = false, gArrestedID = int -1");
+    issue_now(session, "Gone", "cop", "patrol");
+    CHECK(with_word(lines_from(world, before), "release #984 'crook2' from #982 'cop2': its holder was deleted").size() == 1);
+    CHECK(with_word(lines_from(world, before), "delete #983 'crook'").size() == 1);
+    CHECK(world.registry.view<game::Holding>().empty());
+    CHECK(world.registry.view<game::Held>().empty());
 }
