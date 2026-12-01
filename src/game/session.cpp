@@ -3,6 +3,7 @@
 #include "content/files.hpp"
 #include "content/router.hpp"
 #include "content/terrain_rules.hpp"
+#include "content/units.hpp"
 #include "content/xml.hpp"
 #include "game/walk.hpp"
 #include <algorithm>
@@ -50,10 +51,11 @@ std::int32_t actor_flag(Kind kind) { return std::int32_t{1} << static_cast<int>(
 enum MoveMode : std::int32_t { MOVE_ABORT, MOVE_HOUSE_TO_HOUSE, MOVE_HOUSE_TO_POSITION, MOVE_INTO_HOUSE, MOVE_TO_POSITION };
 
 // Callbacks the engine evidently calls on a mission by name (inventory section 3). The world
-// calls the constructor, Start, OnTimer and OnTrigger; a trace lists the others a mission defines.
+// calls the constructor, Start, OnTimer, OnTrigger, OnSquadVehicleArrived and OnSquadArrived; a
+// trace lists the others a mission defines.
 constexpr std::string_view mission_callbacks[]{
     "GetMissionState", "GetFailReason", "GetFailComment", "GetSuccessComment", "SerializeTo", "SerializeFrom", "OnPreAction", "OnPostAction",
-    "OnAbortAction", "OnPathFinished", "OnCameraTransitionFinished", "OnSquadVehicleArrived", "OnSquadArrived", "OnMissionLeft",
+    "OnAbortAction", "OnPathFinished", "OnCameraTransitionFinished", "OnMissionLeft",
     "Update", "OnStartBurning", "OnStopBurning", "OnExplode", "OnPostCommand", "OnCheckCommand", "OnPreCommand", "OnPhysicsEvent",
     "OnCheckMoveCollision", "GetRating", "OnHit", "OnCollision", "OnPersonInjured", "OnPersonKilled", "OnHalt", "OnRedirectVehicle",
     "OnActionTag", "OnCountDownEnded", "OnJumpToEntryPoint", "OnLoadSavegame", "OnUnitSelected", "OnVehicleBrowserOpened",
@@ -250,8 +252,42 @@ struct Session::State {
         // A selection the player makes, or an order given to each object selected when it runs.
         bool selects = false, to_selection = false;
         std::vector<Entity> chosen;
+        // A call made, by its number, or the arrival of its unit.
+        std::uint32_t call = 0;
+        bool arrives = false;
     };
-    std::vector<Order> pending;  // By due time, then in the order issued.
+    std::vector<Order> pending;
+
+    // The unit files of the roots, as the vehicle browser offers them (read_units), and what this
+    // map is: a campaign mission of Specs/campaign.xml by its index, or freeplay.
+    struct UnitFile {
+        std::string logical;
+        bool vehicle = false;
+        content::Unit unit;
+    };
+    std::vector<UnitFile> units;
+    bool freeplay = true;
+    std::uint32_t mission_index = 0;
+    // In freeplay, how many vehicles of each prototype the base holds, by lower-case prototype.
+    std::map<std::string, std::int32_t> base;
+    // A unit called to a point: made at its tick boundary, when it is charged; travelling to its
+    // entry point; arrived there with its vehicle; or refused or cancelled.
+    struct Call {
+        enum class Stage : std::uint8_t { ordered, refused, travelling, arrived, cancelled };
+        std::uint32_t number = 0;  // From 1, in the order called.
+        std::string unit;  // As called.
+        std::string id;    // As its unit file names it, which names the vehicle.
+        Vec3 target{};
+        Stage stage = Stage::ordered;
+        std::int64_t arrives_ms = -1;
+        std::int64_t charged = 0;
+        std::string prototype;
+        content::E4mEntryExit entry{};
+        std::int32_t space = 0, loadspace = 0;
+        std::vector<std::pair<std::string, std::string>> crew;  // Each member's prototype and unit ID.
+        Entity vehicle{};
+    };
+    std::vector<Call> calls;  // By due time, then in the order issued.
     std::uint64_t next_order = 0;
     // What scripts have set off at the boundary counted_ms, toward commands_per_tick and
     // objects_per_tick.
@@ -696,6 +732,217 @@ struct Session::State {
         if (!mission || !loads[*mission].module->defines(mission_object, "OnTrigger")) return;
         callback(*mission, mission_object, "OnTrigger", {script::text(trigger), handle_of(entity)}, "'" + trigger + "', " + label(world, entity));
     }
+
+    // Runs a mission callback taking one object, if the mission defines it.
+    void tell(std::string_view method, Entity entity) {
+        if (!mission || !alive(world, entity) || !loads[*mission].module->defines(mission_object, method)) return;
+        callback(*mission, mission_object, std::string(method), {handle_of(entity)}, label(world, entity));
+    }
+
+    // An object made at a point from a prototype, with its commands, class, seats, body and
+    // whether the player may select it, under the next ID after the map's.
+    Entity create(Kind kind, const std::string& prototype, std::string name, Vec3 at, const std::array<float, 9>& rotation) {
+        std::vector<std::string> held = commands_of(prototype);
+        Identity identity{.kind = kind, .map_id = world.next_id++, .name = std::move(name), .prototype = prototype};
+        if (world.navigation && (kind == Kind::person || kind == Kind::vehicle)) identity.mover = class_of(prototype, kind);
+        const Entity entity = spawn(world, std::move(identity), at, std::move(held));
+        note(world, "create " + label(world, entity) + " from " + prototype + " at " + text(at));
+        if (kind == Kind::vehicle) world.registry.emplace<Cabin>(entity, cabin_of(prototype));
+        if (squad(prototype, kind)) world.registry.emplace<Selectable>(entity);
+        if (world.collision) {
+            if (const std::optional<std::uint32_t> shape = shape_for(prototype, kind)) embody(world, entity, *shape, rotation);
+        }
+        return entity;
+    }
+
+    // Every unit file of Units/Vehicles and Units/Personnel, as the EngineProbe trace shows the
+    // original reads them: Data's, and the mod's with Data's names looked up mod first. Here each
+    // root's files in turn, names sorted without case, each read once through the resolver, so a
+    // mod's file at Data's path is read in place of Data's (the order is chosen, probe 31).
+    void read_units() {
+        std::vector<std::string> seen;
+        std::size_t counts[2]{};
+        for (const std::filesystem::path& root : roots) {
+            for (const char* kind : {"Vehicles", "Personnel"}) {
+                const std::filesystem::path directory = root / "Units" / kind;
+                if (!std::filesystem::is_directory(directory)) continue;
+                std::vector<std::string> names;
+                for (const std::filesystem::directory_entry& entry : std::filesystem::recursive_directory_iterator(directory)) {
+                    if (entry.is_regular_file() && lower(entry.path().filename().string()) == "unit.xml") names.push_back(entry.path().lexically_relative(root).generic_string());
+                }
+                std::ranges::sort(names, [](const std::string& a, const std::string& b) { return std::pair(lower(a), a) < std::pair(lower(b), b); });
+                for (const std::string& name : names) {
+                    if (std::ranges::contains(seen, lower(name))) continue;
+                    seen.push_back(lower(name));
+                    const std::string logical = "mod:" + name;
+                    try {
+                        content::Unit unit = content::read_unit(content::read_file(content::find_logical(roots, logical)));
+                        const bool vehicle = std::string_view(kind) == "Vehicles";
+                        ++counts[vehicle];
+                        units.push_back({logical, vehicle, std::move(unit)});
+                    } catch (const content::Error& error) {
+                        note(world, "unit file " + logical + " not read: " + error.what());
+                    }
+                }
+            }
+        }
+        note(world, "units: " + std::to_string(counts[1]) + " vehicles, " + std::to_string(counts[0]) + " personnel");
+    }
+
+    // A map Specs/campaign.xml names is that mission, with its budget; any other is freeplay, index
+    // 22 in the unit files, with the endless game's StartBudget and the base's vehicles. Which
+    // freeplay parameter file the original reads for a map is not known; endless is chosen.
+    void read_mission(std::string_view map_name) {
+        freeplay = true;
+        mission_index = 22;
+        std::vector<content::CampaignMission> campaign;
+        try {
+            campaign = content::read_campaign(content::read_file(content::find_logical(roots, "mod:Specs/campaign.xml")));
+        } catch (const content::Error&) {
+        }
+        for (const content::CampaignMission& mission : campaign) {
+            if (lower(mission.map) != lower(map_name)) continue;
+            freeplay = false;
+            mission_index = mission.index;
+            world.money = mission.budget;
+            note(world, "campaign mission " + std::to_string(mission.index) + ": money " + std::to_string(world.money));
+            return;
+        }
+        try {
+            world.money = content::read_start_budget(content::read_file(content::find_logical(roots, "mod:Specs/fp_params_endless.xml")));
+            note(world, "freeplay: money " + std::to_string(world.money));
+        } catch (const content::Error& error) {
+            note(world, "freeplay: money 0, no start budget: " + std::string(error.what()));
+        }
+        try {
+            for (const auto& [prototype, count] : content::read_freeplay_base(content::read_file(content::find_logical(roots, "mod:Specs/freeplaybase.xml")))) {
+                base.try_emplace(lower(prototype), count);
+            }
+        } catch (const content::Error&) {
+        }
+    }
+
+    // The block of a unit file that offers it here, or none.
+    const content::UnitOffer* offer_of(const content::Unit& unit) const {
+        for (const content::UnitOffer& offer : freeplay ? unit.freeplay : unit.campaign) {
+            if (std::ranges::contains(offer.missions, mission_index)) return &offer;
+        }
+        return nullptr;
+    }
+    // The first unit file of a vehicle or person with an ID, compared without case, that offers
+    // it here, else the first with the ID and no offer, else none. LA Mod holds two units named LF.
+    std::pair<const UnitFile*, const content::UnitOffer*> unit_named(std::string_view id, bool vehicle) const {
+        const UnitFile* named = nullptr;
+        for (const UnitFile& file : units) {
+            if (file.vehicle != vehicle || lower(file.unit.id) != lower(id)) continue;
+            if (const content::UnitOffer* offer = offer_of(file.unit)) return {&file, offer};
+            if (!named) named = &file;
+        }
+        return {named, nullptr};
+    }
+    std::string here() const { return freeplay ? "in freeplay" : "in campaign mission " + std::to_string(mission_index); }
+
+    // Makes a call at its tick boundary. The manual charges each vehicle sent and each squad
+    // member it carries when it is sent, and does not let the budget go below 0. Refused, it
+    // charges nothing. The vehicle's kind of entry is its class's: sea for boats and ships, air for
+    // aircraft, ground otherwise.
+    void make_call(Call& call) {
+        const std::string name = "call " + std::to_string(call.number) + " '" + call.unit + "'";
+        note(world, name + " to " + text(call.target));
+        const auto refuse = [&](const std::string& why) {
+            call.stage = Call::Stage::refused;
+            note(world, name + " refused: " + why);
+        };
+        const auto [file, offer] = unit_named(call.unit, true);
+        if (!file) return refuse("no vehicle unit is named '" + call.unit + "'");
+        if (!offer) return refuse("it is not offered " + here());
+        if (offer->hidden) return refuse("the vehicle browser does not show it");
+        std::int64_t crew_price = 0;
+        std::vector<std::pair<std::string, std::string>> crew;
+        for (const auto& [id, count] : offer->crew) {
+            if (count <= 0) continue;
+            const auto [person, person_offer] = unit_named(id, false);
+            if (!person_offer) return refuse("its crew '" + id + "' is not offered " + here());
+            for (std::int32_t i = 0; i < count; ++i) {
+                crew.emplace_back(person_offer->prototype, person->unit.id);
+                crew_price += person_offer->price;
+            }
+        }
+        if (static_cast<std::int64_t>(crew.size()) > offer->space) return refuse("its crew of " + std::to_string(crew.size()) + " exceeds its " + std::to_string(offer->space) + " seats");
+        const Prototype& read = prototype_of(offer->prototype);
+        const content::MoverClass mover = read.mover.value_or(content::MoverClass::car);
+        const content::VehicleKind kind = mover == content::MoverClass::boat || mover == content::MoverClass::ship ? content::VehicleKind::sea
+                                          : mover == content::MoverClass::airplane                                 ? content::VehicleKind::air
+                                                                                                                    : content::VehicleKind::ground;
+        constexpr const char* kinds[]{"ground", "sea", "air"};
+        const std::int32_t type = read.task_type.value_or(0);
+        const content::E4mEntryExit* entry = gate(world, false, kind, type);
+        if (!entry) return refuse("the map has no entry point for " + std::string(kinds[static_cast<int>(kind)]) + " vehicles of type " + std::to_string(type));
+        if (const auto held = base.find(lower(offer->prototype)); freeplay && held != base.end()) {
+            std::int64_t out = 0;
+            for (const Call& other : calls) {
+                const bool counts = other.stage == Call::Stage::travelling || (other.stage == Call::Stage::arrived && alive(world, other.vehicle));
+                out += counts && lower(other.prototype) == held->first;
+            }
+            if (out >= held->second) return refuse("the base holds " + std::to_string(held->second) + " and " + std::to_string(out) + " are out");
+        }
+        const std::int64_t cost = offer->price + crew_price;
+        if (cost > world.money) return refuse("it costs " + std::to_string(cost) + " and " + std::to_string(world.money) + " is left");
+        set_money(world, world.money - cost, name + ", vehicle " + std::to_string(offer->price) + ", crew " + std::to_string(crew_price));
+        call.stage = Call::Stage::travelling;
+        call.charged = cost;
+        call.id = file->unit.id;
+        call.prototype = offer->prototype;
+        call.entry = *entry;
+        call.space = offer->space;
+        call.loadspace = offer->loadspace;
+        call.crew = std::move(crew);
+        call.arrives_ms = world.now_ms + (freeplay ? 0 : world.campaign_travel_ms);
+        note(world, name + " from " + file->logical + " arrives at " + number(static_cast<double>(call.arrives_ms) / 1000) + " at the " + kinds[static_cast<int>(kind)] +
+                        " entry " + text(entry->position));
+        queue({.due_ms = call.arrives_ms, .number = 0, .command = {}, .caller = floor, .caller_label = "floor", .target = floor, .target_label = "floor", .point = {},
+               .child = 0, .scripted = false, .selects = false, .to_selection = false, .chosen = {}, .call = call.number, .arrives = true});
+    }
+
+    // A called unit comes onto the map: its vehicle at the entry point facing the entry's way,
+    // the seats its unit gives, its crew seated as passengers; it drives in a straight line the
+    // entry's length along its way, then to its target by the usual route. The mission hears of
+    // the vehicle, then each crew member, at once (chosen without evidence, probe 31: mission 01
+    // reads GetNumActions() == 1 there, which would fit the call after the run-in).
+    void arrive(Call& call) {
+        const std::string name = "call " + std::to_string(call.number) + " '" + call.unit + "'";
+        note(world, name + " arrives");
+        const Vec3 at = call.entry.position;
+        const auto& way = call.entry.direction;
+        std::array<float, 9> rotation{1, 0, 0, 0, 1, 0, 0, 0, 1};
+        if (const std::optional<Facing> facing = facing_along({way[0], way[1], 0})) rotation = {(*facing)[0], -(*facing)[1], 0, (*facing)[1], (*facing)[0], 0, 0, 0, 1};
+        const Entity vehicle = create(Kind::vehicle, call.prototype, call.id, at, rotation);
+        Cabin& cabin = world.registry.get<Cabin>(vehicle);
+        cabin.passenger_seats = call.space;
+        cabin.transport_seats = call.loadspace;
+        world.registry.emplace_or_replace<Selectable>(vehicle);
+        std::vector<Entity> crew;
+        for (const auto& [prototype, id] : call.crew) {
+            const Entity person = create(Kind::person, prototype, id, at, {1, 0, 0, 0, 1, 0, 0, 0, 1});
+            world.registry.emplace_or_replace<Selectable>(person);
+            seat(world, person, vehicle, false, name);
+            crew.push_back(person);
+        }
+        call.vehicle = vehicle;
+        call.stage = Call::Stage::arrived;
+        if (call.entry.length > 0) {
+            Vec3 end = at;
+            for (std::size_t i = 0; i < 3; ++i) {
+                const float along = way[i] * call.entry.length;
+                end[i] += along;
+            }
+            push(world, vehicle, Insert::append, Action{.type = Action::Type::move, .target = end, .straight = true});
+        }
+        push(world, vehicle, Insert::append, Action{.type = Action::Type::move, .target = call.target});
+        settle(world);
+        tell("OnSquadVehicleArrived", vehicle);
+        for (const Entity person : crew) tell("OnSquadArrived", person);
+    }
 };
 
 void Session::State::load_world(std::vector<std::filesystem::path> search, const content::E4mMap& map, std::string_view map_name) {
@@ -730,6 +977,9 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
     for (std::size_t i = 0; i < roots.size(); ++i) note(world, "root " + std::to_string(i) + " " + root_label(roots[i]));
     note(world, "step " + number(static_cast<double>(world.step_ms) / 1000) + " s, persons move " + number(world.person_speed) + " units/s, vehicles " +
                     number(world.vehicle_speed));
+    world.gates = map.entries_and_exits;
+    read_units();
+    read_mission(map_name);
     if (!map.streets.empty() || !map.virtual_objects.empty() || !map.paths.empty()) {
         build_navigation(map, movers);
         build_collision(placed_all);
@@ -858,6 +1108,11 @@ void Session::State::unload_world() {
     std::vector<std::string>().swap(actor_lists);
     std::vector<std::vector<Handle>>().swap(person_lists);
     std::vector<std::vector<Handle>>().swap(object_lists);
+    std::vector<UnitFile>().swap(units);
+    std::vector<Call>().swap(calls);
+    base.clear();
+    freeplay = true;
+    mission_index = 0;
     spec_seats.clear();
     click.reset();
     paused = false;
@@ -1058,17 +1313,31 @@ void Session::State::register_host() {
     // An object of the prototype, holding the prototype's commands, under the name given and the
     // next free ID. Where the original puts it before a script moves it, and which IDs it gives,
     // are not known (probe 15); here it stands at the origin.
-    add("GameObject Game::CreateObject(const char*, const char*)", [this](HostCall& call) -> Value {
-        count(created, objects_per_tick, "objects created");
-        const std::string prototype(call.text(0));
-        std::vector<std::string> held = commands_of(prototype);
-        const Entity entity = spawn(world, Identity{.kind = Kind::object, .map_id = world.next_id++, .name = std::string(call.text(1)), .prototype = prototype}, {}, std::move(held));
-        note(world, "create " + label(world, entity) + " from " + prototype + " at " + text(world.registry.get<Position>(entity).value));
-        // Unturned at the origin, as it stands; an undo frees its body with its slot.
-        if (world.collision) {
-            if (const std::optional<std::uint32_t> shape = shape_for(prototype, Kind::object)) embody(world, entity, *shape, {1, 0, 0, 0, 1, 0, 0, 0, 1});
-        }
-        return handle_of(entity);
+    // Unturned at the origin, as it stands; an undo frees its body with its slot. CreateVehicle and
+    // CreatePerson, which LA Mod's, BH's and MT's dispatch commands and MT's missions call, make a
+    // vehicle with its prototype's seats and doors and a person the same way, at the origin until
+    // SetPosition moves them (probe 15).
+    for (const auto& [signature, kind_made] : {std::pair{"GameObject Game::CreateObject(const char*, const char*)", Kind::object},
+                                          std::pair{"Vehicle Game::CreateVehicle(const char*, const char*)", Kind::vehicle},
+                                          std::pair{"Person Game::CreatePerson(const char*, const char*)", Kind::person}}) {
+        const Kind made = kind_made;
+        add(signature, [this, made](HostCall& call) -> Value {
+            count(created, objects_per_tick, "objects created");
+            return handle_of(create(made, std::string(call.text(0)), std::string(call.text(1)), {}, {1, 0, 0, 0, 1, 0, 0, 0, 1}));
+        });
+    }
+    // Moves an object at once, a vehicle's occupants with it. 96% of the installed calls pass a
+    // Vector; the other forms are not registered.
+    add("void GameObject::SetPosition(Vector)", [this](HostCall& call) -> Value {
+        place(world, placed_at(std::get<script::Object>(call.self).handle, "the object"), point_of(call.arguments[0]));
+        return {};
+    });
+    // The budget the specs give the map, which calls spend. LA Mod's dispatch commands and
+    // missions read it and set it to charge for units they buy.
+    add("int Mission::GetMoneyLeft()", [this](HostCall&) -> Value { return static_cast<std::int32_t>(world.money); });
+    add("void Mission::SetMoney(int)", [this](HostCall& call) -> Value {
+        set_money(world, call.integer(0), "SetMoney");
+        return {};
     });
 
     // An area's terrain, by a name in Specs/terrain.xml compared without case. Routes asked for
@@ -1515,6 +1784,12 @@ void Session::State::queue(Order order) {
 }
 
 void Session::State::run(const Order& order) {
+    if (order.call != 0) {
+        Call& call = calls[order.call - 1];
+        if (!order.arrives && call.stage == Call::Stage::ordered) make_call(call);
+        else if (order.arrives && call.stage == Call::Stage::travelling) arrive(call);
+        return;
+    }
     // The player's selection replaces the one before; an object deleted since is skipped.
     if (order.selects) {
         note(world, "selection by the player: " + std::to_string(order.chosen.size()) + " objects");
@@ -1706,6 +1981,16 @@ void Session::move(std::string_view object, float x, float y, std::optional<std:
                  .point = Vec3{x, y, state.ground(x, y)}, .child = 0, .scripted = false, .selects = false, .to_selection = to_selection, .chosen = {}});
 }
 
+std::uint32_t Session::call(std::string_view unit, float x, float y, std::optional<std::int64_t> at_ms) {
+    State& state = *state_;
+    const std::int64_t due = boundary(state.world, at_ms);
+    const auto number = static_cast<std::uint32_t>(state.calls.size() + 1);
+    state.calls.push_back({.number = number, .unit = std::string(unit), .target = Vec3{x, y, state.ground(x, y)}});
+    state.queue({.due_ms = due, .number = 0, .command = {}, .caller = state.floor, .caller_label = "floor", .target = state.floor, .target_label = "floor", .point = {},
+                 .child = 0, .scripted = false, .selects = false, .to_selection = false, .chosen = {}, .call = number, .arrives = false});
+    return number;
+}
+
 void Session::select(const std::vector<std::string>& objects, std::optional<std::int64_t> at_ms) {
     State& state = *state_;
     const std::int64_t due = boundary(state.world, at_ms);
@@ -1821,6 +2106,7 @@ std::string Session::capture() const {
     std::string out = "time " + std::to_string(world.now_ms) + " step " + std::to_string(world.step_ms) + " speeds " + bits(world.person_speed) + " " + bits(world.vehicle_speed) + "\n";
     out += "next spawn " + std::to_string(world.next_spawn) + " id " + std::to_string(world.next_id) + " action " + std::to_string(world.next_action) + " timer " +
            std::to_string(world.next_timer) + "\n";
+    out += "money " + std::to_string(world.money) + "\n";
     const auto spawn_of = [&](Entity entity) { return registry.valid(entity) ? std::to_string(registry.get<Identity>(entity).spawn) : std::string("deleted"); };
     for (const Entity entity : world.spawned) {
         const Identity& identity = registry.get<Identity>(entity);
@@ -1859,6 +2145,7 @@ std::string Session::capture() const {
                 case Action::Type::move:
                     out += " move to " + bits(action.target) + (action.flag ? " flag true" : " flag false");
                     if (action.door) out += " door " + std::to_string(static_cast<int>(*action.door)) + " of " + spawn_of(action.object);
+                    if (action.straight) out += " straight";
                     break;
                 case Action::Type::wait: out += " wait " + std::to_string(action.remaining_ms); break;
                 case Action::Type::execute:
@@ -1907,9 +2194,19 @@ std::string Session::capture() const {
             out += "\n";
             continue;
         }
+        if (order.call != 0) {
+            out += "pending " + std::to_string(order.due_ms) + (order.arrives ? " arrival of call " : " call ") + std::to_string(order.call) + "\n";
+            continue;
+        }
         out += "pending " + std::to_string(order.due_ms) + " '" + order.command + "' caller " + (order.to_selection ? std::string("selection") : spawn_of(order.caller));
         out += order.point ? " at " + bits(*order.point) : " target " + spawn_of(order.target);
         out += order.scripted ? " child " + std::to_string(order.child) + " from a script\n" : "\n";
+    }
+    constexpr const char* stages[]{"ordered", "refused", "travelling", "arrived", "cancelled"};
+    for (const State::Call& call : state.calls) {
+        out += "call " + std::to_string(call.number) + " '" + call.unit + "' " + stages[static_cast<int>(call.stage)] + " to " + bits(call.target) + " charged " +
+               std::to_string(call.charged) + " arrives " + std::to_string(call.arrives_ms) + " vehicle " +
+               (call.stage == State::Call::Stage::arrived ? spawn_of(call.vehicle) : std::string("none")) + "\n";
     }
     for (std::size_t i = 0; i < state.commands.size(); ++i) {
         const Command& command = state.commands[i];

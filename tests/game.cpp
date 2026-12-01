@@ -314,7 +314,7 @@ object Story : MissionScript
         "3.000 timer stop 'Tick'",
         "3.000 return Story::OnTimer",
     };
-    REQUIRE(lines_from(session.world(), 3) == expected);
+    REQUIRE(lines_from(session.world(), 5) == expected);
     REQUIRE(session.world().timers.empty());
     REQUIRE_FALSE(session.failed());
 }
@@ -842,17 +842,18 @@ object Keep : CommandScript { Keep() { SetValidTargets(ACTOR_FLOOR); } void Push
     // 100 and 400 units a second; the walker 100 units along its errand to (1000, 0, -782).
     CHECK(lines[0] == "time 1000 step 50 speeds 42c80000 43c80000");
     CHECK(lines[1] == "next spawn 4 id 104 action 4 timer 4");
-    CHECK(lines[2] == "entity 0 floor #0 '' '' at 00000000 00000000 00000000");
-    CHECK(lines[3] == "entity 1 person #101 'walker' 'mod:Prototypes/walker.e4p' at 42c80000 00000000 c4438000 commands 'Walk' 'Errand'");
-    CHECK(lines[4] == "  action 1 move to 447a0000 00000000 c4438000 flag false started 0 from 00000000 00000000 c4438000");
-    CHECK(lines[5] == "  action 2 wait 1000");
-    CHECK(lines[7] == "entity 2 vehicle #102 'van' 'mod:Prototypes/van.e4p' at 43fa0000 43fa0000 c4438000 commands 'Walk'");
-    CHECK(lines[9] == "timer 1 'Late' due 1020 period 1020 single");
-    CHECK(lines[10] == "timer 2 'Early' due 1010 period 1010 single");
-    CHECK(lines[11] == "selection");
-    CHECK(lines[12] == "pending 1500 'Walk' caller 1 at 00000000 00000000 c4438000");
-    CHECK(lines[13] == "command 0 'Keep' load 1 targets 1");
-    CHECK(lines[14] == "command 1 'Walk' load 2 targets 3 SetIcon(walk) SetPriority(10)");
+    CHECK(lines[2] == "money 0");
+    CHECK(lines[3] == "entity 0 floor #0 '' '' at 00000000 00000000 00000000");
+    CHECK(lines[4] == "entity 1 person #101 'walker' 'mod:Prototypes/walker.e4p' at 42c80000 00000000 c4438000 commands 'Walk' 'Errand'");
+    CHECK(lines[5] == "  action 1 move to 447a0000 00000000 c4438000 flag false started 0 from 00000000 00000000 c4438000");
+    CHECK(lines[6] == "  action 2 wait 1000");
+    CHECK(lines[8] == "entity 2 vehicle #102 'van' 'mod:Prototypes/van.e4p' at 43fa0000 43fa0000 c4438000 commands 'Walk'");
+    CHECK(lines[10] == "timer 1 'Late' due 1020 period 1020 single");
+    CHECK(lines[11] == "timer 2 'Early' due 1010 period 1010 single");
+    CHECK(lines[12] == "selection");
+    CHECK(lines[13] == "pending 1500 'Walk' caller 1 at 00000000 00000000 c4438000");
+    CHECK(lines[14] == "command 0 'Keep' load 1 targets 1");
+    CHECK(lines[15] == "command 1 'Walk' load 2 targets 3 SetIcon(walk) SetPriority(10)");
     CHECK(std::ranges::count(lines, "  gKept = GameObject spawn 2") == 1);
     CHECK(std::ranges::count(lines, "  static sTimes 3:150 = int 1") == 1);
     CHECK(std::ranges::count(lines, "  Keep = {; base command 0}") == 1);
@@ -1395,7 +1396,7 @@ object Watch : MissionScript
     map.objects[2].position = {150, 0, -782};
     game::Session session({root.path}, map, "yard");
     game::World& world = session.world();
-    REQUIRE(lines_from(world, 3, false) == std::vector<std::string>{"trigger 'gate': 4 points, 0 inside", "trigger 'lot': 4 points, 1 inside"});
+    REQUIRE(lines_from(world, 5, false) == std::vector<std::string>{"trigger 'gate': 4 points, 0 inside", "trigger 'lot': 4 points, 1 inside"});
     session.load_commands();
     session.load_mission("mod:Scripts/Game/Mission/watch.script");
     const std::size_t before = world.trace.size();
@@ -2647,7 +2648,7 @@ TEST_CASE("A vehicle drives the right-hand lane across a T-junction, through a f
     game::Session session({root.path}, ladder(), "ladder");
     session.load_commands();
     game::World& world = session.world();
-    REQUIRE(world.trace[3] == "0.000 navigation: 0 areas, 6 streets in 30 lanes, 0 waterways in 0 lanes, 0 paths");
+    REQUIRE(world.trace[5] == "0.000 navigation: 0 areas, 6 streets in 30 lanes, 0 waterways in 0 lanes, 0 paths");
 
     SECTION("left at a T-junction") {
         const std::size_t before = world.trace.size();
@@ -3787,6 +3788,184 @@ TEST_CASE("The player selects squad units, orders go to the selection, scripts r
     REQUIRE(session.failed());
 }
 
+namespace {
+// Written for these tests: unit files, a campaign spec, a freeplay base and parameters, and a
+// mission that keeps what it hears of arriving units, in the installed files' layout.
+std::string unit_xml(std::string_view id, std::string_view prototype, std::string_view campaign, std::string_view freeplay, std::string_view rest) {
+    const std::string block = "<prototype name=\"" + std::string(prototype) + "\" />" + std::string(rest);
+    return "<unit id=\"" + std::string(id) + "\">\n<campaign><missions value=\"" + std::string(campaign) + "\">" + block + "</missions></campaign>\n<freeplay><missions value=\"" +
+           std::string(freeplay) + "\">" + block + "</missions></freeplay>\n</unit>\n";
+}
+
+void prepare_dispatch(const Root& root) {
+    put(root, "Specs/campaign.xml", "<campaign><mission name=\"DEPOT\" index=\"3\" budget=\"2000\" map=\"mod:Maps/depot.e4m\" /></campaign>");
+    put(root, "Specs/fp_params_endless.xml", "<freeplayparameters>\n<!-- written for the tests -->\n<SellFactor value=\"0.5\"/><StartBudget value=\"5000\"/></freeplayparameters>");
+    put(root, "Specs/freeplaybase.xml", "<freeplaybase><vehicle prototype=\"mod:Prototypes/pumper.e4p\" count=\"1\" /></freeplaybase>");
+    const std::string pumper_rest = "<price value=\"900\" /><space value=\"3\" /><loadspace value=\"0\" /><personnel><unit id=\"HOSEMAN\"><defaultcount value=\"2\" /></unit><unit id=\"MEDIC\" /></personnel>";
+    put(root, "Units/Vehicles/Test/010PUMPER/unit.xml", unit_xml("PUMPER", "mod:Prototypes/pumper.e4p", "2 3", "22", pumper_rest));
+    put(root, "Units/Vehicles/Test/020CAB/unit.xml", unit_xml("CAB", "mod:Prototypes/cab.e4p", "3", "22", "<price value=\"300\" /><space value=\"1\" />"));
+    put(root, "Units/Vehicles/Test/030SECRET/unit.xml", unit_xml("SECRET", "mod:Prototypes/cab.e4p", "3", "22", "<price value=\"1\" /><hidden value=\"1\" />"));
+    put(root, "Units/Vehicles/Test/040LATE/unit.xml", unit_xml("LATE", "mod:Prototypes/cab.e4p", "4", "", "<price value=\"1\" />"));
+    put(root, "Units/Vehicles/Test/050BOAT/unit.xml", unit_xml("BOAT", "mod:Prototypes/boat.e4p", "3", "22", "<price value=\"1\" />"));
+    put(root, "Units/Personnel/Test/010HOSEMAN/unit.xml", unit_xml("HOSEMAN", "mod:Prototypes/hoseman.e4p", "3", "22", "<price value=\"40\" /><space value=\"1\" />"));
+    put(root, "Prototypes/pumper.e4p", unit_file("mod:Prototypes/pumper.e4p", {{"TaskType", 8}}));
+    put(root, "Prototypes/cab.e4p", unit_file("mod:Prototypes/cab.e4p", {{"TaskType", 7}}));
+    put(root, "Prototypes/boat.e4p", unit_file("mod:Prototypes/boat.e4p", {{"TaskType", 12}, {"TerrainClass", 5}}));
+    put(root, "Prototypes/hoseman.e4p", unit_file("mod:Prototypes/hoseman.e4p", {{"Role", 2}}));
+}
+
+// A flat map without navigation: a ground entry for any vehicle west of the yard, one for the
+// pumper's type south of it, and a ground exit to the east.
+content::E4mMap depot() {
+    content::E4mMap map = yard();
+    map.objects = {placed(16, 801, "clerk", {0, 0, -782})};
+    map.entries_and_exits = {{false, content::VehicleKind::ground, {-2000, 0, -782}, {1, 0, 0}, 500, 500},
+                             {false, content::VehicleKind::ground, {0, -2000, -782}, {0, 1, 0}, 300, 8},
+                             {true, content::VehicleKind::ground, {3000, 0, -782}, {1, 0, 0}, 0, 500}};
+    return map;
+}
+
+constexpr std::string_view arrivals_mission = R"(
+int gVehicle;
+int gSquad;
+int gMoney;
+object Arrivals : MissionScript
+{
+	void OnSquadVehicleArrived(Vehicle *v) { gVehicle = v->GetID(); gMoney = Mission::GetMoneyLeft(); }
+	void OnSquadArrived(Person *p) { gSquad = gSquad + 1; }
+};
+)";
+
+constexpr std::string_view buying_orders = R"(
+object Buy : CommandScript
+{
+	Buy() { SetValidTargets(ACTOR_FLOOR); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Mission::SetMoney(Mission::GetMoneyLeft() - 500);
+		Vehicle v = Game::CreateVehicle("mod:Prototypes/pumper.e4p", "bought");
+		Person p = Game::CreatePerson("mod:Prototypes/hoseman.e4p", "crew");
+		v.SetMaxPassengers(1);
+		v.AddPassenger(&p);
+		v.SetPosition(Vector(100, 100, -782));
+		v.Select();
+	}
+};
+object BuyBadly : CommandScript
+{
+	BuyBadly() { SetValidTargets(ACTOR_FLOOR); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Mission::SetMoney(0);
+		Vehicle v = Game::CreateVehicle("mod:Prototypes/pumper.e4p", "bought");
+		Person p = Game::CreatePerson("mod:Prototypes/hoseman.e4p", "crew");
+		v.SetMaxPassengers(1);
+		v.AddPassenger(&p);
+		v.SetPosition(Vector(100, 100, -782));
+		v.Select();
+		Missing();
+	}
+};
+)";
+}
+
+TEST_CASE("A called unit is charged with its crew, comes in at its entry point after its travel, drives in and on to its target, and each refusal charges nothing") {
+    const Root root("openem4-game-dispatch");
+    prepare_dispatch(root);
+    root.write("Game/Mission/arrivals.script", arrivals_mission);
+    game::Session session({root.path}, depot(), "mod:Maps/depot.e4m");
+    session.load_mission("mod:Scripts/Game/Mission/arrivals.script");
+    const game::World& world = session.world();
+    REQUIRE(std::ranges::contains(world.trace, std::string("0.000 units: 5 vehicles, 1 personnel")));
+    REQUIRE(std::ranges::contains(world.trace, std::string("0.000 campaign mission 3: money 2000")));
+    session.call("pumper", 500, 0, 1000);
+    session.call("NOBODY", 0, 0, 1000);
+    session.call("LATE", 0, 0, 1000);
+    session.call("SECRET", 0, 0, 1000);
+    session.call("BOAT", 0, 0, 1000);
+    session.call("CAB", 0, 300, 1000);
+    session.call("PUMPER", 0, 0, 1000);
+    session.run_until(1000);
+    CHECK(with_word(world.trace, "1.000 call ") == std::vector<std::string>{
+                "1.000 call 1 'pumper' to (500.00, 0.00, -782.00)",
+                "1.000 call 1 'pumper' from mod:Units/Vehicles/Test/010PUMPER/unit.xml arrives at 6.000 at the ground entry (0.00, -2000.00, -782.00)",
+                "1.000 call 2 'NOBODY' to (0.00, 0.00, -782.00)",
+                "1.000 call 2 'NOBODY' refused: no vehicle unit is named 'NOBODY'",
+                "1.000 call 3 'LATE' to (0.00, 0.00, -782.00)",
+                "1.000 call 3 'LATE' refused: it is not offered in campaign mission 3",
+                "1.000 call 4 'SECRET' to (0.00, 0.00, -782.00)",
+                "1.000 call 4 'SECRET' refused: the vehicle browser does not show it",
+                "1.000 call 5 'BOAT' to (0.00, 0.00, -782.00)",
+                "1.000 call 5 'BOAT' refused: the map has no entry point for sea vehicles of type 12",
+                "1.000 call 6 'CAB' to (0.00, 300.00, -782.00)",
+                "1.000 call 6 'CAB' from mod:Units/Vehicles/Test/020CAB/unit.xml arrives at 6.000 at the ground entry (-2000.00, 0.00, -782.00)",
+                "1.000 call 7 'PUMPER' to (0.00, 0.00, -782.00)",
+                "1.000 call 7 'PUMPER' refused: it costs 980 and 720 is left",
+            });
+    // The pumper with its two hosemen, then the cab; the refused calls charged nothing.
+    CHECK(with_word(world.trace, "1.000 money ") == std::vector<std::string>{
+                "1.000 money 2000 -> 1020: call 1 'pumper', vehicle 900, crew 80",
+                "1.000 money 1020 -> 720: call 6 'CAB', vehicle 300, crew 0",
+            });
+    CHECK(session.capture().find("\ncall 3 'LATE' refused to ") != std::string::npos);
+
+    session.run_until(6000);
+    const std::string arrived = session.capture();
+    CHECK(arrived.find("entity 2 vehicle #802 'PUMPER' 'mod:Prototypes/pumper.e4p' at 00000000 c4fa0000 c4438000 selectable") != std::string::npos);
+    CHECK(arrived.find("  occupants passengers 3 4 transports\n") != std::string::npos);
+    CHECK(arrived.find("\ncall 1 'pumper' arrived to ") != std::string::npos);
+    // The mission hears of each vehicle and each crew member as it arrives.
+    CHECK(global(arrived, "gVehicle") == "gVehicle = int 805");
+    CHECK(global(arrived, "gSquad") == "gSquad = int 2");
+    CHECK(global(arrived, "gMoney") == "gMoney = int 720");
+    // The pumper drives 300 units north from its entry in a straight line, then on to its target;
+    // its crew ride with it.
+    session.run_until(30000);
+    CHECK(position(session, "pumper") == game::Vec3{500, 0, -782});
+    CHECK(position(session, "cab") == game::Vec3{0, 300, -782});
+    CHECK(with_word(world.trace, " start #802 ").size() == 2);
+    CHECK(std::ranges::contains(world.trace, std::string("6.000 start #802 'PUMPER' action 1 move from (0.00, -2000.00, -782.00) to (0.00, -1700.00, -782.00)")));
+    REQUIRE_FALSE(session.failed());
+}
+
+TEST_CASE("In freeplay a called unit comes at once, and the base holds only so many of a vehicle") {
+    const Root root("openem4-game-dispatch-freeplay");
+    prepare_dispatch(root);
+    game::Session session({root.path}, depot(), "mod:Maps/yard.e4m");
+    const game::World& world = session.world();
+    REQUIRE(std::ranges::contains(world.trace, std::string("0.000 freeplay: money 5000")));
+    session.call("PUMPER", 500, 0, 1000);
+    session.call("PUMPER", 500, 0, 1000);
+    session.run_until(1000);
+    CHECK(std::ranges::contains(world.trace, std::string("1.000 call 2 'PUMPER' refused: the base holds 1 and 1 are out")));
+    CHECK(std::ranges::contains(world.trace, std::string("1.000 call 1 'PUMPER' arrives")));
+    CHECK(world.money == 4020);
+}
+
+TEST_CASE("Scripts create vehicles and persons, place them, charge for them and select them, and a failed callback undoes all of it") {
+    const Root root("openem4-game-buying");
+    prepare_dispatch(root);
+    root.write("Game/Command/buying.script", buying_orders);
+    game::Session session({root.path}, depot(), "mod:Maps/depot.e4m");
+    session.load_commands();
+    const game::World& world = session.world();
+    const std::string before = session.capture();
+    std::size_t start = world.trace.size();
+    issue_now(session, "BuyBadly", "clerk", 0, 0);
+    CHECK(lines_from(world, start, false).back() == "rollback 7 changes");
+    // All but the next spawn number and ID, which are not reused.
+    const auto without_next = [](std::string capture) {
+        const std::size_t at = capture.find("next spawn");
+        return capture.erase(at, capture.find('\n', at) - at);
+    };
+    CHECK(without_next(session.capture()) == without_next(before));
+    issue_now(session, "Buy", "clerk", 0, 0);
+    REQUIRE(world.money == 1500);
+    CHECK(position(session, "bought") == game::Vec3{100, 100, -782});
+    CHECK(position(session, "crew") == game::Vec3{100, 100, -782});
+    CHECK(world.selection == std::vector<game::Entity>{session.find_object("bought")});
+}
+
 TEST_CASE("Person and Vehicle wrap only objects of their class, casts check the class, and a handle kept past a delete fails") {
     const Root root("openem4-game-wrappers");
     prepare_car_park(root);
@@ -4163,11 +4342,11 @@ TEST_CASE("Installed MoveTo walks a mission 01 worker into both of the map's tri
     if (!data_directory) SKIP("OPENEM4_GAME_DATA is not set");
     const std::vector<std::filesystem::path> roots{data_directory};
     game::Session session(roots, mission_01(roots), "mod:Maps/m01.e4m");
-    REQUIRE(session.world().trace[4] == "0.000 following paths: persons 34, vehicles 1; naming a path the map lacks 0");
-    REQUIRE(session.world().trace[5] == "0.000 walkable ground: 711 router boxes of 606 objects; persons 143 tiles, 1761 polygons; vehicles 72 tiles, 1400 polygons");
-    REQUIRE(session.world().trace[6] == "0.000 collision: bodies for 633 objects and 106 persons and vehicles, 151 shapes");
-    REQUIRE(session.world().trace[7] == "0.000 trigger 'target_church': 4 points, 6 inside");
-    REQUIRE(session.world().trace[8] == "0.000 trigger 'move_plank': 4 points, 1 inside");
+    REQUIRE(session.world().trace[6] == "0.000 following paths: persons 34, vehicles 1; naming a path the map lacks 0");
+    REQUIRE(session.world().trace[7] == "0.000 walkable ground: 711 router boxes of 606 objects; persons 143 tiles, 1761 polygons; vehicles 72 tiles, 1400 polygons");
+    REQUIRE(session.world().trace[8] == "0.000 collision: bodies for 633 objects and 106 persons and vehicles, 151 shapes");
+    REQUIRE(session.world().trace[9] == "0.000 trigger 'target_church': 4 points, 6 inside");
+    REQUIRE(session.world().trace[10] == "0.000 trigger 'move_plank': 4 points, 1 inside");
     session.load_commands();
     session.load_mission("mod:Scripts/Game/Mission/1.script");
     session.issue("MoveTo", "worker01", -800, 1100, 1000);
@@ -4298,7 +4477,7 @@ TEST_CASE("Installed maps join their streets into one network, and a vehicle dri
 
     const std::vector<std::filesystem::path> roots{data};
     game::Session session(roots, mission_01(roots), "mod:Maps/m01.e4m");
-    REQUIRE(session.world().trace[3] == "0.000 navigation: 8 areas, 8 streets in 90 lanes, 0 waterways in 0 lanes, 15 paths");
+    REQUIRE(session.world().trace[5] == "0.000 navigation: 8 areas, 8 streets in 90 lanes, 0 waterways in 0 lanes, 15 paths");
     session.move("#15434", 2600, -2700, 1000);
     session.run_until(45000);
     REQUIRE(with_word(session.world().trace, "#15434") == std::vector<std::string>{

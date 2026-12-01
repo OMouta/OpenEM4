@@ -97,6 +97,12 @@ public:
     // when it runs, in the order selected. select replaces the selection with the objects named,
     // in that order, at the boundary as the player's click would; none clears it.
     void select(const std::vector<std::string>& objects, std::optional<std::int64_t> at_ms = {});
+    // Calls the vehicle unit of that ID, compared without case, to (x, y) on the ground, as the
+    // vehicle browser's SEND TO does: at the boundary, in the commands' turn, the call is checked
+    // against the unit files, the map's entry points, the freeplay base and the money, and
+    // charged or refused; on a campaign mission the unit arrives at its entry point after
+    // World::campaign_travel_ms, in freeplay at once. Returns the call's number, from 1.
+    std::uint32_t call(std::string_view unit, float x, float y, std::optional<std::int64_t> at_ms = {});
     // Runs ticks until the given simulated time, and the commands stamped for it.
     void run_until(std::int64_t ms);
     // The frame driver: runs the ticks that the real time elapsed since the last frame makes

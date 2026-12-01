@@ -1,4 +1,5 @@
 #pragma once
+#include "content/e4m.hpp"
 #include "content/terrain_rules.hpp"
 #include "game/collision.hpp"
 #include "game/navigation.hpp"
@@ -111,6 +112,8 @@ struct Action {
     std::int32_t child = 0;
     // A move to a vehicle's door: which door. Its target is found when it starts.
     std::optional<DoorKind> door;
+    // A move in a straight line whatever the map has, as a called vehicle drives in from its entry.
+    bool straight = false;
     bool started = false;
     std::int64_t started_ms = 0;
     Vec3 from{};  // Where a move started.
@@ -225,8 +228,9 @@ struct Journal {
     std::vector<Entity> created, deleted;  // In the order made and deleted.
     // The areas' terrains before the callback first changed one.
     std::optional<std::shared_ptr<const std::vector<std::int32_t>>> terrains;
-    // The selection before the callback first changed it.
+    // The selection and the money before the callback first changed them.
     std::optional<std::vector<Entity>> selection;
+    std::optional<std::int64_t> money;
     std::size_t changes = 0;
 };
 
@@ -260,6 +264,15 @@ struct World {
     std::vector<Trigger> triggers;  // In the map's order.
     // What the player has selected, in the order selected (select states the rules).
     std::vector<Entity> selection;
+    // The budget left to call units with; the session sets it from the specs.
+    std::int64_t money = 0;
+    // Where called vehicles enter the map and returning ones leave it, as the map stores them.
+    std::vector<content::E4mEntryExit> gates;
+    // How long a called unit takes from the call to its entry point on a campaign mission, where
+    // the manual has it travel from the base on the travel map. Chosen without evidence: the
+    // baseline's mission 01 ambulance took 14.5 s from its pick to its stop at a road point, all
+    // of the trip (probe 31). In freeplay the base lies in the city and it is 0.
+    std::int64_t campaign_travel_ms = 5000;
     std::int64_t now_ms = 0;
     // The tick. The baseline gives the original's frame intervals, not its step; 50 ms is chosen
     // (probe 8).
@@ -418,6 +431,16 @@ std::string select_refusal(const World& world, Entity entity);
 void select(World& world, Entity entity, std::string_view how);
 void deselect(World& world, Entity entity, std::string_view why);
 void set_selectable(World& world, Entity entity, bool selectable);
+// The entry or exit point for a vehicle of a kind and type, its prototype's TaskType: one
+// numbered with the type, else one numbered 500, as every point is but the typed entries of the
+// freeplay, multiplayer and campaign maps and a few exits of LA Mod's. Of several, an entry is
+// the first in the map's order and an exit the nearest to near (chosen without evidence, probe
+// 31). Null if the map has none.
+const content::E4mEntryExit* gate(const World& world, bool exit, content::VehicleKind kind, std::int32_t type, Vec3 near = {});
+// Sets the money, traced with the money before and why.
+void set_money(World& world, std::int64_t money, std::string_view why);
+// Puts an object at a point at once, its body and a vehicle's occupants with it, traced.
+void place(World& world, Entity entity, Vec3 at);
 // Gives an object a command it does not hold, or takes one away, names compared without case;
 // either is traced, also when it changes nothing.
 void assign_command(World& world, Entity entity, std::string_view command);

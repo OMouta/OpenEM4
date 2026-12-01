@@ -95,7 +95,7 @@ float speed(const World& world, Entity entity) { return world.registry.get<Ident
 RouteQuery query_for(const World& world, Entity entity, const Action& move) {
     RouteQuery query{move.from, move.target, {}, {}, nullptr, nullptr, content::MoverClass::anything};
     const Identity& identity = world.registry.get<Identity>(entity);
-    if (!world.navigation || !identity.mover || (identity.kind != Kind::vehicle && identity.kind != Kind::person)) return query;
+    if (move.straight || !world.navigation || !identity.mover || (identity.kind != Kind::vehicle && identity.kind != Kind::person)) return query;
     if (identity.kind == Kind::vehicle && *identity.mover == content::MoverClass::airplane) return query;
     query.navigation = world.navigation;
     query.terrains = world.terrains;
@@ -571,6 +571,8 @@ void clear(World& world) {
     world.next_spawn = 0;
     world.next_id = 1;
     world.now_ms = 0;
+    world.money = 0;
+    std::vector<content::E4mEntryExit>().swap(world.gates);
     std::vector<Timer>().swap(world.timers);
     world.next_action = 1;
     world.next_timer = 1;
@@ -817,6 +819,46 @@ void set_selectable(World& world, Entity entity, bool selectable) {
     else world.registry.remove<Selectable>(entity);
     note(world, "selectable " + label(world, entity) + (selectable ? ": yes" : ": no"));
     if (!selectable) deselect(world, entity, "it is no longer selectable");
+}
+
+const content::E4mEntryExit* gate(const World& world, bool exit, content::VehicleKind kind, std::int32_t type, Vec3 near) {
+    for (const std::uint32_t wanted : {static_cast<std::uint32_t>(type), 500u}) {
+        const content::E4mEntryExit* best = nullptr;
+        double best2 = 0;
+        for (const content::E4mEntryExit& point : world.gates) {
+            if (point.exit != exit || point.kind != kind || point.vehicle_type != wanted) continue;
+            const double d2 = distance2_xy(point.position, near);
+            if (!best || (exit && d2 < best2)) {
+                best = &point;
+                best2 = d2;
+            }
+        }
+        if (best) return best;
+    }
+    return nullptr;
+}
+
+void set_money(World& world, std::int64_t money, std::string_view why) {
+    changed(world);
+    if (world.journal && !world.journal->money) world.journal->money = world.money;
+    note(world, "money " + std::to_string(world.money) + " -> " + std::to_string(money) + ": " + std::string(why));
+    world.money = money;
+}
+
+void place(World& world, Entity entity, Vec3 at) {
+    touch(world, entity);
+    changed(world);
+    world.registry.get<Position>(entity).value = at;
+    if (const Cabin* cabin = world.registry.try_get<Cabin>(entity)) {
+        for (const std::vector<Entity>* seated : {&cabin->passengers, &cabin->transports}) {
+            for (const Entity occupant : *seated) {
+                touch(world, occupant);
+                world.registry.get<Position>(occupant).value = at;
+            }
+        }
+    }
+    if (world.collision) carry(world, entity);
+    note(world, "place " + label(world, entity) + " at " + text(at));
 }
 
 void assign_command(World& world, Entity entity, std::string_view command) {
@@ -1312,6 +1354,8 @@ std::size_t rollback(World& world) {
         else registry.remove<Inside>(entity);
         if (saved.selectable) registry.emplace_or_replace<Selectable>(entity);
         else registry.remove<Selectable>(entity);
+        // A body goes back with its object, as SetPosition or getting out moved it.
+        if (world.collision && registry.all_of<Body>(entity)) carry(world, entity);
     }
     // A deleted entity kept its slot and components, so it comes back under its own identifier
     // and handles kept before the callback name it again.
@@ -1328,6 +1372,7 @@ std::size_t rollback(World& world) {
     }
     world.timers = std::move(journal.timers);
     if (journal.selection) world.selection = std::move(*journal.selection);
+    if (journal.money) world.money = *journal.money;
     if (journal.terrains) {
         world.terrains = std::move(*journal.terrains);
         ++world.topology;
