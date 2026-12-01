@@ -16,11 +16,22 @@
 // here.
 namespace game {
 using Vec3 = std::array<float, 3>;
+struct WalkMesh;
 
 // Whether a point lies inside an outline seen from above: a ray from the point towards +x
 // crosses it an odd number of times. A point on a left or lower edge is inside and one on a right
 // or upper edge is not. The last point joins the first.
 bool inside(const std::vector<std::array<float, 2>>& outline, Vec3 point);
+
+// A map's ground: heights as content::E4mMap stores them, a grid over the square of 32768 units
+// centred on the origin, its first row along the largest y.
+struct Heights {
+    std::uint32_t columns = 0, rows = 0;
+    std::vector<std::uint16_t> values;
+};
+// The ground's z at (x, y), bilinear between the four samples around it, clamped to the grid's
+// edge; 0 without a grid.
+float ground_height(const Heights& heights, float x, float y);
 
 // An area a virtual object draws.
 struct Area {
@@ -33,6 +44,9 @@ struct Area {
     float bottom = 0, top = 0;
     std::array<float, 4> box{};  // Least x and y, then greatest.
 };
+
+// Whether an area applies at a point: inside its outline, from its bottom to its top.
+bool covers(const Area& area, Vec3 point);
 
 // A straight stretch a mover drives along, split where it crosses an area's outline, with the
 // areas covering each part.
@@ -90,6 +104,9 @@ struct Navigation {
     std::vector<std::int32_t> terrains;  // The rule each area starts with, or -1 for a name the rules lack.
     Network land, water;
     std::vector<PathLine> paths;
+    Heights heights;
+    // The ground persons walk (walk.hpp). The session builds it; build_navigation leaves it empty.
+    std::shared_ptr<const WalkMesh> persons;
 };
 
 // Joins the streets of one kind, land or water, into a network. An end joins the nearest segment

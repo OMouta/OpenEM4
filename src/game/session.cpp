@@ -1,7 +1,9 @@
 #include "game/session.hpp"
 #include "content/e4p.hpp"
 #include "content/files.hpp"
+#include "content/router.hpp"
 #include "content/terrain_rules.hpp"
+#include "game/walk.hpp"
 #include <algorithm>
 #include <bit>
 #include <cctype>
@@ -119,9 +121,7 @@ struct Session::State {
     std::vector<std::filesystem::path> roots;
     World world;
     Entity floor{};  // What a click on the ground targets.
-    std::uint32_t height_columns = 0;
-    std::uint32_t height_rows = 0;
-    std::vector<std::uint16_t> heights;
+    Heights heights;
 
     script::Host host;
     std::unique_ptr<script::Runtime> runtime;
@@ -139,8 +139,9 @@ struct Session::State {
     struct Prototype {
         std::vector<std::string> commands;
         std::optional<content::MoverClass> mover;
-        std::string error, class_error;  // Why it gives no commands, or no class.
-        bool told_commands = false, told_class = false;
+        std::vector<content::RouterBox> boxes;
+        std::string error, class_error, box_error;  // Why it gives no commands, no class, or no router boxes.
+        bool told_commands = false, told_class = false, told_boxes = false;
     };
     std::map<std::string, Prototype> prototypes;  // By logical path.
     // The names Game::GetActors was asked for, lower case. An ActorList's handle is an index here.
@@ -272,24 +273,7 @@ struct Session::State {
         return static_cast<Insert>(mode);
     }
 
-    float ground(float x, float y) const {
-        if (heights.empty()) return 0;
-        // As content::E4mMap::ground_point: 32768 units centred on the origin, first row at the largest y.
-        const auto clamp = [](double value, std::uint32_t count) { return std::clamp(value, 0.0, static_cast<double>(count - 1)); };
-        const double column = clamp((static_cast<double>(x) + 16384) / 32768 * (height_columns - 1), height_columns);
-        const double row = clamp((16384 - static_cast<double>(y)) / 32768 * (height_rows - 1), height_rows);
-        const auto c0 = static_cast<std::uint32_t>(column), r0 = static_cast<std::uint32_t>(row);
-        const std::uint32_t c1 = std::min(c0 + 1, height_columns - 1), r1 = std::min(r0 + 1, height_rows - 1);
-        const auto z = [&](std::uint32_t c, std::uint32_t r) { return static_cast<double>(heights[std::size_t{r} * height_columns + c]) / 16 - 2032; };
-        const double fc = column - c0, fr = row - r0;
-        // Each product is its own statement, so that Clang cannot fuse it with the sum (world.cpp).
-        const double top_rise = (z(c1, r0) - z(c0, r0)) * fc;
-        const double top = z(c0, r0) + top_rise;
-        const double bottom_rise = (z(c1, r1) - z(c0, r1)) * fc;
-        const double bottom = z(c0, r1) + bottom_rise;
-        const double rise = (bottom - top) * fr;
-        return static_cast<float>(top + rise);
-    }
+    float ground(float x, float y) const { return ground_height(heights, x, y); }
 
     void report(const script::RuntimeError& error) {
         const std::string text = error.what();
@@ -378,8 +362,13 @@ struct Session::State {
                 } catch (const content::Error& error) {
                     read.class_error = error.what();
                 }
+                try {
+                    read.boxes = content::router_boxes(file);
+                } catch (const content::Error& error) {
+                    read.box_error = error.what();
+                }
             } catch (const content::Error& error) {
-                read.error = read.class_error = error.what();
+                read.error = read.class_error = read.box_error = error.what();
             }
         }
         return found->second;
@@ -404,9 +393,17 @@ struct Session::State {
         return fallback;
     }
 
+    // The boxes a prototype's router collisions name, none if it cannot be read.
+    const std::vector<content::RouterBox>& boxes_of(const std::string& logical) {
+        Prototype& read = prototype_of(logical);
+        if (!read.box_error.empty() && !read.told_boxes) note(world, "prototype " + logical + " gives no router boxes: " + read.box_error);
+        read.told_boxes = true;
+        return read.boxes;
+    }
+
     // What routes and paths read, built when a map has streets, virtual objects or paths: the
     // network, the areas with the terrain rules of Specs/terrain.xml, each person's and vehicle's
-    // class, and the placed objects that follow paths.
+    // class, the placed objects that follow paths, and the ground persons walk.
     void build_navigation(const content::E4mMap& map, const std::vector<std::pair<Entity, const content::E4mObject*>>& movers);
 
     Load& load(std::string_view logical) {
@@ -480,9 +477,7 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
     failed = false;
     clear(world);
     roots = std::move(search);
-    height_columns = map.height_columns;
-    height_rows = map.height_rows;
-    heights = map.heights;
+    heights = {map.height_columns, map.height_rows, map.heights};
 
     // An object's commands are the map's list, or its prototype's when the map's is empty. In the
     // 12 placed objects of the base maps that have a list, the list replaces the prototype's;
@@ -558,6 +553,22 @@ void Session::State::build_navigation(const content::E4mMap& map, const std::vec
     if (persons + vehicles + lacking > 0) {
         note(world, "following paths: persons " + std::to_string(persons) + ", vehicles " + std::to_string(vehicles) + "; naming a path the map lacks " + std::to_string(lacking));
     }
+
+    // The walkable ground, around the router boxes of the objects the map places. Persons and
+    // vehicles move and are left out, and objects spawned or deleted later change nothing (both
+    // chosen without evidence, probe 24).
+    WalkInput input{&navigation->heights, {}, &navigation->areas, walk_extent(map)};
+    std::size_t blocking = 0;
+    for (const content::E4mObject& placed : map.objects) {
+        const Kind kind = kind_of(placed.type);
+        if (kind == Kind::person || kind == Kind::vehicle) continue;
+        const std::vector<content::RouterBox>& boxes = boxes_of(placed.prototype);
+        blocking += !boxes.empty();
+        for (const content::RouterBox& box : boxes) input.obstacles.push_back(place_box(box, placed));
+    }
+    navigation->persons = std::make_shared<const WalkMesh>(build_walk_mesh(input, person_agent, *world.jobs));
+    const auto described = [](const WalkMesh& mesh) { return std::to_string(mesh.tiles) + " tiles, " + std::to_string(mesh.polygons) + " polygons"; };
+    note(world, "walkable ground: " + std::to_string(input.obstacles.size()) + " router boxes of " + std::to_string(blocking) + " objects; persons " + described(*navigation->persons));
     world.terrains = std::make_shared<const std::vector<std::int32_t>>(navigation->terrains);
     world.navigation = std::move(navigation);
 }
@@ -584,8 +595,7 @@ void Session::State::unload_world() {
     mission.reset();
     mission_object.clear();
     std::vector<std::filesystem::path>().swap(roots);
-    std::vector<std::uint16_t>().swap(heights);
-    height_columns = height_rows = 0;
+    heights = {};
     floor = {};
     std::vector<Order>().swap(pending);
     next_order = 0;
@@ -1231,7 +1241,7 @@ std::string Session::capture() const {
                 }
                 if (action.started) out += " started " + std::to_string(action.started_ms) + " from " + bits(action.from);
                 if (action.route && !action.route->via.empty()) {
-                    out += " street next " + std::to_string(action.next);
+                    out += (action.route->by_street ? " street next " : " ground next ") + std::to_string(action.next);
                     for (const Vec3& point : action.route->via) out += " via " + bits(point);
                 }
                 out += "\n";

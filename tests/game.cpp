@@ -1,12 +1,15 @@
 #include "content/e4m.hpp"
 #include "content/files.hpp"
 #include "game/session.hpp"
+#include "game/walk.hpp"
 #include "heap.hpp"
 #include "jobs/scheduler.hpp"
+#include <DetourNavMesh.h>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -2391,13 +2394,17 @@ TEST_CASE("Calibration of position tolerance against trigger entries and arrival
 namespace {
 // Terrain rules written for these tests: open ground, a gate and a road block closed to vehicles,
 // a red light that holds only traffic, and rough ground closed to cars and at half speed for
-// trucks.
+// trucks; for persons, a fence closed to civilians and not to squad members, grass that halves a
+// civilian's speed, and a locked door closed to both.
 constexpr std::string_view test_terrains = R"(<terrains>
 <terrain name="Freely accessible"><car value="1.0"/><truck value="1.0"/><traffic value="1.0"/></terrain>
 <terrain name="Barricade"><car value="0.0"/><truck value="0.0"/><traffic value="0.0"/></terrain>
 <terrain name="Road Block"><car value="0.0"/><truck value="0.0"/><traffic value="0.0"/></terrain>
 <terrain name="TLRed"><car value="1.0"/><truck value="1.0"/><traffic value="0.0"/></terrain>
 <terrain name="Rough"><car value="0.0"/><truck value="0.5"/></terrain>
+<terrain name="Fence"><civilian value="0.0"/><squad value="1.0"/></terrain>
+<terrain name="Grass"><civilian value="0.5"/><squad value="1.0"/></terrain>
+<terrain name="Locked"><civilian value="0.0"/><squad value="0.0"/></terrain>
 </terrains>
 )";
 
@@ -2468,6 +2475,63 @@ std::string prototype_file(std::string_view logical, std::uint32_t terrain_class
     return out;
 }
 
+// A prototype file whose physics object holds one box, width along x, height along y and length
+// along z, standing on the object's origin, with its router collision set.
+std::string wall_file(std::string_view logical, float width, float height, float length) {
+    std::string out;
+    const auto u32 = [&](std::uint32_t value) {
+        for (int i = 0; i < 4; ++i) out.push_back(static_cast<char>(value >> (8 * i)));
+    };
+    const auto text = [&](std::string_view value) {
+        u32(static_cast<std::uint32_t>(value.size()));
+        for (const char c : value) out += {c, '\0'};
+    };
+    const auto open = [&](std::string_view name, std::uint32_t children) {
+        u32(1);
+        text(name);
+        u32(children);
+    };
+    const auto integer = [&](std::string_view name, std::int32_t value) {
+        text(name);
+        u32(1);
+        u32(static_cast<std::uint32_t>(value));
+    };
+    const auto real = [&](std::string_view name, float value) {
+        text(name);
+        u32(2);
+        u32(std::bit_cast<std::uint32_t>(value));
+    };
+    text(logical);
+    u32(1);
+    open("Prototype", 2);
+    open("PhysicsObject", 1);
+    open("RigidBody", 1);
+    open("Geom", 0);
+    u32(10);
+    integer("class", 1);
+    for (const char* name : {"x", "y", "z", "Yaw", "Pitch", "Roll"}) real(name, 0);
+    real("width", width);
+    real("height", height);
+    real("length", length);
+    u32(12);
+    for (const char* name : {"x", "y", "z"}) real(name, 0);
+    for (int i = 0; i < 9; ++i) real("R" + std::to_string(i), i % 4 == 0 ? 1.0f : 0.0f);
+    u32(3);
+    real("modelTransX", 0);
+    real("modelTransY", 0);
+    real("modelTransZ", length / 2);
+    open("RouterCollisions", 1);
+    open("Collision", 0);
+    u32(3);
+    integer("body", 0);
+    integer("geom", 0);
+    integer("collision", 1);
+    u32(0);
+    u32(1);
+    integer("TerrainClass", 0);
+    return out;
+}
+
 content::E4mStreet street(std::vector<std::array<float, 2>> points, float offset = 100, float z = -782) {
     content::E4mStreet made{};
     for (const auto& point : points) made.points.push_back({point[0], point[1], z});
@@ -2492,6 +2556,7 @@ content::E4mObject placed(std::uint32_t type, std::uint32_t id, std::string name
     object.name = std::move(name);
     object.prototype = "mod:Prototypes/" + object.name + ".e4p";
     object.position = position;
+    object.rotation = {1, 0, 0, 0, 1, 0, 0, 0, 1};
     object.commands = {"Walk", "OpenGate", "OpenGateBadly", "Offroad", "Green"};
     object.path = std::move(path);
     return object;
@@ -2903,10 +2968,184 @@ TEST_CASE("Traffic on a path waits at a red light until a script turns it green"
     REQUIRE(position(session, "commuter") == game::Vec3{6000, -3100, -782});
 }
 
+namespace {
+// A root as prepare makes it, with a civilian walker, a squad member and walls: a wall 100 units
+// thick in x and 1,000 long in y, a barrier as thick and 5,000 long, and the sides and ends of a
+// pen 400 units square.
+void prepare_walking(const Root& root) {
+    prepare(root);
+    put(root, "Prototypes/walker.e4p", prototype_file("mod:Prototypes/walker.e4p", 9));
+    put(root, "Prototypes/guard.e4p", prototype_file("mod:Prototypes/guard.e4p", 10));
+    put(root, "Prototypes/wall.e4p", wall_file("mod:Prototypes/wall.e4p", 100, 1000, 200));
+    put(root, "Prototypes/barrier.e4p", wall_file("mod:Prototypes/barrier.e4p", 100, 5000, 200));
+    put(root, "Prototypes/side.e4p", wall_file("mod:Prototypes/side.e4p", 20, 420, 200));
+    put(root, "Prototypes/end.e4p", wall_file("mod:Prototypes/end.e4p", 420, 20, 200));
+}
+
+// Mission 01's flat ground with a civilian walker at the origin, a squad member 100 units south,
+// the objects given and the areas given, and an open area beside them, so that the map has
+// navigation.
+content::E4mMap walking_map(std::vector<content::E4mObject> objects, std::vector<content::E4mVirtualObject> areas = {}) {
+    content::E4mMap map = yard();
+    map.objects = {placed(16, 601, "walker", {0, 0, -782}), placed(16, 602, "guard", {0, -100, -782})};
+    map.objects.insert(map.objects.end(), objects.begin(), objects.end());
+    map.virtual_objects = std::move(areas);
+    map.virtual_objects.push_back(area("Near", "Freely accessible", 900, 900, 1000, 1000));
+    return map;
+}
+
+// Each tile's data, in the mesh's order.
+std::vector<std::vector<unsigned char>> tiles_of(const game::WalkMesh& mesh) {
+    std::vector<std::vector<unsigned char>> tiles;
+    const dtNavMesh& navigation = *mesh.mesh;
+    for (int i = 0; i < navigation.getMaxTiles(); ++i) {
+        const dtMeshTile* tile = navigation.getTile(i);
+        if (tile->header) tiles.emplace_back(tile->data, tile->data + tile->dataSize);
+    }
+    return tiles;
+}
+
+// Steps the world a tick at a time until an object's actions are done, at most a minute, checking
+// each position.
+template <typename Check>
+void until_done(game::Session& session, std::string_view name, Check&& check) {
+    const std::int64_t end = session.world().now_ms + 60'000;
+    while (session.world().registry.all_of<game::Actions>(session.find_object(name))) {
+        REQUIRE(session.world().now_ms < end);
+        session.run_until(session.world().now_ms + 50);
+        check(position(session, name));
+    }
+}
+}
+
+TEST_CASE("A person walks round a wall instead of through it, on a mesh that is the same whatever number of workers builds it") {
+    const Root root("openem4-game-wall");
+    prepare_walking(root);
+    const content::E4mMap map = walking_map({placed(2, 603, "wall", {300, 0, -782})});
+    game::Session session({root.path}, map, "wall");
+    session.load_commands();
+    game::World& world = session.world();
+    REQUIRE(with_word(world.trace, "walkable ground") == std::vector<std::string>{"0.000 walkable ground: 1 router boxes of 1 objects; persons 9 tiles, 22 polygons"});
+
+    const std::size_t before = world.trace.size();
+    issue_now(session, "Walk", "walker", 600, 0);
+    session.run_until(50);
+    const std::vector<game::Vec3> route = via(session, "walker");
+    REQUIRE(route.size() >= 3);
+    REQUIRE(route.back() == game::Vec3{600, 0, -782});
+    // Round one end of the wall. Recast simplifies the walkable edge by up to 1.3 cells, so a corner
+    // may lie nearer the wall than the walker's radius.
+    for (std::size_t i = 0; i + 1 < route.size(); ++i) REQUIRE(std::abs(route[i][1]) > 500);
+    until_done(session, "walker", [](game::Vec3 at) { REQUIRE_FALSE((at[0] > 250 && at[0] < 350 && std::abs(at[1]) < 500)); });
+    REQUIRE(with_word(lines_from(world, before), "'walker' action 1") == std::vector<std::string>{
+                "0.000 push #601 'walker' action 1 move to (600.00, 0.00, -782.00) flag true newlist queue [1]",
+                "0.000 start #601 'walker' action 1 move from (0.00, 0.00, -782.00) to (600.00, 0.00, -782.00)",
+                // 600 units straight; round the wall, 1,266.
+                "0.050 route #601 'walker' action 1 over the ground: 4 points, 1266.27 units",
+                "12.700 finish #601 'walker' action 1 move at (600.00, 0.00, -782.00)",
+            });
+
+    const std::vector<std::vector<unsigned char>> reference = tiles_of(*world.navigation->persons);
+    REQUIRE(reference.size() == world.navigation->persons->tiles);
+    for (const std::size_t workers : {std::size_t{1}, std::size_t{2}, std::size_t{16}}) {
+        jobs::Scheduler scheduler(workers);
+        game::Session other({root.path}, map, "wall", &scheduler);
+        CHECK(tiles_of(*other.world().navigation->persons) == reference);
+    }
+}
+
+TEST_CASE("A fence closed to civilians sends a civilian round it while a squad member walks through") {
+    const Root root("openem4-game-fence");
+    prepare_walking(root);
+    game::Session session({root.path}, walking_map({}, {area("Fence", "Fence", 250, -500, 350, 500)}), "fence");
+    session.load_commands();
+    game::World& world = session.world();
+    issue_now(session, "Walk", "walker", 600, 0);
+    issue_now(session, "Walk", "guard", 600, -100);
+    session.run_until(50);
+    REQUIRE(via(session, "guard") == std::vector<game::Vec3>{{600, -100, -782}});
+    REQUIRE(via(session, "walker").size() >= 3);
+    // The walker's way runs along the fence's edge, which counts as inside on its left and lower
+    // sides; it does not go further in, and is not held there.
+    const game::Area& fence = world.navigation->areas[0];
+    float deepest = 0;
+    until_done(session, "walker", [&](game::Vec3 at) {
+        if (game::inside(fence.outline, at)) deepest = std::max(deepest, std::min({at[0] - 250, 350 - at[0], 500 - std::abs(at[1])}));
+    });
+    REQUIRE(deepest == 0.0f);
+    REQUIRE(position(session, "walker") == game::Vec3{600, 0, -782});
+}
+
+TEST_CASE("Grass halves a civilian's speed") {
+    const Root root("openem4-game-grass");
+    prepare_walking(root);
+    game::Session session({root.path}, walking_map({}, {area("Grass", "Grass", 200, -1000, 400, 1000)}), "grass");
+    session.load_commands();
+    game::World& world = session.world();
+    issue_now(session, "Walk", "walker", 600, 0);
+    std::vector<float> steps;
+    float last = 0;
+    until_done(session, "walker", [&](game::Vec3 at) {
+        steps.push_back(at[0] - last);
+        last = at[0];
+    });
+    // 5 units a tick on the ground either side, 2.5 on the grass; the route itself is straight.
+    REQUIRE(std::ranges::count(steps, 5.0f) == 80);
+    REQUIRE(std::ranges::count(steps, 2.5f) == 80);
+    REQUIRE(with_word(world.trace, "'walker' action 1").back() == "8.000 finish #601 'walker' action 1 move at (600.00, 0.00, -782.00)");
+}
+
+TEST_CASE("A target walled in all round fails loudly, and the walker stays where it stands") {
+    const Root root("openem4-game-pen");
+    prepare_walking(root);
+    game::Session session({root.path},
+                          walking_map({placed(2, 603, "side", {1000, 0, -782}), placed(2, 604, "side", {1400, 0, -782}), placed(2, 605, "end", {1200, 200, -782}),
+                                       placed(2, 606, "end", {1200, -200, -782})}),
+                          "pen");
+    session.load_commands();
+    const std::size_t before = session.world().trace.size();
+    issue_now(session, "Walk", "walker", 1200, 0);
+    session.run_until(100);
+    REQUIRE(with_word(lines_from(session.world(), before), " fail ") ==
+            std::vector<std::string>{"0.050 fail #601 'walker' action 1 move: no route to (1200.00, 0.00, -782.00): no way over the ground joins the start to the target"});
+    REQUIRE(position(session, "walker") == game::Vec3{0, 0, -782});
+    REQUIRE_FALSE(session.world().registry.all_of<game::Actions>(session.find_object("walker")));
+}
+
+TEST_CASE("A door a script unlocks changes a person's route already asked for") {
+    const Root root("openem4-game-door");
+    prepare_walking(root);
+    // Barriers north and south of a gap 100 units wide, longer than the mesh is, and a locked door
+    // in the gap.
+    const content::E4mMap map = walking_map({placed(2, 603, "barrier", {300, 2550, -782}), placed(2, 604, "barrier", {300, -2550, -782})}, {area("Gate", "Locked", 250, -50, 350, 50)});
+    game::Session session({root.path}, map, "door");
+    session.load_commands();
+    game::World& world = session.world();
+    const std::size_t before = world.trace.size();
+
+    SECTION("locked, there is no way through") {
+        issue_now(session, "Walk", "walker", 600, 0);
+        session.run_until(100);
+        REQUIRE(with_word(lines_from(world, before), " fail ") == std::vector<std::string>{
+                    "0.050 fail #601 'walker' action 1 move: no route to (600.00, 0.00, -782.00): every way over the ground crosses an area its class may not enter"});
+    }
+    SECTION("unlocked in the tick the move asks for its route") {
+        session.issue("Walk", "walker", 600, 0);
+        session.issue("OpenGate", "walker", 0, 0);
+        session.run_until(50);
+        REQUIRE(with_word(lines_from(world, before), " route ") == std::vector<std::string>{
+                    "0.050 discard route for #601 'walker' action 1: the topology changed since it was asked for; asking again",
+                    "0.050 route #601 'walker' action 1 over the ground: 1 points, 600.00 units",
+                });
+        session.run_until(7000);
+        REQUIRE(position(session, "walker") == game::Vec3{600, 0, -782});
+    }
+}
+
 TEST_CASE("Routes, detours, gates and paths give the same trace and captures serially and on any number of workers") {
     using std::chrono::nanoseconds;
     const Root root("openem4-game-routes-workers");
-    prepare(root);
+    prepare_walking(root);
     content::E4mMap map = ladder();
     map.virtual_objects = {area("Gate", "Barricade", 600, -300, 1000, -100), area("Block", "Road Block", -1200, -300, -800, 300)};
     content::E4mPath loop{};
@@ -2919,6 +3158,8 @@ TEST_CASE("Routes, detours, gates and paths give the same trace and captures ser
     map.paths = {loop};
     map.objects.push_back(placed(8, 303, "bus", {-2000, 2900, -782}, "Ring"));
     map.objects.push_back(placed(16, 304, "walker", {0, 3000, -782}));
+    // A wall across the walker's way to the point it is sent to.
+    map.objects.push_back(placed(2, 305, "wall", {250, 3250, -782}));
     struct Result {
         std::vector<std::string> trace;
         std::string middle, end;
@@ -2953,6 +3194,7 @@ TEST_CASE("Routes, detours, gates and paths give the same trace and captures ser
     const Result reference = run(unframed, nullptr);
     REQUIRE(with_word(reference.trace, " discard ").size() == 2);
     REQUIRE(with_word(reference.trace, " by street").size() == 3);
+    REQUIRE(with_word(reference.trace, " over the ground").size() == 1);
     REQUIRE(reference.end.find("  path 'Ring' forward next ") != std::string::npos);
     const std::size_t cores = std::max(1u, std::thread::hardware_concurrency());
     for (const std::size_t workers : {std::size_t{1}, std::size_t{2}, cores}) {
@@ -3068,8 +3310,9 @@ TEST_CASE("Installed MoveTo walks a mission 01 worker into both of the map's tri
     const std::vector<std::filesystem::path> roots{data_directory};
     game::Session session(roots, mission_01(roots), "mod:Maps/m01.e4m");
     REQUIRE(session.world().trace[4] == "0.000 following paths: persons 34, vehicles 1; naming a path the map lacks 0");
-    REQUIRE(session.world().trace[5] == "0.000 trigger 'target_church': 4 points, 6 inside");
-    REQUIRE(session.world().trace[6] == "0.000 trigger 'move_plank': 4 points, 1 inside");
+    REQUIRE(session.world().trace[5] == "0.000 walkable ground: 711 router boxes of 606 objects; persons 143 tiles, 1761 polygons");
+    REQUIRE(session.world().trace[6] == "0.000 trigger 'target_church': 4 points, 6 inside");
+    REQUIRE(session.world().trace[7] == "0.000 trigger 'move_plank': 4 points, 1 inside");
     session.load_commands();
     session.load_mission("mod:Scripts/Game/Mission/1.script");
     session.issue("MoveTo", "worker01", -800, 1100, 1000);
@@ -3078,21 +3321,23 @@ TEST_CASE("Installed MoveTo walks a mission 01 worker into both of the map's tri
     const auto start = std::ranges::find(lines, "1.000 start #1711 'worker01' action 1 move from (-1500.99, 1259.85, -782.00) to (-800.00, 1100.00, -781.32)");
     REQUIRE(start != lines.end());
     REQUIRE(std::vector(start + 1, lines.end()) == std::vector<std::string>{
+                // Straight, the way is 718.99 units; over the mesh it bends at two corners.
+                "1.050 route #1711 'worker01' action 1 over the ground: 3 points, 719.39 units",
                 // Persons walking their paths enter too.
                 "2.950 trigger 'target_church': #3061 'Unnamed' entered",
                 "2.950 enter Mission01::OnTrigger('target_church', #3061 'Unnamed') [load 104]",
                 "2.950 return Mission01::OnTrigger",
-                "4.100 trigger 'target_church': #1711 'worker01' entered",
+                "3.850 trigger 'target_church': #1711 'worker01' entered",
                 // Start failed before it set the mission's state, which no target_church branch tests.
-                "4.100 enter Mission01::OnTrigger('target_church', #1711 'worker01') [load 104]",
-                "4.100 return Mission01::OnTrigger",
-                "5.950 trigger 'move_plank': #1711 'worker01' entered",
-                "5.950 enter Mission01::OnTrigger('move_plank', #1711 'worker01') [load 104]",
+                "3.850 enter Mission01::OnTrigger('target_church', #1711 'worker01') [load 104]",
+                "3.850 return Mission01::OnTrigger",
+                "5.850 trigger 'move_plank': #1711 'worker01' entered",
+                "5.850 enter Mission01::OnTrigger('move_plank', #1711 'worker01') [load 104]",
                 // GetType ran and matched ACTOR_PERSON; Person p(Collider) is next.
-                "5.950 error mod:Scripts/Game/Mission/1.script:4207:13: constructor 'Person(Actor*)' is not registered",
-                "5.950 error   in Mission01::OnTrigger at mod:Scripts/Game/Mission/1.script:4207:13",
-                "5.950 error   in (host) at mod:Scripts/Game/Mission/1.script:4199:7",
-                "5.950 rollback 0 changes",
+                "5.850 error mod:Scripts/Game/Mission/1.script:4207:13: constructor 'Person(Actor*)' is not registered",
+                "5.850 error   in Mission01::OnTrigger at mod:Scripts/Game/Mission/1.script:4207:13",
+                "5.850 error   in (host) at mod:Scripts/Game/Mission/1.script:4199:7",
+                "5.850 rollback 0 changes",
                 "8.200 finish #1711 'worker01' action 1 move at (-800.00, 1100.00, -781.32)",
                 "8.500 trigger 'target_church': #10953 'Unnamed' entered",
                 "8.500 enter Mission01::OnTrigger('target_church', #10953 'Unnamed') [load 104]",

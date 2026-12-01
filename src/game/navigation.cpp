@@ -106,12 +106,6 @@ Vec3 right_of(Vec3 point, Vec3 a, Vec3 b, float offset) {
     return {static_cast<float>(point[0] + nx), static_cast<float>(point[1] + ny), point[2]};
 }
 
-bool covers(const Area& area, Vec3 point) {
-    if (point[0] < area.box[0] || point[1] < area.box[1] || point[0] > area.box[2] || point[1] > area.box[3]) return false;
-    if (point[2] < area.bottom || point[2] > area.top) return false;
-    return inside(area.outline, point);
-}
-
 // Union-find over network nodes. A joined end takes the position of the point it joins.
 struct Joins {
     std::vector<std::uint32_t> parent;
@@ -138,6 +132,32 @@ bool inside(const std::vector<std::array<float, 2>>& outline, Vec3 point) {
         if (across > along) in = !in;
     }
     return in;
+}
+
+float ground_height(const Heights& heights, float x, float y) {
+    if (heights.values.empty()) return 0;
+    const std::uint32_t columns = heights.columns, rows = heights.rows;
+    // As content::E4mMap::ground_point: 32768 units centred on the origin, first row at the largest y.
+    const auto clamp = [](double value, std::uint32_t count) { return std::clamp(value, 0.0, static_cast<double>(count - 1)); };
+    const double column = clamp((static_cast<double>(x) + 16384) / 32768 * (columns - 1), columns);
+    const double row = clamp((16384 - static_cast<double>(y)) / 32768 * (rows - 1), rows);
+    const auto c0 = static_cast<std::uint32_t>(column), r0 = static_cast<std::uint32_t>(row);
+    const std::uint32_t c1 = std::min(c0 + 1, columns - 1), r1 = std::min(r0 + 1, rows - 1);
+    const auto z = [&](std::uint32_t c, std::uint32_t r) { return static_cast<double>(heights.values[std::size_t{r} * columns + c]) / 16 - 2032; };
+    const double fc = column - c0, fr = row - r0;
+    // Each product is its own statement, so that Clang cannot fuse it with the sum (world.cpp).
+    const double top_rise = (z(c1, r0) - z(c0, r0)) * fc;
+    const double top = z(c0, r0) + top_rise;
+    const double bottom_rise = (z(c1, r1) - z(c0, r1)) * fc;
+    const double bottom = z(c0, r1) + bottom_rise;
+    const double rise = (bottom - top) * fr;
+    return static_cast<float>(top + rise);
+}
+
+bool covers(const Area& area, Vec3 point) {
+    if (point[0] < area.box[0] || point[1] < area.box[1] || point[0] > area.box[2] || point[1] > area.box[3]) return false;
+    if (point[2] < area.bottom || point[2] > area.top) return false;
+    return inside(area.outline, point);
 }
 
 NearestSegment nearest_segment(const std::vector<Vec3>& points, bool closed, Vec3 point) {
@@ -343,6 +363,7 @@ Network build_network(const std::vector<content::E4mStreet>& streets, bool water
 Navigation build_navigation(const content::E4mMap& map, std::vector<content::TerrainRule> rules) {
     Navigation navigation;
     navigation.rules = std::move(rules);
+    navigation.heights = {map.height_columns, map.height_rows, map.heights};
     for (const content::E4mVirtualObject& object : map.virtual_objects) {
         if (object.points.size() < 3) continue;
         Area area{object.name, {}, std::numeric_limits<float>::max(), std::numeric_limits<float>::lowest(),

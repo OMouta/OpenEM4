@@ -218,9 +218,12 @@ int run_scenario(const std::vector<std::string_view>& args) {
     if (const game::RouteCounts& routes = session.world().routes; routes.asked > 0) {
         const auto ms = [](std::chrono::nanoseconds time) { return std::chrono::duration<double, std::milli>(time).count(); };
         const double mean = routes.by_street > 0 ? ms(routes.street_total) / static_cast<double>(routes.by_street) : 0;
-        std::printf("routes asked %llu, discarded %llu, straight %llu, by street %llu, none found %llu; by street mean %.3f ms, worst %.3f ms\n",
+        const double ground_mean = routes.over_ground > 0 ? ms(routes.ground_total) / static_cast<double>(routes.over_ground) : 0;
+        std::printf("routes asked %llu, discarded %llu, straight %llu, by street %llu, over the ground %llu, none found %llu; by street mean %.3f ms, worst %.3f ms; "
+                    "over the ground mean %.3f ms, worst %.3f ms\n",
                     static_cast<unsigned long long>(routes.asked), static_cast<unsigned long long>(routes.discarded), static_cast<unsigned long long>(routes.straight),
-                    static_cast<unsigned long long>(routes.by_street), static_cast<unsigned long long>(routes.failed), mean, ms(routes.street_worst));
+                    static_cast<unsigned long long>(routes.by_street), static_cast<unsigned long long>(routes.over_ground), static_cast<unsigned long long>(routes.failed), mean,
+                    ms(routes.street_worst), ground_mean, ms(routes.ground_worst));
     }
     if (digest) {
         const std::string capture = session.capture();

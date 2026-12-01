@@ -19,37 +19,42 @@
 // The smallest world in which command and mission scripts run headless: entities with positions
 // and action queues in an EnTT registry, simulated time in fixed steps, timers, and a trace of
 // every change a script can observe. A move follows a route a job computes: over the streets for
-// a vehicle on a map that has them, otherwise a straight line at a fixed speed. Placed objects
-// follow their paths. Vehicle dynamics and physics are not modelled: a mover advances along its
-// route's points at its speed.
+// a vehicle on a map that has them, over the walkable ground for a person on a map with
+// navigation, otherwise a straight line at a fixed speed. Placed objects follow their paths.
+// Vehicle dynamics and physics are not modelled: a mover advances along its route's points at its
+// speed.
 namespace game {
 // What a route is computed from, copied when it is asked for, so that the job reads nothing the
 // simulation goes on to change.
 struct RouteQuery {
     Vec3 from{}, to{};
-    // For a vehicle on a map with streets: the navigation, the terrain each area was set to when
-    // the route was asked for, the network the vehicle drives on and its class. Without a
-    // network the route is the straight line.
+    // For a person or vehicle on a map with navigation: the navigation, the terrain each area was
+    // set to when the route was asked for and the mover's class; the network a vehicle drives on;
+    // and the mesh a person walks. Without a network or a mesh the route is the straight line.
     std::shared_ptr<const Navigation> navigation;
     std::shared_ptr<const std::vector<std::int32_t>> terrains;
     const Network* network = nullptr;
+    const WalkMesh* walk = nullptr;
     content::MoverClass mover = content::MoverClass::anything;
 };
 
 // The path a move follows: the straight line, with the offset and length a move needs, or the
-// points it drives through over the streets.
+// points it goes through over the streets or the walkable ground.
 struct Route {
     Vec3 from{}, to{};
     std::array<double, 3> offset{};
     double length = 0;
-    std::vector<Vec3> via;  // Over the streets: the points after from, the last being to. Empty for the straight line.
+    std::vector<Vec3> via;  // The points after from, the last the end. Empty for the straight line.
     std::string failure;    // Why no route was found. The move then ends where the mover stands.
     std::chrono::nanoseconds took{};  // How long the job took, for measuring only.
+    bool by_street = false;  // Over the streets, rather than over the ground alone.
+    // The terrain each area was set to when the route was found; none for the straight line.
+    std::shared_ptr<const std::vector<std::int32_t>> terrains;
 };
 
 Route straight_route(const RouteQuery& query);
-// Over the network the query names, or the straight line without one or on a network with no
-// streets (chosen without evidence, probe 18).
+// Over the network the query names; over the mesh it names without a network or on a network with
+// no streets; the straight line without either (chosen without evidence, probe 18).
 Route find_route(const RouteQuery& query);
 
 // A route asked of a job for a move that has started. It is applied at the next tick boundary,
@@ -167,8 +172,8 @@ struct Journal {
 // Route jobs asked for and applied, and what the applied ones cost, for measuring only: none of
 // it reaches the trace or the capture.
 struct RouteCounts {
-    std::uint64_t asked = 0, discarded = 0, straight = 0, by_street = 0, failed = 0;
-    std::chrono::nanoseconds street_total{}, street_worst{};
+    std::uint64_t asked = 0, discarded = 0, straight = 0, by_street = 0, over_ground = 0, failed = 0;
+    std::chrono::nanoseconds street_total{}, street_worst{}, ground_total{}, ground_worst{};
 };
 
 // The world of one loaded map. One World serves every load of a session: unloading empties it
@@ -210,8 +215,9 @@ struct World {
     // Runs route jobs; the session sets it.
     jobs::Scheduler* jobs = nullptr;
     // Bumped whenever what routes are computed from changes. A route asked for under another
-    // revision is discarded. Spawning or deleting an object bumps it, as obstacles will be built
-    // from the objects; so do a script setting an area's terrain or an object's class.
+    // revision is discarded. Spawning or deleting an object bumps it, though the meshes keep the
+    // obstacles the map placed (chosen without evidence, probe 24); so do a script setting an
+    // area's terrain or an object's class.
     std::uint64_t topology = 0;
     // Computes a route from its query on a worker. Tests replace it to hold jobs back.
     std::function<Route(const RouteQuery&)> router = find_route;
@@ -250,8 +256,8 @@ void push(World& world, Entity entity, Insert mode, Action action);
 void settle(World& world);
 // Applies the routes asked for at the last tick boundary, entities in spawn order, waiting for
 // each job that has not finished. A route asked for before the topology changed is discarded with
-// a trace line and asked for again, and that job is waited for here. A route over streets is
-// traced; a move for which no route was found is traced and ends where the mover stands, and the
+// a trace line and asked for again, and that job is waited for here. A route over streets or the
+// ground is traced; a move for which no route was found is traced and ends where the mover stands, and the
 // next action starts. Returns how many route jobs failed; each is traced, and its move stays
 // where it is.
 std::size_t apply_routes(World& world);
