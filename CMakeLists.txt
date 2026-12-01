@@ -27,7 +27,9 @@ FetchContent_Declare(entt URL https://codeload.github.com/skypjack/entt/tar.gz/8
 FetchContent_Declare(imgui URL https://codeload.github.com/ocornut/imgui/tar.gz/1ddd7ee13d12cf2663ca175141e38398fab39711 SOURCE_SUBDIR unused)
 # stb_image 2.34, for the JPEG textures mod models name. Only its JPEG decoder is compiled.
 FetchContent_Declare(stb URL https://codeload.github.com/nothings/stb/tar.gz/6b5799bae8a1fe3792691ef4b72ae26434c3e799 SOURCE_SUBDIR unused)
-FetchContent_MakeAvailable(SDL Catch2 zlib flecs entt imgui stb)
+# Recast & Detour 1.6.0, for walkable navigation (T08).
+FetchContent_Declare(recastnavigation URL https://codeload.github.com/recastnavigation/recastnavigation/tar.gz/6dc1667f580357e8a2154c28b7867bea7e8ad3a7 SOURCE_SUBDIR unused)
+FetchContent_MakeAvailable(SDL Catch2 zlib flecs entt imgui stb recastnavigation)
 
 set(OPENEM4_SHADER_DIR "" CACHE PATH "Optional directory of precompiled shaders")
 set(output_dir "${CMAKE_CURRENT_BINARY_DIR}/bin")
@@ -86,6 +88,24 @@ configure_file("${flecs_SOURCE_DIR}/LICENSE" "${output_dir}/licenses/Flecs.txt" 
 add_library(entt INTERFACE)
 target_include_directories(entt SYSTEM INTERFACE "${entt_SOURCE_DIR}/src")
 configure_file("${entt_SOURCE_DIR}/LICENSE" "${output_dir}/licenses/EnTT.txt" COPYONLY)
+
+# Recast builds navigation meshes and Detour searches them. Recast's layers and detail meshes,
+# DetourCrowd, DetourTileCache, the debug utilities and the demo are not built. Queries use a
+# filter of their own and 64-bit polygon references. Clang may fuse a product and a sum into one
+# rounding where MSVC rounds twice; -ffp-contract=off keeps both, so the platforms agree.
+set(recast_dir "${recastnavigation_SOURCE_DIR}")
+add_library(recast STATIC "${recast_dir}/Recast/Source/Recast.cpp" "${recast_dir}/Recast/Source/RecastAlloc.cpp" "${recast_dir}/Recast/Source/RecastArea.cpp"
+  "${recast_dir}/Recast/Source/RecastAssert.cpp" "${recast_dir}/Recast/Source/RecastContour.cpp" "${recast_dir}/Recast/Source/RecastFilter.cpp"
+  "${recast_dir}/Recast/Source/RecastMesh.cpp" "${recast_dir}/Recast/Source/RecastRasterization.cpp" "${recast_dir}/Recast/Source/RecastRegion.cpp"
+  "${recast_dir}/Detour/Source/DetourAlloc.cpp" "${recast_dir}/Detour/Source/DetourAssert.cpp" "${recast_dir}/Detour/Source/DetourCommon.cpp"
+  "${recast_dir}/Detour/Source/DetourNavMesh.cpp" "${recast_dir}/Detour/Source/DetourNavMeshBuilder.cpp" "${recast_dir}/Detour/Source/DetourNavMeshQuery.cpp"
+  "${recast_dir}/Detour/Source/DetourNode.cpp")
+target_include_directories(recast SYSTEM PUBLIC "${recast_dir}/Recast/Include" "${recast_dir}/Detour/Include")
+target_compile_definitions(recast PUBLIC DT_VIRTUAL_QUERYFILTER DT_POLYREF64)
+if(NOT MSVC)
+  target_compile_options(recast PRIVATE -ffp-contract=off)
+endif()
+configure_file("${recast_dir}/License.txt" "${output_dir}/licenses/Recast Navigation.txt" COPYONLY)
 
 enable_testing()
 add_executable(openem4_tests tests/batch.cpp tests/camera.cpp tests/content.cpp tests/ecs.cpp tests/game.cpp tests/heap.cpp tests/jobs.cpp tests/loading.cpp tests/runtime.cpp tests/script.cpp
