@@ -392,9 +392,23 @@ void type_data(ByteReader& reader, E4mObject& object) {
         break;
     case 16: {
         expect_version(reader, 0x10C, "person data");
-        reader.skip(39);
+        // Counted over the 9,285 persons of the installed maps. The equipment, one bit per item in
+        // an order not established, then the injured flag in bit 0 of a byte (bit 1 is on 227
+        // persons, 221 of them animals, and not read), health, life and the injury reason.
+        reader.skip(4);
+        object.injured = (reader.u8() & 1) != 0;
+        reader.skip(3);
+        object.health = reader.f32();
+        object.life = reader.f32();
+        object.injury_reason = reader.u32();
+        reader.skip(19);
+        // The resistances, then the life drains and gain in the traits dialog's order: injury,
+        // contamination, medication; and a byte set on injured persons, which fits Blood Puddle.
         skip_list(reader, 8, "person list");
-        reader.skip(13);
+        object.life_drain = reader.f32();
+        reader.skip(4);
+        object.life_gain = reader.f32();
+        reader.skip(1);
         path = wide(reader);
         wide(reader);
         expect_version(reader, 0x101, "person behaviour");

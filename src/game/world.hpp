@@ -84,8 +84,9 @@ enum class Entity : std::uint64_t {};
 using Registry = entt::basic_registry<Entity>;
 
 // Which of a vehicle's doors a person makes for: the scripts' TargetPoint values TARGET_ANY,
-// TARGET_PASSENGERDOOR, TARGET_REARDOOR and TARGET_EQUIPMENTDOOR (door_point says which door).
-enum class DoorKind : std::uint8_t { any, passenger, rear, equipment };
+// TARGET_PASSENGERDOOR, TARGET_REARDOOR and TARGET_EQUIPMENTDOOR (door_point says which door); or
+// beside a person, where TARGET_TREATMENT, TARGET_TOUCHPERSON and TARGET_FOLLOW put the mover.
+enum class DoorKind : std::uint8_t { any, passenger, rear, equipment, beside };
 
 // What a person holds that a vehicle or object gives: the eight items an object's flags say it
 // holds, bits 16 to 23 in this order, as the unit files' equipment lists match them (T08 item 3
@@ -108,7 +109,8 @@ struct Action {
     // issues its command, which runs with the commands of that tick boundary; delete_owner deletes
     // the object; enter seats it in a vehicle, leave puts it out of one, turn turns it to face an
     // object; equip takes a tool from a vehicle or object, unequip puts the tool away.
-    enum class Type : std::uint8_t { move, wait, execute, delete_owner, enter, leave, turn, equip, unequip };
+    // heal treats a person until its life is whole.
+    enum class Type : std::uint8_t { move, wait, execute, delete_owner, enter, leave, turn, equip, unequip, heal };
     std::uint32_t id = 0;  // In push order, from 1.
     Type type = Type::wait;
     Vec3 target{};                 // A move's destination.
@@ -210,6 +212,11 @@ struct Traits {
     // neither gives one.
     std::int32_t role = -1;
     Tool tool = Tool::none;
+    // Injury, as the map's traits give it: an injured person loses drain life a second until it is
+    // treated, which stops the loss for good, classifies it and gives it back gain a second up to
+    // World::max_life. At no life it is dead, and stays injured. Created persons are uninjured.
+    bool injured = false, dead = false, classified = false;
+    float life = 1000, health = 1000, drain = 0, gain = 0;
 };
 // An object's flags as the map's traits or its prototype's Flags give them (Flags in
 // content::E4mObject). Only objects with some flag set have it.
@@ -340,6 +347,9 @@ struct World {
     // How near, in map units in x and y, a person must stand to a door it may use for its enter
     // action to seat it. Chosen without evidence (probe 30).
     float enter_reach = 100;
+    // A person's full life and health: the traits dialog's default and every uninjured placed
+    // person's value; the maps store no maximum (chosen, probe 33).
+    float max_life = 1000;
     // Whether triggers test a mover's shape rather than its origin (in_trigger). Kept across loads.
     bool trigger_shapes = false;
     RouteCounts routes;
@@ -443,8 +453,13 @@ void advance(World& world);
 // any), turned with the vehicle, door_clearance out from its side, or from its end for a door on
 // the model's centre line; the one nearest near if given, else the first in the prototype's order.
 // Without a door of the kind, any door; without any door, door_clearance beyond the vehicles'
-// walking radius left of the vehicle's origin (all chosen without evidence, probe 30).
+// walking radius left of the vehicle's origin (all chosen without evidence, probe 30). Beside a
+// person, whatever the kind: door_clearance from it toward near, or along x without near, as the
+// scripts' TARGET_TREATMENT, TARGET_TOUCHPERSON and TARGET_FOLLOW name (chosen without evidence,
+// probe 33).
 Vec3 door_point(const World& world, Entity vehicle, DoorKind kind, std::optional<Vec3> near = {});
+// Whether someone treats a person now: a heal of it has started.
+bool treated(const World& world, Entity person);
 // Whether a vehicle is on its way: a move of its has started, or it follows a path while idle.
 bool moving(const World& world, Entity vehicle);
 // Why a person cannot get into a vehicle now as a passenger or a transport, or nothing: it is not

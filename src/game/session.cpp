@@ -140,6 +140,19 @@ std::optional<DoorKind> door_of(std::int32_t point) {
     return std::nullopt;
 }
 
+// Whether a target point is one beside a person: where a doctor treats, a stretcher team lifts
+// and an officer arrests (door_point places it).
+bool beside_person(std::int32_t point) {
+    return point == target_value("TARGET_TREATMENT") || point == target_value("TARGET_TOUCHPERSON") || point == target_value("TARGET_FOLLOW");
+}
+
+// The point a target point names on a target of a kind: a vehicle's door, or beside a person.
+std::optional<DoorKind> point_on(Kind kind, std::int32_t point) {
+    if (kind == Kind::vehicle) return door_of(point);
+    if (kind == Kind::person && beside_person(point)) return DoorKind::beside;
+    return std::nullopt;
+}
+
 // A vehicle type is its prototype's TaskType, the editor's TaskForce Vehicle Type. In Data each
 // value is held by one kind of vehicle whose file names the constant (T08 item 3). No prototype
 // holds 28, which VT_GANGSTER_GETAWAY may be, and VT_ALL_SQUAD_VEHICLES selects rather than names
@@ -240,7 +253,7 @@ Tool tool_of(std::int32_t value) {
 
 // The engine's action names, which IsCurrentAction takes, for the actions this world has, in the
 // order of Action::Type. Execute and delete owner end as they start; no script names them.
-constexpr std::string_view action_names[]{"EActionMove", "EActionWait", "", "", "EActionEnterCar", "EActionLeaveCar", "EActionTurnTo", "EActionGetEquipment", "EActionRemoveEquipment"};
+constexpr std::string_view action_names[]{"EActionMove", "EActionWait", "", "", "EActionEnterCar", "EActionLeaveCar", "EActionTurnTo", "EActionGetEquipment", "EActionRemoveEquipment", "EActionTreatPerson"};
 
 // Lists of persons a script holds, as GetPassengers returns them, are kept per world and shared
 // when equal; a world that makes more distinct ones than this fails the call loudly.
@@ -867,12 +880,19 @@ struct Session::State {
         callback(*mission, mission_object, std::string(method), {handle_of(entity)}, label(world, entity));
     }
 
-    // A person's traits: its role is the map's per-object role where the map places it, else its
-    // prototype's Role.
-    Traits traits_of(const std::string& prototype, std::uint32_t map_role) {
+    // A person's traits: where the map places it, its per-object role and injury; else, or for
+    // a role the map does not give, its prototype's Role, and whole and uninjured.
+    Traits traits_of(const std::string& prototype, const content::E4mObject* placed) {
         Traits traits;
-        if (map_role >= 1 && map_role <= 5) traits.role = static_cast<std::int32_t>(map_role);
+        if (placed && placed->role >= 1 && placed->role <= 5) traits.role = static_cast<std::int32_t>(placed->role);
         else if (const std::optional<std::int32_t> role = prototype_of(prototype).role) traits.role = *role;
+        if (placed) {
+            traits.injured = placed->injured;
+            traits.life = placed->life;
+            traits.health = placed->health;
+            traits.drain = placed->life_drain;
+            traits.gain = placed->life_gain;
+        }
         return traits;
     }
 
@@ -896,7 +916,7 @@ struct Session::State {
         const Entity entity = spawn(world, std::move(identity), at, std::move(held));
         note(world, "create " + label(world, entity) + " from " + prototype + " at " + text(at));
         if (kind == Kind::vehicle) world.registry.emplace<Cabin>(entity, cabin_of(prototype));
-        if (kind == Kind::person) world.registry.emplace<Traits>(entity, traits_of(prototype, 0));
+        if (kind == Kind::person) world.registry.emplace<Traits>(entity, traits_of(prototype, nullptr));
         if (const std::uint32_t bits = prototype_of(prototype).flags; bits != 0) world.registry.emplace<Flags>(entity, bits);
         if (squad(prototype, kind)) world.registry.emplace<Selectable>(entity);
         if (world.collision) {
@@ -1159,7 +1179,7 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
         ++counts[static_cast<int>(kind)];
         const Entity entity = spawn(world, Identity{.kind = kind, .map_id = placed.id, .name = placed.name, .prototype = placed.prototype, .mover = {}}, placed.position, std::move(commands));
         if (kind == Kind::vehicle) world.registry.emplace<Cabin>(entity, cabin_of(placed.prototype));
-        if (kind == Kind::person) world.registry.emplace<Traits>(entity, traits_of(placed.prototype, placed.role));
+        if (kind == Kind::person) world.registry.emplace<Traits>(entity, traits_of(placed.prototype, &placed));
         if (placed.flags != 0) world.registry.emplace<Flags>(entity, placed.flags);
         if ((kind == Kind::person || kind == Kind::vehicle) && squad(placed.prototype, kind)) world.registry.emplace<Selectable>(entity);
         placed_all.emplace_back(entity, &placed);
@@ -1867,18 +1887,18 @@ void Session::State::register_host() {
         if (kind(entity) != Kind::person && kind(entity) != Kind::vehicle) throw HostError(label(world, entity) + " cannot move");
         const Entity target = placed_at(call.handle(1), "the target");
         const std::int32_t point = call.integer(2);
-        const std::optional<DoorKind> door = kind(target) == Kind::vehicle ? door_of(point) : std::nullopt;
+        const std::optional<DoorKind> door = point_on(kind(target), point);
         if (!door) throw HostError("a move to " + point_name(point) + " of " + label(world, target) + " is not implemented");
         push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::move, .object = target, .object_label = label(world, target), .door = door});
         return {};
     });
-    // Where a caller would stand for a target point of a vehicle: door_point's door of the kind
-    // nearest the caller, where a move to it would go if it started now.
+    // Where a caller would stand for a target point: door_point's door of a vehicle nearest the
+    // caller, or the point beside a person toward it, where a move to it would go if it started now.
     add("Vector Actor::GetTargetPoint(GameObject*, TargetPoint)", [this](HostCall& call) -> Value {
         const Entity target = placed_at(std::get<script::Object>(call.self).handle, "the target");
         const Entity caller = placed_at(call.handle(0), "the caller");
         const std::int32_t point = call.integer(1);
-        const std::optional<DoorKind> door = kind(target) == Kind::vehicle ? door_of(point) : std::nullopt;
+        const std::optional<DoorKind> door = point_on(kind(target), point);
         if (!door) throw HostError(point_name(point) + " of " + label(world, target) + " is not implemented");
         return make_vector(call, door_point(world, target, *door, world.registry.get<Position>(caller).value));
     });
@@ -1928,6 +1948,51 @@ void Session::State::register_host() {
         const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the person");
         if (kind(entity) != Kind::person) throw HostError(label(world, entity) + " is not a person");
         push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::unequip});
+        return {};
+    });
+
+    // Injury and treatment. A person's injury is the map's (Traits); only a person has one.
+    const auto traits_of_self = [this](const HostCall& call) -> const Traits& {
+        const Entity entity = self(call);
+        const Traits* traits = world.registry.try_get<Traits>(entity);
+        if (!traits) throw HostError(label(world, entity) + " is not a person");
+        return *traits;
+    };
+    add("bool Person::IsInjured()", [traits_of_self](HostCall& call) -> Value { return traits_of_self(call).injured; });
+    add("bool Person::IsDead()", [traits_of_self](HostCall& call) -> Value { return traits_of_self(call).dead; });
+    add("bool Person::IsClassified()", [traits_of_self](HostCall& call) -> Value { return traits_of_self(call).classified; });
+    add("bool Person::IsDrowning()", [traits_of_self](HostCall& call) -> Value { return traits_of_self(call).role == 4; });
+    add("float Person::GetLife()", [traits_of_self](HostCall& call) -> Value { return traits_of_self(call).life; });
+    add("float Person::GetHealth()", [traits_of_self](HostCall& call) -> Value { return traits_of_self(call).health; });
+    add("float Person::GetMaxLife()", [this, traits_of_self](HostCall& call) -> Value {
+        traits_of_self(call);
+        return world.max_life;
+    });
+    add("float Person::GetMaxHealth()", [this, traits_of_self](HostCall& call) -> Value {
+        traits_of_self(call);
+        return world.max_life;
+    });
+    // A squad member who has lost health without being injured (chosen without evidence, probe
+    // 33). Nothing in this world takes health yet.
+    add("bool Person::IsWoundedSquad()", [this, traits_of_self](HostCall& call) -> Value {
+        const Traits& traits = traits_of_self(call);
+        return traits.role == 2 && !traits.injured && traits.health < world.max_life;
+    });
+    add("bool Person::IsHealing()", [this](HostCall& call) -> Value { return treated(world, self(call)); });
+    // A rescue dog is made by its leader's SendDog, which this world lacks, so no person is one.
+    // Heal and Lift ask it of every target; the part that adds rescue dogs replaces it.
+    add("bool Person::IsRescueDog()", [this](HostCall& call) -> Value {
+        self(call);
+        return false;
+    });
+    // Treats the person when it starts, the command having walked the doctor beside it, until its
+    // life is whole (World's heal).
+    add("void GameObject::PushActionHeal(int, Actor*)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the doctor");
+        if (kind(entity) != Kind::person) throw HostError(label(world, entity) + " is not a person");
+        const Entity patient = placed_at(call.handle(1), "the patient");
+        if (kind(patient) != Kind::person) throw HostError(label(world, patient) + " is not a person");
+        push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::heal, .object = patient, .object_label = label(world, patient)});
         return {};
     });
     add("void GameObject::PushActionTurnTo(int, Actor*)", [this](HostCall& call) -> Value {
@@ -2508,6 +2573,12 @@ std::string Session::capture() const {
             for (const std::string& name : commands->names) out += " '" + name + "'";
         }
         out += "\n";
+        // A person's injury and treatment, once anything differs from a whole, uninjured person.
+        if (const auto* traits = registry.try_get<Traits>(entity);
+            traits && (traits->injured || traits->dead || traits->classified || traits->life != world.max_life || traits->health != world.max_life)) {
+            out += "  condition injured " + std::to_string(traits->injured) + " dead " + std::to_string(traits->dead) + " classified " + std::to_string(traits->classified) +
+                   " life " + bits(traits->life) + " health " + bits(traits->health) + " drain " + bits(traits->drain) + " gain " + bits(traits->gain) + "\n";
+        }
         if (cabin && (!cabin->passengers.empty() || !cabin->transports.empty())) {
             out += "  occupants passengers";
             for (const Entity occupant : cabin->passengers) out += " " + spawn_of(occupant);
@@ -2543,6 +2614,7 @@ std::string Session::capture() const {
                 case Action::Type::turn: out += " turn toward " + spawn_of(action.object); break;
                 case Action::Type::equip: out += " equip " + std::to_string(static_cast<int>(action.tool)) + " from " + spawn_of(action.object); break;
                 case Action::Type::unequip: out += " unequip"; break;
+                case Action::Type::heal: out += " heal " + spawn_of(action.object); break;
                 }
                 if (action.started) out += " started " + std::to_string(action.started_ms) + " from " + bits(action.from);
                 if (action.route && !action.route->via.empty()) {
@@ -2687,7 +2759,7 @@ std::string compare_line(std::string_view a, std::string_view b) {
         while (!word.empty() && (word.front() == '{' || word.front() == '[')) word.remove_prefix(1);
         if (word == "at" || word == "to" || word == "from" || word == "via") floats = 3;
         else if (word == "speeds" || word == "facing") floats = 2;
-        else if (word == "float" || word == "double") floats = 1;
+        else if (word == "float" || word == "double" || word == "life" || word == "health" || word == "drain" || word == "gain") floats = 1;
     }
     return {};
 }

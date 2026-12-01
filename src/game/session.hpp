@@ -167,7 +167,8 @@ std::uint64_t digest(std::string_view bytes);
 inline constexpr float position_tolerance = 0.01f;
 
 // Compares two captures: every float or double, written as its bits after "at", "to", "from",
-// "via", "speeds", "facing", "float" or "double", within position_tolerance, and every other byte
-// exactly. Returns nothing if they agree, or the first line that differs and why.
+// "via", "speeds", "facing", "float", "double", "life", "health", "drain" or "gain", within
+// position_tolerance, and every other byte exactly. Returns nothing if they agree, or the first
+// line that differs and why.
 std::string compare_captures(std::string_view expected, std::string_view actual);
 }

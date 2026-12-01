@@ -53,12 +53,13 @@ void unindex(World& world, Entity entity) {
     if (named->second.empty()) world.names.erase(named);
 }
 
-constexpr const char* door_names[]{"any door", "passenger door", "rear door", "equipment door"};
+constexpr const char* door_names[]{"any door", "passenger door", "rear door", "equipment door", "beside"};
 
 std::string describe(const Action& action) {
     switch (action.type) {
     case Action::Type::move:
         if (action.home) return "return to base";
+        if (action.door == DoorKind::beside) return "move beside " + action.object_label + (action.flag ? " flag true" : " flag false");
         if (action.door) return "move to " + action.object_label + " " + door_names[static_cast<int>(*action.door)] + (action.flag ? " flag true" : " flag false");
         return "move to " + text(action.target) + (action.flag ? " flag true" : " flag false");
     case Action::Type::wait: return "wait " + seconds(action.remaining_ms) + " s";
@@ -69,12 +70,13 @@ std::string describe(const Action& action) {
     case Action::Type::turn: return "turn to " + action.object_label;
     case Action::Type::equip: return "equip " + std::string(tool_names[static_cast<int>(action.tool)]) + " from " + action.object_label;
     case Action::Type::unequip: return "unequip";
+    case Action::Type::heal: return "treat " + action.object_label;
     case Action::Type::delete_owner: break;
     }
     return "delete owner";
 }
 
-constexpr const char* type_names[]{"move", "wait", "execute", "delete owner", "enter", "leave", "turn", "equip", "unequip"};
+constexpr const char* type_names[]{"move", "wait", "execute", "delete owner", "enter", "leave", "turn", "equip", "unequip", "heal"};
 
 std::string queue(const std::deque<Action>& actions) {
     std::string text = "[";
@@ -452,7 +454,7 @@ std::vector<const Door*> doors_of(const World& world, Entity vehicle, DoorKind k
     std::vector<const Door*> all, of_kind;
     const Cabin* cabin = world.registry.try_get<Cabin>(vehicle);
     if (!cabin || !cabin->doors) return all;
-    constexpr std::int32_t actions[]{-1, 2, 3, 1};
+    constexpr std::int32_t actions[]{-1, 2, 3, 1, -1};
     for (const Door& door : *cabin->doors) {
         all.push_back(&door);
         if (kind == DoorKind::any || door.action == actions[static_cast<int>(kind)]) of_kind.push_back(&door);
@@ -708,6 +710,19 @@ void push(World& world, Entity entity, Insert mode, Action action) {
 }
 
 Vec3 door_point(const World& world, Entity vehicle, DoorKind kind, std::optional<Vec3> near) {
+    if (world.registry.get<Identity>(vehicle).kind == Kind::person) {
+        const Vec3 at = world.registry.get<Position>(vehicle).value;
+        std::array<double, 3> way{1, 0, 0};
+        if (near) {
+            const double dx = static_cast<double>((*near)[0]) - at[0], dy = static_cast<double>((*near)[1]) - at[1];
+            const double dx2 = dx * dx;
+            const double dy2 = dy * dy;
+            const double length = std::sqrt(dx2 + dy2);
+            if (length > 0) way = {dx / length, dy / length, 0};
+        }
+        const double out_x = way[0] * world.door_clearance, out_y = way[1] * world.door_clearance;
+        return {static_cast<float>(at[0] + out_x), static_cast<float>(at[1] + out_y), at[2]};
+    }
     const std::vector<const Door*> doors = doors_of(world, vehicle, kind);
     if (doors.empty()) return to_map(world, vehicle, 0, -(static_cast<double>(vehicle_agent.radius) + world.door_clearance));
     if (!near) return beside(world, vehicle, *doors.front());
@@ -722,6 +737,15 @@ Vec3 door_point(const World& world, Entity vehicle, DoorKind kind, std::optional
         }
     }
     return best;
+}
+
+bool treated(const World& world, Entity person) {
+    for (const Entity entity : world.spawned) {
+        const auto* actions = world.registry.try_get<Actions>(entity);
+        const Action* first = actions ? &actions->queue.front() : nullptr;
+        if (first && first->started && first->type == Action::Type::heal && first->object == person) return true;
+    }
+    return false;
 }
 
 bool moving(const World& world, Entity vehicle) {
@@ -963,6 +987,76 @@ void equip(World& world, Entity person, const Action& action) {
 }
 
 void unequip(World& world, Entity person, const Action& action) { set_tool(world, person, Tool::none, "action " + std::to_string(action.id)); }
+
+// Starts a treatment: the patient's life stops draining for good and it is classified, as LA
+// Mod's scripted treatment does at its first step (chosen without evidence, probe 33). Refused,
+// traced, unless the patient is an injured person alive, treated by no one else, outside any
+// vehicle and within enter_reach of the doctor.
+bool start_treatment(World& world, Entity doctor, const Action& action) {
+    const std::string who = label(world, doctor);
+    const Entity patient = action.object;
+    std::string refused;
+    const Traits* traits = alive(world, patient) ? world.registry.try_get<Traits>(patient) : nullptr;
+    if (!alive(world, patient)) refused = "its patient " + action.object_label + " was deleted";
+    else if (!traits || !traits->injured) refused = label(world, patient) + " is not injured";
+    else if (traits->dead) refused = label(world, patient) + " is dead";
+    else if (const Inside* inside = world.registry.try_get<Inside>(patient)) refused = label(world, patient) + " is inside " + label(world, inside->vehicle);
+    else if (!within_reach(world, doctor, world.registry.get<Position>(patient).value)) {
+        char reach[32];
+        std::snprintf(reach, sizeof reach, "%.0f", world.enter_reach);
+        refused = who + " stands farther than " + reach + " from " + label(world, patient);
+    } else {
+        for (const Entity other : world.spawned) {
+            const auto* actions = world.registry.try_get<Actions>(other);
+            const Action* first = actions ? &actions->queue.front() : nullptr;
+            if (other != doctor && first && first->started && first->type == Action::Type::heal && first->object == patient) refused = label(world, other) + " treats it";
+        }
+    }
+    if (!refused.empty()) {
+        note(world, "treat " + action.object_label + " by " + who + " refused: " + refused);
+        return false;
+    }
+    touch(world, patient);
+    changed(world);
+    Traits& treated = world.registry.get<Traits>(patient);
+    treated.classified = true;
+    treated.drain = 0;
+    char state[96];
+    std::snprintf(state, sizeof state, "life %.2f, gain %.2f a second", treated.life, treated.gain);
+    note(world, "treat " + label(world, patient) + " by " + who + " (action " + std::to_string(action.id) + "): " + state);
+    return true;
+}
+
+// A tick of treatment: the patient regains gain a second up to max_life, when the treatment
+// ends. It ends early, traced, once the patient is deleted, dead or in a vehicle.
+bool treat(World& world, Entity doctor, const Action& action) {
+    const Entity patient = action.object;
+    std::string stopped;
+    if (!alive(world, patient)) stopped = "its patient " + action.object_label + " was deleted";
+    else if (world.registry.get<Traits>(patient).dead) stopped = label(world, patient) + " is dead";
+    else if (const Inside* inside = world.registry.try_get<Inside>(patient)) stopped = label(world, patient) + " is inside " + label(world, inside->vehicle);
+    if (!stopped.empty()) {
+        note(world, "stop " + label(world, doctor) + " action " + std::to_string(action.id) + ": " + stopped);
+        return true;
+    }
+    touch(world, patient);
+    Traits& traits = world.registry.get<Traits>(patient);
+    const double gained = static_cast<double>(traits.gain) * static_cast<double>(world.step_ms) / 1000;
+    const double life = static_cast<double>(traits.life) + gained;
+    traits.life = life >= world.max_life ? world.max_life : static_cast<float>(life);
+    return traits.life >= world.max_life;
+}
+
+// A tick of an injured person's life draining, until it dies.
+void drain(World& world, Entity person, Traits& traits) {
+    touch(world, person);
+    const double lost = static_cast<double>(traits.drain) * static_cast<double>(world.step_ms) / 1000;
+    const double life = static_cast<double>(traits.life) - lost;
+    traits.life = life > 0 ? static_cast<float>(life) : 0.0f;
+    if (traits.life > 0) return;
+    traits.dead = true;
+    note(world, "die " + label(world, person));
+}
 }
 
 void set_tool(World& world, Entity person, Tool tool, std::string_view how) {
@@ -1021,6 +1115,11 @@ void settle(World& world) {
             }
             note(world, "start " + who + " " + describe(action));
             if (action.type == Action::Type::wait) break;
+            if (action.type == Action::Type::heal) {
+                if (start_treatment(world, entity, action)) break;
+                end();
+                continue;
+            }
             // The others end here; the next action starts after them.
             const Action done = end();
             switch (done.type) {
@@ -1131,12 +1230,14 @@ void progress(World& world, Entity entity, bool& tried) {
                 position[i] = static_cast<float>(route.from[i] + moved);
             }
         }
+    } else if (action.type == Action::Type::heal) {
+        done = treat(world, entity, action);
     } else {
         done = world.now_ms - action.started_ms >= action.remaining_ms;
     }
     if (!done) return;
     std::string line = "finish " + label(world, entity) + " action " + std::to_string(action.id);
-    note(world, action.type == Action::Type::move ? line + " move at " + text(position) : line + " wait");
+    note(world, action.type == Action::Type::move ? line + " move at " + text(position) : line + " " + type_names[static_cast<int>(action.type)]);
     if (action.home) world.leaving.push_back(entity);
     actions->queue.pop_front();
     if (actions->queue.empty()) world.registry.erase<Actions>(entity);
@@ -1157,6 +1258,7 @@ void advance(World& world) {
     const std::vector<Entity> pass = world.spawned;
     for (const Entity entity : pass) {
         if (!alive(world, entity)) continue;
+        if (auto* traits = world.registry.try_get<Traits>(entity); traits && traits->injured && !traits->dead && traits->drain > 0) drain(world, entity, *traits);
         const Vec3 from = world.registry.get<Position>(entity).value;
         bool tried = false;
         progress(world, entity, tried);

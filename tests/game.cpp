@@ -4858,3 +4858,126 @@ TEST_CASE("A person fetches the shears at a vehicle's equipment door and puts th
     CHECK(with_word(lines_from(world, before), "the bit of the map's object flags that is OF_USABLE has not been established").size() == 1);
     CHECK(session.capture().find("'hand' 'mod:Prototypes/hand.e4p' at 43c80000 c2c80000 c4438000 selectable role 2 tool 8 facing ") != std::string::npos);
 }
+
+namespace {
+// Written for these tests: treating a person as the installed Heal does, and reading a patient.
+constexpr std::string_view treatment_orders = R"(
+bool gHealing;
+bool gInjured;
+bool gClassified;
+bool gDead;
+float gLife;
+float gMax;
+object Treat : CommandScript
+{
+	Treat() { SetValidTargets(ACTOR_PERSON); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Caller->PushActionMove(ACTION_NEWLIST, Target, TARGET_TREATMENT);
+		Caller->PushActionTurnTo(ACTION_APPEND, Target);
+		Caller->PushActionHeal(ACTION_APPEND, Target);
+	}
+};
+object TreatBadly : CommandScript
+{
+	TreatBadly() { SetValidTargets(ACTOR_PERSON); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Caller->PushActionHeal(ACTION_NEWLIST, Target);
+		Missing();
+	}
+};
+object Check : CommandScript
+{
+	Check() { SetValidTargets(ACTOR_PERSON); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Person t(Target);
+		gHealing = t.IsHealing();
+		gInjured = t.IsInjured();
+		gClassified = t.IsClassified();
+		gDead = t.IsDead();
+		gLife = t.GetLife();
+		gMax = t.GetMaxLife();
+	}
+};
+)";
+
+// A flat map without navigation: a doctor, a patient the map injures with life 800, losing 1 a
+// second and regaining 20 under treatment, and another with life 2.
+content::E4mMap ward() {
+    content::E4mMap map = yard();
+    map.objects = {placed(16, 961, "doc", {0, 0, -782}), placed(16, 962, "patient", {300, 0, -782}), placed(16, 963, "faint", {0, 400, -782})};
+    for (content::E4mObject& object : map.objects) object.commands = {"Treat", "TreatBadly", "Check"};
+    for (content::E4mObject* injured : {&map.objects[1], &map.objects[2]}) {
+        injured->injured = true;
+        injured->health = 0;
+        injured->life_drain = 1;
+        injured->life_gain = 20;
+    }
+    map.objects[1].life = 800;
+    map.objects[2].life = 2;
+    return map;
+}
+
+void prepare_ward(const Root& root) {
+    root.write("Game/Command/treatment.script", treatment_orders);
+    put(root, "Prototypes/doc.e4p", unit_file("mod:Prototypes/doc.e4p", {{"Role", 2}}));
+    for (const char* name : {"patient", "faint"}) put(root, std::string("Prototypes/") + name + ".e4p", unit_file(std::string("mod:Prototypes/") + name + ".e4p", {{"Role", 1}}));
+}
+}
+
+TEST_CASE("An injured person loses life until treated; treatment classifies it and gives life back until whole, and a doctor ordered away leaves it so") {
+    const Root root("openem4-game-treatment");
+    prepare_ward(root);
+    game::Session session({root.path}, ward(), "freeplay");
+    session.load_commands();
+    const game::World& world = session.world();
+    const auto check = [&](std::string_view patient) {
+        issue_now(session, "Check", "doc", patient);
+        const std::string capture = session.capture();
+        return global(capture, "gHealing") + ", " + global(capture, "gInjured") + ", " + global(capture, "gClassified") + ", " + global(capture, "gDead") + ", " +
+               global(capture, "gLife");
+    };
+    CHECK(check("patient") == "gHealing = false, gInjured = true, gClassified = false, gDead = false, gLife = float 44480000");
+
+    // A failed callback leaves no treatment queued.
+    issue_now(session, "TreatBadly", "doc", "patient");
+    CHECK(world.trace.back() == "0.000 rollback 1 changes");
+    CHECK_FALSE(world.registry.all_of<game::Actions>(session.find_object("doc")));
+
+    std::size_t before = world.trace.size();
+    issue_now(session, "Treat", "doc", "patient");
+    session.run_until(3000);
+    // The faint one dies at 2 s; the doctor reaches the point beside the patient at 2.6 s.
+    CHECK(with_word(lines_from(world, before), "die ") == std::vector<std::string>{"2.050 die #963 'faint'"});
+    CHECK(with_word(lines_from(world, before), "treat ") == std::vector<std::string>{
+              "0.000 push #961 'doc' action 4 treat #962 'patient' append queue [2 3 4]",
+              "2.600 start #961 'doc' action 4 treat #962 'patient'",
+              "2.600 treat #962 'patient' by #961 'doc' (action 4): life 797.40, gain 20.00 a second",
+          });
+    CHECK(position(session, "doc") == game::Vec3{260, 0, -782});
+    CHECK(check("patient") == "gHealing = true, gInjured = true, gClassified = true, gDead = false, gLife = float 444959a4");
+    CHECK(check("faint") == "gHealing = false, gInjured = true, gClassified = false, gDead = true, gLife = float 00000000");
+    CHECK(session.capture().find("  condition injured 1 dead 1 classified 0 life 00000000 health 00000000 drain 3f800000 gain 41a00000\n") != std::string::npos);
+
+    // Ordered away at 5 s, the doctor leaves the patient classified, its life no longer draining.
+    session.move("doc", -500, 0, 5000);
+    session.run_until(8000);
+    CHECK(check("patient") == "gHealing = false, gInjured = true, gClassified = true, gDead = false, gLife = float 445359a4");
+    CHECK(with_word(lines_from(world, before), "remove #961 'doc' action 4 heal: aborted at (260.00, 0.00, -782.00)").size() == 1);
+
+    // The dead are refused; treated again, the patient is whole, and still injured.
+    before = world.trace.size();
+    issue_now(session, "Treat", "doc", "faint");
+    session.run_until(15000);
+    issue_now(session, "Treat", "doc", "patient");
+    session.run_until(40000);
+    CHECK(check("patient") == "gHealing = false, gInjured = true, gClassified = true, gDead = false, gLife = float 447a0000");
+    CHECK(with_word(lines_from(world, before), "by #961 'doc'") == std::vector<std::string>{
+              "11.650 treat #963 'faint' by #961 'doc' refused: #963 'faint' is dead",
+              "19.350 treat #962 'patient' by #961 'doc' (action 11): life 845.40, gain 20.00 a second",
+          });
+    // 845.40 back to 1000 at 1 a tick takes 155 ticks.
+    CHECK(with_word(lines_from(world, before), "finish #961 'doc' action 11") == std::vector<std::string>{"27.100 finish #961 'doc' action 11 heal"});
+}

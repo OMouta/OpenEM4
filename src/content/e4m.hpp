@@ -34,6 +34,13 @@ struct E4mObject {
     std::uint32_t flags = 0;
     // For a vehicle, the name of the person the editor encloses in it, or empty.
     std::string enclosed;
+    // For persons, the traits dialog's injury: whether injured, health and life (1000 each on the
+    // uninjured, health 0 on the injured), the injury reason, and the life lost per second while
+    // injured and regained while treated (T08 item 3 (c)).
+    bool injured = false;
+    float health = 1000, life = 1000;  // The editor's default, for objects made without a map.
+    std::uint32_t injury_reason = 0;
+    float life_drain = 0, life_gain = 0;
 };
 
 // A named outline or line drawn in the editor, such as a water body or a path.
