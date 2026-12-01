@@ -24,7 +24,11 @@ const std::string& needed(const XmlElement& element, std::string_view attribute)
 
 std::int32_t value_of(const XmlElement& element) { return whole(needed(element, "value"), element.name); }
 
-UnitOffer offer(const XmlElement& missions) {
+void add_listed(std::vector<std::string>& listed, const std::string& prototype) {
+    if (std::ranges::find(listed, prototype) == listed.end()) listed.push_back(prototype);
+}
+
+UnitOffer offer(const XmlElement& missions, std::vector<std::string>& listed) {
     UnitOffer result;
     const std::string_view list = needed(missions, "value");
     for (std::size_t at = 0; at < list.size();) {
@@ -35,10 +39,14 @@ UnitOffer offer(const XmlElement& missions) {
     for (const XmlElement& field : missions.children) {
         if (field.name == "prototype") {
             result.prototype = needed(field, "name");
+            add_listed(listed, result.prototype);
         } else if (field.name == "prototypes") {
             for (const XmlElement& level : field.children) {
+                if (level.name != "prototype") continue;
                 const std::string* number = level.attribute("level");
-                if (level.name == "prototype" && number && whole(*number, "level") == 0) result.prototype = needed(level, "name");
+                if (number && whole(*number, "level") == 0) result.prototype = needed(level, "name");
+                add_listed(listed, needed(level, "name"));
+                if (const std::string* alternative = level.attribute("alternative")) add_listed(listed, *alternative);
             }
         } else if (field.name == "price") {
             result.price = value_of(field);
@@ -65,11 +73,11 @@ UnitOffer offer(const XmlElement& missions) {
 Unit read_unit(std::span<const std::byte> data) {
     const XmlElement root = read_xml(data);
     if (root.name != "unit") throw Error("a unit file starts with <" + root.name + ">, expected <unit>");
-    Unit unit{needed(root, "id"), {}, {}};
+    Unit unit{needed(root, "id"), {}, {}, {}};
     for (const XmlElement& section : root.children) {
         if (section.name != "campaign" && section.name != "freeplay") continue;
         for (const XmlElement& missions : section.children) {
-            if (missions.name == "missions") (section.name == "campaign" ? unit.campaign : unit.freeplay).push_back(offer(missions));
+            if (missions.name == "missions") (section.name == "campaign" ? unit.campaign : unit.freeplay).push_back(offer(missions, unit.listed));
         }
     }
     return unit;

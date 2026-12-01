@@ -191,6 +191,12 @@ struct Inside {
 // A person or vehicle the player may select. The session gives it to squad members and squad
 // vehicles at spawn; SetSelectable changes it.
 struct Selectable {};
+// A person's traits, as the map's traits dialog or its prototype gives them.
+struct Traits {
+    // The scripts' ROLE_ value: the map's per-object role, else the prototype's Role; -1 if
+    // neither gives one.
+    std::int32_t role = -1;
+};
 
 // A person or vehicle following the path the map gives it, while its action queue is empty.
 struct PathFollow {
@@ -224,6 +230,7 @@ struct Saved {
     std::optional<Cabin> cabin;
     std::optional<Inside> inside;
     bool selectable = false;
+    std::optional<Traits> traits;
 };
 
 // What a script callback changed, so that a callback that fails can be undone. Spawn, action and

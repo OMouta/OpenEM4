@@ -20,11 +20,12 @@ std::string seconds(std::int64_t ms) {
 void touch(World& world, Entity entity) {
     if (!world.journal || world.journal->entities.contains(entity)) return;
     const Registry& registry = world.registry;
-    Saved saved{registry.get<Identity>(entity), registry.get<Position>(entity), {}, {}, {}, {}, registry.all_of<Selectable>(entity)};
+    Saved saved{registry.get<Identity>(entity), registry.get<Position>(entity), {}, {}, {}, {}, registry.all_of<Selectable>(entity), {}};
     if (const auto* commands = registry.try_get<Commands>(entity)) saved.commands = *commands;
     if (const auto* actions = registry.try_get<Actions>(entity)) saved.actions = *actions;
     if (const auto* cabin = registry.try_get<Cabin>(entity)) saved.cabin = *cabin;
     if (const auto* inside = registry.try_get<Inside>(entity)) saved.inside = *inside;
+    if (const auto* traits = registry.try_get<Traits>(entity)) saved.traits = *traits;
     world.journal->entities.emplace(entity, std::move(saved));
 }
 
@@ -1375,6 +1376,8 @@ std::size_t rollback(World& world) {
         else registry.remove<Inside>(entity);
         if (saved.selectable) registry.emplace_or_replace<Selectable>(entity);
         else registry.remove<Selectable>(entity);
+        if (saved.traits) registry.emplace_or_replace<Traits>(entity, *saved.traits);
+        else registry.remove<Traits>(entity);
         // A body goes back with its object, as SetPosition or getting out moved it.
         if (world.collision && registry.all_of<Body>(entity)) carry(world, entity);
     }

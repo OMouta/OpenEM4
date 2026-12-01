@@ -24,10 +24,13 @@ struct UnitOffer {
 };
 
 // A unit: its ID, and the blocks of its campaign and freeplay sections. Not read: speed, count,
-// equipment and sendmode, and a person's prototypes at levels 1 to 3 and its alternative.
+// equipment and sendmode.
 struct Unit {
     std::string id;
     std::vector<UnitOffer> campaign, freeplay;
+    // Every prototype its blocks name, at any level and with the female alternatives, each once,
+    // in file order: what makes a person one of the unit's kind (T08 item 3 (c)).
+    std::vector<std::string> listed;
 };
 
 // Throws Error for a root other than <unit> without an id, or a value that is not a whole number.

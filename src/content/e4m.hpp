@@ -25,6 +25,10 @@ struct E4mObject {
     // For vehicles and persons, the name of the path they follow, or empty. A few name a path
     // their map does not hold.
     std::string path;
+    // For persons, the editor's per-object Role, the form of the record's behaviour block: 1
+    // civilian, 2 squad, 3 gangster, 4 drowning, 5 animal, as the scripts' ROLE_ values (T08 item
+    // 3 (c)). 0 for other objects.
+    std::uint32_t role = 0;
 };
 
 // A named outline or line drawn in the editor, such as a water body or a path.

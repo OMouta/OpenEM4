@@ -142,6 +142,29 @@ constexpr std::pair<std::string_view, std::int32_t> vehicle_types[]{
     {"VT_THW_FGRT_BH", 102},     {"VT_FIREFIGHTERS_GTF", 200},    {"VT_POLICE_GTW", 300},       {"VT_AMBULANCE_TRANSEVAC", 400},
 };
 
+// The kinds of squad member Data names three times over: its 13 personnel unit files, the crew of
+// Specs/vehicles.xml and the PT_ values its EnterCar switches on, here as unit ID and PT_ name. No
+// prototype field separates them. A person is of the kind whose unit file lists its prototype,
+// by Data's unit IDs; any other person, the mods' own members among them, is PT_NOSQUAD (chosen
+// without evidence, probe 30; T08 item 3 (c) gives what speaks for and against it). The values
+// are this host's own: scripts compare them only by name.
+constexpr std::pair<std::string_view, std::string_view> person_types[]{
+    {"", "PT_NOSQUAD"},
+    {"DOCTOR", "PT_DOCTOR"},
+    {"PARAMEDICS", "PT_PARAMEDIC"},
+    {"DOG LEADER", "PT_LEADERRESCUEDOG"},
+    {"FIREFIGHTER", "PT_FIREFIGHTER_NORMAL"},
+    {"FIREFIGHTERMASK", "PT_FIREFIGHTER_MASK"},
+    {"FIREFIGHTERABC", "PT_FIREFIGHTER_ABC"},
+    {"DIVER", "PT_DIVER"},
+    {"POLICEMAN", "PT_POLICEMEN"},
+    {"SHOOTER", "PT_SHOOTER"},
+    {"SHARP SHOOTER", "PT_SHARPSHOOTER"},
+    {"SCOUT", "PT_SCOUT"},
+    {"PROFILER", "PT_PSYCHOLOGIST"},
+    {"ENGINEER", "PT_ENGINEER"},
+};
+
 // The engine's action names, which IsCurrentAction takes, for the actions this world has, in the
 // order of Action::Type. Execute and delete owner end as they start; no script names them.
 constexpr std::string_view action_names[]{"EActionMove", "EActionWait", "", "", "EActionEnterCar", "EActionLeaveCar", "EActionTurnTo"};
@@ -274,6 +297,9 @@ struct Session::State {
         content::Unit unit;
     };
     std::vector<UnitFile> units;
+    // Each lower-case prototype a personnel unit file lists, with the ID of the first file to list
+    // it in read order: what makes a person of a kind (person_types).
+    std::map<std::string, std::string> kinds;
     bool freeplay = true;
     std::uint32_t mission_index = 0;
     // In freeplay, how many vehicles of each prototype the base holds, by lower-case prototype.
@@ -761,6 +787,26 @@ struct Session::State {
         callback(*mission, mission_object, std::string(method), {handle_of(entity)}, label(world, entity));
     }
 
+    // A person's traits: its role is the map's per-object role where the map places it, else its
+    // prototype's Role.
+    Traits traits_of(const std::string& prototype, std::uint32_t map_role) {
+        Traits traits;
+        if (map_role >= 1 && map_role <= 5) traits.role = static_cast<std::int32_t>(map_role);
+        else if (const std::optional<std::int32_t> role = prototype_of(prototype).role) traits.role = *role;
+        return traits;
+    }
+
+    // The index into person_types of a person's kind: that of the first personnel unit file to
+    // list its prototype, by Data's unit IDs compared without case, else PT_NOSQUAD.
+    std::int32_t person_type(Entity entity) const {
+        const auto found = kinds.find(lower(world.registry.get<Identity>(entity).prototype));
+        if (found == kinds.end()) return 0;
+        for (std::size_t i = 1; i < std::size(person_types); ++i) {
+            if (lower(person_types[i].first) == lower(found->second)) return static_cast<std::int32_t>(i);
+        }
+        return 0;
+    }
+
     // An object made at a point from a prototype, with its commands, class, seats, body and
     // whether the player may select it, under the next ID after the map's.
     Entity create(Kind kind, const std::string& prototype, std::string name, Vec3 at, const std::array<float, 9>& rotation) {
@@ -770,6 +816,7 @@ struct Session::State {
         const Entity entity = spawn(world, std::move(identity), at, std::move(held));
         note(world, "create " + label(world, entity) + " from " + prototype + " at " + text(at));
         if (kind == Kind::vehicle) world.registry.emplace<Cabin>(entity, cabin_of(prototype));
+        if (kind == Kind::person) world.registry.emplace<Traits>(entity, traits_of(prototype, 0));
         if (squad(prototype, kind)) world.registry.emplace<Selectable>(entity);
         if (world.collision) {
             if (const std::optional<std::uint32_t> shape = shape_for(prototype, kind)) embody(world, entity, *shape, rotation);
@@ -801,6 +848,9 @@ struct Session::State {
                         content::Unit unit = content::read_unit(content::read_file(content::find_logical(roots, logical)));
                         const bool vehicle = std::string_view(kind) == "Vehicles";
                         ++counts[vehicle];
+                        if (!vehicle) {
+                            for (const std::string& prototype : unit.listed) kinds.try_emplace(lower(prototype), unit.id);
+                        }
                         units.push_back({logical, vehicle, std::move(unit)});
                     } catch (const content::Error& error) {
                         note(world, "unit file " + logical + " not read: " + error.what());
@@ -1028,6 +1078,7 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
         ++counts[static_cast<int>(kind)];
         const Entity entity = spawn(world, Identity{.kind = kind, .map_id = placed.id, .name = placed.name, .prototype = placed.prototype, .mover = {}}, placed.position, std::move(commands));
         if (kind == Kind::vehicle) world.registry.emplace<Cabin>(entity, cabin_of(placed.prototype));
+        if (kind == Kind::person) world.registry.emplace<Traits>(entity, traits_of(placed.prototype, placed.role));
         if ((kind == Kind::person || kind == Kind::vehicle) && squad(placed.prototype, kind)) world.registry.emplace<Selectable>(entity);
         placed_all.emplace_back(entity, &placed);
         if (kind == Kind::person || kind == Kind::vehicle) movers.emplace_back(entity, &placed);
@@ -1170,6 +1221,7 @@ void Session::State::unload_world() {
     std::vector<std::vector<Handle>>().swap(person_lists);
     std::vector<std::vector<Handle>>().swap(object_lists);
     std::vector<UnitFile>().swap(units);
+    kinds.clear();
     std::vector<Call>().swap(calls);
     base.clear();
     freeplay = true;
@@ -1254,6 +1306,9 @@ void Session::State::register_host() {
     for (const auto& [name, role] : {std::pair{"ROLE_CIVILIAN", 1}, std::pair{"ROLE_SQUAD", 2}, std::pair{"ROLE_GANGSTER", 3}, std::pair{"ROLE_DROWNING", 4}, std::pair{"ROLE_ANIMAL", 5}}) {
         host.add_constant(name, role);
     }
+    // A person's kind, which scripts keep in variables of this type.
+    host.add_enum("PersonType");
+    for (std::size_t i = 0; i < std::size(person_types); ++i) host.add_constant(person_types[i].second, static_cast<std::int32_t>(i));
     // GetObjectType's values, this host's own: scripts compare them only by name.
     enumeration(host, {"TYPE_OBJECT", "TYPE_HOUSE", "TYPE_OPEN_HOUSE", "TYPE_VEHICLE", "TYPE_PERSON"}, 1);
 
@@ -1507,11 +1562,33 @@ void Session::State::register_host() {
         const Entity entity = self(call);
         return world.registry.all_of<PathFollow>(entity) && !world.registry.all_of<Inside>(entity);
     });
+    // The map's per-object role where the map places the person, else its prototype's Role. Only
+    // a person has one.
     add("int Person::GetRole()", [this](HostCall& call) -> Value {
-        const Identity& identity = world.registry.get<Identity>(self(call));
-        const Prototype& read = prototype_of(identity.prototype);
-        if (!read.role) throw HostError("prototype " + identity.prototype + " gives no Role" + (read.error.empty() ? "" : ": " + read.error));
-        return *read.role;
+        const Entity entity = self(call);
+        const Traits* traits = world.registry.try_get<Traits>(entity);
+        if (!traits || traits->role < 0) {
+            const Identity& identity = world.registry.get<Identity>(entity);
+            const Prototype& read = prototype_of(identity.prototype);
+            throw HostError(label(world, entity) + " has no role: prototype " + identity.prototype + " gives no Role" + (read.error.empty() ? "" : ": " + read.error));
+        }
+        return traits->role;
+    });
+    add("PersonType Person::GetPersonType()", [this](HostCall& call) -> Value { return person_type(self(call)); });
+    // A paramedic team is the PARAMEDICS unit's kind (chosen without evidence with person_types,
+    // probe 30).
+    add("bool Person::IsParamedicTeam()", [this](HostCall& call) -> Value { return person_types[static_cast<std::size_t>(person_type(self(call)))].second == "PT_PARAMEDIC"; });
+    // A civil car is a vehicle that is no squad vehicle: its TaskType is VT_NOSQUAD, VT_TAXI,
+    // VT_BUS, VT_DRIVERCAR or none (chosen without evidence, probe 30).
+    add("bool Vehicle::IsCivilCar()", [this](HostCall& call) -> Value {
+        const Entity entity = vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle");
+        return !squad(world.registry.get<Identity>(entity).prototype, Kind::vehicle);
+    });
+    // The hint the HUD would show and speak. No script uses anything it returns, so it is traced
+    // and nothing more (chosen: the HUD, hints and speech are T09's).
+    add("void Mission::PlayHint(const char*)", [this](HostCall& call) -> Value {
+        note(world, "hint '" + std::string(call.text(0)) + "'");
+        return {};
     });
     // Whether the prototype's animations element lists the name. Scripts ask only for "bark" and
     // "attack", which dog and animal prototypes list; the adult animations persons share from
@@ -2285,6 +2362,7 @@ std::string Session::capture() const {
                identity.prototype + "' at " + bits(registry.get<Position>(entity).value);
         if (identity.mover) out += " class " + std::to_string(static_cast<int>(*identity.mover));
         if (registry.all_of<Selectable>(entity)) out += " selectable";
+        if (const auto* traits = registry.try_get<Traits>(entity); traits && traits->role >= 0) out += " role " + std::to_string(traits->role);
         if (const auto* faces = registry.try_get<Faces>(entity)) out += " facing " + bits(faces->value[0]) + " " + bits(faces->value[1]);
         if (const auto* inside = registry.try_get<Inside>(entity)) out += " inside " + spawn_of(inside->vehicle) + (inside->transport ? " transport" : " passenger");
         const auto* cabin = registry.try_get<Cabin>(entity);

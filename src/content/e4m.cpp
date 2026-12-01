@@ -369,9 +369,11 @@ void skip_closing_data(ByteReader& reader) {
 }
 
 // What follows the shared part of an object record depends on the object's type. Each form
-// starts with its own version number. Returns the path a vehicle or person follows.
-std::string type_data(ByteReader& reader, std::uint32_t type) {
-    std::string path;
+// starts with its own version number. Sets the path a vehicle or person follows and a person's
+// role.
+void type_data(ByteReader& reader, E4mObject& object) {
+    const std::uint32_t type = object.type;
+    std::string& path = object.path;
     switch (type) {
     case 2:
     case 4:
@@ -395,8 +397,11 @@ std::string type_data(ByteReader& reader, std::uint32_t type) {
         wide(reader);
         expect_version(reader, 0x101, "person behaviour");
         // Five behaviour forms occur in the installed maps. Their lengths were found by reading
-        // every person in 58 maps; their fields are not decoded.
-        switch (const std::uint32_t behaviour = reader.u32()) {
+        // every person in 58 maps; their fields are not decoded. The form is the editor's
+        // per-object Role: it differs from the prototype's Role on 227 of the 9,285 persons, as
+        // on m03's dealers, gangsters of civilian prototypes.
+        object.role = reader.u32();
+        switch (const std::uint32_t behaviour = object.role) {
         case 1:
         case 2:
         case 5:
@@ -415,7 +420,6 @@ std::string type_data(ByteReader& reader, std::uint32_t type) {
     default:
         reader.fail("object type " + std::to_string(type) + " is not supported");
     }
-    return path;
 }
 
 E4mObject object(ByteReader& reader) {
@@ -456,7 +460,7 @@ E4mObject object(ByteReader& reader) {
     reader.skip(2);
     wide(reader);
 
-    result.path = type_data(reader, result.type);
+    type_data(reader, result);
     return result;
 }
 }

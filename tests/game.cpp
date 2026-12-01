@@ -4139,7 +4139,7 @@ TEST_CASE("A person walks to a vehicle's door, turns, gets in, rides with it and
     CHECK(global(session.capture(), "gFree") == "gFree = int 2");
     CHECK(global(session.capture(), "gCar") == "gCar = int -1");
     std::string capture = session.capture();
-    CHECK(capture.find("entity 1 person #701 'driver' 'mod:Prototypes/driver.e4p' at 43fa0000 00000000 c4438000 selectable facing bf19999a 3f4ccccd inside 4 passenger") != std::string::npos);
+    CHECK(capture.find("entity 1 person #701 'driver' 'mod:Prototypes/driver.e4p' at 43fa0000 00000000 c4438000 selectable role 2 facing bf19999a 3f4ccccd inside 4 passenger") != std::string::npos);
     CHECK(capture.find(" inside 4 passenger commands") != std::string::npos);
     CHECK(capture.find("  occupants passengers 1 2 transports\n") != std::string::npos);
 
@@ -4625,4 +4625,110 @@ TEST_CASE("Installed maps join their streets into one network, and a vehicle dri
                 "39.450 go on #15434 'Unnamed'",
                 "40.000 finish #15434 'Unnamed' action 1 move at (2600.00, -2700.00, -782.00)",
             });
+}
+
+namespace {
+// Written for these tests: personnel unit files under two of Data's unit IDs and one of a mod's
+// own, a person of each, a squad member of no unit, and a civilian prototype the map makes a
+// gangster; a command reading their kinds and roles, and one that plays a hint and asks whether
+// its target is a civil car.
+constexpr std::string_view kind_orders = R"(
+int gType;
+bool gTeam;
+int gRole;
+bool gCivil;
+object Ask : CommandScript
+{
+	Ask() { SetValidTargets(ACTOR_PERSON); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Person p(Caller);
+		Person t(Target);
+		PersonType type = p.GetPersonType();
+		gType = 0;
+		if (type == PT_DOCTOR) gType = 1;
+		else if (type == PT_PARAMEDIC) gType = 2;
+		else if (type == PT_NOSQUAD) gType = 3;
+		gTeam = p.IsParamedicTeam();
+		gRole = t.GetRole();
+	}
+};
+object Hint : CommandScript
+{
+	Hint() { SetValidTargets(ACTOR_VEHICLE); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Vehicle v(Target);
+		gCivil = v.IsCivilCar();
+		Mission::PlayHint("HINT_TEST");
+	}
+};
+)";
+
+void prepare_kinds(const Root& root) {
+    root.write("Game/Command/kinds.script", kind_orders);
+    const auto personnel = [&](std::string_view folder, std::string_view id, std::string_view levels) {
+        put(root, "Units/Personnel/Test/" + std::string(folder) + "/unit.xml",
+            "<unit id=\"" + std::string(id) + "\">\n<freeplay><missions value=\"22\"><prototypes>" + std::string(levels) +
+                "</prototypes><price value=\"25\" /><space value=\"1\" /></missions></freeplay>\n</unit>\n");
+    };
+    personnel("010DOCTOR", "DOCTOR",
+              "<prototype name=\"mod:Prototypes/medic.e4p\" alternative=\"mod:Prototypes/medic_f.e4p\" level=\"0\"/>"
+              "<prototype name=\"mod:Prototypes/medic_up.e4p\" level=\"2\"/>");
+    personnel("020TEAM", "PARAMEDICS", "<prototype name=\"mod:Prototypes/team.e4p\" level=\"0\"/>");
+    personnel("030BEARERS", "BEARERS", "<prototype name=\"mod:Prototypes/bearers.e4p\" level=\"0\"/>");
+    for (const char* name : {"medic", "medic_f", "medic_up", "team", "bearers", "loner"}) {
+        put(root, std::string("Prototypes/") + name + ".e4p", unit_file(std::string("mod:Prototypes/") + name + ".e4p", {{"Role", 2}}));
+    }
+    put(root, "Prototypes/thug.e4p", unit_file("mod:Prototypes/thug.e4p", {{"Role", 1}}));
+    put(root, "Prototypes/cab.e4p", unit_file("mod:Prototypes/cab.e4p", {{"TaskType", 25}}));
+    put(root, "Prototypes/rescuer.e4p", unit_file("mod:Prototypes/rescuer.e4p", {{"TaskType", 7}}));
+}
+
+content::E4mMap kinds_map() {
+    content::E4mMap map = yard();
+    map.objects.clear();
+    std::uint32_t id = 900;
+    for (const char* name : {"medic", "medic_f", "medic_up", "team", "bearers", "loner", "thug"}) {
+        content::E4mObject person = placed(16, ++id, name, {static_cast<float>(id - 900) * 100, 0, -782});
+        person.commands = {"Ask"};
+        person.role = std::string_view(name) == "thug" ? 3 : 2;
+        map.objects.push_back(person);
+    }
+    map.objects.push_back(placed(8, 910, "cab", {0, 500, -782}));
+    map.objects.push_back(placed(8, 911, "rescuer", {500, 500, -782}));
+    return map;
+}
+}
+
+TEST_CASE("A person is of the kind whose unit file lists its prototype, by Data's unit IDs, and the map gives each person its role") {
+    const Root root("openem4-game-kinds");
+    prepare_kinds(root);
+    game::Session session({root.path}, kinds_map(), "freeplay");
+    session.load_commands();
+    const auto ask = [&](std::string_view caller) {
+        issue_now(session, "Ask", caller, "thug");
+        REQUIRE_FALSE(session.failed());
+        const std::string capture = session.capture();
+        return global(capture, "gType") + ", " + global(capture, "gTeam");
+    };
+    // Any level and the female alternative of a unit's prototypes; a paramedic team is the
+    // PARAMEDICS unit's kind; a unit of another ID and a prototype no unit lists are no kind.
+    CHECK(ask("medic") == "gType = int 1, gTeam = false");
+    CHECK(ask("medic_f") == "gType = int 1, gTeam = false");
+    CHECK(ask("medic_up") == "gType = int 1, gTeam = false");
+    CHECK(ask("team") == "gType = int 2, gTeam = true");
+    CHECK(ask("bearers") == "gType = int 3, gTeam = false");
+    CHECK(ask("loner") == "gType = int 3, gTeam = false");
+    // The civilian prototype is a gangster where the map says so, and the capture writes roles.
+    CHECK(global(session.capture(), "gRole") == "gRole = int 3");
+    CHECK(session.capture().find("'thug' 'mod:Prototypes/thug.e4p' at ") != std::string::npos);
+    CHECK(session.capture().find(" role 3 commands 'Ask'") != std::string::npos);
+
+    const std::size_t before = session.world().trace.size();
+    issue_now(session, "Hint", "medic", "cab");
+    CHECK(global(session.capture(), "gCivil") == "gCivil = true");
+    CHECK(with_word(lines_from(session.world(), before, false), "hint 'HINT_TEST'").size() == 1);
+    issue_now(session, "Hint", "medic", "rescuer");
+    CHECK(global(session.capture(), "gCivil") == "gCivil = false");
 }
