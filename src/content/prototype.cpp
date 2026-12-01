@@ -210,16 +210,16 @@ bool plays_once(const E4pFile& prototype, std::string_view animation) {
     return false;
 }
 
-PrototypeTree load_prototype_tree(Roots roots, std::string_view logical) {
-    PrototypeTree tree{.root = load_prototype(roots, logical), .children = {}, .unloaded_children = {}};
-    for (const E4pElement& group : tree.root.prototype.root.children) {
+std::vector<ChildPlacement> child_placements(const E4pFile& prototype, std::string_view logical) {
+    std::vector<ChildPlacement> children;
+    for (const E4pElement& group : prototype.root.children) {
         for (const E4pElement& entry : group.children) {
             const E4pValue* filename = entry.name == "Child" ? entry.attribute("Filename") : nullptr;
             const std::string* reference = filename ? std::get_if<std::string>(filename) : nullptr;
             if (!reference || reference->empty()) continue;
 
             const std::string context = std::string(logical) + ": " + group.name + " child " + *reference;
-            PrototypeChild child{.group = group.name, .reference = *reference, .position = {}, .rotation = {}, .assets = {}};
+            ChildPlacement child{.group = group.name, .reference = *reference, .position = {}, .rotation = {}};
             child.position = {number_attribute(entry, "PosX", context), number_attribute(entry, "PosY", context),
                               number_attribute(entry, "PosZ", context)};
 
@@ -236,16 +236,22 @@ PrototypeTree load_prototype_tree(Roots roots, std::string_view logical) {
                 ++count;
             }
             if (count != child.rotation.size()) throw Error(context + " has no Rotation of nine numbers");
+            children.push_back(std::move(child));
+        }
+    }
+    return children;
+}
 
-            // A child that cannot be loaded, such as a particle effect named without a path, is
-            // recorded and left out. The parent still loads.
-            try {
-                child.assets = load_prototype(roots, *reference);
-            } catch (const Error& error) {
-                tree.unloaded_children.push_back(std::string(logical) + ": " + group.name + " child " + error.what());
-                continue;
-            }
-            tree.children.push_back(std::move(child));
+PrototypeTree load_prototype_tree(Roots roots, std::string_view logical) {
+    PrototypeTree tree{.root = load_prototype(roots, logical), .children = {}, .unloaded_children = {}};
+    for (ChildPlacement& placement : child_placements(tree.root.prototype, logical)) {
+        // A child that cannot be loaded, such as a particle effect named without a path, is
+        // recorded and left out. The parent still loads.
+        try {
+            PrototypeAssets assets = load_prototype(roots, placement.reference);
+            tree.children.push_back({std::move(placement), std::move(assets)});
+        } catch (const Error& error) {
+            tree.unloaded_children.push_back(std::string(logical) + ": " + placement.group + " child " + error.what());
         }
     }
     return tree;

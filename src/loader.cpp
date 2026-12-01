@@ -10,9 +10,11 @@
 #include <cstring>
 #include <exception>
 #include <map>
+#include <memory>
 #include <set>
 #include <string_view>
 #include <utility>
+#include <variant>
 
 namespace load {
 namespace {
@@ -121,9 +123,26 @@ struct Loader {
         return number;
     }
 
+    // Attached prototypes by logical path, each loaded once: on LA Mod's freeplay 1,975 children
+    // name 630 prototypes, such as wheels, doors and effects. One that fails is kept as its message.
+    // Placed prototypes are loaded for each animation they are placed with; few are.
+    using Assets = std::shared_ptr<const content::PrototypeAssets>;
+    std::map<std::string, std::variant<Assets, std::string>> children;
+    struct Child {
+        content::ChildPlacement placement;
+        Assets assets;
+    };
+    struct Tree {
+        Assets root;
+        std::vector<Child> children;
+        std::vector<std::string> unloaded_children;  // One message per child that failed to load.
+    };
+
+    Assets child(const std::string& logical);
+    Tree tree(const std::string& logical);
     Decoded texture_for(const content::TextureFile& file);
     std::size_t tga_texture(const std::filesystem::path& file);
-    std::size_t add_model(const content::PrototypeTree& tree, const content::VmoFile* shared, std::string_view animation);
+    std::size_t add_model(const Tree& tree, const content::VmoFile* shared, std::string_view animation);
     void add_terrain(const content::MapTerrain& map);
     void add_map(const content::VmoFile* shared);
 };
@@ -196,10 +215,38 @@ std::size_t Loader::tga_texture(const std::filesystem::path& file) {
     return number;
 }
 
-// Loads a prototype with its direct children and returns its model's number. The prototype plays
+Loader::Assets Loader::child(const std::string& logical) {
+    auto found = children.find(logical);
+    if (found == children.end()) {
+        check();
+        try {
+            found = children.emplace(logical, std::make_shared<const content::PrototypeAssets>(content::load_prototype(request.roots, logical))).first;
+        } catch (const content::Error& error) {
+            found = children.emplace(logical, std::string(error.what())).first;
+        }
+    }
+    if (const std::string* error = std::get_if<std::string>(&found->second)) throw content::Error(*error);
+    return std::get<Assets>(found->second);
+}
+
+// As content::load_prototype_tree, with children loaded once.
+Loader::Tree Loader::tree(const std::string& logical) {
+    Tree tree{.root = std::make_shared<const content::PrototypeAssets>(content::load_prototype(request.roots, logical)), .children = {}, .unloaded_children = {}};
+    for (content::ChildPlacement& placement : content::child_placements(tree.root->prototype, logical)) {
+        try {
+            Assets assets = child(placement.reference);
+            tree.children.push_back({.placement = std::move(placement), .assets = std::move(assets)});
+        } catch (const content::Error& error) {
+            tree.unloaded_children.push_back(logical + ": " + placement.group + " child " + error.what());
+        }
+    }
+    return tree;
+}
+
+// Adds a prototype with its direct children and returns its model's number. The prototype plays
 // the named animation, or its default when the name is empty; each child plays its own default.
 // Skeletal models take their animations from the .vmo beside them, then from shared.
-std::size_t Loader::add_model(const content::PrototypeTree& tree, const content::VmoFile* shared, std::string_view animation) {
+std::size_t Loader::add_model(const Tree& tree, const content::VmoFile* shared, std::string_view animation) {
     Model model;
     const auto add = [&](const content::PrototypeAssets& assets, std::string_view name, const scene::Mat4& model_from_part) {
         if (assets.effect) {
@@ -265,8 +312,10 @@ std::size_t Loader::add_model(const content::PrototypeTree& tree, const content:
         const std::size_t indices = shared_buffer(index_buffers, assets.model_file.generic_string(), SDL_GPU_BUFFERUSAGE_INDEX, mesh.indices);
         add_part(model, mesh, vertices, indices, model_from_part, std::move(groups), std::move(animate), std::move(lights));
     };
-    add(tree.root, animation.empty() ? std::string_view(tree.root.default_animation) : animation, scene::Mat4{});
-    for (const content::PrototypeChild& child : tree.children) add(child.assets, child.assets.default_animation, scene::placement(child.position, child.rotation));
+    add(*tree.root, animation.empty() ? std::string_view(tree.root->default_animation) : animation, scene::Mat4{});
+    for (const Child& child : tree.children) {
+        add(*child.assets, child.assets->default_animation, scene::placement(child.placement.position, child.placement.rotation));
+    }
     emit(std::move(model));
     return models++;
 }
@@ -326,7 +375,7 @@ void Loader::add_map(const content::VmoFile* shared) {
             const bool first = prototypes.insert(object.prototype).second;
             std::size_t number = none;
             try {
-                const content::PrototypeTree tree = content::load_prototype_tree(request.roots, object.prototype);
+                const Tree tree = this->tree(object.prototype);
                 if (first) {
                     for (const std::string& message : tree.unloaded_children) ++skipped_children[cause(message)];
                 }
@@ -359,7 +408,7 @@ void load_scene(const Request& request, Queue& queue, std::uint64_t generation) 
     try {
         const std::optional<content::VmoFile> shared = load_shared_animations(request.roots);
         if (request.map.empty()) {
-            const std::size_t model = loader.add_model(content::load_prototype_tree(request.roots, request.prototype), shared ? &*shared : nullptr, request.animation);
+            const std::size_t model = loader.add_model(loader.tree(request.prototype), shared ? &*shared : nullptr, request.animation);
             loader.emit(Place{.model = model, .world_from_model = scene::Mat4{}});
         } else {
             loader.add_map(shared ? &*shared : nullptr);

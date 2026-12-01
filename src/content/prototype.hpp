@@ -84,12 +84,21 @@ inline constexpr std::string_view adult_animations = "mod:Models/Persons/adult_a
 // named it.
 PrototypeAssets load_prototype(Roots roots, std::string_view logical);
 
-// A prototype attached to another, such as a wheel or a door.
-struct PrototypeChild {
+// Where a prototype attaches another, such as a wheel or a door: a Child entry directly under one
+// of its top-level elements.
+struct ChildPlacement {
     std::string group;      // Name of the element that lists it, e.g. "Wheels" or "Doors".
     std::string reference;  // Logical path of the child prototype.
     std::array<float, 3> position;
     std::array<float, 9> rotation;  // The nine values in file order.
+};
+
+// The Child entries of the prototype read from logical, in file order. Throws Error naming the
+// entry without a position or a Rotation of nine numbers.
+std::vector<ChildPlacement> child_placements(const E4pFile& prototype, std::string_view logical);
+
+// A prototype attached to another, loaded.
+struct PrototypeChild : ChildPlacement {
     PrototypeAssets assets;
 };
 
