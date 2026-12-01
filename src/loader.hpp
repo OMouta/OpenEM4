@@ -63,6 +63,7 @@ struct Part {
     // pose the same.
     Animate animate;
     std::vector<scene::Vertex> posed;  // The vertices animate writes before they are uploaded.
+    scene::Box bounds;                 // In the part's space, around every pose. Empty for an effect.
     std::vector<Light> lights;
     // A particle effect has no mesh. Its layers' textures are none where no file was found.
     std::optional<content::Effect> effect;

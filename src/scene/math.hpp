@@ -39,6 +39,34 @@ inline Mat4 operator*(const Mat4& a, const Mat4& b) {
     return result;
 }
 
+// An axis-aligned box, empty until something is added.
+struct Box {
+    Vec3 low{1e30f, 1e30f, 1e30f}, high{-1e30f, -1e30f, -1e30f};
+
+    bool empty() const { return low[0] > high[0]; }
+    void add(Vec3 point) {
+        for (int axis = 0; axis < 3; ++axis) {
+            low[axis] = point[axis] < low[axis] ? point[axis] : low[axis];
+            high[axis] = point[axis] > high[axis] ? point[axis] : high[axis];
+        }
+    }
+    void merge(const Box& box) {
+        if (box.empty()) return;
+        add(box.low);
+        add(box.high);
+    }
+};
+
+// The box around a box's corners moved by a transform, which holds whatever the box held.
+inline Box transformed(const Box& box, const Mat4& transform) {
+    Box result;
+    if (box.empty()) return result;
+    for (int corner = 0; corner < 8; ++corner) {
+        result.add(transform.transform_point({(corner & 1) ? box.high[0] : box.low[0], (corner & 2) ? box.high[1] : box.low[1], (corner & 4) ? box.high[2] : box.low[2]}));
+    }
+    return result;
+}
+
 // Right-handed view matrix. The camera looks along -Z in view space.
 inline Mat4 look_at(Vec3 eye, Vec3 target, Vec3 up) {
     const Vec3 forward = normalized(target - eye);

@@ -13,6 +13,7 @@
 #include "scene/particles.hpp"
 #include "scene/sprite.hpp"
 #include "heap.hpp"
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
@@ -729,6 +730,57 @@ TEST_CASE("A vertex animation offsets the vertices each frame lists and blends b
     REQUIRE(!scene::play_vertex_animation(mesh.vertices, model, "lif", 0.1f, true));
     REQUIRE(!scene::play_vertex_animation(mesh.vertices, model, "open", 0.1f, true));
     REQUIRE(near(vec(mesh.vertices[4].position), {0, 0, 11.31f}));
+}
+
+TEST_CASE("A moving model's bounds hold every pose it takes") {
+    // Rounding can put a pose a hair outside; culling's margin of a unit covers it.
+    const auto inside = [](const scene::Box& box, const float (&point)[3]) {
+        for (int axis = 0; axis < 3; ++axis) {
+            if (point[axis] < box.low[axis] - 1e-3f || point[axis] > box.high[axis] + 1e-3f) return false;
+        }
+        return true;
+    };
+    const content::V3oModel arm = content::read_v3o(bytes_of(arm_text));
+    content::VmoFile file = content::read_vmo(arm_vmo().data);
+    // The upper bone's keys also double lengths. A pose at a key keeps the scale and one between
+    // keys loses it; the bounds hold both.
+    content::VmoAnimation& bend = *std::ranges::find(file.animations, "bend", &content::VmoAnimation::name);
+    for (std::size_t key = 0; key < bend.transforms.size(); key += arm.bones.size()) {
+        for (const int i : {0, 1, 2, 4, 5, 6, 8, 9, 10}) bend.transforms[key][i] *= 2;
+    }
+    for (const content::VmoAnimation& animation : file.animations) {
+        INFO(animation.name);
+        const scene::Box bounds = scene::skeletal_bounds(arm, animation);
+        REQUIRE(bounds.high[0] < 20);
+        std::vector<scene::Vertex> vertices(arm.vertices.size());
+        for (int step = -50; step <= 400; ++step) {
+            scene::skin(vertices, arm, scene::pose_bones(arm, animation, static_cast<float>(step) / 1000, step % 2 == 0));
+            for (const scene::Vertex& vertex : vertices) REQUIRE(inside(bounds, vertex.position));
+        }
+    }
+
+    std::string text(pyramid_text);
+    text.insert(text.find("BOX"),
+                "M, lift0, 200\r\n"
+                "M, lift1, 100\r\n"
+                "A, 5, 0, 0, 400, 0, 256, 0\r\n"
+                "M, lift2, 1\r\n"
+                "A, 5, 0, 0, 400, 0, 256, 0\r\n"
+                "A, 1, 50, 0, 0, 0, 0, 0\r\n"
+                "M, tilt0, 50\r\n"
+                "A, 2, 0, -900, -900, 0, 0, 256\r\n"
+                "M, tilt1, 50\r\n");
+    const content::V3oModel pyramid = content::read_v3o(bytes_of(text));
+    const scene::Box bounds = scene::vertex_animation_bounds(pyramid);
+    REQUIRE(bounds.high[2] == Catch::Approx(11.31f));
+    REQUIRE(bounds.low[2] == Catch::Approx(-9));
+    scene::Mesh mesh = scene::build_mesh(pyramid);
+    for (const std::string_view name : {"lift", "tilt"}) {
+        for (int step = 0; step <= 400; ++step) {
+            REQUIRE(scene::play_vertex_animation(mesh.vertices, pyramid, name, static_cast<float>(step) / 1000, step % 2 == 0));
+            for (const scene::Vertex& vertex : mesh.vertices) REQUIRE(inside(bounds, vertex.position));
+        }
+    }
 }
 
 TEST_CASE("A logical name lists every candidate in search order and selects the first that exists") {

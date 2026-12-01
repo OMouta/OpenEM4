@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -212,6 +213,67 @@ void skin(std::span<Vertex> vertices, const SkinWeights& weights, std::span<cons
         for (int axis = 0; axis < 3; ++axis) vertices[i].position[axis] = sums[i].position[axis] / sums[i].weight;
         set_normal(vertices[i], sums[i].normal);
     }
+}
+
+Box skeletal_bounds(const content::V3oModel& model, const content::VmoAnimation& animation) {
+    const std::size_t bones = model.bones.size();
+    if (bones == 0 || animation.times.empty() || animation.transforms.size() != animation.times.size() * bones) return {};
+    // For each bone chained to the root: at most how much it scales a length, and how far it
+    // moves the origin.
+    std::vector<double> scale(bones), shift(bones);
+    for (std::size_t bone = 0; bone < bones; ++bone) {
+        double most_scale = 1, most_shift = 0;
+        for (std::size_t frame = 0; frame < animation.times.size(); ++frame) {
+            const Rows& m = animation.transforms[frame * bones + bone];
+            // The square of the largest stretch is the largest eigenvalue of M^T M, at most its
+            // largest absolute row sum.
+            double largest = 0;
+            for (int i = 0; i < 3; ++i) {
+                double row = 0;
+                for (int j = 0; j < 3; ++j) {
+                    double product = 0;
+                    for (int k = 0; k < 3; ++k) product += static_cast<double>(m[k * 4 + i]) * m[k * 4 + j];
+                    row += std::abs(product);
+                }
+                largest = std::max(largest, row);
+            }
+            most_scale = std::max(most_scale, std::sqrt(largest));
+            most_shift = std::max(most_shift, std::hypot(static_cast<double>(m[3]), static_cast<double>(m[7]), static_cast<double>(m[11])));
+        }
+        const std::optional<std::uint32_t> parent = model.bones[bone].parent;
+        scale[bone] = (parent ? scale[*parent] : 1) * most_scale;
+        shift[bone] = parent ? scale[*parent] * most_shift + shift[*parent] : most_shift;
+    }
+    const SkinWeights weights = skin_weights(model);
+    std::vector<double> total(weights.vertices), reach(weights.vertices);
+    std::size_t next = 0;
+    for (std::size_t bone = 0; bone < bones; ++bone) {
+        for (; next < weights.bone_ends[bone]; ++next) {
+            const SkinWeights::Weight& weight = weights.weights[next];
+            const Vec3& p = weight.position;
+            total[weight.vertex] += weight.weight;
+            reach[weight.vertex] += std::abs(static_cast<double>(weight.weight)) * (scale[bone] * std::hypot(p[0], p[1], p[2]) + shift[bone]);
+        }
+    }
+    // Vertices without weight keep their place, which the caller's own box holds.
+    double radius = 0;
+    for (std::size_t i = 0; i < weights.vertices; ++i) {
+        if (total[i] > 0) radius = std::max(radius, reach[i] / total[i]);
+    }
+    const auto r = static_cast<float>(radius);
+    return {.low = {-r, -r, -r}, .high = {r, r, r}};
+}
+
+Box vertex_animation_bounds(const content::V3oModel& model) {
+    Box box;
+    for (const content::V3oVertex& vertex : model.vertices) box.add(position_of(vertex.position));
+    for (const content::V3oMuscleFrame& frame : model.muscle_frames) {
+        for (const content::V3oMuscleFrame::Vertex& moved : frame.vertices) {
+            const Vec3 base = position_of(model.vertices[moved.vertex].position), offset = position_of(moved.position);
+            box.add({base[0] + offset[0], base[1] + offset[1], base[2] + offset[2]});
+        }
+    }
+    return box;
 }
 
 bool play_vertex_animation(std::span<Vertex> vertices, const content::V3oModel& model, std::string_view name, float seconds, bool repeat) {

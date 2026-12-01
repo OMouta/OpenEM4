@@ -69,16 +69,19 @@ std::optional<content::VmoFile> load_shared_animations(content::Roots roots) {
     return content::reading(content::adult_animations, [&] { return content::read_vmo(content::read_file(file)); });
 }
 
+// moves holds the poses an animated part takes besides the mesh's own.
 void add_part(Model& model, const scene::Mesh& mesh, std::size_t vertices, std::size_t indices, const scene::Mat4& model_from_part, std::vector<Group> groups,
-              Animate animate = {}, std::vector<Light> lights = {}) {
+              Animate animate = {}, std::vector<Light> lights = {}, const scene::Box& moves = {}) {
+    Part part;
     for (const scene::Vertex& vertex : mesh.vertices) {
+        part.bounds.add({vertex.position[0], vertex.position[1], vertex.position[2]});
         const scene::Vec3 point = model_from_part.transform_point({vertex.position[0], vertex.position[1], vertex.position[2]});
         for (int axis = 0; axis < 3; ++axis) {
             model.low[axis] = std::min(model.low[axis], point[axis]);
             model.high[axis] = std::max(model.high[axis], point[axis]);
         }
     }
-    Part part;
+    part.bounds.merge(moves);
     part.vertices = vertices;
     part.indices = indices;
     part.groups = std::move(groups);
@@ -348,6 +351,7 @@ void ModelDecoder::add(const content::PrototypeAssets& assets, std::string_view 
     scene::Mesh mesh = scene::build_mesh(assets.model);
     if (mesh.indices.empty()) return;
     Animate animate;
+    scene::Box moves;
     // Parts share their vertices with every part drawn from the same file in the same pose, or
     // playing the same animation the same way.
     std::string pose = assets.model_file.generic_string();
@@ -361,6 +365,7 @@ void ModelDecoder::add(const content::PrototypeAssets& assets, std::string_view 
         scene::skin(mesh.vertices, weights, scene::pose_bones(assets.model, *found, 0, repeat));
         if (found->times.size() > 1) {
             pose += repeat ? "|repeats" : "|once";
+            moves = scene::skeletal_bounds(assets.model, *found);
             animate = [source = assets.model, clip = *found, repeat, weights = std::move(weights)](float seconds, std::span<scene::Vertex> vertices) {
                 scene::skin(vertices, weights, scene::pose_bones(source, clip, seconds, repeat));
             };
@@ -368,6 +373,7 @@ void ModelDecoder::add(const content::PrototypeAssets& assets, std::string_view 
     } else if (const bool repeat = !content::plays_once(assets.prototype, name);
                !name.empty() && name != "none" && scene::play_vertex_animation(mesh.vertices, assets.model, name, 0, repeat)) {
         pose += '|' + std::string(name) + (repeat ? "|repeats" : "|once");
+        moves = scene::vertex_animation_bounds(assets.model);
         animate = [source = assets.model, clip = std::string(name), repeat](float seconds, std::span<scene::Vertex> vertices) {
             scene::play_vertex_animation(vertices, source, clip, seconds, repeat);
         };
@@ -388,7 +394,7 @@ void ModelDecoder::add(const content::PrototypeAssets& assets, std::string_view 
     }
     const std::size_t vertices = buffer("vertices|" + pose, SDL_GPU_BUFFERUSAGE_VERTEX, mesh.vertices);
     const std::size_t indices = buffer("indices|" + assets.model_file.generic_string(), SDL_GPU_BUFFERUSAGE_INDEX, mesh.indices);
-    add_part(model, mesh, vertices, indices, model_from_part, std::move(groups), std::move(animate), std::move(lights));
+    add_part(model, mesh, vertices, indices, model_from_part, std::move(groups), std::move(animate), std::move(lights), moves);
 }
 
 // Decodes a prototype with its direct children, the model load.models names at piece. The

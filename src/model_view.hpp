@@ -64,15 +64,17 @@ public:
     };
     UploadStats upload_stats() const;
 
-    // What the last draw had placed and drew. Draw calls are counted as they are issued: one for
-    // each surface of a placed part, and one for each run of sprites, which is a particle layer,
-    // a corona or a light's lit polygons.
+    // What the last draw had placed, drew and left out as out of view. Draw calls are counted as
+    // they are issued: one for each surface of a placed part, and one for each run of sprites,
+    // which is a particle layer, a corona or a light's lit polygons.
     struct DrawStats {
         std::size_t objects = 0;     // Placed, not counting the terrain.
+        std::size_t objects_in_view = 0;  // With a part, layer or light in view.
         std::size_t surfaces[3]{};   // Draw calls by blend: opaque, cut out, blended.
         std::size_t sprites = 0;     // Draw calls.
         std::size_t pipelines = 0;   // Pipelines bound.
         std::size_t particle_layers = 0, particles = 0, coronas = 0, lit = 0;
+        std::size_t culled_parts = 0, culled_layers = 0, culled_lights = 0;  // Lights that are on.
     };
     const DrawStats& draw_stats() const { return drawn_; }
 
@@ -120,7 +122,6 @@ private:
     SDL_GPUTexture* fallback_texture_{};
     SDL_GPUTransferBuffer* pose_staging_{};
     Uint32 pose_staging_size_{};
-    float posed_seconds_ = std::numeric_limits<float>::quiet_NaN();
     SDL_GPUTexture* depth_{};
     SDL_GPUTextureFormat depth_format_{};
     Uint32 depth_width_{}, depth_height_{};
@@ -135,28 +136,49 @@ private:
     std::vector<Copy> copies_;
     Uploaded applied_;
     std::vector<load::Model> models_;
-    // The part that poses each moving vertex buffer, and where its vertices go in the staging.
+    // The part that poses each moving vertex buffer, where its vertices go in the staging, and
+    // the time it last posed them.
     struct Poser {
         std::size_t model, part;
         Uint32 offset;
+        float seconds;
     };
     std::vector<Poser> posers_;
-    std::vector<bool> posed_buffers_;  // By buffer number: whether a poser has it.
-    // A placed effect's layer, simulated for a frame.
+    std::vector<std::size_t> poser_of_buffer_;  // By buffer number, or load::none.
+    std::vector<std::size_t> due_posers_;       // This frame's.
+    std::vector<Instance> instances_;
+    // What each placement draws, in the order placed, with boxes in the world around what it
+    // can draw at any time. A part's box is empty for an effect, whose layers have their own.
+    struct PlacedPart {
+        std::size_t instance, model, part;
+        scene::Mat4 world_from_part;
+        scene::Box bounds;
+    };
+    struct PlacedLayer {
+        std::size_t placed_part, layer;
+        std::uint32_t seed;
+        scene::Box bounds;
+    };
+    struct PlacedLight {
+        std::size_t placed_part, light;
+        scene::Box bounds;
+    };
+    std::vector<PlacedPart> placed_parts_;
+    std::vector<PlacedLayer> placed_layers_;  // Only layers with a texture.
+    std::vector<PlacedLight> placed_lights_;
+    std::vector<char> part_visible_, light_visible_, poser_wanted_;  // This frame's.
+    // A placed layer in view, simulated for a frame.
     struct ParticleLayer {
-        const content::EffectLayer* layer = nullptr;
-        scene::Mat4 world_from_effect;
-        std::uint32_t seed = 0;
+        std::size_t placed = 0;
         std::vector<scene::SpriteVertex> vertices;  // Far to near.
         scene::Vec3 centre{};                       // Of the particles.
         std::size_t particles = 0, first_vertex = 0;
     };
     std::vector<ParticleLayer> layers_;  // Kept between frames for their vertices' memory.
-    std::vector<Instance> instances_;
     scene::Vec3 low_{1e30f, 1e30f, 1e30f}, high_{-1e30f, -1e30f, -1e30f};  // Everything placed, for the clip planes.
     // What framing_camera frames: the terrain if the scene has one, otherwise everything placed.
     scene::Vec3 frame_low_{1e30f, 1e30f, 1e30f}, frame_high_{-1e30f, -1e30f, -1e30f};
-    bool has_ground_{};
+    std::size_t ground_ = load::none;  // The instance that is the terrain.
     UploadStats stats_;
     DrawStats drawn_;
     FrameTimes times_;

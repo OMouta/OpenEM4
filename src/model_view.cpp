@@ -1,4 +1,5 @@
 #include "model_view.hpp"
+#include "scene/visibility.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -177,20 +178,19 @@ void ModelView::apply(load::Item item) {
         buffers_.push_back(created);
         ++applied_.resources;
     } else if (auto* model = std::get_if<load::Model>(&item)) {
-        // Moving parts that arrive are posed at the next draw, each vertex buffer by the first part
-        // that draws from it.
+        // Each moving vertex buffer is posed by the first part that draws from it, at the next draw
+        // that shows one of the parts drawing from it.
         for (std::size_t i = 0; i < model->parts.size(); ++i) {
             load::Part& part = model->parts[i];
             if (!part.animate) continue;
-            if (part.vertices >= posed_buffers_.size()) posed_buffers_.resize(part.vertices + 1);
-            if (posed_buffers_[part.vertices]) {
+            if (part.vertices >= poser_of_buffer_.size()) poser_of_buffer_.resize(part.vertices + 1, load::none);
+            if (poser_of_buffer_[part.vertices] != load::none) {
                 part.animate = nullptr;
                 part.posed = {};
                 continue;
             }
-            posed_buffers_[part.vertices] = true;
-            posers_.push_back({.model = models_.size(), .part = i, .offset = 0});
-            posed_seconds_ = std::numeric_limits<float>::quiet_NaN();
+            poser_of_buffer_[part.vertices] = posers_.size();
+            posers_.push_back({.model = models_.size(), .part = i, .offset = 0, .seconds = std::numeric_limits<float>::quiet_NaN()});
         }
         models_.push_back(std::move(*model));
     } else if (const auto* placed = std::get_if<load::Place>(&item)) {
@@ -273,13 +273,15 @@ void ModelView::clear() {
     applied_ = {};
     models_.clear();
     posers_.clear();
-    posed_buffers_.clear();
-    layers_.clear();
+    poser_of_buffer_.clear();
     instances_.clear();
+    placed_parts_.clear();
+    placed_layers_.clear();
+    placed_lights_.clear();
+    layers_.clear();
     low_ = frame_low_ = {1e30f, 1e30f, 1e30f};
     high_ = frame_high_ = {-1e30f, -1e30f, -1e30f};
-    has_ground_ = false;
-    posed_seconds_ = std::numeric_limits<float>::quiet_NaN();
+    ground_ = load::none;
     stats_ = {};
 }
 
@@ -291,10 +293,13 @@ ModelView::UploadStats ModelView::upload_stats() const {
 }
 
 void ModelView::upload_poses(SDL_GPUCommandBuffer* commands, float seconds) {
+    due_posers_.clear();
     Uint32 total = 0;
-    for (Poser& poser : posers_) {
-        poser.offset = total;
-        total += static_cast<Uint32>(models_[poser.model].parts[poser.part].posed.size() * sizeof(scene::Vertex));
+    for (std::size_t i = 0; i < posers_.size(); ++i) {
+        if (!poser_wanted_[i] || posers_[i].seconds == seconds) continue;
+        due_posers_.push_back(i);
+        posers_[i].offset = total;
+        total += static_cast<Uint32>(models_[posers_[i].model].parts[posers_[i].part].posed.size() * sizeof(scene::Vertex));
     }
     if (total == 0) return;
     if (total > pose_staging_size_) {
@@ -309,17 +314,19 @@ void ModelView::upload_poses(SDL_GPUCommandBuffer* commands, float seconds) {
     // Cycling gives fresh memory and buffers while the GPU may still read the previous frame's.
     auto* memory = static_cast<Uint8*>(SDL_MapGPUTransferBuffer(device_, pose_staging_, true));
     require(memory, "Map pose staging buffer");
-    jobs::parallel_for(scheduler_, posers_.size(), [&](std::size_t i) {
-        load::Part& part = models_[posers_[i].model].parts[posers_[i].part];
+    jobs::parallel_for(scheduler_, due_posers_.size(), [&](std::size_t i) {
+        const Poser& poser = posers_[due_posers_[i]];
+        load::Part& part = models_[poser.model].parts[poser.part];
         part.animate(seconds, part.posed);
-        std::memcpy(memory + posers_[i].offset, part.posed.data(), part.posed.size() * sizeof(scene::Vertex));
+        std::memcpy(memory + poser.offset, part.posed.data(), part.posed.size() * sizeof(scene::Vertex));
     });
     SDL_UnmapGPUTransferBuffer(device_, pose_staging_);
 
     SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
-    for (const Poser& poser : posers_) {
-        const load::Part& part = models_[poser.model].parts[poser.part];
-        const SDL_GPUTransferBufferLocation source{.transfer_buffer = pose_staging_, .offset = poser.offset};
+    for (const std::size_t i : due_posers_) {
+        posers_[i].seconds = seconds;
+        const load::Part& part = models_[posers_[i].model].parts[posers_[i].part];
+        const SDL_GPUTransferBufferLocation source{.transfer_buffer = pose_staging_, .offset = posers_[i].offset};
         const SDL_GPUBufferRegion destination{.buffer = buffers_[part.vertices], .offset = 0, .size = static_cast<Uint32>(part.posed.size() * sizeof(scene::Vertex))};
         SDL_UploadToGPUBuffer(copy, &source, &destination, true);
     }
@@ -329,14 +336,30 @@ void ModelView::upload_poses(SDL_GPUCommandBuffer* commands, float seconds) {
 void ModelView::place(const load::Place& place) {
     const load::Model& source = models_.at(place.model);
     if (source.parts.empty()) return;
+    const std::size_t instance = instances_.size();
     instances_.push_back({.model = place.model, .world_from_model = place.world_from_model});
+    for (std::size_t p = 0; p < source.parts.size(); ++p) {
+        const load::Part& part = source.parts[p];
+        const scene::Mat4 world_from_part = place.world_from_model * part.model_from_part;
+        placed_parts_.push_back({.instance = instance, .model = place.model, .part = p, .world_from_part = world_from_part,
+                                 .bounds = scene::transformed(part.bounds, world_from_part)});
+        for (std::size_t i = 0; part.effect && i < part.effect->layers.size(); ++i) {
+            if (part.effect_textures[i] == load::none) continue;
+            // Each placed layer has its own seed, so that copies of an effect do not move in step.
+            placed_layers_.push_back({.placed_part = placed_parts_.size() - 1, .layer = i, .seed = static_cast<std::uint32_t>((instance * 64 + p) * 16 + i),
+                                      .bounds = scene::effect_layer_bounds(part.effect->layers[i], world_from_part)});
+        }
+        for (std::size_t i = 0; i < part.lights.size(); ++i) {
+            placed_lights_.push_back({.placed_part = placed_parts_.size() - 1, .light = i, .bounds = scene::light_bounds(part.lights[i].light, world_from_part)});
+        }
+    }
     // The terrain replaces whatever was framed before it, and nothing placed after it widens the frame.
     if (place.ground) {
         frame_low_ = {1e30f, 1e30f, 1e30f};
         frame_high_ = {-1e30f, -1e30f, -1e30f};
     }
-    const bool frames = place.ground || !has_ground_;
-    has_ground_ = has_ground_ || place.ground;
+    const bool frames = place.ground || ground_ == load::none;
+    if (place.ground) ground_ = instance;
     for (int corner = 0; corner < 8; ++corner) {
         const scene::Vec3 point = place.world_from_model.transform_point({(corner & 1) ? source.high[0] : source.low[0], (corner & 2) ? source.high[1] : source.low[1],
                                                                           (corner & 4) ? source.high[2] : source.low[2]});
@@ -406,11 +429,6 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
         part += now - mark;
         mark = now;
     };
-    if (seconds != posed_seconds_) {
-        upload_poses(commands, seconds);
-        posed_seconds_ = seconds;
-    }
-    lap(times_.pose);
     if (!depth_ || depth_width_ != width || depth_height_ != height) {
         if (depth_) SDL_ReleaseGPUTexture(device_, depth_);
         SDL_GPUTextureCreateInfo info{};
@@ -424,7 +442,7 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
         require(depth_, "Create depth target");
     }
 
-    drawn_ = {.objects = instances_.size() - (has_ground_ ? 1 : 0)};
+    drawn_ = {.objects = instances_.size() - (ground_ == load::none ? 0 : 1)};
     using scene::operator-;  // Vec3 is a std::array, so lookup does not find it in scene.
     const scene::Vec3 eye = camera.eye();
     const scene::ClipPlanes planes = scene::clip_planes(camera, low_, high_);
@@ -444,37 +462,56 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
         return scene::Vec3{point[0] + offset[0] * step, point[1] + offset[1] * step, point[2] + offset[2] * step};
     };
 
-    // One draw per surface of each placed part. Blended ones are sorted by the centre of their
-    // surface, the smallest unit drawn in one call; their triangles keep the file's order. Each
-    // corona and each light's lit polygons are one more draw.
-    struct PartDraw {
-        const load::Part* part;
-        DrawUniforms uniforms;
-    };
-    struct Draw {
-        std::size_t part_draw;  // The sprite draw instead, for a draw without a group.
-        const load::Group* group;
-    };
-    // Particle layers are simulated on the workers first, in the order they are drawn. Each placed
-    // layer has its own seed, so that copies of an effect do not move in step.
-    std::size_t layer_count = 0;
-    for (std::size_t n = 0; n < instances_.size(); ++n) {
-        const std::vector<load::Part>& parts = models_[instances_[n].model].parts;
-        for (std::size_t p = 0; p < parts.size(); ++p) {
-            for (std::size_t i = 0; parts[p].effect && i < parts[p].effect->layers.size(); ++i) {
-                if (parts[p].effect_textures[i] == load::none) continue;
-                if (layer_count == layers_.size()) layers_.emplace_back();
-                ParticleLayer& layer = layers_[layer_count++];
-                layer.layer = &parts[p].effect->layers[i];
-                layer.world_from_effect = instances_[n].world_from_model * parts[p].model_from_part;
-                layer.seed = static_cast<std::uint32_t>((n * 64 + p) * 16 + i);
-            }
+    // What is in view. Moving vertex buffers are posed only for a part in view that draws them.
+    const scene::Frustum view = scene::frustum(clip_from_world);
+    part_visible_.assign(placed_parts_.size(), 0);
+    poser_wanted_.assign(posers_.size(), 0);
+    std::vector<char> object_in_view(instances_.size());
+    for (std::size_t i = 0; i < placed_parts_.size(); ++i) {
+        const PlacedPart& placed = placed_parts_[i];
+        if (placed.bounds.empty()) continue;
+        if (scene::outside(view, placed.bounds)) {
+            ++drawn_.culled_parts;
+            continue;
         }
+        part_visible_[i] = object_in_view[placed.instance] = 1;
+        const load::Part& part = models_[placed.model].parts[placed.part];
+        if (part.vertices < poser_of_buffer_.size() && poser_of_buffer_[part.vertices] != load::none) poser_wanted_[poser_of_buffer_[part.vertices]] = 1;
     }
-    lap(times_.list);
+    std::size_t layer_count = 0;
+    for (std::size_t i = 0; i < placed_layers_.size(); ++i) {
+        if (scene::outside(view, placed_layers_[i].bounds)) {
+            ++drawn_.culled_layers;
+            continue;
+        }
+        object_in_view[placed_parts_[placed_layers_[i].placed_part].instance] = 1;
+        if (layer_count == layers_.size()) layers_.emplace_back();
+        layers_[layer_count++].placed = i;
+    }
+    light_visible_.assign(placed_lights_.size(), 0);
+    for (std::size_t i = 0; i < placed_lights_.size(); ++i) {
+        const PlacedPart& placed = placed_parts_[placed_lights_[i].placed_part];
+        if (!scene::light_on(models_[placed.model].parts[placed.part].lights[placed_lights_[i].light].light, lights, seconds)) continue;
+        if (scene::outside(view, placed_lights_[i].bounds)) {
+            ++drawn_.culled_lights;
+            continue;
+        }
+        light_visible_[i] = object_in_view[placed.instance] = 1;
+    }
+    for (std::size_t i = 0; i < instances_.size(); ++i) {
+        if (i != ground_ && object_in_view[i]) ++drawn_.objects_in_view;
+    }
+    lap(times_.cull);
+    upload_poses(commands, seconds);
+    lap(times_.pose);
+
+    // Particle layers in view are simulated on the workers first, in the order they are drawn.
     jobs::parallel_for(scheduler_, layer_count, [&](std::size_t i) {
         ParticleLayer& layer = layers_[i];
-        std::vector<scene::Particle> particles = scene::particles_at(*layer.layer, layer.world_from_effect, seconds, layer.seed);
+        const PlacedLayer& placed = placed_layers_[layer.placed];
+        const PlacedPart& part = placed_parts_[placed.placed_part];
+        const content::EffectLayer& effect = models_[part.model].parts[part.part].effect->layers[placed.layer];
+        std::vector<scene::Particle> particles = scene::particles_at(effect, part.world_from_part, seconds, placed.seed);
         // Far to near, so that nearer smoke covers farther smoke.
         std::ranges::sort(particles, std::greater{}, [&](const scene::Particle& particle) {
             const scene::Vec3 offset = particle.position - eye;
@@ -483,7 +520,7 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
         layer.vertices.clear();
         layer.centre = {};
         for (const scene::Particle& particle : particles) {
-            scene::add_billboard(layer.vertices, particle.position, particle.size, particle.angle, right, up, particle.colour, layer.layer->flip_u);
+            scene::add_billboard(layer.vertices, particle.position, particle.size, particle.angle, right, up, particle.colour, effect.flip_u);
             for (int axis = 0; axis < 3; ++axis) layer.centre[axis] += particle.position[axis] / static_cast<float>(particles.size());
         }
         layer.particles = particles.size();
@@ -498,6 +535,17 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
     }
     lap(times_.particles);
 
+    // One draw per surface of each placed part in view. Blended ones are sorted by the centre of
+    // their surface, the smallest unit drawn in one call; their triangles keep the file's order.
+    // Each particle layer, corona and light's lit polygons is one more draw.
+    struct PartDraw {
+        const load::Part* part;
+        DrawUniforms uniforms;
+    };
+    struct Draw {
+        std::size_t part_draw;  // The sprite draw instead, for a draw without a group.
+        const load::Group* group;
+    };
     std::vector<PartDraw> part_draws;
     std::vector<Draw> draws;
     std::vector<scene::DrawKey> keys;
@@ -508,53 +556,56 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
         draws.push_back({.part_draw = sprite_draws.size() - 1, .group = nullptr});
         keys.push_back({.blend = blend, .centre = centre});
     };
-    std::size_t next_layer = 0;
-    for (const Instance& instance : instances_) {
-        for (const load::Part& part : models_[instance.model].parts) {
-            const scene::Mat4 world_from_part = instance.world_from_model * part.model_from_part;
-            for (std::size_t i = 0; part.effect && i < part.effect->layers.size(); ++i) {
-                if (part.effect_textures[i] == load::none) continue;
-                const ParticleLayer& layer = layers_[next_layer++];
-                if (layer.particles == 0) continue;
-                ++drawn_.particle_layers;
-                drawn_.particles += layer.particles;
-                add_sprite_draw(layer.first_vertex, layer.vertices.size(), texture(part.effect_textures[i]),
-                                layer.layer->additive ? scene::Blend::additive : scene::Blend::alpha_blend, layer.centre);
-            }
+    std::size_t next_layer = 0, next_light = 0;
+    for (std::size_t n = 0; n < placed_parts_.size(); ++n) {
+        const PlacedPart& placed = placed_parts_[n];
+        const load::Part& part = models_[placed.model].parts[placed.part];
+        const scene::Mat4& world_from_part = placed.world_from_part;
+        for (; next_layer < layer_count && placed_layers_[layers_[next_layer].placed].placed_part == n; ++next_layer) {
+            const ParticleLayer& layer = layers_[next_layer];
+            if (layer.particles == 0) continue;
+            ++drawn_.particle_layers;
+            drawn_.particles += layer.particles;
+            const std::size_t i = placed_layers_[layer.placed].layer;
+            add_sprite_draw(layer.first_vertex, layer.vertices.size(), texture(part.effect_textures[i]),
+                            part.effect->layers[i].additive ? scene::Blend::additive : scene::Blend::alpha_blend, layer.centre);
+        }
+        if (part_visible_[n]) {
             part_draws.push_back({.part = &part, .uniforms = {.clip_from_model = clip_from_world * world_from_part, .world_from_model = world_from_part}});
             for (const load::Group& group : part.groups) {
                 draws.push_back({.part_draw = part_draws.size() - 1, .group = &group});
                 keys.push_back({.blend = group.material.blend, .centre = world_from_part.transform_point(group.centre)});
             }
-            for (const load::Light& light : part.lights) {
-                if (!scene::light_on(light.light, lights, seconds)) continue;
-                if (light.corona != load::none) {
-                    // Drawn half its width nearer the eye, so that the lamp around it does not cut it.
-                    const scene::Vec3 centre = toward_eye(world_from_part.transform_point(light.light.position), light.light.corona_size / 2);
-                    const std::size_t first = sprite_vertices.size();
-                    scene::add_billboard(sprite_vertices, centre, light.light.corona_size, 0, right, up, {1, 1, 1, 1});
-                    add_sprite_draw(layer_vertices + first, sprite_vertices.size() - first, textures_[light.corona], scene::Blend::additive, centre);
-                    ++drawn_.coronas;
-                }
-                if (light.light.lit_polygons.empty()) continue;
+        }
+        for (; next_light < placed_lights_.size() && placed_lights_[next_light].placed_part == n; ++next_light) {
+            if (!light_visible_[next_light]) continue;
+            const load::Light& light = part.lights[placed_lights_[next_light].light];
+            if (light.corona != load::none) {
+                // Drawn half its width nearer the eye, so that the lamp around it does not cut it.
+                const scene::Vec3 centre = toward_eye(world_from_part.transform_point(light.light.position), light.light.corona_size / 2);
                 const std::size_t first = sprite_vertices.size();
-                scene::Vec3 sum{};
-                float count = 0;
-                for (const content::LitPolygon& polygon : light.light.lit_polygons) {
-                    // Lit polygons lie on the model's surface; a unit toward the eye keeps them in front.
-                    std::vector<scene::Vec3> points;
-                    for (const std::array<float, 3>& point : polygon.points) {
-                        points.push_back(toward_eye(world_from_part.transform_point(point), 1));
-                        for (int axis = 0; axis < 3; ++axis) sum[axis] += points.back()[axis];
-                        ++count;
-                    }
-                    const auto channel = [&](int shift) { return static_cast<float>((polygon.colour >> shift) & 0xFF) / 255; };
-                    scene::add_polygon(sprite_vertices, points, {channel(16), channel(8), channel(0), channel(24)});
-                }
-                add_sprite_draw(layer_vertices + first, sprite_vertices.size() - first, white_texture_, scene::Blend::additive,
-                                {sum[0] / count, sum[1] / count, sum[2] / count});
-                ++drawn_.lit;
+                scene::add_billboard(sprite_vertices, centre, light.light.corona_size, 0, right, up, {1, 1, 1, 1});
+                add_sprite_draw(layer_vertices + first, sprite_vertices.size() - first, textures_[light.corona], scene::Blend::additive, centre);
+                ++drawn_.coronas;
             }
+            if (light.light.lit_polygons.empty()) continue;
+            const std::size_t first = sprite_vertices.size();
+            scene::Vec3 sum{};
+            float count = 0;
+            for (const content::LitPolygon& polygon : light.light.lit_polygons) {
+                // Lit polygons lie on the model's surface; a unit toward the eye keeps them in front.
+                std::vector<scene::Vec3> points;
+                for (const std::array<float, 3>& point : polygon.points) {
+                    points.push_back(toward_eye(world_from_part.transform_point(point), 1));
+                    for (int axis = 0; axis < 3; ++axis) sum[axis] += points.back()[axis];
+                    ++count;
+                }
+                const auto channel = [&](int shift) { return static_cast<float>((polygon.colour >> shift) & 0xFF) / 255; };
+                scene::add_polygon(sprite_vertices, points, {channel(16), channel(8), channel(0), channel(24)});
+            }
+            add_sprite_draw(layer_vertices + first, sprite_vertices.size() - first, white_texture_, scene::Blend::additive,
+                            {sum[0] / count, sum[1] / count, sum[2] / count});
+            ++drawn_.lit;
         }
     }
     lap(times_.list);
