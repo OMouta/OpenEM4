@@ -98,23 +98,33 @@ E4mWater water(ByteReader& reader) {
 
 E4mVirtualObject virtual_object(ByteReader& reader) {
     E4mVirtualObject result{record_start(reader, 64, 0x104, "virtual object")};
-    reader.skip(4);
+    result.height = reader.f32();
     result.terrain = narrow(reader);
     outline(reader, result);
+    // Three flags and an effect name, set exactly when the third flag is. The editor's dialog has
+    // Leave Tracks, Snow Effects and Dust Effects with a dust effect file.
     reader.skip(3);
     narrow(reader);
     return result;
 }
 
-// A mode, one value per segment, the speed and a flag. A path's mode is 2 exactly when its
+// A mode, a lane offset per segment, the speed and a flag. A path's mode is 2 exactly when its
 // outline is closed, and only then does the last point join the first as another segment.
 E4mPath path(ByteReader& reader) {
     E4mPath result{record_start(reader, 256, 0x105, "path")};
     outline(reader, result);
+    if (const std::uint32_t mode = reader.u32(); mode > 3) {
+        reader.back(4);
+        reader.fail("path mode " + std::to_string(mode) + " is not supported");
+    } else {
+        result.mode = static_cast<PathMode>(mode);
+    }
     const std::size_t points = result.points.size();
     const std::size_t segments = result.closed ? points : (points > 0 ? points - 1 : 0);
-    reader.skip(4 + segments * 4);
+    result.lane_offsets.reserve(segments);
+    for (std::size_t i = 0; i < segments; ++i) result.lane_offsets.push_back(reader.f32());
     result.speed = reader.f32();
+    // 0 or 1, 1 on 1,279 of 1,516 paths. The editor's path dialog has one checkbox, Delete at end.
     reader.skip(1);
     return result;
 }
@@ -143,26 +153,68 @@ E4mShape trigger(ByteReader& reader) {
     return result;
 }
 
-// Lines whose meaning is not established, with one value per pair of consecutive points. The one
-// closed line among the installed maps has no value for a closing segment.
-void skip_line(ByteReader& reader) {
-    E4mShape line = record_start(reader, 4096, 0x101, "line");
-    outline(reader, line);
-    reader.skip((line.points.empty() ? 0 : line.points.size() - 1) * 4 + 4);
+// A lane offset per pair of consecutive points, then the water flag.
+E4mStreet street(ByteReader& reader) {
+    E4mStreet result{record_start(reader, 4096, 0x101, "street")};
+    outline(reader, result);
+    const std::size_t segments = result.points.empty() ? 0 : result.points.size() - 1;
+    result.lane_offsets.reserve(segments);
+    for (std::size_t i = 0; i < segments; ++i) result.lane_offsets.push_back(reader.f32());
+    if (const std::uint32_t water = reader.u32(); water > 1) {
+        reader.back(4);
+        reader.fail("street water flag " + std::to_string(water) + " is neither 0 nor 1");
+    } else {
+        result.water = water == 1;
+    }
+    return result;
 }
 
 E4mSpawnPoint spawn_point(ByteReader& reader) {
     const E4mShape start = record_start(reader, 16384, 0x103, "spawn point");
-    E4mSpawnPoint result{.id = start.id, .name = start.name, .path = {}, .prototypes = {}};
-    reader.skip(14);
+    E4mSpawnPoint result{.id = start.id, .name = start.name, .vehicles = false, .path = {}, .prototypes = {}, .speed = 0};
+    if (const std::uint32_t type = reader.u32(); type > 1) {
+        reader.back(4);
+        reader.fail("spawn point type " + std::to_string(type) + " is not supported");
+    } else {
+        result.vehicles = type == 1;
+    }
+    // Two numbers and two flags. The editor's dialog has Interval, Variance, Enabled at start and
+    // Spawn on path; which field is which is not established.
+    reader.skip(10);
     result.path = wide(reader);
-    wide(reader);  // Empty or a second path.
+    wide(reader);  // Empty or a second path. The dialog names a target and an escape path.
     reader.skip(16);
     records(reader, 10, "spawn prototype", [&] {
         result.prototypes.push_back(wide(reader));
-        reader.skip(4);
+        reader.skip(4);  // 1 in 15,448 of 15,481 entries. The dialog lists a probability.
     });
-    reader.skip(8);
+    result.speed = reader.f32();
+    reader.skip(4);  // 3 or 4 on 12 person spawn points, 0 on the rest. The dialog lists a civilian behaviour type.
+    return result;
+}
+
+E4mEntryExit entry_exit(ByteReader& reader) {
+    expect_version(reader, 0x102, "entry or exit point");
+    E4mEntryExit result{};
+    if (const std::uint32_t exit = reader.u32(); exit > 1) {
+        reader.back(4);
+        reader.fail("entry or exit flag " + std::to_string(exit) + " is neither 0 nor 1");
+    } else {
+        result.exit = exit == 1;
+    }
+    if (const std::uint32_t kind = reader.u32(); kind > 2) {
+        reader.back(4);
+        reader.fail("vehicle kind " + std::to_string(kind) + " is not supported");
+    } else {
+        result.kind = static_cast<VehicleKind>(kind);
+    }
+    result.position = {reader.f32(), reader.f32(), reader.f32()};
+    result.direction = {reader.f32(), reader.f32(), reader.f32()};
+    result.length = reader.f32();
+    // 500 on most. Twelve maps, Data's campaign, freeplay and multiplayer maps among them, hold 21
+    // to 23 ground entries numbered from 1 to 24, 101, 200 and 300, which fits the dialog's list
+    // of ground vehicles. What a number names is not established.
+    reader.skip(4);
     return result;
 }
 
@@ -170,10 +222,7 @@ E4mSpawnPoint spawn_point(ByteReader& reader) {
 // light texture.
 void properties(ByteReader& reader, E4mMap& map) {
     for (std::uint32_t& value : map.time_of_day) value = reader.u32();
-    records(reader, 44, "entry or exit point", [&] {
-        expect_version(reader, 0x102, "entry or exit point");
-        reader.skip(40);
-    });
+    records(reader, 44, "entry or exit point", [&] { map.entries_and_exits.push_back(entry_exit(reader)); });
     reader.skip(23);
     map.light_texture = narrow(reader);
 }
@@ -190,11 +239,21 @@ E4mDetailPolygon detail_polygon(ByteReader& reader) {
     return result;
 }
 
-E4mPoint waiting_point(ByteReader& reader) {
+// A direction, the position, the zone's size, a byte that is 1 in every map, the type, the
+// probability, two numbers and the catchment radius. The editor's dialog has Duration and
+// Variance; which of the two numbers is which is not established.
+E4mWaitingPoint waiting_point(ByteReader& reader) {
     const E4mShape start = record_start(reader, 65536, 0x104, "waiting point");
     reader.skip(12);
-    E4mPoint result{.id = start.id, .name = start.name, .position = {reader.f32(), reader.f32(), reader.f32()}};
-    reader.skip(25);
+    E4mWaitingPoint result{};
+    result.id = start.id;
+    result.name = start.name;
+    result.position = {reader.f32(), reader.f32(), reader.f32()};
+    reader.skip(5);
+    result.type = reader.u32();
+    result.probability = reader.f32();
+    reader.skip(8);
+    result.catchment_radius = reader.f32();
     return result;
 }
 
@@ -235,12 +294,19 @@ E4mPoint bridge_point(ByteReader& reader) {
     return result;
 }
 
-E4mShape stopping_point(ByteReader& reader) {
-    E4mShape result = record_start(reader, 524288, 0x102, "stopping point");
+// Two positions and a rotation, the area, a path name, the kind and a flag.
+E4mStoppingPoint stopping_point(ByteReader& reader) {
+    E4mStoppingPoint result{record_start(reader, 524288, 0x102, "stopping point")};
     reader.skip(60);
     outline(reader, result);
-    wide(reader);
-    reader.skip(5);
+    result.path = wide(reader);
+    if (const std::uint32_t kind = reader.u32(); kind > 2) {
+        reader.back(4);
+        reader.fail("stopping point kind " + std::to_string(kind) + " is not supported");
+    } else {
+        result.kind = static_cast<StopKind>(kind);
+    }
+    reader.skip(1);  // 1 on 30 of 31. The editor's dialog has one checkbox, Random halt.
     return result;
 }
 
@@ -455,7 +521,7 @@ E4mMap read_e4m(std::span<const std::byte> data) {
         }
     }
     records(reader, record_min, "trigger", [&] { map.triggers.push_back(trigger(reader)); });
-    records(reader, record_min, "line", [&] { skip_line(reader); });
+    records(reader, record_min, "street", [&] { map.streets.push_back(street(reader)); });
     records(reader, record_min, "spawn point", [&] { map.spawn_points.push_back(spawn_point(reader)); });
     properties(reader, map);
     records(reader, record_min, "detail polygon", [&] { map.detail_polygons.push_back(detail_polygon(reader)); });

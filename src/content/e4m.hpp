@@ -42,11 +42,34 @@ struct E4mWater : E4mShape {
 // An area that sets which moving prototypes may enter it.
 struct E4mVirtualObject : E4mShape {
     std::string terrain;  // A terrain name from Specs/terrain.xml, such as "Road".
+    // The editor's Height for the area, 512 or 200 in most. Accessible areas over deep water, such
+    // as bridge decks, mostly lie above the water's outline z plus its height. How the original
+    // uses it is not established.
+    float height;
 };
+
+// How a person or vehicle follows a path. Stored as 0 to 3 in this order, the editor manual's.
+// Forward runs from the first point to the last and backward from the last to the first. Loop
+// paths are the closed ones.
+enum class PathMode { forward, backward, loop, ping_pong };
 
 // A route for persons and civilian vehicles.
 struct E4mPath : E4mShape {
+    PathMode mode;
+    // For each segment, including the closing one of a closed path, how far to the right of it a
+    // vehicle drives, seen in its direction of travel. Placed vehicles stand there.
+    std::vector<float> lane_offsets;
     float speed;  // Around 2 on the paths persons follow and 6 to 8 on those vehicles follow.
+};
+
+// A street of the network emergency vehicles route on, drawn as its centre line. Vehicles drive
+// on the right, at the lane offset from the line, in either direction. Streets join where an end
+// lies close to another street; nothing stores the junctions.
+struct E4mStreet : E4mShape {
+    // One per pair of consecutive points. The one closed street among the installed maps has
+    // none for its closing segment.
+    std::vector<float> lane_offsets;
+    bool water;  // A waterway for boats.
 };
 
 // A burning object placed on the map in addition to those its prototypes define.
@@ -61,8 +84,23 @@ struct E4mFireObject {
 struct E4mSpawnPoint {
     std::uint32_t id;
     std::string name;
+    bool vehicles;                        // Spawns vehicles; otherwise persons.
     std::string path;                     // Empty or the name of a path on the same map.
     std::vector<std::string> prototypes;  // Logical paths.
+    float speed;                          // The editor's initial speed, usually the path's.
+};
+
+// Where emergency vehicles of a kind enter or leave the map. The kinds are the editor's list.
+enum class VehicleKind { ground, sea, air };
+
+struct E4mEntryExit {
+    bool exit;
+    VehicleKind kind;
+    std::array<float, 3> position;   // On the ground.
+    std::array<float, 3> direction;  // Of travel, a unit vector.
+    // How far along the direction an entering vehicle drives from the position. Exits hold 0 or
+    // values that were never written.
+    float length;
 };
 
 // A texture laid over part of the ground.
@@ -74,11 +112,30 @@ struct E4mAmbientSound : E4mShape {
     std::string sound;  // A file name such as "Rain02.wav".
 };
 
-// A named place on the map, such as a waiting point for persons on paths.
+// A named place on the map, such as a bridge point.
 struct E4mPoint {
     std::uint32_t id;
     std::string name;
     std::array<float, 3> position;
+};
+
+// A place where persons on paths stop, or a landing stage for boats.
+struct E4mWaitingPoint : E4mPoint {
+    // As stored. 6 marks the editor manual's landing stage for the TFMB and 7 that for the FMB.
+    // 0 is on most points; 5 is on points mostly named "gangster" and 8 on points mostly named
+    // "Bench", which the files do not explain further.
+    std::uint32_t type;
+    float probability;  // That a person stops, 0 to 1.
+    // The radius within which a landing stage can be clicked. 100 on every other type.
+    float catchment_radius;
+};
+
+// Where a bus, a taxi or another car stops for persons, in the manual's order.
+enum class StopKind { bus, taxi, halting_car };
+
+struct E4mStoppingPoint : E4mShape {
+    StopKind kind;
+    std::string path;  // "none", or for a halting car the path it follows.
 };
 
 // A camera location that mission scripts move the camera to by name.
@@ -127,17 +184,19 @@ struct E4mMap {
     std::vector<E4mPath> paths;
     std::vector<E4mFireObject> fire_objects;
     std::vector<E4mShape> triggers;  // Areas that report entering objects to the mission script.
+    std::vector<E4mStreet> streets;
     std::vector<E4mSpawnPoint> spawn_points;
     std::array<std::uint32_t, 3> time_of_day;  // Hour, minute and second, as set in the editor.
+    std::vector<E4mEntryExit> entries_and_exits;
     std::string light_texture;                  // A path in Data, such as "Textures/Timegradients/timegradient.tga".
     std::vector<E4mDetailPolygon> detail_polygons;
-    std::vector<E4mPoint> waiting_points;
+    std::vector<E4mWaitingPoint> waiting_points;
     std::vector<E4mAmbientSound> ambient_sounds;
     std::vector<E4mCamera> cameras;
     std::vector<E4mMessageGroup> message_groups;
     std::string default_message_group;  // Not always one of message_groups.
     std::vector<E4mPoint> bridge_points;    // Where a pontoon bridge can be laid.
-    std::vector<E4mShape> stopping_points;  // Areas where buses, taxis and halting cars stop.
+    std::vector<E4mStoppingPoint> stopping_points;
     std::vector<E4mDecal> decals;
 };
 

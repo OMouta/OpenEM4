@@ -1149,17 +1149,18 @@ void map_sections(Bytes& file) {
     outline(file, {{0, 0, -782}, {40, 0, -782}, {40, 30, -782}, {0, 30, -782}}, true);
     file.u8(0).u8(0).u8(1).narrow("cardust01");
 
-    // An open path has a value per segment, a closed one also joins its last point to the first.
+    // A mode, then a lane offset per segment: an open path has one fewer than its points, a closed
+    // one also joins its last point to the first.
     file.u32(3);
     record_start(file, 256, 703, u"Person West", 0x105);
     outline(file, {{10, 10, -782}, {20, 10, -782}, {20, 20, -782}}, false);
-    file.u32(0).f32(1.6f).f32(1.6f).f32(2).u8(1);
+    file.u32(1).f32(1.6f).f32(1.8f).f32(2).u8(1);
     record_start(file, 256, 704, u"Car Circle 01", 0x105);
     outline(file, {{0, 0, -782}, {500, 0, -782}, {500, 400, -782}}, true);
-    file.u32(2).f32(120).f32(120).f32(120).f32(7).u8(1);
+    file.u32(2).f32(120).f32(125).f32(130).f32(7).u8(1);
     record_start(file, 256, 705, u"Unnamed", 0x105);
     outline(file, {}, false);
-    file.u32(0).f32(5).u8(1);
+    file.u32(3).f32(5).u8(0);
 
     // A fire object holds two lists of effects.
     file.u32(1);
@@ -1180,14 +1181,14 @@ void map_sections(Bytes& file) {
     file.f32(100).u32(12).wide(u"mobperson");
     outline(file, {{0, 0, -782}, {80, 0, -782}, {80, 60, -782}, {0, 60, -782}}, true);
 
-    // Lines have a value for each pair of consecutive points, closed or not.
+    // Streets have a lane offset for each pair of consecutive points, closed or not, then the water flag.
     file.u32(2);
     record_start(file, 4096, 708, u"Unnamed", 0x101);
     outline(file, {{0, 0, -782}, {100, 0, -782}, {100, 100, -782}}, false);
     file.f32(200).f32(200).u32(0);
     record_start(file, 4096, 709, u"Hospital Grounds", 0x101);
     outline(file, {{0, 0, -782}, {100, 0, -782}, {100, 100, -782}}, true);
-    file.f32(90).f32(90).u32(1);
+    file.f32(90).f32(95).u32(1);
 
     file.u32(1);
     record_start(file, 16384, 710, u"Car NW 01", 0x103);
@@ -1195,10 +1196,12 @@ void map_sections(Bytes& file) {
     file.u32(2).wide(u"mod:Prototypes/Props/lamp.e4p").f32(0.5f).wide(u"mod:Prototypes/Props/crate.e4p").f32(1);
     file.f32(6).u32(0);
 
-    // Time of day, two entry and exit points, then settings and the light texture.
+    // Time of day, an entry for ground vehicles and an exit for air vehicles, then settings and
+    // the light texture.
     file.u32(16).u32(38).u32(7).u32(2);
     for (const std::uint32_t exit : {0u, 1u}) {
-        file.u32(0x102).u32(exit).u32(0).f32(-6250).f32(-400).f32(-782).f32(1).f32(0).f32(0).f32(exit ? 0.0f : 2500.0f).u32(500);
+        file.u32(0x102).u32(exit).u32(exit ? 2 : 0).f32(-6250).f32(exit ? -100.0f : -400.0f).f32(-782).f32(exit ? -1.0f : 1.0f).f32(0).f32(0);
+        file.f32(exit ? 0.0f : 2500.0f).u32(500);
     }
     file.f32(0.2f).f32(0.3f).f32(0).f32(0).f32(0).u8(0x96).u8(0xA5).u8(0x8C).narrow("Textures/Timegradients/timegradient_cloudy.tga");
 
@@ -1212,7 +1215,9 @@ void map_sections(Bytes& file) {
 
     file.u32(1);
     record_start(file, 65536, 712, u"Market 02", 0x104);
-    file.f32(0).f32(1).f32(0).f32(-4564.5f).f32(-1887.25f).f32(-782).f32(80).u32(1).u8(0).f32(0.7f).f32(10).f32(7).f32(100);
+    // A direction, the position, a size, a byte, the type, the probability, two numbers and the
+    // catchment radius. Type 6 is a landing stage.
+    file.f32(0).f32(1).f32(0).f32(-4564.5f).f32(-1887.25f).f32(-782).f32(80).u8(1).u32(6).f32(0.7f).f32(10).f32(7).f32(345);
 
     file.u32(1);
     record_start(file, 131072, 713, u"rain", 0x101);
@@ -1238,10 +1243,10 @@ void map_sections(Bytes& file) {
     file.f32(5000).f32(3950).f32(-564).f32(5280).f32(4640).f32(-364).f32(358).f32(444).u8(1).u8(2);
 
     file.u32(1);
-    record_start(file, 524288, 715, u"Busstop 5_2", 0x102);
+    record_start(file, 524288, 715, u"Taxi 5_2", 0x102);
     for (const float value : {-4018, 1867, -777, -4184, 2055, -777, 0, -1, 0, 1, 0, 0, 0, 0, 1}) file.f32(value);
     outline(file, {{-3900, 1700, -778}, {-3880, 1800, -778}, {-4100, 1850, -778}, {-4120, 1750, -778}}, true);
-    file.wide(u"none").u32(0).u8(1);
+    file.wide(u"none").u32(1).u8(1);
 
     // Two points and three point lists, the second empty.
     file.f32(366).f32(128).f32(261).f32(81).u32(3);
@@ -1409,16 +1414,23 @@ TEST_CASE("An authored map yields the sections that follow its placed objects") 
     REQUIRE(map.virtual_objects[0].name == "No Cars");
     REQUIRE(map.virtual_objects[0].terrain == "Road");
     REQUIRE(map.virtual_objects[0].points.size() == 4);
+    REQUIRE(map.virtual_objects[0].height == 150);
 
     REQUIRE(map.paths.size() == 3);
     REQUIRE(map.paths[0].name == "Person West");
     REQUIRE_FALSE(map.paths[0].closed);
+    REQUIRE(map.paths[0].mode == content::PathMode::backward);
+    REQUIRE(map.paths[0].lane_offsets == std::vector{1.6f, 1.8f});
     REQUIRE(map.paths[0].speed == 2);
     REQUIRE(map.paths[1].name == "Car Circle 01");
     REQUIRE(map.paths[1].closed);
     REQUIRE(map.paths[1].points.back() == std::array{500.0f, 400.0f, -782.0f});
+    REQUIRE(map.paths[1].mode == content::PathMode::loop);
+    REQUIRE(map.paths[1].lane_offsets == std::vector{120.0f, 125.0f, 130.0f});
     REQUIRE(map.paths[1].speed == 7);
     REQUIRE(map.paths[2].points.empty());
+    REQUIRE(map.paths[2].mode == content::PathMode::ping_pong);
+    REQUIRE(map.paths[2].lane_offsets.empty());
     REQUIRE(map.paths[2].speed == 5);
 
     REQUIRE(map.fire_objects.size() == 1);
@@ -1432,12 +1444,36 @@ TEST_CASE("An authored map yields the sections that follow its placed objects") 
     REQUIRE(map.triggers[0].points[2] == std::array{80.0f, 60.0f, -782.0f});
     REQUIRE(map.triggers[0].closed);
 
+    REQUIRE(map.streets.size() == 2);
+    REQUIRE(map.streets[0].id == 708);
+    REQUIRE(map.streets[0].points.size() == 3);
+    REQUIRE_FALSE(map.streets[0].closed);
+    REQUIRE(map.streets[0].lane_offsets == std::vector{200.0f, 200.0f});
+    REQUIRE_FALSE(map.streets[0].water);
+    REQUIRE(map.streets[1].name == "Hospital Grounds");
+    REQUIRE(map.streets[1].closed);
+    // A closed street has no lane offset for its closing segment.
+    REQUIRE(map.streets[1].lane_offsets == std::vector{90.0f, 95.0f});
+    REQUIRE(map.streets[1].water);
+
     REQUIRE(map.spawn_points.size() == 1);
     REQUIRE(map.spawn_points[0].name == "Car NW 01");
+    REQUIRE(map.spawn_points[0].vehicles);
     REQUIRE(map.spawn_points[0].path == "Car Circle 01");
     REQUIRE(map.spawn_points[0].prototypes == std::vector<std::string>{"mod:Prototypes/Props/lamp.e4p", "mod:Prototypes/Props/crate.e4p"});
+    REQUIRE(map.spawn_points[0].speed == 6);
 
     REQUIRE(map.time_of_day == std::array<std::uint32_t, 3>{16, 38, 7});
+    REQUIRE(map.entries_and_exits.size() == 2);
+    REQUIRE_FALSE(map.entries_and_exits[0].exit);
+    REQUIRE(map.entries_and_exits[0].kind == content::VehicleKind::ground);
+    REQUIRE(map.entries_and_exits[0].position == std::array{-6250.0f, -400.0f, -782.0f});
+    REQUIRE(map.entries_and_exits[0].direction == std::array{1.0f, 0.0f, 0.0f});
+    REQUIRE(map.entries_and_exits[0].length == 2500);
+    REQUIRE(map.entries_and_exits[1].exit);
+    REQUIRE(map.entries_and_exits[1].kind == content::VehicleKind::air);
+    REQUIRE(map.entries_and_exits[1].direction == std::array{-1.0f, 0.0f, 0.0f});
+    REQUIRE(map.entries_and_exits[1].length == 0);
     REQUIRE(map.light_texture == "Textures/Timegradients/timegradient_cloudy.tga");
 
     REQUIRE(map.detail_polygons.size() == 1);
@@ -1449,6 +1485,9 @@ TEST_CASE("An authored map yields the sections that follow its placed objects") 
     REQUIRE(map.waiting_points[0].id == 712);
     REQUIRE(map.waiting_points[0].name == "Market 02");
     REQUIRE(map.waiting_points[0].position == std::array{-4564.5f, -1887.25f, -782.0f});
+    REQUIRE(map.waiting_points[0].type == 6);
+    REQUIRE(map.waiting_points[0].probability == 0.7f);
+    REQUIRE(map.waiting_points[0].catchment_radius == 345);
 
     REQUIRE(map.ambient_sounds.size() == 1);
     REQUIRE(map.ambient_sounds[0].name == "rain");
@@ -1470,8 +1509,10 @@ TEST_CASE("An authored map yields the sections that follow its placed objects") 
     REQUIRE(map.bridge_points[0].position == std::array{5140.0f, 4297.0f, -464.0f});
 
     REQUIRE(map.stopping_points.size() == 1);
-    REQUIRE(map.stopping_points[0].name == "Busstop 5_2");
+    REQUIRE(map.stopping_points[0].name == "Taxi 5_2");
     REQUIRE(map.stopping_points[0].points[2] == std::array{-4100.0f, 1850.0f, -778.0f});
+    REQUIRE(map.stopping_points[0].kind == content::StopKind::taxi);
+    REQUIRE(map.stopping_points[0].path == "none");
 
     REQUIRE(map.decals.size() == 1);
     REQUIRE(map.decals[0].id == 716);
@@ -1521,10 +1562,41 @@ TEST_CASE("An authored map yields the sections that follow its placed objects") 
                             ContainsSubstring("detail polygon 1 of 1: ") && ContainsSubstring("detail triangle entries cannot fit"));
 
         Bytes entry, other_entry;
-        entry.u32(0x102).u32(1).u32(0).f32(-6250);
-        other_entry.u32(0x103).u32(1).u32(0).f32(-6250);
+        entry.u32(0x102).u32(1).u32(2).f32(-6250);
+        other_entry.u32(0x103).u32(1).u32(2).f32(-6250);
         REQUIRE_THROWS_WITH(content::read_e4m(replaced(good, entry, other_entry)),
                             ContainsSubstring("entry or exit point 2 of 2: ") && ContainsSubstring("entry or exit point version 259 is not supported"));
+
+        Bytes kind, other_kind;
+        kind.u32(1).u32(2).f32(-6250);
+        other_kind.u32(1).u32(3).f32(-6250);
+        REQUIRE_THROWS_WITH(content::read_e4m(replaced(good, kind, other_kind)),
+                            ContainsSubstring("entry or exit point 2 of 2: ") && ContainsSubstring("vehicle kind 3 is not supported"));
+
+        Bytes mode, forward, unknown_mode;
+        mode.u32(1).f32(1.6f).f32(1.8f);
+        forward.u32(0).f32(1.6f).f32(1.8f);
+        unknown_mode.u32(4).f32(1.6f).f32(1.8f);
+        REQUIRE(content::read_e4m(replaced(good, mode, forward)).paths[0].mode == content::PathMode::forward);
+        REQUIRE_THROWS_WITH(content::read_e4m(replaced(good, mode, unknown_mode)), ContainsSubstring("path 1 of 3: ") && ContainsSubstring("path mode 4 is not supported"));
+
+        Bytes water, other_water;
+        water.f32(90).f32(95).u32(1);
+        other_water.f32(90).f32(95).u32(2);
+        REQUIRE_THROWS_WITH(content::read_e4m(replaced(good, water, other_water)),
+                            ContainsSubstring("street 2 of 2: ") && ContainsSubstring("street water flag 2 is neither 0 nor 1"));
+
+        Bytes spawn, other_spawn;
+        spawn.u32(1).f32(60).f32(10);
+        other_spawn.u32(2).f32(60).f32(10);
+        REQUIRE_THROWS_WITH(content::read_e4m(replaced(good, spawn, other_spawn)),
+                            ContainsSubstring("spawn point 1 of 1: ") && ContainsSubstring("spawn point type 2 is not supported"));
+
+        Bytes stop, other_stop;
+        stop.wide(u"none").u32(1);
+        other_stop.wide(u"none").u32(3);
+        REQUIRE_THROWS_WITH(content::read_e4m(replaced(good, stop, other_stop)),
+                            ContainsSubstring("stopping point 1 of 1: ") && ContainsSubstring("stopping point kind 3 is not supported"));
 
         Bytes mesh, other_mesh;
         mesh.u32(4).u32(6).u32(2);
@@ -2557,6 +2629,64 @@ TEST_CASE("Terrain rules rate mover classes, and a prototype's TerrainClass sele
     none.text(u"mod:Prototypes/Props/crate.e4p").u32(1);
     none.open(u"Prototype", 0).u32(0);
     REQUIRE_THROWS_WITH(content::mover_class(content::read_e4p(none.data)), ContainsSubstring("mod:Prototypes/Props/crate.e4p has no integer TerrainClass"));
+}
+
+// Needs a lawful installation. Set OPENEM4_GAME_DATA to its Data directory to run it.
+TEST_CASE("The installed maps and terrain rules hold the navigation records counted in T08") {
+    const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
+    if (!data_directory) SKIP("OPENEM4_GAME_DATA is not set");
+    const std::filesystem::path data = data_directory;
+
+    const std::vector<content::TerrainRule> rules = content::read_terrain_rules(content::read_file(data / "Specs/terrain.xml"));
+    REQUIRE(rules.size() == 28);
+    const auto rated = [&](content::MoverClass mover) {
+        return std::ranges::count_if(rules, [&](const content::TerrainRule& rule) { return rule.factors[static_cast<std::size_t>(mover)].has_value(); });
+    };
+    REQUIRE(rated(content::MoverClass::anything) == 5);
+    REQUIRE(rated(content::MoverClass::diver) == 27);
+    REQUIRE(rated(content::MoverClass::car) == 28);
+    REQUIRE(rated(content::MoverClass::traffic) == 28);
+    const content::E4pFile itw = content::read_e4p(content::read_file(data / "Prototypes/Vehicles/Ambulance/itw.e4p"));
+    REQUIRE(content::mover_class(itw) == content::MoverClass::truck);
+
+    // Data's 28 maps; default.e4m lies in a directory of its own and is not read.
+    std::size_t maps = 0, streets = 0, water_streets = 0, closed_paths = 0, vehicle_spawns = 0, person_spawns = 0, entries = 0, entries_driving_in = 0;
+    std::array<std::size_t, 4> modes{};
+    std::array<std::size_t, 3> kinds{}, stops{};
+    std::array<std::size_t, 9> waiting_types{};
+    for (const auto& entry : std::filesystem::directory_iterator(data / "Maps")) {
+        if (entry.path().extension() != ".e4m") continue;
+        const content::E4mMap map = content::read_e4m(content::read_file(entry.path()));
+        ++maps;
+        streets += map.streets.size();
+        water_streets += static_cast<std::size_t>(std::ranges::count(map.streets, true, &content::E4mStreet::water));
+        for (const content::E4mPath& path : map.paths) {
+            ++modes[static_cast<std::size_t>(path.mode)];
+            closed_paths += path.closed;
+        }
+        for (const content::E4mSpawnPoint& spawn : map.spawn_points) ++(spawn.vehicles ? vehicle_spawns : person_spawns);
+        for (const content::E4mEntryExit& point : map.entries_and_exits) {
+            ++kinds[static_cast<std::size_t>(point.kind)];
+            if (!point.exit) {
+                ++entries;
+                entries_driving_in += point.length > 0;
+            }
+        }
+        for (const content::E4mWaitingPoint& point : map.waiting_points) ++waiting_types.at(point.type);
+        for (const content::E4mStoppingPoint& point : map.stopping_points) ++stops[static_cast<std::size_t>(point.kind)];
+    }
+    REQUIRE(maps == 28);
+    REQUIRE(streets == 395);
+    REQUIRE(water_streets == 16);
+    REQUIRE(modes == std::array<std::size_t, 4>{406, 10, 31, 138});
+    REQUIRE(closed_paths == modes[static_cast<std::size_t>(content::PathMode::loop)]);
+    REQUIRE(vehicle_spawns == 63);
+    REQUIRE(person_spawns == 153);
+    REQUIRE(kinds == std::array<std::size_t, 3>{138, 10, 46});
+    REQUIRE(entries == 140);
+    REQUIRE(entries_driving_in == 138);
+    REQUIRE(waiting_types == std::array<std::size_t, 9>{306, 0, 0, 0, 0, 72, 20, 9, 10});
+    REQUIRE(stops == std::array<std::size_t, 3>{15, 5, 3});
 }
 
 // Needs a lawful installation. Set OPENEM4_GAME_DATA to its Data directory to run it.
