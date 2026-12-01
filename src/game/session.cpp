@@ -196,7 +196,7 @@ constexpr std::pair<std::string_view, std::string_view> person_types[]{
 // trees, bushes and hedges, and the eight OF_HAS_ bits from the unit files' equipment lists.
 constexpr std::pair<std::string_view, std::uint32_t> object_flags[]{
     {"OF_ACCESSIBLE", 0},
-    {"OF_BLOCKED", 0x80000000u},
+    {"OF_BLOCKED", blocked_flag},
     {"OF_CARRYABLE_BY_BULLDOZER", 0},
     {"OF_COOLABLE", 0},
     {"OF_CUTABLE", 0x200},
@@ -253,7 +253,7 @@ Tool tool_of(std::int32_t value) {
 
 // The engine's action names, which IsCurrentAction takes, for the actions this world has, in the
 // order of Action::Type. Execute and delete owner end as they start; no script names them.
-constexpr std::string_view action_names[]{"EActionMove", "EActionWait", "", "", "EActionEnterCar", "EActionLeaveCar", "EActionTurnTo", "EActionGetEquipment", "EActionRemoveEquipment", "EActionTreatPerson"};
+constexpr std::string_view action_names[]{"EActionMove", "EActionWait", "", "", "EActionEnterCar", "EActionLeaveCar", "EActionTurnTo", "EActionGetEquipment", "EActionRemoveEquipment", "EActionTreatPerson", "EActionLiftPerson", "EActionPutInCar"};
 
 // Lists of persons a script holds, as GetPassengers returns them, are kept per world and shared
 // when equal; a world that makes more distinct ones than this fails the call loudly.
@@ -1343,6 +1343,9 @@ void Session::State::register_host() {
     vehicle = host.add_class("Vehicle", "GameObject");
     // Types without functions, so that a script declaring them loads (mission 01's fields).
     host.add_class("Path");
+    // Missions 6, 9, 10, 15, 19 and the tutorial declare fields of it; this world has no open
+    // houses, so it has no functions.
+    host.add_class("OpenHouse");
     object_list = host.add_class("GameObjectList");
     // Scripts reach virtual objects as Actors from an ActorList. No script names VirtualObject.
     virtual_object = host.add_class("VirtualObject", "Actor");
@@ -1704,19 +1707,11 @@ void Session::State::register_host() {
     });
 
     // Questions both installed EnterCar scripts ask of every person or vehicle, about systems
-    // this world does not have yet. Each answers what this world holds: nothing here carries,
-    // leads or pulls a person, contaminates, damages or destroys, or switches a light, and a
-    // headless world has no keyboard. The map's per-object contamination, energy and light
-    // switches are not read; a vehicle's energy is the editor's default, 1000. The part of T08
-    // item 3 or 4 that adds each system replaces its answer here.
-    add("bool Person::IsCarryingPerson()", [this](HostCall& call) -> Value {
-        self(call);
-        return false;
-    });
-    add("bool Person::IsLinkedWithPerson()", [this](HostCall& call) -> Value {
-        self(call);
-        return false;
-    });
+    // this world does not have yet. Each answers what this world holds: nothing here pulls,
+    // contaminates, damages or destroys, or switches a light, and a headless world has no
+    // keyboard. The map's per-object contamination, energy and light switches are not read; a
+    // vehicle's energy is the editor's default, 1000. The part of T08 item 3 or 4 that adds each
+    // system replaces its answer here.
     add("bool Person::IsContaminated()", [this](HostCall& call) -> Value {
         self(call);
         return false;
@@ -1994,6 +1989,65 @@ void Session::State::register_host() {
         if (kind(patient) != Kind::person) throw HostError(label(world, patient) + " is not a person");
         push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::heal, .object = patient, .object_label = label(world, patient)});
         return {};
+    });
+
+    // Carrying and leading (World's hold). Only persons hold or are held.
+    const auto holding_of = [this](const HostCall& call, bool arrested) -> const Holding* {
+        const Holding* holding = world.registry.try_get<Holding>(self(call));
+        return holding && holding->arrested == arrested ? holding : nullptr;
+    };
+    add("bool Person::IsCarryingPerson()", [holding_of](HostCall& call) -> Value { return holding_of(call, false) != nullptr; });
+    add("bool Person::IsLinkedWithPerson()", [holding_of](HostCall& call) -> Value { return holding_of(call, true) != nullptr; });
+    // The person carried, or a null Person.
+    add("Person Person::GetCarried()", [this, holding_of](HostCall& call) -> Value {
+        const Holding* holding = holding_of(call, false);
+        return holding ? handle_of(holding->person) : script::Object{person, {}};
+    });
+    // The person led, or a null Person; its ID, or -1.
+    add("Person Person::GetArrested()", [this, holding_of](HostCall& call) -> Value {
+        const Holding* holding = holding_of(call, true);
+        return holding ? handle_of(holding->person) : script::Object{person, {}};
+    });
+    add("int Person::GetArrestedID()", [this, holding_of](HostCall& call) -> Value {
+        const Holding* holding = holding_of(call, true);
+        return holding ? static_cast<std::int32_t>(world.registry.get<Identity>(holding->person).map_id) : std::int32_t{-1};
+    });
+    // Only persons are carried here: nothing lifts a vehicle or object.
+    add("bool GameObject::IsCarried()", [this](HostCall& call) -> Value {
+        const Held* held = world.registry.try_get<Held>(self(call));
+        return held && !held->arrested;
+    });
+    // Data's EnterCar asks it for a doctor getting into an RTW or RHC: whether a selected
+    // paramedic team carries an injured person. The caller is not looked at (chosen, probe 34).
+    add("bool Game::IsParamedicWithInjuredInSelection(GameObject*)", [this](HostCall& call) -> Value {
+        placed_at(call.handle(0), "the caller");
+        for (const Entity entity : world.selection) {
+            const Holding* holding = world.registry.try_get<Holding>(entity);
+            if (!holding || holding->arrested || person_types[static_cast<std::size_t>(person_type(entity))].second != "PT_PARAMEDIC") continue;
+            if (world.registry.get<Traits>(holding->person).injured) return true;
+        }
+        return false;
+    });
+    // Picks the person up when it starts, the command having walked the lifter beside it.
+    add("void GameObject::PushActionLift(int, Actor*)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the lifter");
+        if (kind(entity) != Kind::person) throw HostError(label(world, entity) + " is not a person");
+        const Entity target = placed_at(call.handle(1), "the person");
+        push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::lift, .object = target, .object_label = label(world, target)});
+        return {};
+    });
+    // Puts the person held into the vehicle's transport seat when it starts, from beside a door.
+    add("void GameObject::PushActionPutInCar(int, Actor*)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the holder");
+        if (kind(entity) != Kind::person) throw HostError(label(world, entity) + " is not a person");
+        const Entity car = vehicle_at(call.handle(1), "the vehicle");
+        push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::load, .object = car, .object_label = label(world, car)});
+        return {};
+    });
+    // This world has no houses to enter, so no one is in one: entering houses is a later part's.
+    add("int Person::GetEnteredHouseID()", [this](HostCall& call) -> Value {
+        self(call);
+        return std::int32_t{-1};
     });
     add("void GameObject::PushActionTurnTo(int, Actor*)", [this](HostCall& call) -> Value {
         const Entity entity = self(call);
@@ -2566,6 +2620,7 @@ std::string Session::capture() const {
         if (const auto* flags = registry.try_get<Flags>(entity)) out += " flags " + std::string(hex(flags->bits));
         if (const auto* faces = registry.try_get<Faces>(entity)) out += " facing " + bits(faces->value[0]) + " " + bits(faces->value[1]);
         if (const auto* inside = registry.try_get<Inside>(entity)) out += " inside " + spawn_of(inside->vehicle) + (inside->transport ? " transport" : " passenger");
+        if (const auto* holding = registry.try_get<Holding>(entity)) out += (holding->arrested ? " leads " : " carries ") + spawn_of(holding->person);
         const auto* cabin = registry.try_get<Cabin>(entity);
         if (cabin && cabin->set) out += " seats " + std::to_string(cabin->passenger_seats) + " " + std::to_string(cabin->transport_seats);
         if (const auto* commands = registry.try_get<Commands>(entity)) {
@@ -2615,6 +2670,8 @@ std::string Session::capture() const {
                 case Action::Type::equip: out += " equip " + std::to_string(static_cast<int>(action.tool)) + " from " + spawn_of(action.object); break;
                 case Action::Type::unequip: out += " unequip"; break;
                 case Action::Type::heal: out += " heal " + spawn_of(action.object); break;
+                case Action::Type::lift: out += " lift " + spawn_of(action.object); break;
+                case Action::Type::load: out += " load into " + spawn_of(action.object); break;
                 }
                 if (action.started) out += " started " + std::to_string(action.started_ms) + " from " + bits(action.from);
                 if (action.route && !action.route->via.empty()) {

@@ -4550,10 +4550,11 @@ TEST_CASE("With the world's host, most installed command and mission objects con
     };
     // Every command object constructs since T08 item 3 registered TargetPoint and VehicleType.
     CHECK(count(data_directory, "Command") == std::vector<std::size_t>{103, 107, 107, 103});
-    // Three missions declare ActorList fields, a type T08 registers.
-    CHECK(count(data_directory, "Mission") == std::vector<std::size_t>{25, 25, 10, 9});
+    // Three missions declare ActorList fields, a type T08 registers; 13 declare OpenHouse fields, a
+    // type T08 item 3 (c) registers.
+    CHECK(count(data_directory, "Mission") == std::vector<std::size_t>{25, 25, 20, 19});
     CHECK(count(mod_directory, "Command") == std::vector<std::size_t>{102, 242, 242, 102});
-    CHECK(count(mod_directory, "Mission") == std::vector<std::size_t>{15, 11, 8, 12});
+    CHECK(count(mod_directory, "Mission") == std::vector<std::size_t>{15, 11, 11, 15});
 }
 
 // Needs a lawful installation with Los Angeles Mod v2.1, as above.
@@ -4980,4 +4981,173 @@ TEST_CASE("An injured person loses life until treated; treatment classifies it a
           });
     // 845.40 back to 1000 at 1 a tick takes 155 ticks.
     CHECK(with_word(lines_from(world, before), "finish #961 'doc' action 11") == std::vector<std::string>{"27.100 finish #961 'doc' action 11 heal"});
+}
+
+namespace {
+// Written for these tests: lifting a person as the installed Lift does, getting into a vehicle
+// with it as EnterCar does, putting it in as PutInCar does, deleting it, and asking who carries
+// whom.
+constexpr std::string_view carrying_orders = R"(
+bool gCarrying;
+bool gCarried;
+bool gInSelection;
+int gCarriedID;
+object Carry : CommandScript
+{
+	Carry() { SetValidTargets(ACTOR_PERSON); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Caller->PushActionMove(ACTION_NEWLIST, Target, TARGET_TOUCHPERSON);
+		Caller->PushActionTurnTo(ACTION_APPEND, Target);
+		Caller->PushActionLift(ACTION_APPEND, Target);
+	}
+};
+object CarryBadly : CommandScript
+{
+	CarryBadly() { SetValidTargets(ACTOR_PERSON); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionLift(ACTION_NEWLIST, Target); Missing(); }
+};
+object Board : CommandScript
+{
+	Board() { SetValidTargets(ACTOR_VEHICLE); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Caller->PushActionMove(ACTION_NEWLIST, Target, TARGET_REARDOOR);
+		Caller->PushActionTurnTo(ACTION_APPEND, Target);
+		Caller->PushActionEnterCar(ACTION_APPEND, Target);
+	}
+};
+object Load : CommandScript
+{
+	Load() { SetValidTargets(ACTOR_VEHICLE); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Vector TargetPos = Target->GetTargetPoint(Caller, TARGET_REARDOOR);
+		Caller->PushActionMove(ACTION_NEWLIST, TargetPos);
+		Caller->PushActionTurnTo(ACTION_APPEND, Target);
+		Caller->PushActionPutInCar(ACTION_APPEND, Target);
+	}
+};
+object Drop : CommandScript
+{
+	Drop() { SetValidTargets(ACTOR_PERSON); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject doomed(Target); Game::RemoveGameObject(&doomed); }
+};
+object Who : CommandScript
+{
+	Who() { SetValidTargets(ACTOR_PERSON); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Person p(Caller);
+		Person t(Target);
+		gCarrying = p.IsCarryingPerson();
+		gCarried = t.IsCarried();
+		gInSelection = Game::IsParamedicWithInjuredInSelection(Caller);
+		Person carried = p.GetCarried();
+		gCarriedID = carried.IsValid() ? carried.GetID() : -1;
+	}
+};
+)";
+
+// A flat map without navigation: a paramedic team, a firefighter, three injured persons, a van
+// with two passenger seats and one transport seat, its passenger door at its front left and its
+// rear door at its back, and a car without transport seats.
+content::E4mMap stretcher_yard() {
+    content::E4mMap map = yard();
+    map.objects = {placed(16, 971, "team", {0, 0, -782}),      placed(16, 972, "helper", {0, -300, -782}), placed(16, 973, "hurt", {200, 0, -782}),
+                   placed(16, 974, "hurt2", {200, -300, -782}), placed(16, 975, "hurt3", {200, 300, -782}),  placed(8, 976, "van", {600, 0, -782}),
+                   placed(16, 978, "hurt4", {200, -600, -782}),
+                   placed(8, 977, "coupe", {-600, 0, -782})};
+    for (content::E4mObject& object : map.objects) object.commands = {"Carry", "CarryBadly", "Board", "Load", "Drop", "Who"};
+    for (content::E4mObject* injured : {&map.objects[2], &map.objects[3], &map.objects[4], &map.objects[6]}) {
+        injured->injured = true;
+        injured->health = 0;
+        injured->life = 500;
+        injured->life_drain = 1;
+    }
+    map.objects[4].life = 30;
+    return map;
+}
+
+void prepare_stretcher(const Root& root) {
+    root.write("Game/Command/carrying.script", carrying_orders);
+    put(root, "Units/Personnel/Test/020TEAM/unit.xml",
+        "<unit id=\"PARAMEDICS\"><freeplay><missions value=\"22\"><prototypes><prototype name=\"mod:Prototypes/team.e4p\" level=\"0\"/></prototypes>"
+        "<price value=\"25\" /><space value=\"1\" /></missions></freeplay></unit>");
+    for (const char* name : {"team", "helper"}) put(root, std::string("Prototypes/") + name + ".e4p", unit_file(std::string("mod:Prototypes/") + name + ".e4p", {{"Role", 2}}));
+    for (const char* name : {"hurt", "hurt2", "hurt3", "hurt4"}) put(root, std::string("Prototypes/") + name + ".e4p", unit_file(std::string("mod:Prototypes/") + name + ".e4p", {{"Role", 1}}));
+    put(root, "Prototypes/van.e4p", unit_file("mod:Prototypes/van.e4p", {{"TaskType", 24}, {"NumPassengers", 2}, {"NumTransports", 1}}, {{2, {60, -40, 50}}, {3, {-150, 0, 60}}}));
+    put(root, "Prototypes/coupe.e4p", unit_file("mod:Prototypes/coupe.e4p", {{"TaskType", 17}, {"NumPassengers", 2}, {"NumTransports", 1}}, {{3, {-150, 0, 60}}}));
+}
+}
+
+TEST_CASE("A team lifts a person and carries it, gets into a vehicle with it in a transport seat or puts it in, and a deletion or death leaves no one held by no one") {
+    const Root root("openem4-game-carrying");
+    prepare_stretcher(root);
+    game::Session session({root.path}, stretcher_yard(), "freeplay");
+    session.load_commands();
+    const game::World& world = session.world();
+
+    // A failed callback leaves no lift queued.
+    issue_now(session, "CarryBadly", "team", "hurt");
+    CHECK(world.trace.back() == "0.000 rollback 1 changes");
+
+    std::size_t before = world.trace.size();
+    issue_now(session, "Carry", "team", "hurt");
+    session.select({"team"});
+    session.run_until(3000);
+    CHECK(with_word(lines_from(world, before), "carry ") == std::vector<std::string>{"1.600 carry #973 'hurt' by #971 'team' (action 4)"});
+    issue_now(session, "Who", "team", "hurt");
+    std::string capture = session.capture();
+    CHECK(global(capture, "gCarrying") == "gCarrying = true");
+    CHECK(global(capture, "gCarried") == "gCarried = true");
+    CHECK(global(capture, "gInSelection") == "gInSelection = true");
+    CHECK(global(capture, "gCarriedID") == "gCarriedID = int 973");
+    CHECK(capture.find(" carries 3 ") != std::string::npos);
+
+    // Carried, it goes where the team goes, and a move of its own fails.
+    session.move("team", 0, 300, 3000);
+    session.move("hurt", 0, -300, 3000);
+    session.run_until(8000);
+    CHECK(position(session, "hurt") == position(session, "team"));
+    CHECK(with_word(lines_from(world, before), "fail #973 'hurt' action").size() == 1);
+
+    // The helper lifts the faint person, who dies carried and stays carried, and puts it into the
+    // coupe; then the coupe has no free transport seat for the team's person, and the van takes it
+    // as a transport and the team as a passenger.
+    before = world.trace.size();
+    issue_now(session, "Carry", "helper", "hurt3");
+    session.run_until(32000);
+    issue_now(session, "Load", "helper", "coupe");
+    session.run_until(45000);
+    issue_now(session, "Board", "team", "coupe");
+    session.run_until(55000);
+    issue_now(session, "Board", "team", "van");
+    session.run_until(70000);
+    // Deleted while carried, a person frees its holder; a holder deleted puts its person down.
+    issue_now(session, "Carry", "helper", "hurt2");
+    session.run_until(90000);
+    issue_now(session, "Drop", "team", "hurt2");
+    issue_now(session, "Carry", "helper", "hurt4");
+    session.run_until(110000);
+    const game::Vec3 dropped = position(session, "helper");
+    issue_now(session, "Drop", "hurt4", "helper");
+    CHECK(position(session, "hurt4") == dropped);
+    const std::vector<std::string> lines = lines_from(world, before);
+    CHECK(with_word(lines, "die ") == std::vector<std::string>{"30.050 die #975 'hurt3'"});
+    CHECK(with_word(lines, "release #") == std::vector<std::string>{
+              "42.150 release #975 'hurt3' from #972 'helper': put into #977 'coupe'",
+              "67.000 release #973 'hurt' from #971 'team': taken into #976 'van'",
+              "90.000 release #974 'hurt2' from #972 'helper': it was deleted",
+              "110.000 release #978 'hurt4' from #972 'helper': its holder was deleted",
+          });
+    CHECK(with_word(lines, "transport 1 of 1") == std::vector<std::string>{
+              "42.150 enter #975 'hurt3' into #977 'coupe' (action 12 by #972 'helper'): transport 1 of 1",
+              "67.000 enter #973 'hurt' into #976 'van' (action 18 by #971 'team'): transport 1 of 1",
+          });
+    CHECK(with_word(lines, "refused") == std::vector<std::string>{"53.500 enter #971 'team' refused: #977 'coupe' has no free transport seat (1 of 1 taken)"});
+    // Nobody is left held: the dead person sits in the coupe, the carried one in the van.
+    CHECK(world.registry.view<game::Holding>().empty());
+    CHECK(world.registry.view<game::Held>().empty());
+    CHECK(session.capture().find("  condition injured 1 dead 1 classified 0 life 00000000") != std::string::npos);
 }

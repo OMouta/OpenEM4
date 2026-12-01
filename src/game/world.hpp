@@ -105,12 +105,13 @@ struct Door {
 };
 
 struct Action {
-    // execute, delete_owner, enter, leave, turn, equip and unequip end as they start: execute
-    // issues its command, which runs with the commands of that tick boundary; delete_owner deletes
-    // the object; enter seats it in a vehicle, leave puts it out of one, turn turns it to face an
-    // object; equip takes a tool from a vehicle or object, unequip puts the tool away.
-    // heal treats a person until its life is whole.
-    enum class Type : std::uint8_t { move, wait, execute, delete_owner, enter, leave, turn, equip, unequip, heal };
+    // execute, delete_owner, enter, leave, turn, equip, unequip, lift and load end as they start:
+    // execute issues its command, which runs with the commands of that tick boundary; delete_owner
+    // deletes the object; enter seats it in a vehicle, leave puts it out of one, turn turns it to
+    // face an object; equip takes a tool from a vehicle or object, unequip puts the tool away;
+    // lift picks up a person and load puts the person held into a vehicle. heal treats a person
+    // until its life is whole.
+    enum class Type : std::uint8_t { move, wait, execute, delete_owner, enter, leave, turn, equip, unequip, heal, lift, load };
     std::uint32_t id = 0;  // In push order, from 1.
     Type type = Type::wait;
     Vec3 target{};                 // A move's destination.
@@ -220,8 +221,22 @@ struct Traits {
 };
 // An object's flags as the map's traits or its prototype's Flags give them (Flags in
 // content::E4mObject). Only objects with some flag set have it.
+// The bit of the map's object flags that is OF_BLOCKED (T08 item 3 (c)).
+inline constexpr std::uint32_t blocked_flag = 0x80000000u;
 struct Flags {
     std::uint32_t bits = 0;
+};
+
+// A person carrying another, as a paramedic team does on its stretcher, or leading one it has
+// arrested; the other stands where it stands (hold states the rules).
+struct Holding {
+    Entity person{};
+    bool arrested = false;
+};
+// The person carried or led, and by whom.
+struct Held {
+    Entity by{};
+    bool arrested = false;
 };
 
 // A person or vehicle following the path the map gives it, while its action queue is empty.
@@ -258,6 +273,8 @@ struct Saved {
     bool selectable = false;
     std::optional<Traits> traits;
     std::optional<Flags> flags;
+    std::optional<Holding> holding;
+    std::optional<Held> held;
 };
 
 // What a script callback changed, so that a callback that fails can be undone. Spawn, action and
@@ -473,6 +490,14 @@ void seat(World& world, Entity person, Entity vehicle, bool transport, std::stri
 void unseat(World& world, Entity person, std::string_view how);
 // Gives a person a tool, none to put it away, traced with how.
 void set_tool(World& world, Entity person, Tool tool, std::string_view how);
+// Carrying and leading. A person holds at most one other, who stands where the holder stands
+// from the tick the holder moves, has its actions removed, follows no path and fails any move of
+// its own; holding is traced. Release puts the held person down where the holder stands, traced
+// with why. A holder deleted releases its person; a held person deleted frees its holder; a
+// holder getting into a vehicle by enter takes its person along as a transport (all chosen
+// without evidence, probe 34).
+void hold(World& world, Entity holder, Entity person, bool arrested, std::string_view how);
+void release(World& world, Entity holder, std::string_view why);
 // Sets a vehicle's passenger or transport seats, traced. Throws std::invalid_argument for fewer
 // seats than persons seated or below 0.
 void set_seats(World& world, Entity vehicle, bool transport, std::int32_t seats);
