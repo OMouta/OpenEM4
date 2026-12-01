@@ -6,8 +6,10 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 #ifdef _WIN32
@@ -73,6 +75,9 @@ constexpr std::size_t upload_count = 8;
 // What decoded resources may wait for upload at most, unless a single resource is larger: four
 // frames' worth. The loader waits when it gets this far ahead.
 constexpr std::size_t decoded_limit = 16 << 20;
+// What models decoded ahead of their turn to be queued may hold before decoders wait, plus the
+// model each decoder holds then.
+constexpr std::size_t ahead_limit = 16 << 20;
 
 const SceneSource& scene_at(const ViewerOptions& options, std::size_t index) {
     return index == 0 ? options.scene : options.switches[index - 1].second;
@@ -82,7 +87,7 @@ const SceneSource& scene_at(const ViewerOptions& options, std::size_t index) {
 struct World {
     jobs::Scheduler& scheduler;
     load::Queue queue{decoded_limit};
-    jobs::Job loader;
+    std::optional<load::SceneLoad> loader;
     std::size_t scene = 0;    // 0 for options.scene, then each switch in turn.
     std::size_t uploads = 0;  // Textures and buffers uploaded for it.
     bool loaded = false;
@@ -95,7 +100,7 @@ struct World {
     World& operator=(const World&) = delete;
     ~World() {
         queue.next_world();
-        if (loader) scheduler.wait(loader);
+        loader.reset();
     }
 };
 
@@ -104,17 +109,19 @@ void log_load(const ModelView& view, const World& world) {
     const ModelView::UploadStats stats = view.upload_stats();
     const auto [memory, peak] = process_memory();
     SDL_Log("Loaded after %.2f s: %zu buffers of %.1f MiB, %zu textures of %.1f MiB, uploaded in %zu frames taking at most %.1f ms; staging %.1f MiB in all and %.1f MiB "
-            "in the largest frame; decoded resources waiting at most %.1f MiB, the loader waited %zu times; memory %.0f MiB, at most %.0f MiB",
+            "in the largest frame; decoded resources waiting at most %.1f MiB, the loader waited %zu times; decoded ahead at most %.1f MiB, decoders waited %zu "
+            "times; memory %.0f MiB, at most %.0f MiB",
             static_cast<double>(SDL_GetTicksNS() - world.started) / 1e9, stats.buffers, static_cast<double>(stats.buffer_bytes) / mib, stats.textures,
             static_cast<double>(stats.texture_bytes) / mib, world.frames, static_cast<double>(world.longest_upload) / 1e6, static_cast<double>(stats.staging_bytes) / mib,
-            static_cast<double>(stats.largest_staging) / mib, static_cast<double>(world.queue.peak_bytes()) / mib, world.queue.waits(), memory, peak);
+            static_cast<double>(stats.largest_staging) / mib, static_cast<double>(world.queue.peak_bytes()) / mib, world.queue.waits(), static_cast<double>(world.loader->peak_ahead()) / mib,
+            world.loader->ahead_waits(), memory, peak);
 }
 
 // Cancels the scene loading, if any, releases the scene shown and starts loading scene index.
 void start_scene(World& world, ModelView& view, const Gpu& gpu, const ViewerOptions& options, std::size_t index) {
     const Uint64 begin = SDL_GetTicksNS();
     const std::uint64_t generation = world.queue.next_world();
-    if (world.loader) world.scheduler.wait(world.loader);
+    world.loader.reset();
     const Uint64 stopped = SDL_GetTicksNS();
     const ModelView::UploadStats released = view.upload_stats();
     view.clear();
@@ -130,7 +137,7 @@ void start_scene(World& world, ModelView& view, const Gpu& gpu, const ViewerOpti
         if (SDL_GPUTextureSupportsFormat(gpu.device, format, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_SAMPLER)) request.sampled.push_back(format);
     }
     // Its results are for presentation only, so frames take them as they arrive.
-    world.loader = world.scheduler.submit([request = std::move(request), &queue = world.queue, generation] { load::load_scene(request, queue, generation); });
+    world.loader.emplace(world.scheduler, std::move(request), world.queue, generation, ahead_limit);
     world.scene = index;
     world.uploads = 0;
     world.loaded = false;
@@ -177,9 +184,9 @@ void view_scene(const ViewerOptions& options) {
     const bool capture = !options.capture.empty();
     Gpu gpu(capture);
     ModelView view(gpu, capture ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM : SDL_GetGPUSwapchainTextureFormat(gpu.device, gpu.window));
-    // The load is the viewer's only job, and it waits for frames to take what it decoded, so one
-    // worker serves; serial mode would leave it waiting on the frames' own thread.
-    jobs::Scheduler scheduler(1);
+    // The load is the viewer's only work. A core is left for frames.
+    const unsigned threads = std::thread::hardware_concurrency();
+    jobs::Scheduler scheduler(options.workers > 0 ? options.workers : threads > 1 ? threads - 1 : 1);
     World world(scheduler);
     start_scene(world, view, gpu, options, 0);
     const auto last_scene_loaded = [&] { return world.loaded && world.scene == options.switches.size(); };

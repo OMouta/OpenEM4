@@ -1,6 +1,7 @@
 #pragma once
 #include "content/effect.hpp"
 #include "content/prototype.hpp"
+#include "jobs/scheduler.hpp"
 #include "scene/loading.hpp"
 #include "scene/material.hpp"
 #include "scene/math.hpp"
@@ -10,15 +11,17 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
 #include <variant>
 #include <vector>
 
-// Reading and decoding a scene in a job on a worker. What it decodes reaches the thread that
-// uploads it as a sequence of items, applied in order. Textures, buffers and models are numbered
-// in the order they arrive, from 0 in each world, and later items refer to them by number.
+// Reading and decoding a scene in jobs on a scheduler's workers. What they decode reaches the
+// thread that uploads it as a sequence of items, applied in order. Textures, buffers and models
+// are numbered in the order they arrive, from 0 in each world, and later items refer to them by
+// number.
 namespace load {
 constexpr std::size_t none = static_cast<std::size_t>(-1);  // Draws nothing.
 constexpr std::size_t grey = none - 1;                      // Draws a texture that failed to load in grey.
@@ -93,10 +96,36 @@ struct Request {
 // The bytes of GPU data an item carries.
 std::size_t upload_bytes(const Item& item);
 
+struct Load;
+
 // Loads a prototype with its children, or a map's terrain and every object whose prototype loads,
 // into the queue for generation, ending with Finished. Each texture file is read once, and one that
 // fails is reported once. Parts that do not move share buffers with every part drawn from the same
 // model file in the same pose, and terrain tiles with the same triangles share an index buffer.
-// Returns early, without Finished, once generation is no longer current.
-void load_scene(const Request& request, Queue& queue, std::uint64_t generation);
+//
+// One job queues items, the others decode models: each prototype with each animation the map
+// places it with, claimed in the order the map first places them. The items are those a single
+// job would queue, in the same order, with the same numbers, on any number of workers. Decoders
+// stop claiming while models decoded ahead of their turn hold ahead_limit bytes or more, so those
+// hold at most ahead_limit bytes plus a model per worker. The load needs a worker: in serial mode
+// it would wait for frames on their own thread.
+class SceneLoad {
+public:
+    SceneLoad(jobs::Scheduler& scheduler, Request request, Queue& queue, std::uint64_t generation, std::size_t ahead_limit);
+    // Stops the load and waits for its jobs, which stop at the next prototype or texture. Start
+    // the queue's next world first: a job waiting for room in the queue waits until then.
+    ~SceneLoad();
+    SceneLoad(const SceneLoad&) = delete;
+    SceneLoad& operator=(const SceneLoad&) = delete;
+
+    // The most bytes models decoded ahead of their turn have held at once, and how many times a
+    // decoder has waited for room.
+    std::size_t peak_ahead() const;
+    std::size_t ahead_waits() const;
+
+private:
+    jobs::Scheduler& scheduler_;
+    std::shared_ptr<Load> load_;
+    std::vector<jobs::Job> jobs_;
+};
 }

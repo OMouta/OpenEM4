@@ -3,16 +3,20 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <stdexcept>
 #include <thread>
 #include <utility>
 #include <vector>
 
 namespace {
 using Queue = scene::LoadQueue<int>;
+using Work = scene::OrderedWork<int>;
 
-// Waits, without sleeping, until a push has had to wait for room that many times.
-void until_waited(const Queue& queue, std::size_t waits) {
-    while (queue.waits() < waits) std::this_thread::yield();
+// Waits, without sleeping, until a push or a claim has had to wait for room that many times.
+template <typename Waiting>
+void until_waited(const Waiting& waiting, std::size_t waits) {
+    while (waiting.waits() < waits) std::this_thread::yield();
 }
 }
 
@@ -106,4 +110,86 @@ TEST_CASE("Starting another world cancels a loader waiting for room") {
     REQUIRE(queue.waits() == 0);
     REQUIRE(queue.push(second, 4, 100));
     REQUIRE(queue.take(1000, 8) == std::vector{4});
+}
+
+TEST_CASE("The consumer takes results in order, whichever worker finishes first") {
+    Work work(1000);
+    work.start(3);
+    // Three workers claim a piece each and finish in another order.
+    REQUIRE(work.claim() == 0);
+    REQUIRE(work.claim() == 1);
+    REQUIRE(work.claim() == 2);
+    REQUIRE_FALSE(work.claim());
+    work.finish(2, 20, 30);
+    work.finish(0, 0, 10);
+    work.finish(1, 10, 20);
+    REQUIRE(work.peak_bytes() == 60);
+    const auto never = [](std::size_t) -> int { throw std::logic_error("a worker holds this piece"); };
+    REQUIRE(work.take(never) == 0);
+    REQUIRE(work.take(never) == 10);
+    REQUIRE(work.take(never) == 20);
+}
+
+TEST_CASE("The consumer does a piece no worker has claimed itself") {
+    Work work(1000);
+    work.start(3);
+    REQUIRE(work.claim() == 0);
+    work.finish(0, 0, 10);
+    std::vector<std::size_t> done;
+    const auto itself = [&](std::size_t piece) {
+        done.push_back(piece);
+        return static_cast<int>(piece) * 10;
+    };
+    REQUIRE(work.take(itself) == 0);
+    REQUIRE(work.take(itself) == 10);
+    // A worker claims the piece after it.
+    REQUIRE(work.claim() == 2);
+    REQUIRE(done == std::vector<std::size_t>{1});
+}
+
+TEST_CASE("Workers stop claiming while finished results hold the limit") {
+    Work work(100);
+    work.start(4);
+    REQUIRE(work.claim() == 0);
+    work.finish(0, 0, 60);
+    REQUIRE(work.claim() == 1);
+    work.finish(1, 10, 50);
+    std::optional<std::size_t> claimed;
+    std::thread worker([&] { claimed = work.claim(); });
+    until_waited(work, 1);
+    REQUIRE(work.take([](std::size_t) { return -1; }) == 0);
+    worker.join();
+    REQUIRE(claimed == 2);
+    REQUIRE(work.peak_bytes() == 110);
+    REQUIRE(work.waits() == 1);
+}
+
+TEST_CASE("A worker waits for the work to start, and stopping ends claiming") {
+    Work work(10);
+    std::optional<std::size_t> first;
+    std::thread early([&] { first = work.claim(); });
+    until_waited(work, 1);
+    work.start(3);
+    early.join();
+    REQUIRE(first == 0);
+    work.finish(0, 0, 10);
+
+    std::optional<std::size_t> second = 99;
+    std::thread blocked([&] { second = work.claim(); });
+    until_waited(work, 2);
+    work.stop();
+    blocked.join();
+    REQUIRE_FALSE(second);
+    REQUIRE_FALSE(work.claim());
+}
+
+TEST_CASE("The consumer waits for a piece a worker holds") {
+    Work work(1000);
+    work.start(1);
+    REQUIRE(work.claim() == 0);
+    int taken = -1;
+    std::thread consumer([&] { taken = work.take([](std::size_t) { return -1; }); });
+    work.finish(0, 7, 1);
+    consumer.join();
+    REQUIRE(taken == 7);
 }

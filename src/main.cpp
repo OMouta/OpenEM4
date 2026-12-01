@@ -28,7 +28,7 @@ constexpr const char* usage =
     "  openem4 (--prototype <logical> | --map <logical>) --root <dir> [--root <dir>...]\n"
     "          [--capture <file.png>] [--size <width> <height>] [--yaw <degrees>] [--pitch <degrees>]\n"
     "          [--target <x> <y> <z>] [--distance <units>] [--time <seconds>] [--animation <name>]\n"
-    "          [--lights <name>[,<name>...]]\n"
+    "          [--lights <name>[,<name>...]] [--workers <n>]\n"
     "          [--switch-after <uploads> (--prototype <logical> | --map <logical>) --root <dir>...]...\n"
     "      Show a prototype such as mod:Prototypes/Vehicles/Ambulance/itw.e4p, or a map such as\n"
     "      mod:Maps/m01.e4m with its terrain and objects. Roots are searched in the order given: a\n"
@@ -43,6 +43,8 @@ constexpr const char* usage =
     "      loading once that has uploaded the given number of textures and buffers or finished, as\n"
     "      a profile switch would. It may repeat.\n"
     "      With --capture, write one frame of the last scene, once it has loaded, to a PNG and exit.\n"
+    "      --workers loads on n threads, 1 or more; by default one fewer than the processor's\n"
+    "      hardware threads.\n"
     "  openem4 --resolve <logical> --root <dir> [--root <dir>...]\n"
     "      Print where a logical name is looked for, in order, and which file is selected.\n"
     "  openem4 --parse-script <file>\n"
@@ -262,6 +264,10 @@ ViewerOptions parse_viewer_options(const std::vector<std::string_view>& args) {
             options.animation = text();
         } else if (name == "--lights") {
             options.lights = parse_lights(text());
+        } else if (name == "--workers") {
+            const long long workers = std::atoll(text().c_str());
+            if (workers < 1 || workers > 256) throw std::runtime_error("--workers takes 1 to 256\n" + std::string(usage));
+            options.workers = static_cast<std::size_t>(workers);
         } else {
             throw std::runtime_error("Unknown argument " + std::string(name) + "\n" + usage);
         }
