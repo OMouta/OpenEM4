@@ -34,9 +34,24 @@ const content::VmoAnimation* find_skeletal_animation(const content::V3oModel& mo
 // translations move in a straight line. Throws content::Error if the bone counts differ.
 std::vector<Mat4> pose_bones(const content::V3oModel& model, const content::VmoAnimation& animation, float seconds, bool repeat);
 
+// A skeletal model's weights, looked up once for posing it many times: each bone's weighted
+// vertices, with the position and normal in the bone's space that skinning moves.
+struct SkinWeights {
+    struct Weight {
+        std::uint32_t vertex;
+        float weight;
+        Vec3 position, normal;
+    };
+    std::vector<Weight> weights;         // Bone by bone, in the model's order.
+    std::vector<std::size_t> bone_ends;  // Where each bone's weights end.
+    std::size_t vertices = 0;
+};
+SkinWeights skin_weights(const content::V3oModel& model);
+
 // Places the vertices of a skeletal model, built by build_mesh, with posed bones. A vertex sits
 // at the weighted mean of where its bones put it, from its BP position in a bone that has one and
 // its D position in the other.
+void skin(std::span<Vertex> vertices, const SkinWeights& weights, std::span<const Mat4> model_from_bone);
 void skin(std::span<Vertex> vertices, const content::V3oModel& model, std::span<const Mat4> model_from_bone);
 
 // Places the vertices of a static model, built by build_mesh, at a time of its vertex animation:

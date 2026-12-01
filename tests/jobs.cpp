@@ -230,6 +230,47 @@ TEST_CASE("Cancelling an unloaded world's jobs never waits, leaves its running j
     REQUIRE_THROWS_AS(scheduler.wait(old_world[1]), jobs::Cancelled);
 }
 
+TEST_CASE("Parallel work calls each index once and returns after the last call") {
+    for (const std::size_t workers : {std::size_t{0}, std::size_t{1}, std::size_t{4}}) {
+        INFO(workers << " workers");
+        jobs::Scheduler scheduler(workers);
+        std::vector<int> calls(1000);
+        jobs::parallel_for(scheduler, calls.size(), [&](std::size_t i) { calls[i] += static_cast<int>(i % 7) + 1; });
+        for (std::size_t i = 0; i < calls.size(); ++i) REQUIRE(calls[i] == static_cast<int>(i % 7) + 1);
+        jobs::parallel_for(scheduler, 0, [](std::size_t) { FAIL("no index to call"); });
+        REQUIRE(scheduler.queued() == 0);
+    }
+}
+
+TEST_CASE("Parallel work finishes on the calling thread while every worker is busy, and cancels its queued helpers") {
+    jobs::Scheduler scheduler(2);
+    Gate gate;
+    std::vector<jobs::Job> held;
+    for (int i = 0; i < 2; ++i) held.push_back(scheduler.submit([&] { gate.pass(); }));
+    gate.until_arrived(2);
+    std::vector<std::thread::id> ran_on(50);
+    jobs::parallel_for(scheduler, ran_on.size(), [&](std::size_t i) { ran_on[i] = std::this_thread::get_id(); });
+    REQUIRE(std::ranges::all_of(ran_on, [](std::thread::id id) { return id == std::this_thread::get_id(); }));
+    REQUIRE(scheduler.queued() == 0);
+    gate.open();
+    for (const jobs::Job& job : held) scheduler.wait(job);
+}
+
+TEST_CASE("Parallel work rethrows the first exception once every started call has returned") {
+    for (const std::size_t workers : {std::size_t{0}, std::size_t{3}}) {
+        INFO(workers << " workers");
+        jobs::Scheduler scheduler(workers);
+        REQUIRE_THROWS_WITH(jobs::parallel_for(scheduler, 100,
+                                               [](std::size_t i) {
+                                                   if (i == 40) throw std::runtime_error("no pose");
+                                               }),
+                            "no pose");
+        int value = 0;
+        scheduler.wait(scheduler.submit([&] { value = 7; }));
+        REQUIRE(value == 7);
+    }
+}
+
 // Run with "[bench]". Prints what a job costs from submit to the end of a wait.
 TEST_CASE("Job overhead", "[.][bench]") {
     using clock = std::chrono::steady_clock;

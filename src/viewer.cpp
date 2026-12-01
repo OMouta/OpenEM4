@@ -235,10 +235,10 @@ void view_scene(const ViewerOptions& options) {
     const bool headless = !options.capture.empty() || options.measure > 0;
     Gpu gpu(headless);
     const SDL_GPUTextureFormat color_format = headless ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM : SDL_GetGPUSwapchainTextureFormat(gpu.device, gpu.window);
-    ModelView view(gpu, color_format);
-    // The load is the viewer's only work. A core is left for frames.
+    // Workers load scenes and help frames pose and simulate particles; frames run on the thread left.
     const unsigned threads = std::thread::hardware_concurrency();
     jobs::Scheduler scheduler(options.workers > 0 ? options.workers : threads > 1 ? threads - 1 : 1);
+    ModelView view(gpu, color_format, scheduler);
     World world(scheduler);
     start_scene(world, view, gpu, options, 0);
     std::optional<Overlay> overlay;

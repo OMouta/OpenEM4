@@ -159,32 +159,50 @@ std::vector<Mat4> pose_bones(const content::V3oModel& model, const content::VmoA
     return pose;
 }
 
-void skin(std::span<Vertex> vertices, const content::V3oModel& model, std::span<const Mat4> model_from_bone) {
-    if (vertices.size() != model.vertices.size() || model_from_bone.size() != model.bones.size()) {
-        throw content::Error("skinning needs one vertex per model vertex and one transform per bone");
-    }
+SkinWeights skin_weights(const content::V3oModel& model) {
     std::map<std::pair<std::uint32_t, std::uint32_t>, const content::V3oBlend*> blends;  // By vertex and bone.
     for (const content::V3oBlend& blend : model.blends) blends.emplace(std::pair(blend.vertex, blend.bone), &blend);
+    SkinWeights result{.weights = {}, .bone_ends = {}, .vertices = model.vertices.size()};
+    for (std::uint32_t bone = 0; bone < model.bones.size(); ++bone) {
+        for (const content::V3oBone::Weight& weight : model.bones[bone].weights) {
+            const auto blend = blends.find({weight.vertex, bone});
+            const content::V3oVertex& vertex = model.vertices[weight.vertex];
+            result.weights.push_back({.vertex = weight.vertex,
+                                      .weight = static_cast<float>(weight.weight),
+                                      .position = position_of(blend != blends.end() ? blend->second->position : vertex.position),
+                                      .normal = normal_of(blend != blends.end() ? blend->second->normal : vertex.normal)});
+        }
+        result.bone_ends.push_back(result.weights.size());
+    }
+    return result;
+}
 
+void skin(std::span<Vertex> vertices, const content::V3oModel& model, std::span<const Mat4> model_from_bone) {
+    skin(vertices, skin_weights(model), model_from_bone);
+}
+
+void skin(std::span<Vertex> vertices, const SkinWeights& weights, std::span<const Mat4> model_from_bone) {
+    if (vertices.size() != weights.vertices || model_from_bone.size() != weights.bone_ends.size()) {
+        throw content::Error("skinning needs one vertex per model vertex and one transform per bone");
+    }
     struct Sum {
         Vec3 position{}, normal{};
         float weight = 0;
     };
     std::vector<Sum> sums(vertices.size());
-    for (std::uint32_t bone = 0; bone < model.bones.size(); ++bone) {
+    std::size_t next = 0;
+    for (std::size_t bone = 0; bone < weights.bone_ends.size(); ++bone) {
         const Mat4& transform = model_from_bone[bone];
-        for (const content::V3oBone::Weight& weight : model.bones[bone].weights) {
-            const auto blend = blends.find({weight.vertex, bone});
-            const content::V3oVertex& vertex = model.vertices[weight.vertex];
-            const Vec3 position = transform.transform_point(position_of(blend != blends.end() ? blend->second->position : vertex.position));
-            const Vec3 normal = rotate(transform, normal_of(blend != blends.end() ? blend->second->normal : vertex.normal));
+        for (; next < weights.bone_ends[bone]; ++next) {
+            const SkinWeights::Weight& weight = weights.weights[next];
+            const Vec3 position = transform.transform_point(weight.position);
+            const Vec3 normal = rotate(transform, weight.normal);
             Sum& sum = sums[weight.vertex];
-            const auto w = static_cast<float>(weight.weight);
             for (int i = 0; i < 3; ++i) {
-                sum.position[i] += w * position[i];
-                sum.normal[i] += w * normal[i];
+                sum.position[i] += weight.weight * position[i];
+                sum.normal[i] += weight.weight * normal[i];
             }
-            sum.weight += w;
+            sum.weight += weight.weight;
         }
     }
     // Every installed skeletal model gives each vertex weights that sum to 1022 to 1024 in the

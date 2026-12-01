@@ -59,7 +59,9 @@ struct Part {
     std::size_t vertices = none, indices = none;  // Buffer numbers.
     std::vector<Group> groups;
     scene::Mat4 model_from_part;
-    Animate animate;                    // Set for parts that move. Poses the vertices at a time.
+    // Set for parts that move. Poses the vertices at a time. Parts that share their vertex buffer
+    // pose the same.
+    Animate animate;
     std::vector<scene::Vertex> posed;  // The vertices animate writes before they are uploaded.
     std::vector<Light> lights;
     // A particle effect has no mesh. Its layers' textures are none where no file was found.
@@ -103,8 +105,9 @@ struct Load;
 
 // Loads a prototype with its children, or a map's terrain and every object whose prototype loads,
 // into the queue for generation, ending with Finished. Each texture file is read once, and one that
-// fails is reported once. Parts that do not move share buffers with every part drawn from the same
-// model file in the same pose, and terrain tiles with the same triangles share an index buffer.
+// fails is reported once. Parts share buffers with every part drawn from the same model file in
+// the same pose, or playing the same animation the same way, and terrain tiles with the same
+// triangles share an index buffer.
 //
 // One job queues items, the others decode models: each prototype with each animation the map
 // places it with, claimed in the order the map first places them. The items are those a single

@@ -33,7 +33,7 @@ struct ViewerOptions {
     float time = 0;         // Seconds into every animation. In a window, time runs on from here.
     std::string animation;  // Played instead of each object's default when set.
     scene::LightSwitches lights;  // Which lights the scene has switched on, and whether it is night.
-    std::size_t workers = 0;      // Threads that load; 0 for one fewer than the hardware threads.
+    std::size_t workers = 0;      // Threads that load and help frames; 0 for one fewer than the hardware threads.
 };
 
 // Shows a prototype or a map, loading it while frames are drawn: objects appear as their

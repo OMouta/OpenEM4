@@ -72,4 +72,11 @@ private:
     bool stopping_ = false;
     std::vector<std::thread> threads_;
 };
+
+// Calls work(i) once for each i below count, on the calling thread and on whichever of the
+// scheduler's workers are free, and returns once every call has returned, rethrowing the first
+// exception one threw. The calling thread takes indices until none is left and then cancels the
+// helpers that have not started, so the work finishes even while every worker is busy with other
+// jobs, such as a scene's load. Not for use inside a job, which must not submit or wait.
+void parallel_for(Scheduler& scheduler, std::size_t count, const std::function<void(std::size_t)>& work);
 }

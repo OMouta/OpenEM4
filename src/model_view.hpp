@@ -1,5 +1,6 @@
 #pragma once
 #include "gpu.hpp"
+#include "jobs/scheduler.hpp"
 #include "loader.hpp"
 #include "scene/camera.hpp"
 #include "scene/light.hpp"
@@ -8,6 +9,7 @@
 #include "scene/particles.hpp"
 #include "scene/sprite.hpp"
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <span>
 #include <string>
@@ -23,7 +25,9 @@
 // buffer still being recorded will use them, without waiting for the GPU.
 class ModelView {
 public:
-    ModelView(const Gpu& gpu, SDL_GPUTextureFormat color_format);
+    // Frames pose moving parts and simulate particles on the scheduler's free workers as well as
+    // the calling thread.
+    ModelView(const Gpu& gpu, SDL_GPUTextureFormat color_format, jobs::Scheduler& scheduler);
     ~ModelView();
     ModelView(const ModelView&) = delete;
     ModelView& operator=(const ModelView&) = delete;
@@ -99,9 +103,11 @@ private:
     SDL_GPUTexture* texture(std::size_t number) const { return number == load::grey ? fallback_texture_ : textures_[number]; }
     SDL_GPUTexture* solid_texture(const Uint8 (&rgba)[4]);
     void upload_poses(SDL_GPUCommandBuffer* commands, float seconds);
-    void upload_sprites(SDL_GPUCommandBuffer* commands, std::span<const scene::SpriteVertex> vertices);
+    // Uploads the runs one after another.
+    void upload_sprites(SDL_GPUCommandBuffer* commands, std::span<const std::span<const scene::SpriteVertex>> runs);
 
     SDL_GPUDevice* device_;
+    jobs::Scheduler& scheduler_;
     // By blend, then whether the surface is two-sided.
     SDL_GPUGraphicsPipeline* pipelines_[3][2]{};
     SDL_GPUGraphicsPipeline* sprite_pipelines_[2]{};  // Mixed by alpha, then added.
@@ -129,6 +135,23 @@ private:
     std::vector<Copy> copies_;
     Uploaded applied_;
     std::vector<load::Model> models_;
+    // The part that poses each moving vertex buffer, and where its vertices go in the staging.
+    struct Poser {
+        std::size_t model, part;
+        Uint32 offset;
+    };
+    std::vector<Poser> posers_;
+    std::vector<bool> posed_buffers_;  // By buffer number: whether a poser has it.
+    // A placed effect's layer, simulated for a frame.
+    struct ParticleLayer {
+        const content::EffectLayer* layer = nullptr;
+        scene::Mat4 world_from_effect;
+        std::uint32_t seed = 0;
+        std::vector<scene::SpriteVertex> vertices;  // Far to near.
+        scene::Vec3 centre{};                       // Of the particles.
+        std::size_t particles = 0, first_vertex = 0;
+    };
+    std::vector<ParticleLayer> layers_;  // Kept between frames for their vertices' memory.
     std::vector<Instance> instances_;
     scene::Vec3 low_{1e30f, 1e30f, 1e30f}, high_{-1e30f, -1e30f, -1e30f};  // Everything placed, for the clip planes.
     // What framing_camera frames: the terrain if the scene has one, otherwise everything placed.

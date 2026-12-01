@@ -1,4 +1,6 @@
 #include "jobs/scheduler.hpp"
+#include <algorithm>
+#include <atomic>
 #include <utility>
 
 namespace jobs {
@@ -157,5 +159,31 @@ void Scheduler::end(Record& job, State state, std::exception_ptr error) {
         }
     }
     ended_.notify_all();
+}
+
+void parallel_for(Scheduler& scheduler, std::size_t count, const std::function<void(std::size_t)>& work) {
+    std::atomic<std::size_t> next{0};
+    const auto claim = [&] {
+        for (std::size_t i; (i = next.fetch_add(1, std::memory_order_relaxed)) < count;) work(i);
+    };
+    std::vector<Job> helpers;
+    std::exception_ptr error;
+    try {
+        const std::size_t wanted = std::min(scheduler.workers(), count > 0 ? count - 1 : 0);
+        for (std::size_t i = 0; i < wanted; ++i) helpers.push_back(scheduler.submit(claim));
+        claim();
+    } catch (...) {
+        error = std::current_exception();
+        next = count;
+    }
+    for (const Job& helper : helpers) {
+        if (scheduler.cancel(helper)) continue;
+        try {
+            scheduler.wait(helper);
+        } catch (...) {
+            if (!error) error = std::current_exception();
+        }
+    }
+    if (error) std::rethrow_exception(error);
 }
 }
