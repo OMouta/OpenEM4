@@ -4070,6 +4070,33 @@ TEST_CASE("Installed MoveTo walks a mission 01 worker into both of the map's tri
     REQUIRE(session.capture().find("trigger 0 'target_church' inside ") != std::string::npos);
 }
 
+// Needs a lawful installation with Los Angeles Mod v2.1, as above. The tutorial places an
+// engineer beside an FGRI, which LA's EnterCar takes him into without asking his person type.
+TEST_CASE("Installed EnterCar, MoveTo and EmptyCar take the tutorial's engineer into his vehicle, drive it by street and let him out") {
+    const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
+    const char* mod_directory = std::getenv("OPENEM4_LA_MOD");
+    if (!data_directory || !mod_directory) SKIP("OPENEM4_GAME_DATA and OPENEM4_LA_MOD are not both set");
+    const std::vector<std::filesystem::path> roots{mod_directory, data_directory};
+    const content::E4mMap map = content::read_e4m(content::read_file(content::find_logical(roots, "mod:Maps/tutorial.e4m")));
+    game::Session session(roots, map, "mod:Maps/tutorial.e4m");
+    session.load_commands();
+    session.issue("EnterCar", "engineer", "engineer_vehicle", 1000);
+    session.issue("MoveTo", "engineer_vehicle", -640, -980, 12000);
+    session.issue("EmptyCar", "engineer_vehicle", "engineer_vehicle", 45000);
+    session.run_until(46000);
+    const game::World& world = session.world();
+    const auto has = [&](std::string_view line) { return std::ranges::find(world.trace, line) != world.trace.end(); };
+    CHECK(has("1.000 issue EnterCar [load 10 mod:Scripts/Game/Command/entercar.script from root 0] to #16272 'engineer' at #2440 'engineer_vehicle'"));
+    CHECK(has("1.000 start #16272 'engineer' action 1 move from (363.49, 2636.53, -782.00) to (707.95, 2529.09, -782.00)"));
+    CHECK(has("9.600 enter #16272 'engineer' into #2440 'engineer_vehicle' (action 3): passenger 1 of 1"));
+    CHECK(has("12.050 route #2440 'engineer_vehicle' action 4 by street: 14 points, 6564.36 units"));
+    CHECK(has("33.400 finish #2440 'engineer_vehicle' action 4 move at (-640.00, -980.00, -782.00)"));
+    CHECK(has("45.000 leave #16272 'engineer' from #2440 'engineer_vehicle' (action 6) at (-710.71, -1054.65, -782.00)"));
+    CHECK(std::abs(position(session, "engineer")[0] + 710.71f) < 0.01f);
+    CHECK(std::abs(position(session, "engineer")[1] + 1054.65f) < 0.01f);
+    REQUIRE_FALSE(session.failed());
+}
+
 // Needs a lawful installation with Los Angeles Mod v2.1, as above.
 TEST_CASE("With the world's host, most installed command and mission objects construct") {
     const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
