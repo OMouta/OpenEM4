@@ -16,14 +16,20 @@ std::uint32_t u32_at(std::span<const std::byte> data, std::size_t offset) {
 
 DdsInfo read_dds_header(std::span<const std::byte> data) {
     constexpr std::uint32_t magic = 0x20534444;  // "DDS "
-    constexpr std::uint32_t pixel_format_has_four_cc = 0x4;
+    constexpr std::uint32_t pixel_format_has_alpha = 0x1, pixel_format_has_four_cc = 0x4, pixel_format_rgb = 0x40;
     if (data.size() < header_size || u32_at(data, 0) != magic || u32_at(data, 4) != 124 || u32_at(data, 76) != 32) {
         throw Error("not a DDS header");
     }
 
-    DdsInfo info{.width = u32_at(data, 16), .height = u32_at(data, 12), .four_cc = {}};
-    if (u32_at(data, 80) & pixel_format_has_four_cc) {
+    DdsInfo info{.width = u32_at(data, 16), .height = u32_at(data, 12), .four_cc = {}, .pixel_bytes = 0};
+    const std::uint32_t flags = u32_at(data, 80);
+    if (flags & pixel_format_has_four_cc) {
         for (std::size_t i = 0; i < 4; ++i) info.four_cc += std::to_integer<char>(data[84 + i]);
+    } else if ((flags & pixel_format_rgb) && u32_at(data, 92) == 0xFF0000 && u32_at(data, 96) == 0xFF00 && u32_at(data, 100) == 0xFF) {
+        // All but two of the installed uncompressed images, of 8 and 16 bits, use these layouts.
+        const std::uint32_t bits = u32_at(data, 88);
+        if (bits == 24 && !(flags & pixel_format_has_alpha)) info.pixel_bytes = 3;
+        if (bits == 32 && (flags & pixel_format_has_alpha) && u32_at(data, 104) == 0xFF000000) info.pixel_bytes = 4;
     }
     return info;
 }
@@ -33,8 +39,10 @@ DdsImage read_dds(std::span<const std::byte> data) {
     constexpr std::uint32_t max_side = 16384;
     DdsImage image{.info = read_dds_header(data), .levels = {}};
     const std::size_t block_bytes = image.info.four_cc == "DXT1" ? 8 : image.info.four_cc == "DXT3" || image.info.four_cc == "DXT5" ? 16 : 0;
-    if (block_bytes == 0) {
-        throw Error("DDS pixel format '" + image.info.four_cc + "' is not supported, only DXT1, DXT3 and DXT5");
+    const std::size_t pixel_bytes = image.info.pixel_bytes;
+    if (block_bytes == 0 && pixel_bytes == 0) {
+        const std::string format = image.info.four_cc.empty() ? "of " + std::to_string(u32_at(data, 88)) + " bits" : "'" + image.info.four_cc + "'";
+        throw Error("DDS pixel format " + format + " is not supported, only DXT1, DXT3, DXT5 and blue, green and red bytes with or without alpha");
     }
     if (image.info.width < 1 || image.info.width > max_side || image.info.height < 1 || image.info.height > max_side) {
         throw Error("DDS of " + std::to_string(image.info.width) + " by " + std::to_string(image.info.height) + " pixels is outside 1 to 16384");
@@ -44,7 +52,7 @@ DdsImage read_dds(std::span<const std::byte> data) {
     std::size_t offset = header_size;
     std::uint32_t width = image.info.width, height = image.info.height;
     for (std::uint32_t level = 0; level < declared; ++level) {
-        const std::size_t size = std::size_t{(width + 3) / 4} * ((height + 3) / 4) * block_bytes;
+        const std::size_t size = pixel_bytes ? std::size_t{width} * height * pixel_bytes : std::size_t{(width + 3) / 4} * ((height + 3) / 4) * block_bytes;
         if (size > data.size() - offset) break;
         image.levels.push_back({.width = width, .height = height, .offset = offset, .size = size});
         offset += size;
@@ -58,6 +66,12 @@ DdsImage read_dds(std::span<const std::byte> data) {
 
 std::vector<std::uint8_t> read_dds_alpha(std::span<const std::byte> data, const DdsImage& image) {
     const DdsImage::Level& level = image.levels.at(0);
+    if (image.info.pixel_bytes != 0) {
+        const std::vector<std::uint8_t> rgba = read_dds_rgba(data, image, 0);
+        std::vector<std::uint8_t> alpha(rgba.size() / 4);
+        for (std::size_t i = 0; i < alpha.size(); ++i) alpha[i] = rgba[4 * i + 3];
+        return alpha;
+    }
     const std::size_t block_bytes = image.info.four_cc == "DXT1" ? 8 : 16;
     const std::uint32_t blocks_across = (level.width + 3) / 4;
     std::vector<std::uint8_t> alpha(std::size_t{level.width} * level.height);
@@ -93,5 +107,18 @@ std::vector<std::uint8_t> read_dds_alpha(std::span<const std::byte> data, const 
         }
     }
     return alpha;
+}
+
+std::vector<std::uint8_t> read_dds_rgba(std::span<const std::byte> data, const DdsImage& image, std::size_t level) {
+    const DdsImage::Level& from = image.levels.at(level);
+    const std::size_t pixel_bytes = image.info.pixel_bytes;
+    if (pixel_bytes == 0) throw Error("DDS image is not uncompressed");
+    std::vector<std::uint8_t> rgba(std::size_t{from.width} * from.height * 4);
+    for (std::size_t i = 0; i < rgba.size() / 4; ++i) {
+        const std::span<const std::byte> pixel = data.subspan(from.offset + i * pixel_bytes, pixel_bytes);
+        for (std::size_t c = 0; c < 3; ++c) rgba[4 * i + c] = std::to_integer<std::uint8_t>(pixel[2 - c]);
+        rgba[4 * i + 3] = pixel_bytes == 4 ? std::to_integer<std::uint8_t>(pixel[3]) : 255;
+    }
+    return rgba;
 }
 }

@@ -1,4 +1,5 @@
 #include "content/error.hpp"
+#include "content/jpeg.hpp"
 #include "content/map.hpp"
 #include "content/packed.hpp"
 #include "content/effect.hpp"
@@ -1850,6 +1851,48 @@ TEST_CASE("A block-compressed image lists the mip levels its file holds") {
     const std::vector<std::byte> payload = content::inflate_packed(container.data);
     REQUIRE(payload == good);
     REQUIRE(content::read_dds(payload).levels.size() == 4);
+}
+
+TEST_CASE("An uncompressed image reads as red, green, blue and alpha, with or without alpha stored") {
+    // Two pixels: blue, green, red and alpha bytes in that order, as the masks say.
+    const auto image = [](std::uint32_t bits, std::uint32_t flags, std::uint32_t alpha_mask) {
+        Bytes file;
+        file.raw("DDS ").u32(124).u32(0x100F).u32(1).u32(2);
+        while (file.data.size() < 76) file.u32(0);
+        file.u32(32).u32(flags).u32(0).u32(bits).u32(0xFF0000).u32(0xFF00).u32(0xFF).u32(alpha_mask);
+        while (file.data.size() < 128) file.u32(0);
+        for (const std::uint8_t byte : {10, 20, 30, 40, 50, 60, 70, 80}) {
+            if (bits == 32 || byte % 40 != 0) file.u8(byte);
+        }
+        return file;
+    };
+    const Bytes with_alpha = image(32, 0x41, 0xFF000000);
+    const content::DdsImage read = content::read_dds(with_alpha.data);
+    REQUIRE(read.info.four_cc.empty());
+    REQUIRE(read.info.pixel_bytes == 4);
+    REQUIRE(read.levels.size() == 1);
+    REQUIRE(read.levels[0].size == 8);
+    REQUIRE(content::read_dds_rgba(with_alpha.data, read, 0) == std::vector<std::uint8_t>{30, 20, 10, 40, 70, 60, 50, 80});
+    REQUIRE(content::read_dds_alpha(with_alpha.data, read) == std::vector<std::uint8_t>{40, 80});
+
+    const Bytes opaque = image(24, 0x40, 0);
+    const content::DdsImage three = content::read_dds(opaque.data);
+    REQUIRE(three.levels[0].size == 6);
+    REQUIRE(content::read_dds_rgba(opaque.data, three, 0) == std::vector<std::uint8_t>{30, 20, 10, 255, 70, 60, 50, 255});
+    REQUIRE(content::read_dds_alpha(opaque.data, three) == std::vector<std::uint8_t>{255, 255});
+
+    REQUIRE_THROWS_WITH(content::read_dds(std::span(with_alpha.data).first(128 + 7)), ContainsSubstring("ends inside its first level"));
+    REQUIRE_THROWS_WITH(content::read_dds(image(16, 0x41, 0xF000).data), ContainsSubstring("of 16 bits is not supported"));
+    REQUIRE_THROWS_WITH(content::read_dds(image(32, 0x40, 0).data), ContainsSubstring("of 32 bits is not supported"));
+}
+
+TEST_CASE("A JPEG image is told by how it starts, and one that does not decode is an error") {
+    Bytes file;
+    for (const std::uint8_t byte : {0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10}) file.u8(byte);
+    REQUIRE(content::is_jpeg(file.data));
+    REQUIRE(!content::is_jpeg(std::span(file.data).first(2)));
+    REQUIRE(!content::is_jpeg(dds_image().data));
+    REQUIRE_THROWS_WITH(content::read_jpeg(file.data), ContainsSubstring("JPEG image does not decode"));
 }
 
 TEST_CASE("Block-compressed alpha decodes texel by texel") {

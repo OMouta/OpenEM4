@@ -25,7 +25,9 @@ FetchContent_Declare(flecs URL https://codeload.github.com/SanderMertens/flecs/t
 FetchContent_Declare(entt URL https://codeload.github.com/skypjack/entt/tar.gz/85c6bba014049b5de8fad49d25424df2f1f6a8c1 SOURCE_SUBDIR unused)
 # Dear ImGui 1.93.1, for the viewer's debug overlay.
 FetchContent_Declare(imgui URL https://codeload.github.com/ocornut/imgui/tar.gz/1ddd7ee13d12cf2663ca175141e38398fab39711 SOURCE_SUBDIR unused)
-FetchContent_MakeAvailable(SDL Catch2 zlib flecs entt imgui)
+# stb_image 2.34, for the JPEG textures mod models name. Only its JPEG decoder is compiled.
+FetchContent_Declare(stb URL https://codeload.github.com/nothings/stb/tar.gz/6b5799bae8a1fe3792691ef4b72ae26434c3e799 SOURCE_SUBDIR unused)
+FetchContent_MakeAvailable(SDL Catch2 zlib flecs entt imgui stb)
 
 set(OPENEM4_SHADER_DIR "" CACHE PATH "Optional directory of precompiled shaders")
 set(output_dir "${CMAKE_CURRENT_BINARY_DIR}/bin")
@@ -62,15 +64,17 @@ target_link_libraries(imgui PUBLIC SDL3::SDL3)
 configure_file("${imgui_SOURCE_DIR}/LICENSE.txt" "${output_dir}/licenses/Dear ImGui.txt" COPYONLY)
 
 add_library(openem4_content STATIC src/content/bytes.cpp src/content/dds.cpp src/content/e4m.cpp src/content/e4p.cpp src/content/effect.cpp
-  src/content/eft.cpp src/content/files.cpp src/content/map.cpp src/content/packed.cpp src/content/prototype.cpp
+  src/content/eft.cpp src/content/files.cpp src/content/jpeg.cpp src/content/map.cpp src/content/packed.cpp src/content/prototype.cpp
   src/content/tga.cpp src/content/v3o.cpp src/content/vmo.cpp src/content/xml.cpp src/scene/animation.cpp src/scene/batch.cpp src/scene/light.cpp src/scene/material.cpp src/scene/mesh.cpp
   src/scene/particles.cpp src/scene/sprite.cpp src/scene/visibility.cpp src/script/host.cpp src/script/lexer.cpp src/script/parser.cpp src/script/runtime.cpp
   src/game/session.cpp src/game/world.cpp src/jobs/scheduler.cpp
   "${zlib_SOURCE_DIR}/adler32.c" "${zlib_SOURCE_DIR}/crc32.c" "${zlib_SOURCE_DIR}/inffast.c"
   "${zlib_SOURCE_DIR}/inflate.c" "${zlib_SOURCE_DIR}/inftrees.c" "${zlib_SOURCE_DIR}/zutil.c")
 target_include_directories(openem4_content PUBLIC src PRIVATE "${zlib_SOURCE_DIR}")
+target_include_directories(openem4_content SYSTEM PRIVATE "${stb_SOURCE_DIR}")
 target_link_libraries(openem4_content PUBLIC entt)
 configure_file("${zlib_SOURCE_DIR}/LICENSE" "${output_dir}/licenses/zlib.txt" COPYONLY)
+configure_file("${stb_SOURCE_DIR}/LICENSE" "${output_dir}/licenses/stb.txt" COPYONLY)
 
 # The core, the C++ API and cached queries; no systems, pipeline, reflection, scripting or REST.
 # Without query plans, 4.2.0's sorted queries return whole tables where they should return

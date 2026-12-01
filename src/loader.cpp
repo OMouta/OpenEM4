@@ -1,12 +1,14 @@
 #include "loader.hpp"
 #include "content/error.hpp"
 #include "content/files.hpp"
+#include "content/jpeg.hpp"
 #include "content/map.hpp"
 #include "content/packed.hpp"
 #include "content/tga.hpp"
 #include "scene/animation.hpp"
 #include <SDL3/SDL.h>
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <exception>
 #include <future>
@@ -38,12 +40,24 @@ struct Image {
     std::vector<Uint8> pixels;  // RGBA, row by row.
 };
 
-// A PNG or BMP image, the formats SDL reads.
-Image read_image(std::span<const std::byte> data) {
+// A JPEG image, a TGA image, which only its file's name tells apart, or a PNG or BMP image, the
+// formats SDL reads.
+Image read_image(std::span<const std::byte> data, const std::filesystem::path& file) {
+    if (content::is_jpeg(data)) {
+        content::JpegImage image = content::read_jpeg(data);
+        return {.width = image.width, .height = image.height, .pixels = std::move(image.pixels)};
+    }
+    std::string extension = file.extension().string();
+    std::ranges::transform(extension, extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (extension == ".tga") {
+        content::TgaImage image = content::read_tga(data);
+        if (image.width > 16384 || image.height > 16384) throw content::Error("image is larger than 16384 pixels a side");
+        return {.width = image.width, .height = image.height, .pixels = std::move(image.pixels)};
+    }
     SDL_Surface* loaded = SDL_LoadSurface_IO(SDL_IOFromConstMem(data.data(), data.size()), true);
     SDL_Surface* rgba = loaded ? SDL_ConvertSurface(loaded, SDL_PIXELFORMAT_RGBA32) : nullptr;
     if (loaded) SDL_DestroySurface(loaded);
-    if (!rgba) throw content::Error(std::string("not a DDS, PNG or BMP image SDL can read: ") + SDL_GetError());
+    if (!rgba) throw content::Error(std::string("not a DDS, JPEG or TGA image, nor a PNG or BMP image SDL can read: ") + SDL_GetError());
     Image image{.width = static_cast<Uint32>(rgba->w), .height = static_cast<Uint32>(rgba->h), .pixels = {}};
     if (image.width > 16384 || image.height > 16384) {
         SDL_DestroySurface(rgba);
@@ -203,8 +217,8 @@ std::shared_ptr<DecodedTexture> decode_image(const Load& load, const std::filesy
         std::vector<std::byte> data = content::read_file(file);
         if (content::is_packed(data)) data = content::inflate_packed(data);
         if (data.size() < 4 || std::memcmp(data.data(), "DDS ", 4) != 0) {
-            // Mod models also name PNG and BMP images. They get no mip levels.
-            const Image image = read_image(data);
+            // Models also name JPEG, TGA, PNG and BMP images. They get no mip levels.
+            const Image image = read_image(data, file);
             std::vector<std::uint8_t> texel_alpha;
             texel_alpha.reserve(image.pixels.size() / 4);
             for (std::size_t i = 3; i < image.pixels.size(); i += 4) texel_alpha.push_back(image.pixels[i]);
@@ -213,11 +227,19 @@ std::shared_ptr<DecodedTexture> decode_image(const Load& load, const std::filesy
                        .level_sizes = {static_cast<Uint32>(image.pixels.size())}, .data = bytes_of(image.pixels)};
         } else {
             const content::DdsImage image = content::read_dds(data);
-            const SDL_GPUTextureFormat format = block_format(image.info.four_cc);
-            if (std::ranges::find(load.request.sampled, format) == load.request.sampled.end()) throw content::Error("this GPU cannot sample " + image.info.four_cc);
+            const bool blocks = image.info.pixel_bytes == 0;
+            const SDL_GPUTextureFormat format = blocks ? block_format(image.info.four_cc) : SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+            if (blocks && std::ranges::find(load.request.sampled, format) == load.request.sampled.end()) throw content::Error("this GPU cannot sample " + image.info.four_cc);
             texture = {.format = format, .width = image.info.width, .height = image.info.height, .level_sizes = {}, .data = {}};
-            // Block-compressed levels narrower than one block are left out.
-            for (const content::DdsImage::Level& level : image.levels) {
+            for (std::size_t i = 0; i < image.levels.size(); ++i) {
+                const content::DdsImage::Level& level = image.levels[i];
+                if (!blocks) {
+                    const std::vector<std::byte> rgba = bytes_of(content::read_dds_rgba(data, image, i));
+                    texture.level_sizes.push_back(static_cast<Uint32>(rgba.size()));
+                    texture.data.insert(texture.data.end(), rgba.begin(), rgba.end());
+                    continue;
+                }
+                // Block-compressed levels narrower than one block are left out.
                 if (!texture.level_sizes.empty() && (level.width < 4 || level.height < 4)) break;
                 texture.level_sizes.push_back(static_cast<Uint32>(level.size));
                 texture.data.insert(texture.data.end(), data.begin() + static_cast<std::ptrdiff_t>(level.offset),
