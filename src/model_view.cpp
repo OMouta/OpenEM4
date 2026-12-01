@@ -286,6 +286,10 @@ void ModelView::clear() {
     placed_parts_.clear();
     placed_layers_.clear();
     placed_lights_.clear();
+    surface_keys_.clear();
+    surface_parts_.clear();
+    blended_surfaces_.clear();
+    batches_.clear();
     layers_.clear();
     low_ = frame_low_ = {1e30f, 1e30f, 1e30f};
     high_ = frame_high_ = {-1e30f, -1e30f, -1e30f};
@@ -351,6 +355,25 @@ void ModelView::place(const load::Place& place) {
         const scene::Mat4 world_from_part = place.world_from_model * part.model_from_part;
         placed_parts_.push_back({.instance = instance, .model = place.model, .part = p, .world_from_part = world_from_part,
                                  .bounds = scene::transformed(part.bounds, world_from_part)});
+        const std::size_t placed = placed_parts_.size() - 1;
+        // A part without a box is never in view, so its surfaces never draw.
+        for (std::size_t g = 0; !placed_parts_[placed].bounds.empty() && g < part.groups.size(); ++g) {
+            const load::Group& group = part.groups[g];
+            if (group.material.blend == scene::Blend::alpha_blend) {
+                blended_surfaces_.push_back({.placed_part = placed, .group = g, .centre = world_from_part.transform_point(group.centre)});
+                continue;
+            }
+            surface_keys_.push_back({.blend = group.material.blend,
+                                     .two_sided = group.material.two_sided,
+                                     .texture = group.texture,
+                                     .clamp = group.clamp,
+                                     .vertices = part.vertices,
+                                     .indices = part.indices,
+                                     .first_index = group.first_index,
+                                     .index_count = group.index_count});
+            surface_parts_.push_back(placed);
+            batches_.add(surface_keys_.back(), placed_parts_[placed].bounds);
+        }
         for (std::size_t i = 0; part.effect && i < part.effect->layers.size(); ++i) {
             if (part.effect_textures[i] == load::none) continue;
             // Each placed layer has its own seed, so that copies of an effect do not move in step.
@@ -568,8 +591,6 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
         const load::Group* group;
         std::size_t vertices, indices;
     };
-    std::vector<scene::SurfaceKey> surface_keys;
-    std::vector<std::size_t> surface_parts;  // The placed part of each.
     std::vector<Blended> blended;
     std::vector<scene::DrawKey> blended_keys;
     std::vector<std::size_t> blended_parts;  // The placed part of each blended surface.
@@ -580,7 +601,7 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
         blended.push_back({.draw = sprite_draws.size() - 1, .group = nullptr, .vertices = 0, .indices = 0});
         blended_keys.push_back({.blend = blend, .centre = centre});
     };
-    std::size_t next_layer = 0, next_light = 0;
+    std::size_t next_layer = 0, next_blended = 0, next_light = 0;
     for (std::size_t n = 0; n < placed_parts_.size(); ++n) {
         const PlacedPart& placed = placed_parts_[n];
         const load::Part& part = models_[placed.model].parts[placed.part];
@@ -594,22 +615,12 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
             add_sprite_draw(layer.first_vertex, layer.vertices.size(), texture(part.effect_textures[i]),
                             part.effect->layers[i].additive ? scene::Blend::additive : scene::Blend::alpha_blend, layer.centre);
         }
-        for (const load::Group& group : part_visible_[n] ? std::span(part.groups) : std::span<const load::Group>()) {
-            if (group.material.blend == scene::Blend::alpha_blend) {
-                blended.push_back({.draw = blended_parts.size(), .group = &group, .vertices = part.vertices, .indices = part.indices});
-                blended_keys.push_back({.blend = group.material.blend, .centre = world_from_part.transform_point(group.centre)});
-                blended_parts.push_back(n);
-                continue;
-            }
-            surface_keys.push_back({.blend = group.material.blend,
-                                    .two_sided = group.material.two_sided,
-                                    .texture = group.texture,
-                                    .clamp = group.clamp,
-                                    .vertices = part.vertices,
-                                    .indices = part.indices,
-                                    .first_index = group.first_index,
-                                    .index_count = group.index_count});
-            surface_parts.push_back(n);
+        for (; next_blended < blended_surfaces_.size() && blended_surfaces_[next_blended].placed_part == n; ++next_blended) {
+            if (!part_visible_[n]) continue;
+            const BlendedSurface& surface = blended_surfaces_[next_blended];
+            blended.push_back({.draw = blended_parts.size(), .group = &part.groups[surface.group], .vertices = part.vertices, .indices = part.indices});
+            blended_keys.push_back({.blend = scene::Blend::alpha_blend, .centre = surface.centre});
+            blended_parts.push_back(n);
         }
         for (; next_light < placed_lights_.size() && placed_lights_[next_light].placed_part == n; ++next_light) {
             if (!light_visible_[next_light]) continue;
@@ -653,19 +664,21 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
     std::vector<std::size_t> run_parts;  // The placed part of each instance.
     drawn_.placed_order = !(scene::depth_step(planes, std::sqrt(farthest_squared)) < batches_.reach());
     if (!drawn_.placed_order) {
-        batches_.clear();
-        for (std::size_t i = 0; i < surface_keys.size(); ++i) batches_.add(surface_keys[i], placed_parts_[surface_parts[i]].bounds);
         for (const std::uint32_t number : batches_.order()) {
             const scene::SurfaceBatches::Batch& batch = batches_.batches()[number];
-            runs.push_back({.key = batch.key, .first = static_cast<Uint32>(run_parts.size()), .count = static_cast<Uint32>(batch.surfaces.size())});
-            for (const std::uint32_t surface : batch.surfaces) run_parts.push_back(surface_parts[surface]);
+            const auto first = static_cast<Uint32>(run_parts.size());
+            for (const std::uint32_t surface : batch.surfaces) {
+                if (part_visible_[surface_parts_[surface]]) run_parts.push_back(surface_parts_[surface]);
+            }
+            if (run_parts.size() > first) runs.push_back({.key = batch.key, .first = first, .count = static_cast<Uint32>(run_parts.size() - first)});
         }
     } else {
-        for (std::size_t i = 0; i < surface_keys.size(); ++i) {
-            if (runs.empty() || runs.back().key != surface_keys[i]) runs.push_back({.key = surface_keys[i], .first = static_cast<Uint32>(i), .count = 0});
+        for (std::size_t i = 0; i < surface_keys_.size(); ++i) {
+            if (!part_visible_[surface_parts_[i]]) continue;
+            if (runs.empty() || runs.back().key != surface_keys_[i]) runs.push_back({.key = surface_keys_[i], .first = static_cast<Uint32>(run_parts.size()), .count = 0});
             ++runs.back().count;
+            run_parts.push_back(surface_parts_[i]);
         }
-        run_parts = surface_parts;
     }
     const std::vector<std::uint32_t> order = scene::draw_order(blended_keys, eye);
     lap(times_.order);

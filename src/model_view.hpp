@@ -179,6 +179,15 @@ private:
     std::vector<PlacedPart> placed_parts_;
     std::vector<PlacedLayer> placed_layers_;  // Only layers with a texture.
     std::vector<PlacedLight> placed_lights_;
+    // The surfaces of placed parts with a box, in the order placed: opaque and cut-out ones with the
+    // placed part of each, and blended ones with their centres in the world.
+    std::vector<scene::SurfaceKey> surface_keys_;
+    std::vector<std::size_t> surface_parts_;
+    struct BlendedSurface {
+        std::size_t placed_part, group;
+        scene::Vec3 centre;
+    };
+    std::vector<BlendedSurface> blended_surfaces_;
     std::vector<char> part_visible_, light_visible_, poser_wanted_;  // This frame's.
     // A placed layer in view, simulated for a frame.
     struct ParticleLayer {
@@ -188,9 +197,10 @@ private:
         std::size_t particles = 0, first_vertex = 0;
     };
     std::vector<ParticleLayer> layers_;  // Kept between frames for their vertices' memory.
-    // Surfaces within 16 units of each other keep the order they were placed in. A view whose depth
-    // steps span that, such as one 100 units from its target that sees 20,000 units away, draws in
-    // the order placed.
+    // Every opaque and cut-out surface placed, numbered as in surface_keys_; a frame draws those in
+    // view. Surfaces within 16 units of each other keep the order they were placed in. A view whose
+    // depth steps span that, such as one 100 units from its target that sees 20,000 units away,
+    // draws in the order placed.
     scene::SurfaceBatches batches_{16};
     scene::Vec3 low_{1e30f, 1e30f, 1e30f}, high_{-1e30f, -1e30f, -1e30f};  // Everything placed, for the clip planes.
     // What framing_camera frames: the terrain if the scene has one, otherwise everything placed.
