@@ -94,7 +94,7 @@ Maps and terrain, same build. The readers take content roots in a caller-chosen 
 | Paths (256) | 1,516 | 79 of the 322 names in m01 to m20 appear in their scripts, for example `PathList("run_worker01")`. Speed has a median of 7 (quartiles 6 and 8) on paths vehicles follow and 2.0 (1.9 and 2.0) on those persons follow; the manual gives 6 to 9 and 1.7 to 2.0. | name, points, mode, lane offsets, speed, delete at end |
 | Fire objects (128) | 66 | All 64 base materials are in Specs/materials.xml and all 69 effect names are files in Emitters. | name, position, material |
 | Two lists | 0 | Empty in every map. | rejected unless empty |
-| Triggers (2048) | 414 | 60 of the 70 names in m01 to m20 appear in their scripts, for example `target_church` in mission 1's `OnTrigger`. | name, outline |
+| Triggers (2048) | 414 | 60 of the 70 names in m01 to m20 appear in their scripts, for example `target_church` in mission 1's `OnTrigger`. Before the outline each holds a height, the kinds of object that enter it and a name of objects that do, which the reader skips (T08). | name, outline |
 | Streets (4096) | 1,287 | Montana names its 38 after roads; paths that civilian vehicles follow run along them. See T08. | name, points, lane offsets, water |
 | Spawn points (16384) | 802 | The first name is empty or a path on the same map in all 802. All 2,062 base prototype paths exist. | name, vehicles or persons, path, prototypes, speed |
 | Map properties | 54 | Hours below 24, minutes and seconds below 60. The texture is a time gradient, the manual's light texture; all 28 base ones exist. | time of day, entry and exit points, light texture |
@@ -802,7 +802,7 @@ Vehicles. A ground vehicle's move asks for a route over the land network, a boat
 - A tick moves a vehicle on a street route its speed, 400 units a second, times the factor of the terrain it stands in, through the route's points. It does not move into an area closed to its class: it waits where it is. One standing in such an area moves out of it at full speed, and the router does not count the closed areas a vehicle stands in.
 - A move for which no route is found is traced, `fail #301 'car' action 1 move: no route to (…): every way along the streets crosses an area its class may not enter` or `...: no street joins the start to the target`, and ends where the vehicle stands; the next action starts. A route over streets is traced as `route #301 'car' action 1 by street: 4 points, 1091.42 units`.
 - Helicopters, persons and vehicles on maps without streets keep the straight line and ignore terrain, with the operations of T07, so their moves are bit for bit as before. Since the block on obstacles below, persons, and vehicles off the streets, go over the walkable ground.
-- Vehicle dynamics, turning circles and collisions between movers are not modelled: a vehicle advances along its route's points. The prototypes' `RouterCollisions` were not read; they are since the block on obstacles below.
+- Vehicle dynamics and turning circles are not modelled: a vehicle advances along its route's points. The prototypes' `RouterCollisions` were not read; they are since the block on obstacles below, and movers stop for one another since the block on Jolt.
 
 Access rules. An area applies to points inside its outline in x and y from 100 units below the outline's lowest point to its highest point plus the virtual object's height. The base maps' bridges need the height: campaign's `barricade_below_bridge` areas and m13's `bridge_barricade` stop 66 to 239 units below the street on the deck, and a `lariver_barricade` lies 263 units below an LA freeplay street. Where areas overlap the lowest factor wins, so a closed one does, as the manual says. Where no area lies, and for a class a terrain gives no value, the factor is 1. Terrain names compare without case: Data's mission 13 sets `freely accessible`, LA's stations `Freely Accessible`, and the file has `Freely accessible`.
 
@@ -983,11 +983,164 @@ Not done:
 
 - The comparison with the original, which the checkbox needs; probes 24 to 26 settle the choices above.
 - Raised walkable surfaces: bridge decks, floors and roofs. The mesh holds only the ground, so a person cannot cross a river by a bridge whose deck the ground mesh does not hold, and a person standing on one routes from the ground below it within 400 units.
-- Movers as obstacles, steering, avoidance and contact (the Jolt task).
+- Steering and avoidance. Contact between movers is in the block on Jolt below.
 - Helicopters still fly straight; boats' legs to and from waterways stay straight.
 - The street to join is still chosen by the straight line to it: 25 of 300 random LA freeplay vehicle routes fail because the vehicle cannot reach that street over the ground, where another street might be reachable.
 - No picture of a mesh over a map: the checks above stand in for one. Drawing the polygons over the terrain in the viewer would be the next step if a doubt remains.
 - macOS: the hosted run has to build these commits and pass; the meshes have not been compared between platforms.
+
+The T08 checkbox stays open.
+
+**Item 2, physical interaction, Windows: what the content needs, and Jolt for contact.** Before anything was integrated, the installed prototypes, maps and scripts were counted to find which physical interactions the supported scenarios depend on. The answer decided the scope: movers stopping for one another is the one interaction the runnable scenarios reach, so Jolt Physics holds the bodies and answers sweeps, and nothing falls, tips or is pushed. The sources were the 11,802 binary prototypes and 54 readable maps of Data and the four mods, the 631 installed scripts, the editor's dialog definitions in `Data/UI/Dialogs` (`PhysicsEditor.xml`, `childeditor.xml`, `childactivator.xml`, `TraitsEditor_Object.xml`, `trigger.xml`), and throwaway C++ tools outside the repository linking the content library, one of them a copy of the map reader that keeps the bytes it skips. `ctest --preset native` passes; with both game variables set, 166 of 167 cases pass and the symbolic-link case skips.
+
+What the prototypes store under `PhysicsObject`, beyond the router boxes:
+
+- 6,639 physics objects. `Enabled` is 1 on 112: 110 small objects (barrels, bins, buckets, pylons, barrier signs, boxes, chairs, tyres, bicycles, stones, gas bottles), one open-house floor and a buoy; 0 on 6,527. Of the 6,077 that hold bodies, `freezed` is 1 on 6,065 and 0 on 12 (the buoy, a tent, five stretchers and five spine boards); `static` is 1 on 8 (open-house floors, ruin walls, a barrage, an invisible pillar). `collMode` is 4 and `refBody` 0 on all. The object dialog has `EnablePhysics`, `PhysicsFreezedAtStartup` and `PhysicsStayFreezed` per placed object; where a map stores them was not found.
+- Each geom has a mass, a density (1 on 13,814 of 13,889), a friction, a bounce (0.2 on 13,793) and a bounce velocity; each body a rolling friction.
+- 2,332 joints in 63 prototypes: 61 persons carry a 20-body ragdoll with 18 one-axis joints (class 2) and 20 two-axis joints (class 4), `crane03` has 4 bodies and 6 class 1 joints, `bird01` 5 and 8. The 562 that name `PersonPhysics.e4p` or `PersonChildPhysics.e4p` keep theirs in those XML files, which are not read.
+- Vehicles: one body each, 950 with two boxes and 685 with one. Over the 12,830 placed vehicles whose prototype has boxes, their union is a median 216 units along model x, 83 across and 66 high (10th percentile 161, 74, 58; 90th 286, 105, 116). The model's x axis points along the way for 844 of the 871 vehicles placed on forward paths, against it for 10.
+- Movable in the files' sense are the 112 enabled objects, frozen until something unfreezes them. Everything else is a collision shape only.
+
+Calls and callbacks in the installed scripts, counted as the name followed by `(`, so definitions and comments count (Data, LA, BH, MT, SC):
+
+| Name | Calls | Where |
+|---|---|---|
+| `EnablePhysicsSimulation` / `DisablePhysicsSimulation` | 73, 3, 0, 1, 0 / 8, 2, 1, 3, 1 | 14 Data missions, LA's mission 16 and lamod07; diver drops and MT's dead and lift commands |
+| `UnfreezePhysics` / `FreezePhysics` | 42, 1, 0, 0, 0 / 10, 0, 0, 2, 0 | 10 Data missions, mission 01 among them; lamod07 |
+| `SetCollisionMode` (`PHYSIC_COLLISION_*`) | 64, 1, 0, 15, 0 | 9 Data missions, the tutorial's commands, lamod08, 7 MT files |
+| `ApplyForce`, `StartPhysicsEvent`, `SetFloatage`, `SetPhysicsStatic` | 21, 18, 9, 7 in Data only | missions 1, 2, 8, 9, 10, 13, 14, 17, 18, 20 |
+| `OnCheckMoveCollision` | defined in 12 missions | Data 2, 3, 8, 10, 13, 18, 20, d01, d02, d03, the tutorial; MT's mission script |
+| `OnCollision` / `OnPhysicsEvent` / `OnHit` / `OnContact` | 8 / 12 / 11 / 1 definitions | `OnCollision` in Data 1, 2, 8, 11, 13, 14, 19 and d02 |
+| `IsCollidingWithVirtualObject`, `CollectObstaclesOnVirtualObject` | 0, 61, 302, 96, 75; 30, 80, 120, 49, 82 | 80 command files of the four mods; 8 Data and 3 LA missions and 35 mod command files |
+| `IsCollidingWithTrigger`, `CollectObstaclesOnTrigger`, `Game::IsInTrigger(name, Vector)` | 5, 12, 0, 1, 0; 18, 11, 0, 0, 0; 10 in Data | missions 5, 10, 17 to 20 and d03, lamod02, 03, 06, 08 and 10; four Data commands that enter stations |
+| `FindFreePosition`, `GetPotentialCollisions` | 5, 42, 126, 62, 36; 0, 0, 1, 4, 1 | 114 mod command files and 5 missions; `move.script` in BH, MT and SC and three other MT files |
+| `IsCarryingPerson`, `IsLinkedWithPerson`, `IsPulling` | 64, 125, 241, 134, 132; 87, 124, 241, 148, 132; 26, 89, 189, 70, 96 | commands in every root |
+| `PushActionPull`, `PushActionLiftWithCrane`, `PushActionEnterBasket`, `PushActionPickUp`, `PushActionLinkPerson` | 6, 18, 15, 9, 7 in all | towing, cranes, the ladder basket, carrying, leading arrested persons |
+
+- `OnCheckMoveCollision(GameObject*, Actor*)` returns `MCC_HALT_CONTINUE` 15 times, `MCC_IGNORE_CONTINUE` 13 and `MCC_HALT_DONE` twice, once in a comment; every definition ends with `MCC_HALT_CONTINUE`. Mission 8's train and mission 20's ship kill persons and destroy vehicles in their way and go on, d01's convoy plays a hint when it halts, mission 3 lets its dealers' car and persons through in a cutscene, and MT's script halts vehicles at virtual objects with user data 32 and lets trains through. So the original asks the mission when a moving person or vehicle is about to meet another actor, and by default halts it and lets it go on.
+- `ActivateOBBCollision` is called on mission 11's plane and mission 14's rail waggons, and mission 3 tests `GetOBBCollision` for a car against a person: oriented boxes are something a mission switches on, so the default shape is something else.
+- Mission 01, a supported scenario, drops its church: its `Collapse` timer, 21 s in, unfreezes the two `Debris` objects, about 940 and 1,110 units above the ground, `OnCollision` injures any person but worker01 they hit, and a hit on the `Barrel` (`container02_m01`, enabled) pushes it with `ApplyForce` and sets the heap burning if the barrel burns. The fire and the casualty of the reference scenarios come from there. Its `Start` stops at its first statement, `Game::CreateAreaLightsAroundTrigger`, so none of this runs yet.
+
+Attachments:
+
+- An object's `children` in a map are not placements: 36,779 IDs in 3,662 records, of which 35,267 name no placed object and 1,512 do, none standing where a prototype's `Child` entry would put it. Houses list hedges, walls and persons near them.
+- A vehicle's data holds a second name on 669 vehicles: a person standing beside it, within 300 units in 601 cases and never at it, and never a car on a path. Read as the car's owner, not an occupant.
+- Prototype `Child` entries are parts of the model: wheels (5,757, of which 5,633 have no physics), doors (2,009; 1,953) and superstructures (613; 558) move with their vehicle and the renderer draws them with it. `Instantiate` is 1 on 837 `Children` entries, furniture and house parts, and 175 `Walls` entries, never on a vehicle's moving parts.
+- What moves with what at run time is made by actions: carrying, towing, cranes, the ladder basket, leading a person, entering a car. None is registered, and no runnable scenario reaches one.
+
+Triggers. A trigger record holds, before its outline, a float height (512 on 231 of 414, 200 on 82, from 5 to 4,618), a u32 and a name. The editor's trigger dialog has a height and the checkboxes `Objects`, `Vehicles`, `Persons`, `By name`, `Person squads` and `Vehicle squads`; read as bits 1 to 32 in that order, the 15 triggers with bit 8 are exactly the 15 that hold a name (m05's `tdealer` triggers name `customer`), mission 01's `target_church`, whose `OnTrigger` waits for a vehicle, has 2, and `move_plank` has 4. 51 have none. Whether the original tests a point or a shape is not in the files: `OnTrigger` names its argument `Collider`, `GameObject::IsCollidingWithTrigger` takes an object and `Game::IsInTrigger` a point, which hints at shapes for objects and measures nothing.
+
+What this decided:
+
+- Contact and stopping between persons and vehicles: implemented, from `OnCheckMoveCollision`'s default.
+- Moving attachments: not implemented. Nothing in the files attaches one placed object to another, and the actions that do belong to the next item.
+- Trigger entry: the origin test is kept; the shape test is added beside it to measure the difference.
+- Script calls: none. No runnable scenario reaches a collision or physics call; registering `UnfreezePhysics` alone would not let mission 01's `Start` run.
+- Rigid bodies: not simulated. The first content that would need them is mission 01's collapse at 21 s, which also needs `Start` to run, `OnCollision`, `ApplyForce`, `IsBurning`, `Burn` and `Person::Injure`.
+
+What Jolt does now (`src/game/collision.*`, no Jolt type in the header):
+
+- One physics system per world on a map with navigation, built after the meshes: a static body for each placed object whose prototype has physics geoms (`content::physics_boxes`, every geom of every body, router flag or not), a kinematic one for each person and vehicle. A person is an upright cylinder of the persons' walking radius and height, 20 and 110 units; a vehicle its boxes, or without any a cylinder of 45 and 126. Bodies are made in spawn order; an object a script creates gets one at the origin; a delete frees it with the entity's slot, so the undo of a delete keeps the body and the undo of a create frees it; an unload frees the system. A map without navigation, Montana's freeplay among the installed ones, builds nothing and its movers go through one another as before.
+- Units: Jolt is tuned for metres, and a placed person's stored height is a median 110 units, so a unit is about 1.6 cm. A unit is taken as 1/64 m: a power of two, so converting is exact, and a person stands 1.72 m.
+- Each mover's body follows it at its turn in the movement pass; a vehicle turns to face the way it went, starting from its placed model x axis. The system steps once a tick after actions advance with Jolt's single-threaded job system; with no dynamic body, that only updates its broad phase.
+- The one question asked of it is a sweep: the mover's shape, a vehicle's boxes turned to the way it goes, cast along its step plus the gap, returning the movers it would meet and how far along. Hits are sorted by distance then spawn order, so the order in which Jolt finds them does not matter.
+- Determinism: Jolt runs on the session's thread, bodies are added, moved and removed in the same order every run, and cross-platform determinism is on. Route jobs still run on workers and are applied at the boundary as before. Facing comes from `sqrt` alone, and the quaternions from half-angle formulas, so no C library sine or cosine is called.
+- Not used for: static obstacles, which the walkable meshes handle; the 3,942 static bodies of LA freeplay are built and no query reads them yet. Their first readers would be `FindFreePosition`, `CollectObstaclesOn*`, `IsColliding*` and falling debris.
+
+The contact rule, `advance` in `world.hpp`:
+
+- On a map with navigation, a person or vehicle on a route over streets or ground, or on a path, sweeps its step plus 20 units. The first person or vehicle it would touch holds it 20 units short of touching, measured along the sweep: traced as `halt #601 'walker' behind #602 'guard' at (440.00, 0.00, -782.00)`. When nothing holds it, it goes on, `go on #601 'walker'`. One it already overlaps is not in its way. Straight moves, helicopters' among them, go through.
+- So that nobody waits forever, a mover goes through the one in its way, traced as `pass ... through ...: why`, until its step no longer leads into it: when following who waits for whom from that one leads back to it and it is the first of that ring in spawn order (`each waits for the other`); and when that one stands, with no orders and no path, and has held it for 5 s (`it has stood in the way 5.000 s`). Traffic still queues behind a mover held at a red light or by another mover.
+- The capture writes each waiting mover's state, `waiting behind <spawn> since <ms> through <spawn>...`, and each vehicle's facing.
+- The movers that took their turn this tick stand where they went and the others where they stood, so the outcome depends on spawn order, as everything in the pass does.
+
+Trigger entry by shape. `set_trigger_shapes`, or `--triggers shape` on `--run`, makes a trigger test a mover's body seen from above instead of its origin: a person's circle, or the hull of each of a vehicle's boxes turned to its facing, overlapping the outline. A walker of radius 20 at 5 units a tick enters a square at 3.000 and leaves at 5.000 by its origin, at 2.850 and 5.200 by its shape; a car whose box reaches 100 units ahead enters 250 ms earlier. On mission 01 with worker01 ordered to (-800, 1100), it enters `target_church` at 3.000 by its shape against 3.850 by its origin, its route running along the outline, and `move_plank` at 5.600 against 5.850; two persons on paths enter `target_church` 200 and 50 ms earlier. Trigger heights and kinds are still not read: every trigger reports persons and vehicles, at any height.
+
+Dependency: Jolt Physics 5.7.0 (MIT) at `cf16769bb0ede9c45d57d06068ff0689e9702f5c`, the commit of tag `v5.7.0`, from codeload, built from its `Build` directory as a subproject, which makes only the library. Options and why:
+
+- `CROSS_PLATFORM_DETERMINISTIC` on: Jolt then builds with `/fp:precise` or `-ffp-contract=off` and without FMA, and gives the same results on every compiler and architecture it tests, macOS ARM64 with Clang among them.
+- No x86 instruction set beyond SSE2, `USE_SSE4_1` to `USE_FMADD` off: Windows 11 does not require AVX, AVX2, LZCNT, TZCNT or F16C, and under Ninja Jolt's build file emits no instruction-set definitions anyway, as it keys them on Visual Studio's platform name. ARM64 uses NEON without options. Speed does not matter while nothing is simulated.
+- GPU compute (`JPH_USE_DX12`, `JPH_USE_VK`, `JPH_USE_MTL`, `JPH_USE_CPU_COMPUTE`), the debug renderer, the profiler, object streams, debug symbols, floating-point exceptions and install rules off; `USE_STATIC_MSVC_RUNTIME_LIBRARY` off, as the rest of the build uses the DLL runtime; link-time optimisation off; Jolt's own `/Wall /WX` off.
+- `openem4_content`, which holds `collision.cpp`, is the only target that links it, privately; its compile definitions, `JPH_CROSS_PLATFORM_DETERMINISTIC` and `JPH_OBJECT_LAYER_BITS=16`, come from the Jolt target. FetchContent's `SYSTEM` keeps its headers out of this project's warnings, and `collision.cpp` builds with `-ffp-contract=off` outside MSVC, as `walk.cpp` does. The licence is in `bin/licenses/Jolt Physics.txt`.
+- Cost: its 132 sources build in 22.0 s on 16 threads into a 6.9 MB library, and a clean build of everything took 110.7 s against 91.1 s without it. `openem4.exe` grew from 4,526,592 to 5,563,392 bytes and `openem4_tests.exe` from 4,018,688 to 5,108,736, both with this item's code.
+
+Five minutes of LA freeplay, its path traffic and no orders, 15 workers, through a scratch tool that reads the world at the end: 1,158 persons and vehicles at load and 997 at 300 s, the rest deleted at the open ends of their paths; 69 still follow paths. One mover waits, for 4.25 s, behind a freeplay event person standing in its way (`ccarp_*`); none has waited 30 s. Over the five minutes the trace holds 468 halts, 315 passes and 293 go-ons, and no mover waits in a ring at the end.
+
+- Without the 5 s rule, in an earlier version, 104 of the 147 movers still on paths waited at 300 s, in 22 queues each headed by a mover that stood with no orders and no path: 85 behind freeplay event cars and persons, named `ccar_*`, `ccard_*` and `ccarp_*`, which stand in lanes, and 19 behind other standing persons. That is what the rule is for.
+- Whether the original shows those event objects before their event is not in the files read. No script or spec names them; their persons' record flags match every other person's; bit 0x100 of the u32 that starts the object record's 10-byte field is set on 43 of LA freeplay's 49 event cars and on none of its other vehicles, and the traits dialog has `Visible`, `Pullable` and `Recoverable` boxes it could be.
+
+Costs, Windows, 16 hardware threads, Release, the default 15 workers, an idle machine. The collision world is built three times in one process with the session's rules after its prototypes are read; memory is the process's private bytes before and after, so it includes Jolt's fixed tables for 65,536 bodies. Ticks are timed in the session, the time spent in Jolt (moving bodies, sweeps, the step) apart from the rest of the tick, which includes waiting for route jobs.
+
+| Map | Static bodies: objects, houses, open houses | Kinematic: vehicles, persons | Shapes | Build | Memory | First step | A tick's physics, mean / worst | The rest of the tick, mean / worst |
+|---|---|---|---:|---|---|---|---|---|
+| Mission 01 | 585, 48, 0 | 31, 75 | 151 | 1.5 to 2.3 ms | 2.1 to 2.7 MiB | 0.16 to 0.22 ms | 0.047 / 0.44 ms, paths and 20 vehicles sent, 120 s | 0.089 / 0.97 ms |
+| LA freeplay | 3,816, 113, 13 | 798, 360 | 490 | 6.0 to 7.2 ms | 3.6 to 4.3 MiB | 1.0 to 1.2 ms | 0.194 / 4.72 ms, paths, 300 s; 0.309 / 4.41 ms with 100 vehicles sent | 1.446 / 5.37 ms; 1.469 / 4.23 ms |
+| South Central freeplay | 4,053, 170, 64 | 614, 1,005 | 473 | 6.5 to 7.5 ms | 4.3 to 4.6 MiB | 1.1 to 1.3 ms | 0.192 / 1.10 ms, 100 vehicles sent, 300 s | 1.009 / 6.07 ms |
+
+- "Sent" is a scratch harness's order: that many vehicles not on paths, in spawn order, each to the position of the vehicle half the list further on, between 1 and 3 s. South Central's freeplay has no path that objects follow, so nothing moves there without orders, and its ticks then spend 0.002 ms in Jolt.
+- A sweep costs about 1.5 µs: LA's paths make 753,476 in 6,000 ticks for 0.194 ms a tick. With 100 vehicles sent, South Central has 11 movers waiting at 300 s, the longest for 29.8 s in a queue behind a standing event person, and LA one.
+- Nothing is out of proportion to a 50 ms tick. The worst physics tick on LA freeplay, 4.4 to 4.7 ms, is 25 times its mean and was not traced to a cause; the first step after the build takes 1.0 to 1.2 ms. If it matters, the cheapest change is to call Jolt's `OptimizeBroadPhase` once after the static bodies are added, as its documentation advises after adding many bodies; that was not tried. Building the collision world adds under 10 ms to a load of seconds.
+
+Digests at revision `d9c24b9`, each scenario unframed and at 30, 60, 144 and irregular frames at speeds 1 and 2, serially and on 1, 2 and 16 workers, and with the default worker count: 37 byte-identical outputs a scenario, the route and collision cost lines left out.
+
+| Scenario | Orders | Digest before | Digest | Capture bytes |
+|---|---|---|---|---:|
+| Base `MoveTo` | as in T07 | `fa3755b2c84931fa` | `89af8d99ac2c22ca` | 143,077 |
+| Interrupted | as in T07 | `49fec4b5bf8ff945` | `c8c2819511bc7a2b` | 143,077 |
+| LA Mod first | as in T07 | `a2c70f52bb9d2305` | `ed5e9f6b7cbde8a3` | 254,405 |
+| Data on a vehicle | as in T07 | `47b237049bf3d49f` | `af894c84e66e4763` | 143,073 |
+| LA on a vehicle | as in T07 | `c439fe969be5d642` | `bc802ce9717cc134` | 254,401 |
+| Mission 01 | as in T07 | `021e2fb4d7598c49` | `5948bcfe3207e0a8` | 144,577 |
+| Mission 01 triggers | as in T07 | `a543508af0dad370` | `7f54798527ef4878` | 144,592 |
+| m01 by street | as in item 1 | `70dea98701456062` | `017faf21f66bbdf5` | 143,076 |
+| LA freeplay by street | as in item 1 | `65b0fac6154d03cc` | `f085ae92957a19ae` | 875,667 |
+| LA freeplay paths | as in item 1 | `ea8eb88da8166483` | `2c918bde1ebec4a1` | 882,688 |
+| m01 person round buildings | as in item 1 | `b008cbc4e2933c1c` | `ddf50ef2338c4139` | 143,075 |
+| LA freeplay person round buildings | as in item 1 | `042b8e3132b667a0` | `6c023661ddba121f` | 873,179 |
+| Mission 01 triggers by shape | Mission 01 triggers and `--triggers shape` | | `7f54798527ef4878` | 144,592 |
+
+Every digest changed:
+
+- Every capture writes each vehicle's facing, 25 bytes for each of mission 01's 31 vehicles, and the state of each mover still waiting at the end. Every trace gains the `collision:` line at load. With only those two changes, before contact was added, the twelve traces less that line were byte-identical to the previous ones, and so were the captures of m01 by street, LA freeplay by street and LA freeplay paths with the facing taken out, the three compared.
+- Contact. In none of the twelve does a line about a mover that meets nothing change. On mission 01, five persons walking their paths meet, 14 contact lines by 10 s: two on one path meet head-on at 0.050 and the first in spawn order goes through, and two queue behind a third; their positions at the capture differ, which changes the seven mission 01 captures. worker01 meets nobody: its trigger entries at 3.850 and 5.850 and its arrival at 8.200 are as before. The m01 lorry meets path walkers three times, each ring resolved at once, waits behind a woman standing in the street and two cars parked near its target for 5 s each, and arrives at 40.000 instead of 25.000. #3065, the m01 person sent round buildings, meets nobody and still arrives at 51.950; others meet on its map, 144 contact lines in 70 s. On LA freeplay #67492 waits twice behind a car on a path, 4.85 s in all, and arrives at 85.400 instead of 80.550, #192014 waits behind five standing movers on its way, and #353360 waits 5 s behind a standing person and arrives at 117.750 instead of 112.750. LA freeplay's paths give 528 contact lines in 60 s, and 45 path ends instead of 58, as vehicles that waited have not reached them.
+- Mission 01 triggers by shape gives the same capture at 10 s as by origin; its trace differs in four entry ticks, given above.
+- The `T07 digests` line is unchanged, `trace a3b15c9751529f5d, capture at 6 s 635ab6971bb9bcaa, at 12 s e8e7158ebff59061`: its map has no navigation, so no collision world.
+
+Chosen without evidence, each marked in the code, the probes in [inventory section 8](OpenEM4-Script-Inventory.md):
+
+- The shapes: a person an upright cylinder of the persons' walking radius and height, a vehicle its physics boxes, every geom, or without any a cylinder; bodies upright, a vehicle turning at once to face its way; 1/64 m to a unit (probe 27).
+- The contact rule: sweeping the step plus the gap; the 20-unit gap, measured along the sweep; hits by distance, then spawn order; a mover already overlapped not in the way; straight moves going through; movers stepping in spawn order against the others' current positions; the ring rule and who goes through; going through a standing mover after 5 s; contact only on maps with navigation (probe 27).
+- Static bodies for every placed object with physics geoms, which nothing reads yet; an object a script creates unturned at the origin, as before (probe 15).
+- The origin test for triggers, and the shape test's footprint (probe 17).
+- Nothing falls, tips or is pushed, and nothing attached moves (probes 28 and 29).
+
+What an observation of the original would settle, for each part of the checkbox:
+
+- Obstacle contact: probe 27's authored mission logs every `OnCheckMoveCollision` with both actors and the tick: whether persons stop for persons, cars for persons and parked cars, whether a car on a path waits behind a parked car for good, goes round or goes through, and how two movers meeting head-on get past.
+- Vehicle stopping position: in the same probe, a car driven along its lane toward a parked car of another length, both positions logged when it halts. The gap between bumpers is 20 units here, and the stop depends on both vehicles' boxes; a stop that depends only on the distance between their origins would show the original uses circles.
+- Moving attachments: probe 29 logs, every 50 ms, a towed car, a carried patient, a firefighter in the ladder basket and a person in a car beside what carries them: whether they move in the same tick, keep their offset and turn with it.
+- Collision-trigger timing: probe 17 walks a person and drives a car straight across a square trigger's edge and logs the position at `OnTrigger`: on the edge for the origin rule, a radius or a car's front short of it for the shape rule. `--triggers origin|shape` gives both predictions for any order, within the one-tick window of T07. The same probe confirms the bits of the trigger's kinds and how its height applies.
+
+Tests, authored maps only:
+
+- `content::physics_boxes` on the kiosk prototype, and the count over Data's prototypes (2,669 with geoms, 5,269 geoms) when the game variable is set.
+- Bodies: a map's objects with physics geoms, persons and vehicles get them; a create adds one, a delete frees it, a callback that deletes a van and creates a box and then fails leaves the van's body and frees the box's; an unload frees the system; a map without navigation builds none.
+- A person stops at x 440 behind one standing at 500, goes on 0.4 s after it leaves, and passes it 5 s after halting if it stays.
+- A car with a 200-unit box stops at x -270 behind a parked truck with a 300-unit box at 0, then passes it.
+- Two persons meeting head-on and two crossing give the same lines serially and on 1, 2 and 16 workers, three runs each.
+- A trigger entered at different ticks by origin and by shape, for a person and for a car.
+- The installed tests assert mission 01's collision line and the lorry's lines. `openem4_tests` takes about 12.5 s, against 11.6 s before.
+
+Not done:
+
+- The comparison with the original, which the checkbox needs: probes 17 and 27 to 29.
+- Rigid bodies. Mission 01's collapse needs its `Start` to run and then `UnfreezePhysics`, falling bodies with the prototypes' masses, `OnCollision`, `ApplyForce`, `IsBurning`, `Burn` and `Person::Injure`. Its debris' prototypes have `Enabled` 0, so the switch that lets them fall is the map's or the script's (probe 28).
+- `OnCheckMoveCollision` is not called and the `MCC_*` constants are not registered, so no mission can let a mover through or end its move. None of the runnable scenarios' missions defines it.
+- Movable objects are not in the contact rule: of the enabled prototypes, mission 01 places 44 objects, LA freeplay 96 and South Central 198. The walkable meshes route round them; movers on lanes and paths go through them, as through any object.
+- Trigger heights and kinds are read past, not used.
+- Attachments, and occupants moving with their vehicle.
+- A map without navigation has no contact; helicopters go through everything; vehicles turn at once.
+- macOS: the hosted run has to build Jolt and these commits with Apple Clang and pass; no trace has been compared between platforms.
 
 The T08 checkbox stays open.
 
