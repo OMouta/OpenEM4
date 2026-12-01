@@ -23,7 +23,9 @@ FetchContent_Declare(zlib URL https://codeload.github.com/madler/zlib/tar.gz/996
 # Flecs is kept for the tests and the ECS benchmark only.
 FetchContent_Declare(flecs URL https://codeload.github.com/SanderMertens/flecs/tar.gz/6566d4b7bdc597d0b74d5e0a4104d4ae6ac49402 SOURCE_SUBDIR unused)
 FetchContent_Declare(entt URL https://codeload.github.com/skypjack/entt/tar.gz/85c6bba014049b5de8fad49d25424df2f1f6a8c1 SOURCE_SUBDIR unused)
-FetchContent_MakeAvailable(SDL Catch2 zlib flecs entt)
+# Dear ImGui 1.93.1, for the viewer's debug overlay.
+FetchContent_Declare(imgui URL https://codeload.github.com/ocornut/imgui/tar.gz/1ddd7ee13d12cf2663ca175141e38398fab39711 SOURCE_SUBDIR unused)
+FetchContent_MakeAvailable(SDL Catch2 zlib flecs entt imgui)
 
 set(OPENEM4_SHADER_DIR "" CACHE PATH "Optional directory of precompiled shaders")
 set(output_dir "${CMAKE_CURRENT_BINARY_DIR}/bin")
@@ -49,8 +51,15 @@ endforeach()
 add_executable(openem4 src/main.cpp src/gpu.cpp src/loader.cpp src/model_view.cpp src/triangle.cpp src/viewer.cpp ${shader_outputs})
 set_target_properties(openem4 PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${output_dir}")
 target_include_directories(openem4 PRIVATE src)
-target_link_libraries(openem4 PRIVATE SDL3::SDL3 openem4_content)
+target_link_libraries(openem4 PRIVATE SDL3::SDL3 openem4_content imgui)
 configure_file("${sdl_SOURCE_DIR}/LICENSE.txt" "${output_dir}/licenses/SDL.txt" COPYONLY)
+
+# The core and the SDL3 and SDL GPU backends; no demo window.
+add_library(imgui STATIC "${imgui_SOURCE_DIR}/imgui.cpp" "${imgui_SOURCE_DIR}/imgui_draw.cpp" "${imgui_SOURCE_DIR}/imgui_tables.cpp"
+  "${imgui_SOURCE_DIR}/imgui_widgets.cpp" "${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp" "${imgui_SOURCE_DIR}/backends/imgui_impl_sdlgpu3.cpp")
+target_include_directories(imgui SYSTEM PUBLIC "${imgui_SOURCE_DIR}" "${imgui_SOURCE_DIR}/backends")
+target_link_libraries(imgui PUBLIC SDL3::SDL3)
+configure_file("${imgui_SOURCE_DIR}/LICENSE.txt" "${output_dir}/licenses/Dear ImGui.txt" COPYONLY)
 
 add_library(openem4_content STATIC src/content/bytes.cpp src/content/dds.cpp src/content/e4m.cpp src/content/e4p.cpp src/content/effect.cpp
   src/content/eft.cpp src/content/files.cpp src/content/map.cpp src/content/packed.cpp src/content/prototype.cpp
