@@ -76,8 +76,9 @@ constexpr scene::UploadBudget upload_budget{.bytes = 4 << 20, .nanoseconds = 4'0
 // frames' worth. The loader waits when it gets this far ahead.
 constexpr std::size_t decoded_limit = 16 << 20;
 // What models decoded ahead of their turn to be queued may hold before decoders wait, plus the
-// model each decoder holds then.
-constexpr std::size_t ahead_limit = 16 << 20;
+// model each decoder holds then. The queue already holds four frames' worth; this covers a model
+// slow to decode at the head, and loads took as long with it as with 16 MiB.
+constexpr std::size_t ahead_limit = 4 << 20;
 
 const SceneSource& scene_at(const ViewerOptions& options, std::size_t index) {
     return index == 0 ? options.scene : options.switches[index - 1].second;

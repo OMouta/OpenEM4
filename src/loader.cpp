@@ -118,6 +118,12 @@ public:
         return value.get();
     }
 
+    // Forgets every value. A job asking again computes it again.
+    void clear() {
+        const std::lock_guard lock(mutex_);
+        values_.clear();
+    }
+
 private:
     std::mutex mutex_;
     std::map<std::string, std::shared_future<Value>> values_;
@@ -582,6 +588,9 @@ void queue_scene(Load& load) {
     } catch (const std::exception& failure) {
         error = failure.what();
     }
+    // The scene stays shown until the next one, its load with it.
+    load.children.clear();
+    load.textures.clear();
     try {
         loader.emit(Finished{.error = error});
     } catch (const Cancelled&) {
