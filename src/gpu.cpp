@@ -9,8 +9,9 @@ void require(bool ok, const char* operation) {
 
 Gpu::Gpu(bool hidden_window) {
     require(SDL_Init(SDL_INIT_VIDEO), "Initialize video");
-    device = SDL_CreateGPUDevice(shader_format, false, driver);
-    if (!device) {
+    device = SDL_CreateGPUDevice(shader_format | overlay_shader_format, false, driver);
+    // Offered DXBC, SDL also creates a Direct3D 12 device without shader model 6, which runs no DXIL.
+    if (!device || !(SDL_GetGPUShaderFormats(device) & shader_format)) {
         throw std::runtime_error(std::string("Cannot initialize ") + driver + ". Check GPU and driver support. " + SDL_GetError());
     }
     window = SDL_CreateWindow("OpenEM4", 960, 640, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |

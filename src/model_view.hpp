@@ -60,6 +60,17 @@ public:
     };
     UploadStats upload_stats() const;
 
+    // What the last draw had placed and drew. Draw calls are counted as they are issued: one for
+    // each surface of a placed part, and one for each run of sprites, which is a particle layer,
+    // a corona or a light's lit polygons.
+    struct DrawStats {
+        std::size_t objects = 0;     // Placed, not counting the terrain.
+        std::size_t surfaces[3]{};   // Draw calls by blend: opaque, cut out, blended.
+        std::size_t sprites = 0;     // Draw calls.
+        std::size_t particle_layers = 0, particles = 0, coronas = 0, lit = 0;
+    };
+    const DrawStats& draw_stats() const { return drawn_; }
+
 private:
     struct Instance {
         std::size_t model;
@@ -114,4 +125,5 @@ private:
     scene::Vec3 frame_low_{1e30f, 1e30f, 1e30f}, frame_high_{-1e30f, -1e30f, -1e30f};
     bool has_ground_{};
     UploadStats stats_;
+    DrawStats drawn_;
 };

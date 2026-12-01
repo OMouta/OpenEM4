@@ -3,9 +3,11 @@
 #include "jobs/scheduler.hpp"
 #include "loader.hpp"
 #include "model_view.hpp"
+#include "overlay.hpp"
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -38,10 +40,8 @@ std::pair<double, double> process_memory() {
 #endif
 }
 
-void capture_frame(const Gpu& gpu, ModelView& view, const scene::OrbitCamera& camera, const ViewerOptions& options) {
-    std::vector<Uint8> pixels = gpu.render_offscreen(options.width, options.height, [&](SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* target) {
-        view.draw(cmd, target, options.width, options.height, camera, options.time, options.lights);
-    });
+void capture_frame(const Gpu& gpu, const ViewerOptions& options, const std::function<void(SDL_GPUCommandBuffer*, SDL_GPUTexture*)>& draw) {
+    std::vector<Uint8> pixels = gpu.render_offscreen(options.width, options.height, draw);
     SDL_Surface* surface = SDL_CreateSurfaceFrom(static_cast<int>(options.width), static_cast<int>(options.height), SDL_PIXELFORMAT_RGBA32, pixels.data(),
                                                  static_cast<int>(options.width * 4));
     require(surface, "Wrap captured pixels");
@@ -95,6 +95,7 @@ struct World {
     Uint64 started = 0;
     std::size_t frames = 0;  // Frames that uploaded something.
     Uint64 longest_upload = 0;
+    LoadFigures logged;  // When it loaded.
 
     explicit World(jobs::Scheduler& scheduler) : scheduler(scheduler) {}
     World(const World&) = delete;
@@ -105,17 +106,23 @@ struct World {
     }
 };
 
-void log_load(const ModelView& view, const World& world) {
-    constexpr double mib = 1 << 20;
-    const ModelView::UploadStats stats = view.upload_stats();
+LoadFigures measure_load(const ModelView& view, const World& world) {
     const auto [memory, peak] = process_memory();
+    return {.loaded = world.loaded, .nanoseconds = SDL_GetTicksNS() - world.started, .uploads = view.upload_stats(), .frames = world.frames,
+            .longest_upload = world.longest_upload, .waiting_peak = world.queue.peak_bytes(), .loader_waits = world.queue.waits(),
+            .ahead_peak = world.loader->peak_ahead(), .ahead_waits = world.loader->ahead_waits(), .memory = memory, .peak_memory = peak};
+}
+
+void log_load(const LoadFigures& load) {
+    constexpr double mib = 1 << 20;
+    const ModelView::UploadStats& stats = load.uploads;
     SDL_Log("Loaded after %.2f s: %zu buffers of %.1f MiB, %zu textures of %.1f MiB, uploaded in %zu frames taking at most %.1f ms; staging %.1f MiB in all and %.1f MiB "
             "in the largest frame; decoded resources waiting at most %.1f MiB, the loader waited %zu times; decoded ahead at most %.1f MiB, decoders waited %zu "
             "times; memory %.0f MiB, at most %.0f MiB",
-            static_cast<double>(SDL_GetTicksNS() - world.started) / 1e9, stats.buffers, static_cast<double>(stats.buffer_bytes) / mib, stats.textures,
-            static_cast<double>(stats.texture_bytes) / mib, world.frames, static_cast<double>(world.longest_upload) / 1e6, static_cast<double>(stats.staging_bytes) / mib,
-            static_cast<double>(stats.largest_staging) / mib, static_cast<double>(world.queue.peak_bytes()) / mib, world.queue.waits(), static_cast<double>(world.loader->peak_ahead()) / mib,
-            world.loader->ahead_waits(), memory, peak);
+            static_cast<double>(load.nanoseconds) / 1e9, stats.buffers, static_cast<double>(stats.buffer_bytes) / mib, stats.textures,
+            static_cast<double>(stats.texture_bytes) / mib, load.frames, static_cast<double>(load.longest_upload) / 1e6, static_cast<double>(stats.staging_bytes) / mib,
+            static_cast<double>(stats.largest_staging) / mib, static_cast<double>(load.waiting_peak) / mib, load.loader_waits, static_cast<double>(load.ahead_peak) / mib,
+            load.ahead_waits, load.memory, load.peak_memory);
 }
 
 // Cancels the scene loading, if any, releases the scene shown and starts loading scene index.
@@ -168,7 +175,8 @@ void load_step(World& world, ModelView& view, const Gpu& gpu, const ViewerOption
     if (uploaded.finished) {
         if (!uploaded.error.empty()) throw std::runtime_error(uploaded.error);
         world.loaded = true;
-        log_load(view, world);
+        world.logged = measure_load(view, world);
+        log_load(world.logged);
     }
 }
 
@@ -187,12 +195,16 @@ void view_scene(const ViewerOptions& options) {
     const Uint64 start = SDL_GetTicksNS();
     const bool capture = !options.capture.empty();
     Gpu gpu(capture);
-    ModelView view(gpu, capture ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM : SDL_GetGPUSwapchainTextureFormat(gpu.device, gpu.window));
+    const SDL_GPUTextureFormat color_format = capture ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM : SDL_GetGPUSwapchainTextureFormat(gpu.device, gpu.window);
+    ModelView view(gpu, color_format);
     // The load is the viewer's only work. A core is left for frames.
     const unsigned threads = std::thread::hardware_concurrency();
     jobs::Scheduler scheduler(options.workers > 0 ? options.workers : threads > 1 ? threads - 1 : 1);
     World world(scheduler);
     start_scene(world, view, gpu, options, 0);
+    std::optional<Overlay> overlay;
+    if (!capture || options.overlay) overlay.emplace(gpu, color_format, capture ? nullptr : gpu.window);
+    const auto load_figures = [&] { return world.loaded ? world.logged : measure_load(view, world); };
     const auto last_scene_loaded = [&] { return world.loaded && world.scene == options.switches.size(); };
     bool first_frame = true;
     const auto log_first_frame = [&] {
@@ -212,16 +224,20 @@ void view_scene(const ViewerOptions& options) {
         info.layer_count_or_depth = info.num_levels = 1;
         SDL_GPUTexture* target = SDL_CreateGPUTexture(gpu.device, &info);
         require(target, "Create loading frame target");
+        const auto draw = [&](SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color) {
+            view.draw(commands, color, options.width, options.height, framed(view, options), options.time, options.lights);
+            if (overlay) overlay->draw(commands, color, options.width, options.height, load_figures(), view.draw_stats());
+        };
         while (!last_scene_loaded()) {
             SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(gpu.device);
             require(commands, "Acquire frame command buffer");
             load_step(world, view, gpu, options, commands);
-            view.draw(commands, target, options.width, options.height, framed(view, options), options.time, options.lights);
+            draw(commands, target);
             gpu.submit_frame(commands);
             log_first_frame();
         }
         SDL_ReleaseGPUTexture(gpu.device, target);
-        capture_frame(gpu, view, framed(view, options), options);
+        capture_frame(gpu, options, draw);
         SDL_Log("Captured after %.2f s", static_cast<double>(SDL_GetTicksNS() - start) / 1e9);
         return;
     }
@@ -233,6 +249,7 @@ void view_scene(const ViewerOptions& options) {
     Uint64 last_frame = shown;
     gpu.present_loop(
         [&](const SDL_Event& event) {
+            if (overlay->take(event)) return;
             if (event.type == SDL_EVENT_MOUSE_MOTION && (event.motion.state & SDL_BUTTON_LMASK)) {
                 camera.orbit(-event.motion.xrel * 0.4f, event.motion.yrel * 0.4f);
                 moved = true;
@@ -252,9 +269,10 @@ void view_scene(const ViewerOptions& options) {
             if (!moved) camera = framed(view, options);
             const Uint64 now = SDL_GetTicksNS();
             // A long stall, such as a window drag, must not turn into one huge step.
-            if (move_with_keys(camera, std::min(static_cast<float>(now - last_frame) / 1.0e9f, 0.1f))) moved = true;
+            if (!overlay->wants_keyboard() && move_with_keys(camera, std::min(static_cast<float>(now - last_frame) / 1.0e9f, 0.1f))) moved = true;
             last_frame = now;
             viewport_height = static_cast<float>(height);
             view.draw(cmd, surface, width, height, camera, options.time + static_cast<float>(static_cast<double>(now - shown) / 1.0e9), options.lights);
+            if (overlay->visible()) overlay->draw(cmd, surface, width, height, load_figures(), view.draw_stats());
         });
 }

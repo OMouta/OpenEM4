@@ -9,11 +9,15 @@ void require(bool ok, const char* operation);
 
 // The GPU device and the window it presents to.
 struct Gpu {
+    // Dear ImGui's SDL GPU backend, which draws the overlay, brings its own shaders: DXBC on
+    // Direct3D 12, and metallib on Metal, since SDL's Metal driver always offers it.
 #ifdef _WIN32
     static constexpr SDL_GPUShaderFormat shader_format = SDL_GPU_SHADERFORMAT_DXIL;
+    static constexpr SDL_GPUShaderFormat overlay_shader_format = SDL_GPU_SHADERFORMAT_DXBC;
     static constexpr const char* driver = "direct3d12";
 #else
     static constexpr SDL_GPUShaderFormat shader_format = SDL_GPU_SHADERFORMAT_MSL;
+    static constexpr SDL_GPUShaderFormat overlay_shader_format = SDL_GPU_SHADERFORMAT_METALLIB;
     static constexpr const char* driver = "metal";
 #endif
 

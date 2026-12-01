@@ -402,6 +402,7 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
         require(depth_, "Create depth target");
     }
 
+    drawn_ = {.objects = instances_.size() - (has_ground_ ? 1 : 0)};
     using scene::operator-;  // Vec3 is a std::array, so lookup does not find it in scene.
     const scene::Vec3 eye = camera.eye();
     const scene::ClipPlanes planes = scene::clip_planes(camera, low_, high_);
@@ -453,6 +454,8 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
                 const auto seed = static_cast<std::uint32_t>(((&instance - instances_.data()) * 64 + (&part - models_[instance.model].parts.data())) * 16 + i);
                 std::vector<scene::Particle> particles = scene::particles_at(layer, world_from_part, seconds, seed);
                 if (particles.empty()) continue;
+                ++drawn_.particle_layers;
+                drawn_.particles += particles.size();
                 // Far to near, so that nearer smoke covers farther smoke.
                 std::ranges::sort(particles, std::greater{}, [&](const scene::Particle& particle) {
                     const scene::Vec3 offset = particle.position - eye;
@@ -479,6 +482,7 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
                     const std::size_t first = sprite_vertices.size();
                     scene::add_billboard(sprite_vertices, centre, light.light.corona_size, 0, right, up, {1, 1, 1, 1});
                     add_sprite_draw(first, textures_[light.corona], scene::Blend::additive, centre);
+                    ++drawn_.coronas;
                 }
                 if (light.light.lit_polygons.empty()) continue;
                 const std::size_t first = sprite_vertices.size();
@@ -496,6 +500,7 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
                     scene::add_polygon(sprite_vertices, points, {channel(16), channel(8), channel(0), channel(24)});
                 }
                 add_sprite_draw(first, white_texture_, scene::Blend::additive, {sum[0] / count, sum[1] / count, sum[2] / count});
+                ++drawn_.lit;
             }
         }
     }
@@ -532,6 +537,7 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
             const SDL_GPUTextureSamplerBinding binding{.texture = sprite.texture, .sampler = clamp_sampler_};
             SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
             SDL_DrawGPUPrimitives(pass, sprite.vertex_count, 1, sprite.first_vertex, 0);
+            ++drawn_.sprites;
             continue;
         }
         const scene::Material& material = draw.group->material;
@@ -556,6 +562,7 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
         const SDL_GPUTextureSamplerBinding binding{.texture = texture(draw.group->texture), .sampler = draw.group->clamp ? clamp_sampler_ : repeat_sampler_};
         SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
         SDL_DrawGPUIndexedPrimitives(pass, draw.group->index_count, 1, draw.group->first_index, 0, 0);
+        ++drawn_.surfaces[static_cast<int>(material.blend)];
     }
     SDL_EndGPURenderPass(pass);
 }

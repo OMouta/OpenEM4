@@ -353,6 +353,9 @@ Switching, verified on D3D12:
 - Re-run at bbcc5e0 with 15 workers: the three single switches and six runs of the 20 switches, ending on mission 01, give captures byte-identical to direct ones. Loads stopped in 0.3 to 29 ms; one 307 ms stop in a run of 0293640 did not recur in seven runs. Complete loads leave the direct counts, and each switch released what was live. The process's peak memory over the 20 switches was 458 to 466 MiB, reached by the eighth switch, against 424 to 430 MiB in earlier runs; LA loads ended at 423 to 433 MiB against 426 to 436 direct. Dedicated GPU memory peaked at 206 MiB in 13 samples.
 - The D3D12 debug layer could not run. `d3d12SDKLayers.dll` comes with Windows' Graphics Tools feature, which is not installed. With SDL's debug mode, which checks API use without the layer, the 20 switches reported nothing beyond the content warnings. It reported no texture copy from an unaligned offset, so this driver copies those without SDL's extra copy.
 
+Debug overlay. The window has a Dear ImGui panel in its top-left corner, which F1 hides and shows. It shows the mean frame time and rate over the last second with that second's slowest frame, the "Loaded after" figures, live while a scene loads, and the objects placed with the last frame's draw calls by blend, particle layers, coronas and lit polygons. `--overlay` draws it into a capture. On mission 02 it costs 0.06 ms of CPU a frame.
+Dear ImGui 1.93.1 (MIT licence), revision `1ddd7ee13d12cf2663ca175141e38398fab39711`: the core and the SDL3 and SDL GPU backends. The device also declares DXBC and metallib, the backend's shader formats. The overlay has not run on Metal, and the window has not been opened with it.
+
 Still open:
 
 - Nothing has run on Metal, and the window has not been opened; loading frames ran headless.

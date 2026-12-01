@@ -26,7 +26,7 @@ constexpr const char* usage =
     "  openem4                         show the authored test triangle\n"
     "  openem4 --smoke-test            verify the triangle offscreen and exit\n"
     "  openem4 (--prototype <logical> | --map <logical>) --root <dir> [--root <dir>...]\n"
-    "          [--capture <file.png>] [--size <width> <height>] [--yaw <degrees>] [--pitch <degrees>]\n"
+    "          [--capture <file.png> [--overlay]] [--size <width> <height>] [--yaw <degrees>] [--pitch <degrees>]\n"
     "          [--target <x> <y> <z>] [--distance <units>] [--time <seconds>] [--animation <name>]\n"
     "          [--lights <name>[,<name>...]] [--workers <n>]\n"
     "          [--switch-after <uploads> (--prototype <logical> | --map <logical>) --root <dir>...]...\n"
@@ -38,11 +38,13 @@ constexpr const char* usage =
     "      Fixed lights show by day. --lights switches on more, as the game's scripts and clock\n"
     "      would: night, rear, blue, head, special, green, yellow, red, left, right, or all.\n"
     "      In the window: left drag orbits, right or middle drag slides the view over the ground,\n"
-    "      the wheel zooms, and WASD or the arrow keys move. Hold Shift to move faster.\n"
+    "      the wheel zooms, and WASD or the arrow keys move. Hold Shift to move faster. F1 shows or\n"
+    "      hides the debug overlay of frame times, the load's figures and the last frame's draws.\n"
     "      Objects appear as they load. --switch-after loads another scene in place of the one\n"
     "      loading once that has uploaded the given number of textures and buffers or finished, as\n"
     "      a profile switch would. It may repeat.\n"
     "      With --capture, write one frame of the last scene, once it has loaded, to a PNG and exit.\n"
+    "      --overlay draws the debug overlay into it.\n"
     "      --workers loads on n threads, 1 or more; by default one fewer than the processor's\n"
     "      hardware threads.\n"
     "  openem4 --resolve <logical> --root <dir> [--root <dir>...]\n"
@@ -245,6 +247,8 @@ ViewerOptions parse_viewer_options(const std::vector<std::string_view>& args) {
             options.switches.push_back({static_cast<std::size_t>(std::atoll(text().c_str())), {}});
         } else if (name == "--capture") {
             options.capture = text();
+        } else if (name == "--overlay") {
+            options.overlay = true;
         } else if (name == "--size") {
             options.width = static_cast<std::uint32_t>(std::atoi(text().c_str()));
             options.height = static_cast<std::uint32_t>(std::atoi(text().c_str()));

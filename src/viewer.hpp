@@ -22,6 +22,7 @@ struct ViewerOptions {
     // has uploaded the given number of textures and buffers, or has finished loading.
     std::vector<std::pair<std::size_t, SceneSource>> switches;
     std::string capture;    // PNG file to write one frame of the last scene to. Empty opens a window.
+    bool overlay = false;   // Draws the debug overlay into a captured frame. A window always has it.
     std::uint32_t width = 1280, height = 800;  // Size of a captured frame.
     float yaw = 35, pitch = 25;
     std::optional<scene::Vec3> target;
@@ -35,5 +36,5 @@ struct ViewerOptions {
 // Shows a prototype or a map, loading it while frames are drawn: objects appear as their
 // resources arrive. A capture waits for the whole scene. In a window: drag with the left button
 // to orbit, drag with the right or middle button to slide the view over the ground, scroll to
-// zoom, and move with WASD or the arrow keys. Shift moves faster.
+// zoom, and move with WASD or the arrow keys. Shift moves faster. F1 shows or hides the debug overlay.
 void view_scene(const ViewerOptions& options);
