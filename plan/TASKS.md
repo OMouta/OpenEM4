@@ -734,7 +734,7 @@ Still open:
 
 - macOS: the hosted run has to build these commits with Apple Clang, pass the threaded cases and print the `T07 digests` line above. Running `"[calibration]"` there should print the same table, as its arithmetic is IEEE operations in separate statements; that has not been checked. The installed digests need the game, which CI does not have.
 - The original: probes 7, 9, 11, 15, 16 and 17 decide the choices above, and the tolerance and window are untested against its movement until T08.
-- Mission 01's `OnTrigger` needs the `Person` and `Vehicle` constructors, `GetRole`, `IsCivilCar`, `GetID`, `Mission::PlayHint` and `Game::DeactivateTrigger` to run its branches. T08 item 3 registered the constructors, `GetRole` and `GetID`, and `move_plank` now runs to the end for a civilian; `IsCivilCar`, `PlayHint` and `DeactivateTrigger` remain.
+- Mission 01's `OnTrigger` needs the `Person` and `Vehicle` constructors, `GetRole`, `IsCivilCar`, `GetID`, `Mission::PlayHint` and `Game::DeactivateTrigger` to run its branches. T08 item 3 registered the constructors, `GetRole` and `GetID`, and `move_plank` now runs to the end for a civilian; part (c) registered `IsCivilCar` and `PlayHint`, and `DeactivateTrigger` remains.
 
 - [ ] Compare Flecs and EnTT on spawn/delete, dispatch, component queries and handle stability across both architectures. Record timing, memory and maintenance implications; select one and retain the workload for regressions.
 - [x] Implement world lifetime, stable entity IDs, simulation time, pause/game speed, due events, command ordering and deterministic state capture. Set tick behaviour from observed timing. Ensure rendering frequency cannot advance mission time.
@@ -1157,7 +1157,7 @@ What a prototype stores for a person (194 in Data, 53 in LA):
 
 - `Role`, the editor's Person Role: 1 on all 112 of Data's `Civil` persons and one police model, 2 on every person under a squad folder in every root (Ambulance, Fire Department, Police, TEC, LA's departments, US Army, government agents: 393 files), 5 on every `Animals` prototype and LA's two police dogs, 3 on Data's two rebels and a street racer, 0 on four dummies and SC's gang members and tourists. Read: `ROLE_CIVILIAN` 1, `ROLE_SQUAD` 2, `ROLE_GANGSTER` 3, `ROLE_ANIMAL` 5, and `ROLE_DROWNING` 4 by elimination, which no prototype holds and scripts set with `SetRole`.
 - `SquadType`, the editor's Function: 1 on all 14 Data firefighters and divers, 2 on the 18 police, 3 on the 21 ambulance persons, 4 on the 4 engineers, 0 elsewhere. It is the department: doctors, paramedic teams, single paramedics and dog leaders all hold 3. Nothing else tells a paramedic team from a doctor or a single paramedic but its name, model and commands; `Flags` 256 is on every paramedic and dog leader and on 45 civilians. So the person types the scripts test (`PT_*`, `GetPersonType`, `IsParamedicTeam`) have no field in the files.
-- Default commands (the prototype's list, 65 names on Data's persons, 83 on LA's), `Gender`, `Voice`, `AnimalRole` and resistances. Equipment, life, injury and contamination are per-object traits in the map (`TraitsEditor_Person.xml`) and are not read.
+- Default commands (the prototype's list, 65 names on Data's persons, 83 on LA's), `Gender`, `Voice`, `AnimalRole` and resistances. Equipment, life, injury and contamination are per-object traits in the map (`TraitsEditor_Person.xml`) and are not read. Corrected in part (c): life, health, injury and the role are read; equipment and contamination are not.
 
 What a prototype stores for a vehicle (273 in Data, 169 in LA, 2,023 in the five roots):
 
@@ -1182,7 +1182,7 @@ Ranked by how many of the 574 command files and 24 campaign mission files (Data'
 What this decides for part (a):
 
 - Register the wrappers of `Person`, `Vehicle` and `GameObject` from any actor, the accessors the enter and leave commands and `MoveTo` read (`IsValid`, `GetID`, `GetPosition`, `GetObjectType`, `GetPrototypeFileName`, `GetVehicleType`, `GetRole`, `HasObjectPath`, `IsCurrentAction`, `AssignCommand`, `RemoveCommand`, `StrCompare`), seats and occupants (`GetEnteredCarID`, `GetNumPassengers`, `GetFreePassengers`, `GetNumTransported`, `GetFreeTransports`, `GetPassengers`, `GetTransports`, `PersonList`, `AddPassenger`, `RemovePassenger`, `AddTransport`, `RemoveTransport`, `SetMaxPassengers`, `SetMaxTransports`), the actions (`PushActionMove` to a door, `PushActionTurnTo`, `PushActionEnterCar`, `PushActionLeaveCar`), `Commands::IsEnterCarPossible`, and the `VT_`, `ROLE_`, `TYPE_` and `TARGET_` constants.
-- Queries about systems this world does not have yet, which both installed `EnterCar` scripts read for every entry, answer from this world's state, each marked as the thing a later part changes: nobody carries, leads or pulls anyone, holds equipment, is contaminated; no vehicle is destroyed or has its lights on; no key is held. `IsParamedicTeam`, `GetPersonType` and `IsCivilCar` have no source in the files and stay unregistered, so Data's `EnterCar` stops at `IsParamedicTeam` for every vehicle but the ITW, FMB and BH, and LA's for police, fire and ambulance vehicles.
+- Queries about systems this world does not have yet, which both installed `EnterCar` scripts read for every entry, answer from this world's state, each marked as the thing a later part changes: nobody carries, leads or pulls anyone, holds equipment, is contaminated; no vehicle is destroyed or has its lights on; no key is held. `IsParamedicTeam`, `GetPersonType` and `IsCivilCar` have no source in the files and stay unregistered, so Data's `EnterCar` stops at `IsParamedicTeam` for every vehicle but the ITW, FMB and BH, and LA's for police, fire and ambulance vehicles. Part (c) registers all three by a marked choice.
 - Of the maps, only Data's tutorial places a crew beside a vehicle that an installed `EnterCar` takes without `IsParamedicTeam`: its engineer and the engineer vehicle, an FGRI with one seat in the spec, with LA mounted, whose `EnterCar` asks no person type for it. LA mission 7's map places two officers with `EnterCar` beside a Dodge Charger with `EmptyCar`, which needs `IsParamedicTeam`.
 
 **Item 3, part (a), Windows: the object model, getting in and out, and occupancy.** `src/game/session.cpp` registers 49 host functions as thin as the earlier ones, each failing loudly on anything it does not take; `src/game/world.*` holds seats and occupants as two components and three more actions. No class mirrors the scripts' classes. `ctest --preset native` passes; with both game variables set, 172 of 173 cases pass and the symbolic-link case skips.
@@ -1278,7 +1278,7 @@ Not done:
 
 - The comparison with the original: probe 30, and probe 7's wrappers.
 - Fixed in part (b): a person walking to a vehicle's door was held by that vehicle when its straight way ran through it, since the walkable mesh leaves vehicles out, and went through after 5 s.
-- `IsParamedicTeam` and person types, so Data's `EnterCar` takes no crew into most vehicles and LA's none into police, fire or ambulance vehicles.
+- `IsParamedicTeam` and person types, so Data's `EnterCar` takes no crew into most vehicles and LA's none into police, fire or ambulance vehicles. Done in part (c) by a marked choice.
 - macOS: the hosted run has to build these commits and pass; no trace has been compared between platforms.
 
 The T08 checkbox stays open.
@@ -1340,7 +1340,7 @@ Installed content, Windows, unframed with the default worker count:
 | Data's freeplay, Data | `--call 1 RW -9500 -1500 --call 1 RTW -9300 -1800 --call 3 STW -9000 -1500 --cancel 2 3 --issue 20 EmptyCar RW RW --issue 20 EmptyCar RTW RTW --issue 22 EnterCar FIREFIGHTER RW --issue 22 EnterCar DOCTOR RTW --select 30 RW,RTW --home 30 selection --move 32 RTW -9300 -1800 --home 40 RTW --for 90` | 75,000; 73,475; 72,925; the STW's call cancelled before it is made; then unchanged | They arrive at once at the base's entries for their types, (-11080.28, -1257.97) and (-11814.45, -1209.96). The RW reaches its target at 18.500; `EmptyCar` stops the RTW still driving at 20 s. `EnterCar` stops at `IsParamedicTeam`. Sent home through the selection; the RTW's return is aborted at 32 s; the RW leaves at 45.800, the RTW at 52.100, at the one ground exit. |
 | LA freeplay, LA Mod and Data | `--call 1 FIRE_ENGINE1 -6000 -12000 --call 1 AMBULANCE02 14000 -9000 --call 3 CV_LAPD 0 0 --cancel 2 3 --issue 25 EmptyCar FIRE_ENGINE1 FIRE_ENGINE1 --issue 25 EmptyCar AMBULANCE02 AMBULANCE02 --issue 27 EnterCar FF_PARAMEDIC_STRETCHER AMBULANCE02 --issue 27 EnterCar #454876 FIRE_ENGINE1 --issue 40 GoHome FIRE_ENGINE1 FIRE_ENGINE1 --select 41 FIRE_ENGINE1,AMBULANCE02 --home 41 selection --move 45 AMBULANCE02 14000 -9000 --home 50 AMBULANCE02 --for 120` | 99,999,999; 99,997,899 (2,000 and four firefighters at 25); 99,997,049 (800 and two at 25); unchanged after | Engine 1 arrives with two FF/EMTs and two FF/PMs, the ALS ambulance with an FF/PM and a stretcher team, at their types' entries. LA's `EmptyCar` puts all six out; LA's `EnterCar` takes the stretcher team back in and stops for an FF/EMT in `CheckTarget` at `IsParamedicTeam`. LA's `GoHome` stops in `CheckPossible` at `Vehicle::IsCollidingWithVirtualObject`, so both go home by `--home`; the ambulance's return is aborted at 45 s; Engine 1 leaves at 83.450 empty, the ambulance at 91.450 with the stretcher team. |
 
-What stops each installed script this part touches, by its first unregistered call: Data's `GoHome`, `EmptyCar` and `MoveTo` and LA's `EmptyCar` run to the end; Data's `EnterCar` stops in `PushActions` at `IsParamedicTeam`; LA's stops in `CheckTarget` at `IsParamedicTeam` for an FF/EMT getting into Engine 1 and runs to the end for the ALS ambulance's stretcher team; LA's `GoHome` at `IsCollidingWithVirtualObject`; LA's `PcmdCallPatrolCar`, issued by a called officer, reads the selection and stops at `Person::IsEquipped`; mission 01's `OnSquadVehicleArrived` runs to the end, its `OnTrigger` stops at `Vehicle::IsCivilCar` for a called vehicle and `Mission::PlayHint` for its crew entering `move_plank`.
+What stops each installed script this part touches, by its first unregistered call: Data's `GoHome`, `EmptyCar` and `MoveTo` and LA's `EmptyCar` run to the end; Data's `EnterCar` stops in `PushActions` at `IsParamedicTeam`; LA's stops in `CheckTarget` at `IsParamedicTeam` for an FF/EMT getting into Engine 1 and runs to the end for the ALS ambulance's stretcher team; LA's `GoHome` at `IsCollidingWithVirtualObject`; LA's `PcmdCallPatrolCar`, issued by a called officer, reads the selection and stops at `Person::IsEquipped`; mission 01's `OnSquadVehicleArrived` runs to the end, its `OnTrigger` stops at `Vehicle::IsCivilCar` for a called vehicle and `Mission::PlayHint` for its crew entering `move_plank`. Since part (c), Data's `EnterCar` runs to the end, LA's `PcmdCallPatrolCar` no longer stops at `IsEquipped`, and mission 01's `OnTrigger` stops at `Game::DeactivateTrigger`.
 
 Digests at revision `8f879b0`, each scenario unframed and at 30, 60, 144 and irregular frames at speeds 1 and 2, serially and on 1, 2 and 16 workers, and with the default worker count: 37 byte-identical outputs a scenario, the route and collision cost lines left out. At `de5966c`, which changes only the load line of missions that define `OnMissionLeft`, the unframed runs with the default worker count gave the same 21 digests.
 
@@ -1454,7 +1454,148 @@ Rescue:
 
 Missions. Of the 8 Data missions that define `OnMissionLeft`, mission 8 constructs and its `OnMissionLeft` is empty. The other 7 declare a field of type `OpenHouse`, as 13 Data missions do, and mission 3's constructor also calls `System::Log`. Registered as a type, `OpenHouse` lets missions 6, 9, 10, 15, 19 and the tutorial construct; each `Start` then stops within a few statements. Mission 15's and 19's `OnMissionLeft` run to the end for any valid object; m15 places 10 injured persons, 5 of them blocked, among them `chauffeur1`, free, with life 781, drain 1.25 and gain 5.75.
 
-Scenarios chosen from this: the medical handoff on m15 with mission 15 and `chauffeur1`; the arrest on m03, without its mission, of `dealer1`, a gangster by the map; the rescue on Data's freeplay map, wreck `ccar_12` and its person `ccarp_12`.
+Scenarios chosen from this: the medical handoff on m15 with mission 15 and `chauffeur1`; the arrest on m03, without its mission, of `dealer1`, a gangster by the map; the rescue on Data's freeplay map, wreck `ccar_12` and its person `ccarp_12`. Corrected in the next block: `chauffeur1` is the person m15's limousine wreck encloses, so the medical handoff treats m15's other free injured person, `#93573`.
+
+**Item 3, part (c), Windows: person types, equipment, injury, carrying, arrest and rescue, and the three scenarios.** `ctest --preset native` passes; with both game variables set, 189 of 190 cases pass and the symbolic-link case skips. `openem4_tests` takes 15.6 s without the game.
+
+What the world does now (`src/game/world.*`, `session.cpp`, `src/content/e4m.*`, `units.*`):
+
+- Person types. `read_unit` keeps every prototype a unit file lists, at any level and as the female alternative. A person is of the kind of the first personnel unit file in read order that lists its prototype, by Data's 13 unit IDs, else `PT_NOSQUAD`; `IsParamedicTeam` is `PT_PARAMEDIC`. `GetPersonType` returns `PersonType`, an enumeration scripts declare variables of.
+- Roles. `read_e4m` returns a person's per-object role, the form of its behaviour block, and `GetRole` reads it, else the prototype's `Role`. The capture writes each person's known role.
+- Object flags. `read_e4m` returns each object's flags; placed objects keep the map's, created ones their prototype's `Flags`. `IsFlagSet` answers for `OF_BLOCKED`, `OF_PERSON_ENCLOSED`, `OF_CUTABLE` and the eight `OF_HAS_` bits, and fails the call, naming the flag, for the other twelve. The capture writes non-zero flags.
+- Equipment. A person holds one of the eight tools those bits name. `PushActionGetEquipment` takes it when it starts from within 100 units of a vehicle's equipment door, or an object's origin, whose flags hold it; the giver keeps its own. `PushActionRemoveEquipment` puts it away; `SetEquipment` sets it; `EQUIP_` values no vehicle gives, as `EQUIP_PISTOL`, fail the call. Placed persons hold nothing: the map's equipment bits are not read (inventory above).
+- Injury and treatment. `read_e4m` returns a person's injured flag, health, life, injury reason, life drain and medicate gain; created persons are whole, 1000 each, the traits dialog's default and the maximum. An injured person loses its drain a second and is dead at no life, traced, and stays injured. `PushActionHeal` treats from within 100 units: the patient is classified and its drain stops for good when treatment starts, then it regains its gain a second until whole, when the action ends. A patient that is dead, in a vehicle, held, enclosed, treated by another or out of reach is refused, traced; one deleted, killed, put in a vehicle or lifted during treatment ends it, traced.
+- Carrying. A person holds at most one other, carried or led; the held one stands where its holder stands from the tick the holder moves, loses its actions, follows no path and fails any move of its own. `PushActionLift` picks up a person within 100 units who is held by no one, in no vehicle, not blocked (`OF_BLOCKED`) and not enclosed. A holder getting in by an enter action takes its person along as a transport; `PushActionPutInCar` seats the held person as a transport and leaves the holder outside. A held person deleted frees its holder; a holder deleted puts its person down, and an arrested one is free again; a person seated by a script leaves its holder. Each release is traced.
+- Arrest. `PushActionArrest` starts beside an uninjured, unarrested, unheld person outside any vehicle, within 100 units of a free officer, and runs 3 s; at its end, if the person can still be arrested, the officer leads it and it is arrested for good. The `fight` argument is kept and printed; gangsters do nothing. `GetState` is `PERSONSTATE_NORMAL` for a person neither injured, dead, arrested nor held, else 1.
+- Rescue. A vehicle with `OF_PERSON_ENCLOSED` encloses the person its record names, who stays where the map places it. `PushActionUseEquipment` with the shears on a vehicle runs the time its command gives, Data's `UseShears` 6 s, from within 100 units of the vehicle's passenger door, taken as `TARGET_SHEARSDOOR`; at its end the vehicle loses the flag and the person stands at that door. Other tools or targets fail the call as not implemented.
+- `GetTargetPoint` and moves to a target point now take a vehicle's equipment and shears doors and `TARGET_TREATMENT`, `TARGET_TOUCHPERSON` and `TARGET_FOLLOW`, 40 units from a person toward the mover. `OpenHouse` is a type without functions, so 20 of Data's 25 mission files and 11 of LA Mod's construct, against 10 and 8.
+- The undo of a failed callback covers traits, flags and holding like every other component; enclosure and treatment change only in actions, outside callbacks. The capture writes traits, flags, enclosures, who carries or leads whom, a person's condition once it differs from a whole, free one (its floats compared within the tolerance), and the new actions. `IsCurrentAction` names them `EActionGetEquipment`, `EActionRemoveEquipment`, `EActionTreatPerson`, `EActionLiftPerson`, `EActionPutInCar`, `EActionArrest` and `EActionUseEquipment`.
+
+Registered, beyond those named: `IsCivilCar` (no squad vehicle type), `Mission::PlayHint` (traced, nothing more: no script uses a result, and hints are T09's), `IsInjured`, `IsDead`, `IsClassified`, `IsDrowning` (the map's drowning role), `GetLife`, `GetMaxLife`, `GetHealth`, `GetMaxHealth`, `IsWoundedSquad`, `IsHealing`, `IsCarried`, `GetCarried`, `GetArrested`, `GetArrestedID`, `IsArrested`, `Game::IsParamedicWithInjuredInSelection`, `HasEnclosedPerson`, `IsEquipped`, `IsCommandEnabled` and `PushActionMove` without its third argument.
+
+Answers about systems the world still lacks, each marked in the code for the part that adds the system: `IsRescueDog` false (only the dog leader's `SendDog` makes one), `GetEnteredHouseID` -1 (no houses are entered), `IsPhysicsSimulationEnabled` false (T08 item 2 simulates no object's physics), `IsInsideWater` false (water is item 4's), `IsCommandEnabled` as the commands held (`EnableCommand` is not registered). Of part (a)'s, `IsCarryingPerson`, `IsLinkedWithPerson` and `GetEquipment` now answer the real state; `IsContaminated`, `IsPulling`, `IsBlueLightEnabled`, `IsLightOn`, `IsDestroyed`, `GetEnergy`, `GetMaxEnergy` and the three `Input` keys remain, and part (b)'s `IsInstalled` and `IsDecontaminating`.
+
+The scenarios, Windows, through installed Data commands. Every step after the calls ran through an installed command issued with `--issue`; the calls are the harness's `--call` from the unit files, as part (b) made them. No step needed an authored command.
+
+Medical handoff, m15 with mission 15, Data. The patient is `#93573`, a civilian the map injures with life 650, losing 0.5 and regaining 6 a second; `chauffeur1` is enclosed in the limousine wreck, so its treatment is refused until the shears free it.
+
+| Time | Order | Installed command | What happens |
+|---|---|---|---|
+| 1.000 | call RTW to (-1500, -1350), NEF to (-1500, -1600) | | money 32,000 → 31,450 (RTW 500, crew 50) → 31,275 (NEF 150, crew 25); both come at 6.000 with a doctor and a paramedic team, and a doctor; `OnSquadVehicleArrived` runs to the end |
+| 50.000 | `EmptyCar` on both | `EmptyCar` | the three get out |
+| 52.000 | NEF's doctor `Heal` on `#93573` | `Heal`: `IsParamedicTeam`, `IsCarryingPerson`, `IsDrowning`, `IsHealing`, `GetRole`, `IsRescueDog`, `IsInjured`, `GetEnteredCarID`, `IsCarried`; moves to `TARGET_TREATMENT` | treatment from 60.350 at life 619.80; whole at 123.750 |
+| 110.000 | the team `Lift` on `#93573` | `Lift`: `IsEquipped`, `IsLinkedWithPerson`, `IsPulling`, `GetEnteredHouseID`; moves to `TARGET_TOUCHPERSON` | carried from 124.250 |
+| 125.000 | the team `EnterCar` the RTW | `EnterCar`: `IsParamedicTeam` sends it to the rear door; `GetCarried`, `IsClassified` | 126.400 the patient transport 1 of 1, the team passenger 1 of 2 |
+| 140.000 | the RTW's doctor `EnterCar` the RTW | `EnterCar`: `Heal` held and a patient aboard, the rear door | 142.000 passenger 2 of 2 |
+| 160.000 | `GoHome` the RTW | `GoHome` | leaves at 198.600 with 3 occupants; `Mission15::OnMissionLeft` runs to the end for the RTW, the team, the doctor and the patient |
+
+Police arrest and transport, m03 without its mission, Data:
+
+| Time | Order | Installed command | What happens |
+|---|---|---|---|
+| 1.000 | call STW to (-1200, -1500) | | money 14,000 → 13,825 (150, policeman 25); comes at 6.000, there at 47.450 |
+| 60.000 | `EmptyCar` the STW | `EmptyCar` | the policeman gets out |
+| 62.000 | `Arrest` `dealer1` | `Arrest`: `IsPhysicsSimulationEnabled`, `IsEquipped`, `GetState`, `GetRole`; moves to `TARGET_FOLLOW`; `fight` true for a gangster by the map | arrest 64.400 to 67.400, then the policeman leads `dealer1` |
+| 80.000 | `PutInCar` the STW | `PutInCar`: `IsLinkedWithPerson`, `GetArrested`, `HasCommand("UseRoadBlock")`, `GetTargetPoint(TARGET_REARDOOR)` | 82.400 `dealer1` transport 1 of 2 |
+| 95.000 | `EnterCar` the STW | `EnterCar` | 95.050 passenger 1 of 2 |
+| 110.000 | `GoHome` the STW | `GoHome` | leaves at 139.600 with both |
+
+Rescue, Data's freeplay map, Data:
+
+| Time | Order | Installed command | What happens |
+|---|---|---|---|
+| 1.000 | call RW to (-8450, 7150) | | money 75,000 → 73,475 (1,500, firefighter 25); comes at once, there at 56.600 |
+| 70.000 | `EmptyCar` the RW | `EmptyCar` | the firefighter gets out |
+| 72.000 | `GetShears` from the RW | `GetShears`: `IsFlagSet(OF_HAS_SHEARS)`, the RW's prototype flags 0x019F0990; `GetTargetPoint(TARGET_EQUIPMENTDOOR)` | equipped at 73.350 |
+| 80.000 | `UseShears` on `ccar_12` | `UseShears`: `IsPhysicsSimulationEnabled`, `HasEnclosedPerson`, `IsInsideWater`, `IsCarried`, `GetTargetPoint(TARGET_SHEARSDOOR)`, 6 s | cut 93.350 to 99.350; `ccarp_12` free at the wreck's door, its flags 0x991 to 0x990 |
+| 100.000 | `RemoveEquipment` | `RemoveEquipment`: `IsCommandEnabled` | shears put away |
+| 105.000 | `EnterCar` the RW | `EnterCar` | 109.500 passenger 1 of 3 |
+| 115.000 | `GoHome` the RW | `GoHome` | leaves at 160.500 with the firefighter; `ccarp_12` stays, injured and untreated |
+
+Each scenario interrupted at its middle, the same orders otherwise. Nothing is refunded in any; the money after each is the money after its calls.
+
+| Scenario, interruption | State before | State after | Money before, after |
+|---|---|---|---|
+| Medical: the NEF's doctor ordered away at 90 s | treating, the patient classified, drain 0, life 797.70 | treatment aborted where the doctor stood; the patient keeps classification, no drain and its life; the team lifts it at 118.300 and the RTW leaves at 198.600 with it as before | 31,275, 31,275 |
+| Medical: the team ordered to (-1200, -1600) at 125 s, carrying | carrying the whole, classified patient | its enter order replaced; it walks there carrying the patient, who stands where the team stands; the RTW leaves at 198.600 with the doctor alone; team and patient stay on the map, the patient carried | 31,275, 31,275 |
+| Medical: the RTW sent home at 115 s | empty and parked, the patient whole and classified, the team on its way to lift it | the team's enter is refused at 139.300 (moving), the RTW leaves empty at 153.600, its doctor's enter refused at 204.750 (deleted); the team keeps carrying the patient | 31,275, 31,275 |
+| Police: the policeman ordered away at 65 s | arresting since 64.400 | arrest aborted, `dealer1` free and `PERSONSTATE_NORMAL`; `PutInCar` not offered (`CheckPossible`: not linked); the STW leaves at 139.600 with the policeman alone | 13,825, 13,825 |
+| Police: the STW sent home at 70 s | leading `dealer1` since 67.400 | the STW leaves empty at 99.600; `PutInCar` refused at 122.050 (deleted); the policeman keeps leading `dealer1`, arrested | 13,825, 13,825 |
+| Rescue: the firefighter ordered away at 96 s | cutting since 93.350 | cut aborted; `ccar_12` keeps `OF_PERSON_ENCLOSED` and encloses `ccarp_12`; the firefighter puts the shears away at 100 s and leaves with the RW | 73,475, 73,475 |
+| Rescue: the RW sent home at 76 s | the firefighter holding the shears | the firefighter keeps them, frees `ccarp_12` at 94.400 and puts them away at 100 s; the RW leaves empty at 121.500; the firefighter's turn and enter toward it stay queued and will be refused | 73,475, 73,475 |
+
+Nobody is left carried by no one, seated nowhere or arrested by a deleted officer: authored tests check `Holding` and `Held` empty after deleting a carried person, a holder, an officer and a car with its prisoner.
+
+Tests, authored maps, prototypes, unit files and scripts only, and with the game variables set one that runs the three scenarios' main steps on installed content: kinds by unit file and level and alternative, roles from the map, `IsCivilCar` and `PlayHint`; fetching the shears at an equipment door, putting them away, `SetEquipment`, a pistol and an unestablished flag failing, the shears outliving their vehicle; life draining to death, treatment classifying and restoring, a doctor ordered away, the dead refused, a failed callback undone; lifting, carrying through moves, a move of the carried failing, a full vehicle refusing, a person dying carried, loading by `PutInCar` and by `EnterCar`, a carried person deleted, a holder deleted, a failed callback that deleted a carried person undone; an arrest aborted, completed, put in a car, its officer deleted, its car deleted; the shears cut aborted, completed, on a wreck that encloses no one, an enclosed person not lifted, a failed `PushActionUseEquipment` undone; and one run of treating, lifting, loading and arresting giving the same trace and captures serially and on 0, 1, 2 and the machine's 16 workers, back to back, at 60 frames, at 144 at speed 2 and at irregular frames.
+
+Digests at revision `4792354`, whose later commits change only tests: each scenario unframed and at 30, 60, 144 and irregular frames at speeds 1 and 2, serially and on 1, 2 and 16 workers, and with the default worker count, 37 byte-identical outputs a scenario, the route and collision cost lines left out.
+
+| Scenario | Orders | Digest before | Digest | Capture bytes |
+|---|---|---|---|---:|
+| Base `MoveTo` | as in T07 | `f418bc28aa29c650` | `004db8379b09d169` | 153,184 |
+| Interrupted | as in T07 | `26b556eab4f8d2b5` | `07100ea042203dce` | 153,184 |
+| LA Mod first | as in T07 | `4947e306001fcf05` | `c2af7536ff55a902` | 264,826 |
+| Data on a vehicle | as in T07 | `1316b525c6be7cd7` | `476f3fc298f90d0c` | 153,893 |
+| LA on a vehicle | as in T07 | `177b5c1424ea590f` | `80f2eda1dd4c06e4` | 265,535 |
+| Mission 01 | as in T07 | `ebac26868de655ee` | `c427cf2ab48305eb` | 154,684 |
+| Mission 01 triggers | as in T07 | `53f85b87cbafadaa` | `217f45f0fe3b5fe7` | 154,699 |
+| m01 by street | as in item 1 | `7d4c2fb7b1aafb95` | `4e2f06cf96cada46` | 153,183 |
+| LA freeplay by street | as in item 1 | `f4520dc757cf85a6` | `32d10c757de623e8` | 943,020 |
+| LA freeplay paths | as in item 1 | `c675a48e267c69e5` | `45a524bafebc4770` | 950,879 |
+| m01 person round buildings | as in item 1 | `0a03b9becf13b167` | `aa07c8567ed7c719` | 153,182 |
+| LA freeplay person round buildings | as in item 1 | `233bc9cf943311a1` | `38831c1ce6f58f6f` | 940,480 |
+| Mission 01 triggers by shape | as in item 2 | `53f85b87cbafadaa` | `217f45f0fe3b5fe7` | 154,699 |
+| m01 lorry by `MoveTo` | as in part (a) | `37c7cdfd4b058b99` | `48c98b530acf7c3a` | 153,183 |
+| LA freeplay car by `MoveTo` | as in part (a) | `638eced12cee878b` | `793714bfb3b88211` | 941,167 |
+| LA freeplay person by `MoveTo` | as in part (a) | `ba1c0c8901491ed9` | `486c5fb00f70756b` | 940,480 |
+| Tutorial crew | as in part (a) | `950cd802d637d3a2` | `d49e3ab3bf3a7943` | 458,386 |
+| Tutorial `EnterCar`, Data | as in part (a) | `8fa04b4327fb8552` | `c2f7bafabf6b6b52` | 348,105 |
+| m01 dispatch | as in part (b) | `2b23bac1d0124a70` | `f88e3b465dae3902` | 155,290 |
+| Data freeplay dispatch | as in part (b) | `4bfbc771dbfdcdde` | `1447c6b69da8a2f8` | 888,447 |
+| LA freeplay dispatch | as in part (b) | `85d0bd6f605f4417` | `2281675a0ee2991d` | 943,768 |
+| m15 medical handoff | `mod:Maps/m15.e4m`, Data, `--mission mod:Scripts/Game/Mission/15.script --call 1 RTW -1500 -1350 --call 1 NEF -1500 -1600 --issue 50 EmptyCar #121018 #121018 --issue 50 EmptyCar #121021 #121021 --issue 52 Heal #121022 #93573 --issue 110 Lift #121020 #93573 --issue 125 EnterCar #121020 #121018 --issue 140 EnterCar #121019 #121018 --issue 160 GoHome #121018 #121018 --for 210` | | `391c7df289c89b7d` | 329,355 |
+| m03 arrest and transport | `mod:Maps/m03.e4m`, Data, `--call 1 STW -1200 -1500 --issue 60 EmptyCar STW STW --issue 62 Arrest POLICEMAN dealer1 --issue 80 PutInCar POLICEMAN STW --issue 95 EnterCar POLICEMAN STW --issue 110 GoHome STW STW --for 150` | | `98bcd366d1dff662` | 331,980 |
+| Data freeplay rescue | `mod:Maps/freeplay.e4m`, Data, `--call 1 RW -8450 7150 --issue 70 EmptyCar RW RW --issue 72 GetShears FIREFIGHTER RW --issue 80 UseShears FIREFIGHTER ccar_12 --issue 100 RemoveEquipment FIREFIGHTER FIREFIGHTER --issue 105 EnterCar FIREFIGHTER RW --issue 115 GoHome RW RW --for 170` | | `dfc98b3485be4f34` | 876,264 |
+
+Why each changed, from a build of the previous revision, `4ba7e07`, which gives part (b)'s digests again, run serially and unframed through a throwaway harness that writes the trace and the capture, compared line by line:
+
+- Captures. Every capture writes each person's known role (75 on m01, 349 on LA freeplay), each object's non-zero flags (593 of m01's objects, 3,867 of LA freeplay's) and a condition line for each injured person (m01's two workers, 56 persons on LA freeplay, 27 on Data's freeplay), whose life now drains. With those taken out, the captures of the 17 scenarios whose traces did not change are the previous ones.
+- Traces. 17 traces are the previous ones: no injured person dies within them. Four changed, because installed commands now run further. Tutorial `EnterCar`, Data: Data's `EnterCar` passes `IsParamedicTeam` and the engineer gets into the FGRI at 4.650. m01 dispatch: the firefighter gets into the RW at 35.200 and the doctor into the RTW at 35.050, which leave at 67.000 and 86.700 with them; `OnTrigger` plays its hint and stops at `Game::DeactivateTrigger` where it stopped at `PlayHint` and `IsCivilCar`. Data freeplay dispatch: the firefighter and the doctor get in at 22.050 and leave with their vehicles. LA freeplay dispatch: the FF/EMT gets into Engine 1 at 27.100 and leaves with it at 83.450.
+
+The `T07 digests` line is unchanged: `trace 6ae3c6dbdb52df28, capture at 6 s 35bbab98b710b6d0, at 12 s 47b1a62e2434ca37`.
+
+Coverage. Each command of a root issued once on Data's tutorial map, from the first placed object holding it, on the nearest object of a kind it takes, the caller included, else the floor 200 units east, by a throwaway harness built against this revision and against `4ba7e07`. Part (a)'s harness is not kept and this one picks targets its own way, so the counts are not comparable with part (a)'s table.
+
+| Roots | Held by a placed object | Every callback ran to the end, before / after | First calls they stopped at, after |
+|---|---:|---:|---|
+| Data | 57 | 23 / 41 | `HasTransportOnStretcher` 2, `IsOnGround` 2, `OpenHouse(Actor*)` 2, then one each: `ExistsObjectWithFlagSet`, `GetNumActiveFireChilds`, `IsAiming`, `IsBurning`, `IsCarryingAnything`, `PushActionEquipWeapon`, `CanStopUseDLKCannon`, `IsInDLKBasket`, `HasEngineerOnBoard`, a missing return |
+| LA, Data | 57 | 23 / 40 | `OpenHouse(Actor*)`, `HasTransportOnStretcher` and `IsOnGround` 2 each, then one each |
+| BH, Data | 57 | 24 / 42 | `HasTransportOnStretcher` 2, `IsOnGround` 2, then one each |
+| MT, Data | 57 | 21 / 37 | `IsChildEnabled` 3, `HasTransportOnStretcher` 2, `IsOnGround` 2, `HasName` 1 |
+| SC, Data | 57 | 23 / 40 | as LA Mod's |
+
+Before, `IsFlagSet` stopped 7 or 8 commands per root and `IsEquipped` 2 to 5. Mission 01: `Start` still stops at its first statement, `Game::CreateAreaLightsAroundTrigger`; `OnTrigger` now plays its hint for a squad member and asks `IsCivilCar` of a vehicle entering `move_plank`, and stops at `Game::DeactivateTrigger`. LA Mod's `fp_freeplay.script` declares no mission object, before and after. LA's `PcmdCallPatrolCar` no longer stops at `IsEquipped`; for an officer in its car its `CheckPossible` returns false.
+
+Chosen without evidence, each marked in the code, probes 32 to 34 added to [inventory section 8](OpenEM4-Script-Inventory.md) and probe 30 extended:
+
+- A person's type from the first unit file listing its prototype by Data's 13 IDs; `IsParamedicTeam` as `PT_PARAMEDIC`; `IsCivilCar` as no squad vehicle type; `PlayHint` traced only (probe 30).
+- The flag bits named above, the rest failing; the reach of 100 units at an equipment door; givers keeping their tools; the passenger door as the shears door; an enclosed person staying where the map places it and out of reach of treatment and lifting until freed (probe 32).
+- Life drain and medicate gain as per second; 1000 as maximum life and health; treatment classifying and stopping the drain for good when it starts; treatment ending when life is whole and stopping when the patient is lifted; the dead staying injured; `IsWoundedSquad` (probe 33).
+- Lifting, loading and arresting at once within 100 units; an arrest of 3 s, the person free meanwhile; the held standing where the holder stands; a holder entering taking its person as a transport; a deleted officer's prisoner free again; `GetState`'s non-normal value 1; `IsParamedicWithInjuredInSelection` ignoring its caller (probe 34).
+- The answers about systems the world lacks listed above.
+
+Corrected earlier statements: part (a)'s "Equipment, life, injury and contamination are per-object traits in the map ... not read", and its "`IsParamedicTeam`, `GetPersonType` and `IsCivilCar` ... stay unregistered"; part (b)'s first stops of Data's `EnterCar` and LA's `PcmdCallPatrolCar`; T07's mission 01 needs, of which `IsCivilCar` and `PlayHint` are registered and `DeactivateTrigger` remains. Each is marked where it stands.
+
+What remains of T08 item 3:
+
+- The comparison with the original: probes 30 to 34.
+- The map's per-person equipment bits, contamination, the gangster behaviour block, and bit 1 of the injured byte, not read.
+- Firefighters carrying with `PickUp` and `Drop`, `UnloadPerson`, houses (`EnterHouse`, `OpenHouse` functions), towing, dogs, the crane and the other uses of equipment; LA's scripted medical and police commands (`LAHeal`, `VcmdToHospital`, `VcmdToPoliceStation`) and LA's `GoHome`, which need `IsCollidingWithVirtualObject` and lights; gangsters that flee or fight; injuring anyone at run time.
+- macOS: the hosted run has to build these commits and pass.
+
+What T08 item 4, fire, finds in place: persons have health and life, an injured flag, a drain that kills and treatment that stops it, and `IsWoundedSquad` reading health below 1000, so damage from fire can lower health, injure (with `INJUREREASON_FIRE`) and drain life through the same `Traits`; objects carry the map's flags, where `OF_COOLABLE` and the burning and destroyed states have no established bit yet and `IsFlagSet` fails for them; the four tools of the fire service, extinguisher, hose, axe and chain saw, are held and given by flag, but only the shears' use is implemented, so extinguishing needs `PushActionUseEquipment` for the extinguisher and hose; `IsDestroyed`, `GetEnergy` and `GetMaxEnergy` still answer whole vehicles; `IsInsideWater` answers false; the person record's `INJUREREASON_` value is read but the constants' values are this host's own.
+
+The T08 checkbox stays open.
 
 - [ ] Load authored civilian paths, emergency streets, spawns, virtual objects and access rules. Verify one-way endpoint deletion, looping, blocked streets, intersections, station aprons and class-specific access. Combine Recast & Detour walkable navigation with EM4 road routing.
 - [ ] Integrate Jolt where physical interaction affects supported scenarios. Compare obstacle contact, vehicle stopping position, moving attachments and collision-trigger timing to the reference.
