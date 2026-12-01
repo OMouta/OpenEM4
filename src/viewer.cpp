@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <iterator>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -180,6 +181,44 @@ void load_step(World& world, ModelView& view, const Gpu& gpu, const ViewerOption
     }
 }
 
+// Draws options.measure frames into target, waiting for each to finish, and logs the mean and
+// slowest time of each part of a frame. The GPU's part is the wait after submitting.
+void measure_frames(const Gpu& gpu, const ModelView& view, const ViewerOptions& options, SDL_GPUTexture* target,
+                    const std::function<void(SDL_GPUCommandBuffer*, SDL_GPUTexture*, float)>& draw) {
+    constexpr const char* names[]{"pose", "particles", "list", "cull", "order", "upload", "record", "other", "submit", "GPU", "frame"};
+    constexpr std::size_t parts = std::size(names);
+    double sum[parts]{}, slowest[parts]{};
+    require(SDL_WaitForGPUIdle(gpu.device), "Wait for loading frames");
+    for (std::size_t frame = 0; frame < options.measure; ++frame) {
+        const Uint64 begin = SDL_GetTicksNS();
+        SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(gpu.device);
+        require(commands, "Acquire frame command buffer");
+        draw(commands, target, options.time + static_cast<float>(frame) / 60);
+        const Uint64 recorded = SDL_GetTicksNS();
+        SDL_GPUFence* fence = SDL_SubmitGPUCommandBufferAndAcquireFence(commands);
+        require(fence, "Submit frame");
+        const Uint64 submitted = SDL_GetTicksNS();
+        require(SDL_WaitForGPUFences(gpu.device, true, &fence, 1), "Wait for frame");
+        const Uint64 finished = SDL_GetTicksNS();
+        SDL_ReleaseGPUFence(gpu.device, fence);
+        const ModelView::FrameTimes& times = view.frame_times();
+        const Uint64 values[parts]{times.pose,   times.particles, times.list,           times.cull,          times.order,         times.upload,
+                                   times.record, recorded - begin - times.total(), submitted - recorded, finished - submitted, finished - begin};
+        for (std::size_t i = 0; i < parts; ++i) {
+            const double ms = static_cast<double>(values[i]) / 1e6;
+            sum[i] += ms;
+            slowest[i] = std::max(slowest[i], ms);
+        }
+    }
+    SDL_Log("Measured %zu frames, time advancing a 60th of a second a frame; mean and slowest in ms:", options.measure);
+    for (std::size_t i = 0; i < parts; ++i) SDL_Log("  %-9s %8.2f %8.2f", names[i], sum[i] / static_cast<double>(options.measure), slowest[i]);
+    const ModelView::DrawStats& drawn = view.draw_stats();
+    SDL_Log("  last frame: %zu objects, %zu draw calls, %zu opaque, %zu cut out, %zu blended, %zu sprites, %zu pipelines bound, %zu particle layers, "
+            "%zu particles, %zu coronas, %zu lit",
+            drawn.objects, drawn.surfaces[0] + drawn.surfaces[1] + drawn.surfaces[2] + drawn.sprites, drawn.surfaces[0], drawn.surfaces[1], drawn.surfaces[2],
+            drawn.sprites, drawn.pipelines, drawn.particle_layers, drawn.particles, drawn.coronas, drawn.lit);
+}
+
 // A camera that frames what is placed so far, turned and aimed as the options ask.
 scene::OrbitCamera framed(const ModelView& view, const ViewerOptions& options) {
     scene::OrbitCamera camera = view.framing_camera();
@@ -193,9 +232,9 @@ scene::OrbitCamera framed(const ModelView& view, const ViewerOptions& options) {
 
 void view_scene(const ViewerOptions& options) {
     const Uint64 start = SDL_GetTicksNS();
-    const bool capture = !options.capture.empty();
-    Gpu gpu(capture);
-    const SDL_GPUTextureFormat color_format = capture ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM : SDL_GetGPUSwapchainTextureFormat(gpu.device, gpu.window);
+    const bool headless = !options.capture.empty() || options.measure > 0;
+    Gpu gpu(headless);
+    const SDL_GPUTextureFormat color_format = headless ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM : SDL_GetGPUSwapchainTextureFormat(gpu.device, gpu.window);
     ModelView view(gpu, color_format);
     // The load is the viewer's only work. A core is left for frames.
     const unsigned threads = std::thread::hardware_concurrency();
@@ -203,7 +242,7 @@ void view_scene(const ViewerOptions& options) {
     World world(scheduler);
     start_scene(world, view, gpu, options, 0);
     std::optional<Overlay> overlay;
-    if (!capture || options.overlay) overlay.emplace(gpu, color_format, capture ? nullptr : gpu.window);
+    if (!headless || options.overlay) overlay.emplace(gpu, color_format, headless ? nullptr : gpu.window);
     const auto load_figures = [&] { return world.loaded ? world.logged : measure_load(view, world); };
     const auto last_scene_loaded = [&] { return world.loaded && world.scene == options.switches.size(); };
     bool first_frame = true;
@@ -212,7 +251,7 @@ void view_scene(const ViewerOptions& options) {
         first_frame = false;
     };
 
-    if (capture) {
+    if (headless) {
         // Until the last scene has loaded, frames are drawn as a window would draw them, into a
         // target that is never read.
         SDL_GPUTextureCreateInfo info{};
@@ -224,20 +263,22 @@ void view_scene(const ViewerOptions& options) {
         info.layer_count_or_depth = info.num_levels = 1;
         SDL_GPUTexture* target = SDL_CreateGPUTexture(gpu.device, &info);
         require(target, "Create loading frame target");
-        const auto draw = [&](SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color) {
-            view.draw(commands, color, options.width, options.height, framed(view, options), options.time, options.lights);
-            if (overlay) overlay->draw(commands, color, options.width, options.height, load_figures(), view.draw_stats());
+        const auto draw = [&](SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, float seconds) {
+            view.draw(commands, color, options.width, options.height, framed(view, options), seconds, options.lights);
+            if (overlay) overlay->draw(commands, color, options.width, options.height, load_figures(), view.draw_stats(), view.frame_times());
         };
         while (!last_scene_loaded()) {
             SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(gpu.device);
             require(commands, "Acquire frame command buffer");
             load_step(world, view, gpu, options, commands);
-            draw(commands, target);
+            draw(commands, target, options.time);
             gpu.submit_frame(commands);
             log_first_frame();
         }
+        if (options.measure > 0) measure_frames(gpu, view, options, target, draw);
         SDL_ReleaseGPUTexture(gpu.device, target);
-        capture_frame(gpu, options, draw);
+        if (options.capture.empty()) return;
+        capture_frame(gpu, options, [&](SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color) { draw(commands, color, options.time); });
         SDL_Log("Captured after %.2f s", static_cast<double>(SDL_GetTicksNS() - start) / 1e9);
         return;
     }
@@ -273,6 +314,6 @@ void view_scene(const ViewerOptions& options) {
             last_frame = now;
             viewport_height = static_cast<float>(height);
             view.draw(cmd, surface, width, height, camera, options.time + static_cast<float>(static_cast<double>(now - shown) / 1.0e9), options.lights);
-            if (overlay->visible()) overlay->draw(cmd, surface, width, height, load_figures(), view.draw_stats());
+            if (overlay->visible()) overlay->draw(cmd, surface, width, height, load_figures(), view.draw_stats(), view.frame_times());
         });
 }

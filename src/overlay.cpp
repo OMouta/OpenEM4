@@ -51,11 +51,13 @@ bool Overlay::take(const SDL_Event& event) {
 
 bool Overlay::wants_keyboard() const { return visible_ && ImGui::GetIO().WantCaptureKeyboard; }
 
-void Overlay::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32 width, Uint32 height, const LoadFigures& load, const ModelView::DrawStats& drawn) {
+void Overlay::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32 width, Uint32 height, const LoadFigures& load, const ModelView::DrawStats& drawn,
+                   const ModelView::FrameTimes& times) {
     // The mean frame time and rate over a second, and the slowest frame in it. The first frame's
     // interval shows until a second has passed.
     const Uint64 now = SDL_GetTicksNS();
     const Uint64 interval = last_frame_ ? now - last_frame_ : 0;
+    const Uint64 cpu[cpu_parts]{times.pose, times.particles, times.list, times.cull, times.order, times.upload, times.record};
     if (last_frame_) {
         ++span_frames_;
         span_slowest_ = std::max(span_slowest_, interval);
@@ -63,8 +65,13 @@ void Overlay::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32
         span_start_ = now;
         span_frames_ = span_slowest_ = 0;
         fps_ = 0;
+        span_cpu_frames_ = 0;
+        std::ranges::fill(span_cpu_, 0);
+        for (std::size_t i = 0; i < cpu_parts; ++i) cpu_ms_[i] = static_cast<double>(cpu[i]) / 1e6;
     }
     last_frame_ = now;
+    ++span_cpu_frames_;
+    for (std::size_t i = 0; i < cpu_parts; ++i) span_cpu_[i] += cpu[i];
     if (span_frames_ > 0 && (now - span_start_ >= 1'000'000'000 || fps_ == 0)) {
         const double seconds = static_cast<double>(now - span_start_) / 1e9;
         fps_ = static_cast<double>(span_frames_) / seconds;
@@ -72,6 +79,9 @@ void Overlay::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32
         slowest_ms_ = static_cast<double>(span_slowest_) / 1e6;
         span_start_ = now;
         span_frames_ = span_slowest_ = 0;
+        for (std::size_t i = 0; i < cpu_parts; ++i) cpu_ms_[i] = static_cast<double>(span_cpu_[i]) / 1e6 / static_cast<double>(span_cpu_frames_);
+        span_cpu_frames_ = 0;
+        std::ranges::fill(span_cpu_, 0);
     }
 
     ImGuiIO& io = ImGui::GetIO();
@@ -95,6 +105,11 @@ void Overlay::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32
         // from moving as the numbers change.
         ImGui::Text("Frame    %8.2f ms       %8.1f fps", frame_ms_, fps_);
         ImGui::Text("Slowest  %8.2f ms", slowest_ms_);
+        double cpu_total = 0;
+        for (const double ms : cpu_ms_) cpu_total += ms;
+        constexpr const char* cpu_names[cpu_parts]{"pose", "particles", "list", "cull", "order", "upload", "record"};
+        ImGui::Text("Scene    %8.2f ms       %8.2f ms %s", cpu_total, cpu_ms_[0], cpu_names[0]);
+        for (std::size_t i = 1; i < cpu_parts; ++i) ImGui::Text("                           %8.2f ms %s", cpu_ms_[i], cpu_names[i]);
         ImGui::Separator();
         ImGui::Text("%-9s%8.2f s", load.loaded ? "Loaded" : "Loading", static_cast<double>(load.nanoseconds) / 1e9);
         ImGui::Text("Uploads  %8zu frames   %8.1f ms slowest", load.frames, static_cast<double>(load.longest_upload) / 1e6);
@@ -111,6 +126,7 @@ void Overlay::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32
         ImGui::Text("                           %8zu cut-out", drawn.surfaces[1]);
         ImGui::Text("                           %8zu blended", drawn.surfaces[2]);
         ImGui::Text("                           %8zu sprites", drawn.sprites);
+        ImGui::Text("Pipelines%8zu", drawn.pipelines);
         ImGui::Text("Effects  %8zu layers   %8zu particles", drawn.particle_layers, drawn.particles);
         ImGui::Text("Lights   %8zu coronas  %8zu lit", drawn.coronas, drawn.lit);
     }

@@ -26,7 +26,8 @@ constexpr const char* usage =
     "  openem4                         show the authored test triangle\n"
     "  openem4 --smoke-test            verify the triangle offscreen and exit\n"
     "  openem4 (--prototype <logical> | --map <logical>) --root <dir> [--root <dir>...]\n"
-    "          [--capture <file.png> [--overlay]] [--size <width> <height>] [--yaw <degrees>] [--pitch <degrees>]\n"
+    "          [--capture <file.png> [--overlay]] [--measure <frames>] [--size <width> <height>]\n"
+    "          [--yaw <degrees>] [--pitch <degrees>]\n"
     "          [--target <x> <y> <z>] [--distance <units>] [--time <seconds>] [--animation <name>]\n"
     "          [--lights <name>[,<name>...]] [--workers <n>]\n"
     "          [--switch-after <uploads> (--prototype <logical> | --map <logical>) --root <dir>...]...\n"
@@ -45,6 +46,9 @@ constexpr const char* usage =
     "      a profile switch would. It may repeat.\n"
     "      With --capture, write one frame of the last scene, once it has loaded, to a PNG and exit.\n"
     "      --overlay draws the debug overlay into it.\n"
+    "      --measure draws that many frames offscreen once the last scene has loaded, time\n"
+    "      advancing a 60th of a second a frame, waits for each, and prints the mean and slowest\n"
+    "      time of each part of a frame. A capture, if asked for, comes after them.\n"
     "      --workers loads on n threads, 1 or more; by default one fewer than the processor's\n"
     "      hardware threads.\n"
     "  openem4 --resolve <logical> --root <dir> [--root <dir>...]\n"
@@ -249,6 +253,10 @@ ViewerOptions parse_viewer_options(const std::vector<std::string_view>& args) {
             options.capture = text();
         } else if (name == "--overlay") {
             options.overlay = true;
+        } else if (name == "--measure") {
+            const long long frames = std::atoll(text().c_str());
+            if (frames < 1 || frames > 100'000) throw std::runtime_error("--measure takes 1 to 100000 frames\n" + std::string(usage));
+            options.measure = static_cast<std::size_t>(frames);
         } else if (name == "--size") {
             options.width = static_cast<std::uint32_t>(std::atoi(text().c_str()));
             options.height = static_cast<std::uint32_t>(std::atoi(text().c_str()));

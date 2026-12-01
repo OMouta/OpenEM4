@@ -23,6 +23,9 @@ struct ViewerOptions {
     std::vector<std::pair<std::size_t, SceneSource>> switches;
     std::string capture;    // PNG file to write one frame of the last scene to. Empty opens a window.
     bool overlay = false;   // Draws the debug overlay into a captured frame. A window always has it.
+    // Offscreen frames to draw and time once the last scene has loaded, without a window, with
+    // time advancing a 60th of a second a frame. The capture, if any, comes after them.
+    std::size_t measure = 0;
     std::uint32_t width = 1280, height = 800;  // Size of a captured frame.
     float yaw = 35, pitch = 25;
     std::optional<scene::Vec3> target;

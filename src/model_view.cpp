@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <numbers>
 #include <span>
@@ -385,10 +386,19 @@ void ModelView::upload_sprites(SDL_GPUCommandBuffer* commands, std::span<const s
 
 void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32 width, Uint32 height, const scene::OrbitCamera& camera, float seconds,
                      const scene::LightSwitches& lights) {
+    times_ = {};
+    Uint64 mark = SDL_GetTicksNS();
+    // Adds the time since the last mark to a part.
+    const auto lap = [&](Uint64& part) {
+        const Uint64 now = SDL_GetTicksNS();
+        part += now - mark;
+        mark = now;
+    };
     if (seconds != posed_seconds_) {
         upload_poses(commands, seconds);
         posed_seconds_ = seconds;
     }
+    lap(times_.pose);
     if (!depth_ || depth_width_ != width || depth_height_ != height) {
         if (depth_) SDL_ReleaseGPUTexture(device_, depth_);
         SDL_GPUTextureCreateInfo info{};
@@ -447,6 +457,7 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
     for (const Instance& instance : instances_) {
         for (const load::Part& part : models_[instance.model].parts) {
             const scene::Mat4 world_from_part = instance.world_from_model * part.model_from_part;
+            if (part.effect) lap(times_.list);
             for (std::size_t i = 0; part.effect && i < part.effect->layers.size(); ++i) {
                 if (part.effect_textures[i] == load::none) continue;
                 const content::EffectLayer& layer = part.effect->layers[i];
@@ -469,6 +480,7 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
                 }
                 add_sprite_draw(first, texture(part.effect_textures[i]), layer.additive ? scene::Blend::additive : scene::Blend::alpha_blend, sum);
             }
+            if (part.effect) lap(times_.particles);
             part_draws.push_back({.part = &part, .uniforms = {.clip_from_model = clip_from_world * world_from_part, .world_from_model = world_from_part}});
             for (const load::Group& group : part.groups) {
                 draws.push_back({.part_draw = part_draws.size() - 1, .group = &group});
@@ -504,7 +516,11 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
             }
         }
     }
+    lap(times_.list);
+    const std::vector<std::uint32_t> order = scene::draw_order(keys, eye);
+    lap(times_.order);
     upload_sprites(commands, sprite_vertices);
+    lap(times_.upload);
 
     SDL_GPUColorTargetInfo target{};
     target.texture = color;
@@ -521,13 +537,14 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
     SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(commands, &target, 1, &depth);
     SDL_GPUGraphicsPipeline* bound_pipeline = nullptr;
     std::size_t bound_part_draw = part_draws.size();
-    for (const std::uint32_t index : scene::draw_order(keys, eye)) {
+    for (const std::uint32_t index : order) {
         const Draw& draw = draws[index];
         if (!draw.group) {
             const SpriteDraw& sprite = sprite_draws[draw.part_draw];
             SDL_GPUGraphicsPipeline* pipeline = sprite_pipelines_[sprite.blend == scene::Blend::additive];
             if (pipeline != bound_pipeline) {
                 SDL_BindGPUGraphicsPipeline(pass, pipeline);
+                ++drawn_.pipelines;
                 SDL_PushGPUVertexUniformData(commands, 0, &clip_from_world, sizeof clip_from_world);
                 const SDL_GPUBufferBinding vertices{.buffer = sprite_vertices_, .offset = 0};
                 SDL_BindGPUVertexBuffers(pass, 0, &vertices, 1);
@@ -544,6 +561,7 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
         SDL_GPUGraphicsPipeline* pipeline = pipelines_[static_cast<int>(material.blend)][material.two_sided];
         if (pipeline != bound_pipeline) {
             SDL_BindGPUGraphicsPipeline(pass, pipeline);
+            ++drawn_.pipelines;
             // The shader's cut-off, padded to the 16 bytes of its constant buffer.
             const float cutoff[4]{material.blend == scene::Blend::alpha_test ? 0.5f : 0.0f};
             SDL_PushGPUFragmentUniformData(commands, 0, cutoff, sizeof cutoff);
@@ -565,4 +583,5 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
         ++drawn_.surfaces[static_cast<int>(material.blend)];
     }
     SDL_EndGPURenderPass(pass);
+    lap(times_.record);
 }

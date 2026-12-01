@@ -33,14 +33,19 @@ public:
     bool wants_keyboard() const;
     bool visible() const { return visible_; }
     // Builds the overlay and draws it over color, after the scene's render pass.
-    void draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32 width, Uint32 height, const LoadFigures& load, const ModelView::DrawStats& drawn);
+    void draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32 width, Uint32 height, const LoadFigures& load, const ModelView::DrawStats& drawn,
+              const ModelView::FrameTimes& times);
 
 private:
     SDL_GPUDevice* device_;
     SDL_Window* window_;
     bool visible_ = true;
-    // Intervals between frames, gathered a second at a time.
+    // Intervals between frames and the scene's CPU time, gathered a second at a time.
     Uint64 last_frame_ = 0, span_start_ = 0, span_slowest_ = 0;
     std::size_t span_frames_ = 0;
     double frame_ms_ = 0, fps_ = 0, slowest_ms_ = 0;  // Of the last second gathered.
+    static constexpr std::size_t cpu_parts = 7;      // As in ModelView::FrameTimes.
+    Uint64 span_cpu_[cpu_parts]{};
+    std::size_t span_cpu_frames_ = 0;
+    double cpu_ms_[cpu_parts]{};  // Means of the last second gathered, or the first frame's.
 };

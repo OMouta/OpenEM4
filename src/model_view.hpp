@@ -67,9 +67,19 @@ public:
         std::size_t objects = 0;     // Placed, not counting the terrain.
         std::size_t surfaces[3]{};   // Draw calls by blend: opaque, cut out, blended.
         std::size_t sprites = 0;     // Draw calls.
+        std::size_t pipelines = 0;   // Pipelines bound.
         std::size_t particle_layers = 0, particles = 0, coronas = 0, lit = 0;
     };
     const DrawStats& draw_stats() const { return drawn_; }
+
+    // Where the last draw's time went on the calling thread, in nanoseconds: posing moving parts
+    // and recording their upload, simulating particles and building their sprites, building the
+    // draw list, culling, ordering it, uploading sprite vertices, and recording the draws.
+    struct FrameTimes {
+        Uint64 pose = 0, particles = 0, list = 0, cull = 0, order = 0, upload = 0, record = 0;
+        Uint64 total() const { return pose + particles + list + cull + order + upload + record; }
+    };
+    const FrameTimes& frame_times() const { return times_; }
 
 private:
     struct Instance {
@@ -126,4 +136,5 @@ private:
     bool has_ground_{};
     UploadStats stats_;
     DrawStats drawn_;
+    FrameTimes times_;
 };
