@@ -76,12 +76,13 @@ std::string describe(const Action& action) {
     case Action::Type::lift: return "lift " + action.object_label;
     case Action::Type::load: return "put in " + action.object_label;
     case Action::Type::arrest: return "arrest " + action.object_label + (action.flag ? " fight true" : " fight false");
+    case Action::Type::use: return "use " + std::string(tool_names[static_cast<int>(action.tool)]) + " on " + action.object_label + " for " + seconds(action.remaining_ms) + " s";
     case Action::Type::delete_owner: break;
     }
     return "delete owner";
 }
 
-constexpr const char* type_names[]{"move", "wait", "execute", "delete owner", "enter", "leave", "turn", "equip", "unequip", "heal", "lift", "load", "arrest"};
+constexpr const char* type_names[]{"move", "wait", "execute", "delete owner", "enter", "leave", "turn", "equip", "unequip", "heal", "lift", "load", "arrest", "use"};
 
 std::string queue(const std::deque<Action>& actions) {
     std::string text = "[";
@@ -752,6 +753,12 @@ Vec3 door_point(const World& world, Entity vehicle, DoorKind kind, std::optional
     return best;
 }
 
+bool encloses(const World& world, Entity vehicle) {
+    const Flags* flags = world.registry.try_get<Flags>(vehicle);
+    const Enclosing* enclosing = world.registry.try_get<Enclosing>(vehicle);
+    return flags && (flags->bits & enclosed_flag) && enclosing && alive(world, enclosing->person);
+}
+
 bool treated(const World& world, Entity person) {
     for (const Entity entity : world.spawned) {
         const auto* actions = world.registry.try_get<Actions>(entity);
@@ -1159,6 +1166,42 @@ void complete_arrest(World& world, Entity officer, const Action& action) {
     world.registry.get<Traits>(action.object).arrested = true;
 }
 
+// Why a person cannot use its tool on a vehicle now, or nothing: it must hold the tool and stand
+// within enter_reach of the vehicle's passenger door, where the shears cut (chosen without
+// evidence, probe 32).
+std::string use_refusal(const World& world, Entity person, const Action& action) {
+    const std::string who = label(world, person);
+    if (!alive(world, action.object)) return "its target " + action.object_label + " was deleted";
+    if (world.registry.get<Traits>(person).tool != action.tool) return who + " holds no " + tool_names[static_cast<int>(action.tool)];
+    const Vec3 door = door_point(world, action.object, DoorKind::passenger, world.registry.get<Position>(person).value);
+    if (!within_reach(world, person, door)) {
+        char reach[32];
+        std::snprintf(reach, sizeof reach, "%.0f", world.enter_reach);
+        return who + " stands farther than " + reach + " from the passenger door of " + label(world, action.object);
+    }
+    return {};
+}
+
+// The shears used on a vehicle that encloses a person free it: the vehicle loses
+// OF_PERSON_ENCLOSED and the person stands at its passenger door.
+void complete_use(World& world, Entity person, const Action& action) {
+    if (const std::string refused = use_refusal(world, person, action); !refused.empty()) {
+        note(world, "use " + action.object_label + " by " + label(world, person) + " failed: " + refused);
+        return;
+    }
+    if (!encloses(world, action.object)) {
+        note(world, "use " + label(world, action.object) + " by " + label(world, person) + ": it encloses no one");
+        return;
+    }
+    const Entity freed = world.registry.get<Enclosing>(action.object).person;
+    touch(world, action.object);
+    changed(world);
+    world.registry.get<Flags>(action.object).bits &= ~enclosed_flag;
+    world.registry.remove<Enclosing>(action.object);
+    note(world, "free " + label(world, freed) + " from " + label(world, action.object) + " (action " + std::to_string(action.id) + ")");
+    place(world, freed, door_point(world, action.object, DoorKind::passenger, world.registry.get<Position>(person).value));
+}
+
 // A tick of an injured person's life draining, until it dies.
 void drain(World& world, Entity person, Traits& traits) {
     touch(world, person);
@@ -1253,6 +1296,12 @@ void settle(World& world) {
             if (action.type == Action::Type::wait) break;
             if (action.type == Action::Type::heal) {
                 if (start_treatment(world, entity, action)) break;
+                end();
+                continue;
+            }
+            if (action.type == Action::Type::use) {
+                if (const std::string refused = use_refusal(world, entity, action); refused.empty()) break;
+                else note(world, "use " + action.object_label + " by " + label(world, entity) + " refused: " + refused);
                 end();
                 continue;
             }
@@ -1393,6 +1442,7 @@ void progress(World& world, Entity entity, bool& tried) {
     actions->queue.pop_front();
     if (actions->queue.empty()) world.registry.erase<Actions>(entity);
     if (finished.type == Action::Type::arrest) complete_arrest(world, entity, finished);
+    if (finished.type == Action::Type::use) complete_use(world, entity, finished);
 }
 }
 

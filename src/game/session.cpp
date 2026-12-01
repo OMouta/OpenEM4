@@ -137,6 +137,9 @@ std::optional<DoorKind> door_of(std::int32_t point) {
     if (point == target_value("TARGET_PASSENGERDOOR")) return DoorKind::passenger;
     if (point == target_value("TARGET_REARDOOR")) return DoorKind::rear;
     if (point == target_value("TARGET_EQUIPMENTDOOR")) return DoorKind::equipment;
+    // Where the shears cut a wreck open, taken as its passenger door (chosen without evidence,
+    // probe 32).
+    if (point == target_value("TARGET_SHEARSDOOR")) return DoorKind::passenger;
     return std::nullopt;
 }
 
@@ -253,7 +256,7 @@ Tool tool_of(std::int32_t value) {
 
 // The engine's action names, which IsCurrentAction takes, for the actions this world has, in the
 // order of Action::Type. Execute and delete owner end as they start; no script names them.
-constexpr std::string_view action_names[]{"EActionMove", "EActionWait", "", "", "EActionEnterCar", "EActionLeaveCar", "EActionTurnTo", "EActionGetEquipment", "EActionRemoveEquipment", "EActionTreatPerson", "EActionLiftPerson", "EActionPutInCar", "EActionArrest"};
+constexpr std::string_view action_names[]{"EActionMove", "EActionWait", "", "", "EActionEnterCar", "EActionLeaveCar", "EActionTurnTo", "EActionGetEquipment", "EActionRemoveEquipment", "EActionTreatPerson", "EActionLiftPerson", "EActionPutInCar", "EActionArrest", "EActionUseEquipment"};
 
 // Lists of persons a script holds, as GetPassengers returns them, are kept per world and shared
 // when equal; a world that makes more distinct ones than this fails the call loudly.
@@ -1188,6 +1191,14 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
     }
     note(world, "map " + std::string(map_name) + ": " + std::to_string(map.objects.size()) + " objects, " + std::to_string(counts[static_cast<int>(Kind::person)]) +
                     " persons, " + std::to_string(counts[static_cast<int>(Kind::vehicle)]) + " vehicles, " + std::to_string(counts[static_cast<int>(Kind::house)]) + " houses");
+    // A vehicle the map flags OF_PERSON_ENCLOSED encloses the one person named so.
+    for (const auto& [entity, placed] : placed_all) {
+        if (placed->enclosed.empty() || !(placed->flags & enclosed_flag)) continue;
+        std::vector<Entity> named = objects_named(placed->enclosed);
+        std::erase_if(named, [&](Entity other) { return kind(other) != Kind::person; });
+        if (named.size() == 1) world.registry.emplace<Enclosing>(entity, named[0]);
+        else note(world, label(world, entity) + " encloses no one: " + std::to_string(named.size()) + " persons are named '" + placed->enclosed + "'");
+    }
     for (std::size_t i = 0; i < roots.size(); ++i) note(world, "root " + std::to_string(i) + " " + root_label(roots[i]));
     note(world, "step " + number(static_cast<double>(world.step_ms) / 1000) + " s, persons move " + number(world.person_speed) + " units/s, vehicles " +
                     number(world.vehicle_speed));
@@ -1483,6 +1494,13 @@ void Session::State::register_host() {
     // Command names compare without case: base scripts name 10 commands in another case, such as
     // putincar (inventory section 3, probe 2).
     add("bool GameObject::HasCommand(const char*)", [this](HostCall& call) -> Value {
+        const std::string wanted = lower(call.text(0));
+        const auto* held = world.registry.try_get<Commands>(self(call));
+        return held && std::ranges::any_of(held->names, [&](const std::string& name) { return lower(name) == wanted; });
+    });
+    // EnableCommand, which scripts disable commands with, is not registered, so a command an object
+    // holds is enabled. Data's RemoveEquipment asks it of HolsterWeapon.
+    add("bool GameObject::IsCommandEnabled(const char*)", [this](HostCall& call) -> Value {
         const std::string wanted = lower(call.text(0));
         const auto* held = world.registry.try_get<Commands>(self(call));
         return held && std::ranges::any_of(held->names, [&](const std::string& name) { return lower(name) == wanted; });
@@ -2070,6 +2088,30 @@ void Session::State::register_host() {
         self(call);
         return false;
     });
+    // Rescue from a wreck. Using the shears on a vehicle runs the time the command gives, then
+    // frees the person it encloses (World's use); other tools and targets are not implemented.
+    add("bool Vehicle::HasEnclosedPerson()", [this](HostCall& call) -> Value { return encloses(world, vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle")); });
+    add("void GameObject::PushActionUseEquipment(int, Actor*, int, float)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the person");
+        const Traits* traits = world.registry.try_get<Traits>(entity);
+        if (!traits) throw HostError(label(world, entity) + " is not a person");
+        const Entity target = placed_at(call.handle(1), "the target");
+        if (traits->tool != Tool::shears || kind(target) != Kind::vehicle) {
+            throw HostError("using " + std::string(tool_names[static_cast<int>(traits->tool)]) + " on " + label(world, target) + " is not implemented, only the shears on a vehicle");
+        }
+        const double seconds = call.real(3);
+        if (!(seconds >= 0) || seconds > 1e6) throw HostError("using equipment for " + number(seconds) + " s");
+        push(world, entity, insertion(call.integer(0)),
+             Action{.type = Action::Type::use, .remaining_ms = static_cast<std::int64_t>(std::llround(seconds * 1000)), .object = target, .object_label = label(world, target),
+                    .child = call.integer(2), .tool = Tool::shears});
+        return {};
+    });
+    // Data's UseShears asks it of the wreck. Water bodies are not simulated (T08 item 4), so no
+    // vehicle is in one; the part that adds them replaces this answer.
+    add("bool GameObject::IsInsideWater()", [this](HostCall& call) -> Value {
+        self(call);
+        return false;
+    });
     // This world has no houses to enter, so no one is in one: entering houses is a later part's.
     add("int Person::GetEnteredHouseID()", [this](HostCall& call) -> Value {
         self(call);
@@ -2647,6 +2689,7 @@ std::string Session::capture() const {
         if (const auto* faces = registry.try_get<Faces>(entity)) out += " facing " + bits(faces->value[0]) + " " + bits(faces->value[1]);
         if (const auto* inside = registry.try_get<Inside>(entity)) out += " inside " + spawn_of(inside->vehicle) + (inside->transport ? " transport" : " passenger");
         if (const auto* holding = registry.try_get<Holding>(entity)) out += (holding->arrested ? " leads " : " carries ") + spawn_of(holding->person);
+        if (const auto* enclosing = registry.try_get<Enclosing>(entity)) out += " encloses " + spawn_of(enclosing->person);
         const auto* cabin = registry.try_get<Cabin>(entity);
         if (cabin && cabin->set) out += " seats " + std::to_string(cabin->passenger_seats) + " " + std::to_string(cabin->transport_seats);
         if (const auto* commands = registry.try_get<Commands>(entity)) {
@@ -2699,6 +2742,7 @@ std::string Session::capture() const {
                 case Action::Type::lift: out += " lift " + spawn_of(action.object); break;
                 case Action::Type::load: out += " load into " + spawn_of(action.object); break;
                 case Action::Type::arrest: out += " arrest " + spawn_of(action.object) + (action.flag ? " fight true" : " fight false") + " " + std::to_string(action.remaining_ms); break;
+                case Action::Type::use: out += " use " + std::to_string(static_cast<int>(action.tool)) + " on " + spawn_of(action.object) + " " + std::to_string(action.remaining_ms); break;
                 }
                 if (action.started) out += " started " + std::to_string(action.started_ms) + " from " + bits(action.from);
                 if (action.route && !action.route->via.empty()) {

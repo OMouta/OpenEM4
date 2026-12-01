@@ -5276,3 +5276,103 @@ TEST_CASE("An officer arrests a gangster after the arrest's time and leads it in
     CHECK(world.registry.view<game::Holding>().empty());
     CHECK(world.registry.view<game::Held>().empty());
 }
+
+namespace {
+// Written for these tests: cutting a wreck open as the installed UseShears does.
+constexpr std::string_view rescue_orders = R"(
+bool gEnclosed;
+object Cut : CommandScript
+{
+	Cut() { SetValidTargets(ACTOR_VEHICLE); }
+	bool CheckTarget(GameObject *Caller, Actor *Target, int childID)
+	{
+		Vehicle veh(Target);
+		gEnclosed = veh.HasEnclosedPerson();
+		return !veh.IsPhysicsSimulationEnabled() && !veh.IsInsideWater() && !veh.IsCarried();
+	}
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Vehicle veh(Target);
+		Vector TargetPos = veh.GetTargetPoint(Caller, TARGET_SHEARSDOOR);
+		Caller->PushActionMove(ACTION_NEWLIST, TargetPos);
+		Caller->PushActionTurnTo(ACTION_APPEND, Target);
+		Caller->PushActionUseEquipment(ACTION_APPEND, Target, childID, 6.0f);
+	}
+};
+object Arm : CommandScript
+{
+	Arm() { SetValidTargets(ACTOR_FLOOR); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->SetEquipment(EQUIP_SHEARS); }
+};
+)";
+
+// A flat map without navigation: two firefighters, a wreck the map says encloses a person, the
+// person standing beside it, and a wreck that encloses no one.
+content::E4mMap crash_site() {
+    content::E4mMap map = yard();
+    map.objects = {placed(16, 991, "cutter", {0, 0, -782}), placed(16, 992, "idle", {0, 300, -782}), placed(8, 993, "wreck", {500, 0, -782}),
+                   placed(16, 994, "trapped", {600, 150, -782}), placed(8, 995, "empty", {500, 600, -782})};
+    for (content::E4mObject& object : map.objects) object.commands = {"Cut", "Arm"};
+    map.objects[2].flags = 0x991;
+    map.objects[2].enclosed = "trapped";
+    map.objects[3].injured = true;
+    map.objects[3].health = 0;
+    map.objects[3].life = 600;
+    return map;
+}
+
+void prepare_crash(const Root& root) {
+    root.write("Game/Command/rescue.script", rescue_orders);
+    for (const char* name : {"cutter", "idle"}) put(root, std::string("Prototypes/") + name + ".e4p", unit_file(std::string("mod:Prototypes/") + name + ".e4p", {{"Role", 2}}));
+    put(root, "Prototypes/trapped.e4p", unit_file("mod:Prototypes/trapped.e4p", {{"Role", 1}}));
+    for (const char* name : {"wreck", "empty"}) put(root, std::string("Prototypes/") + name + ".e4p", unit_file(std::string("mod:Prototypes/") + name + ".e4p", {{"TaskType", 0}}, {{2, {60, -40, 50}}}));
+}
+}
+
+TEST_CASE("The shears cut a wreck open in the time the command gives and free the person it encloses; ordered away midway, the cutter frees no one") {
+    const Root root("openem4-game-rescue");
+    prepare_crash(root);
+    game::Session session({root.path}, crash_site(), "freeplay");
+    session.load_commands();
+    const game::World& world = session.world();
+    REQUIRE(session.capture().find("'wreck' 'mod:Prototypes/wreck.e4p' at 43fa0000 00000000 c4438000 flags 00000991 encloses 4") != std::string::npos);
+
+    // Without the shears the command fails at its push and is undone.
+    issue_now(session, "Cut", "idle", "wreck");
+    CHECK(global(session.capture(), "gEnclosed") == "gEnclosed = true");
+    CHECK(with_word(world.trace, "using nothing on #993 'wreck' is not implemented, only the shears on a vehicle").size() == 1);
+
+    // Ordered away during the cut, the cutter leaves the person enclosed.
+    issue_now(session, "Arm", "cutter", 0, 0);
+    issue_now(session, "Arm", "idle", 0, 0);
+    std::size_t before = world.trace.size();
+    issue_now(session, "Cut", "idle", "wreck");
+    session.move("idle", 0, 300, 8000);
+    session.run_until(10000);
+    CHECK(with_word(lines_from(world, before), "action 5 use") == std::vector<std::string>{
+              "0.000 push #992 'idle' action 5 use shears on #993 'wreck' for 6.000 s append queue [3 4 5]",
+              "6.800 start #992 'idle' action 5 use shears on #993 'wreck' for 6.000 s",
+              "8.000 remove #992 'idle' action 5 use: aborted at (560.00, -80.00, -782.00)",
+          });
+    CHECK(session.capture().find("flags 00000991 encloses 4") != std::string::npos);
+
+    // Cut for 6 s, the wreck frees the person at its door and loses OF_PERSON_ENCLOSED; a wreck
+    // that encloses no one frees no one.
+    before = world.trace.size();
+    issue_now(session, "Cut", "cutter", "wreck");
+    session.run_until(30000);
+    issue_now(session, "Cut", "cutter", "wreck");
+    CHECK(global(session.capture(), "gEnclosed") == "gEnclosed = false");
+    issue_now(session, "Cut", "cutter", "empty");
+    session.run_until(50000);
+    const std::vector<std::string> lines = lines_from(world, before);
+    CHECK(with_word(lines, "use shears on #993") == std::vector<std::string>{
+              "10.000 push #991 'cutter' action 9 use shears on #993 'wreck' for 6.000 s append queue [7 8 9]",
+              "15.700 start #991 'cutter' action 9 use shears on #993 'wreck' for 6.000 s",
+              "30.000 push #991 'cutter' action 12 use shears on #993 'wreck' for 6.000 s append queue [10 11 12]",
+          });
+    CHECK(with_word(lines, "21.700 free #994 'trapped' from #993 'wreck' (action 9)").size() == 1);
+    CHECK(with_word(lines, "21.700 place #994 'trapped' at (560.00, -80.00, -782.00)").size() == 1);
+    CHECK(with_word(lines, "42.000 use #995 'empty' by #991 'cutter': it encloses no one").size() == 1);
+    CHECK(session.capture().find("'wreck' 'mod:Prototypes/wreck.e4p' at 43fa0000 00000000 c4438000 flags 00000990 commands") != std::string::npos);
+}

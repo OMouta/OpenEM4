@@ -110,8 +110,9 @@ struct Action {
     // deletes the object; enter seats it in a vehicle, leave puts it out of one, turn turns it to
     // face an object; equip takes a tool from a vehicle or object, unequip puts the tool away;
     // lift picks up a person and load puts the person held into a vehicle. heal treats a person
-    // until its life is whole; arrest takes World::arrest_ms, then the officer leads the person.
-    enum class Type : std::uint8_t { move, wait, execute, delete_owner, enter, leave, turn, equip, unequip, heal, lift, load, arrest };
+    // until its life is whole; arrest takes World::arrest_ms, then the officer leads the person;
+    // use runs the time its command gives, then the tool takes effect.
+    enum class Type : std::uint8_t { move, wait, execute, delete_owner, enter, leave, turn, equip, unequip, heal, lift, load, arrest, use };
     std::uint32_t id = 0;  // In push order, from 1.
     Type type = Type::wait;
     Vec3 target{};                 // A move's destination.
@@ -240,6 +241,13 @@ struct Held {
     Entity by{};
     bool arrested = false;
 };
+// A vehicle the map encloses a person in (OF_PERSON_ENCLOSED and the traits dialog's Enclosed
+// Person). The person stays where the map places it until it is freed.
+struct Enclosing {
+    Entity person{};
+};
+// The bit of the map's object flags that is OF_PERSON_ENCLOSED (T08 item 3 (c)).
+inline constexpr std::uint32_t enclosed_flag = 0x1;
 
 // A person or vehicle following the path the map gives it, while its action queue is empty.
 struct PathFollow {
@@ -503,6 +511,9 @@ void set_tool(World& world, Entity person, Tool tool, std::string_view how);
 // without evidence, probe 34).
 void hold(World& world, Entity holder, Entity person, bool arrested, std::string_view how);
 void release(World& world, Entity holder, std::string_view why);
+// Whether a vehicle still encloses a person: its flags hold OF_PERSON_ENCLOSED and the person it
+// encloses is alive.
+bool encloses(const World& world, Entity vehicle);
 // Sets a vehicle's passenger or transport seats, traced. Throws std::invalid_argument for fewer
 // seats than persons seated or below 0.
 void set_seats(World& world, Entity vehicle, bool transport, std::int32_t seats);
