@@ -7,6 +7,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -139,11 +140,10 @@ ModelView::~ModelView() {
 
 SDL_GPUTexture* ModelView::solid_texture(const Uint8 (&rgba)[4]) {
     const auto* bytes = reinterpret_cast<const std::byte*>(rgba);
-    std::vector<load::Item> items{
-        load::Texture{.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, .width = 1, .height = 1, .level_sizes = {4}, .data = {bytes, bytes + 4}}};
+    apply(load::Texture{.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, .width = 1, .height = 1, .level_sizes = {4}, .data = {bytes, bytes + 4}});
     SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device_);
     require(commands, "Acquire texture upload commands");
-    upload(commands, items);
+    record_uploads(commands);
     require(SDL_SubmitGPUCommandBuffer(commands), "Submit texture upload");
     SDL_GPUTexture* texture = textures_.back();
     textures_.pop_back();
@@ -151,101 +151,105 @@ SDL_GPUTexture* ModelView::solid_texture(const Uint8 (&rgba)[4]) {
     return texture;
 }
 
-ModelView::Uploaded ModelView::upload(SDL_GPUCommandBuffer* commands, std::vector<load::Item>& items) {
-    Uploaded uploaded;
+void ModelView::apply(load::Item item) {
+    if (auto* texture = std::get_if<load::Texture>(&item)) {
+        SDL_GPUTextureCreateInfo info{};
+        info.type = SDL_GPU_TEXTURETYPE_2D;
+        info.format = texture->format;
+        info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+        info.width = texture->width;
+        info.height = texture->height;
+        info.layer_count_or_depth = 1;
+        info.num_levels = static_cast<Uint32>(texture->level_sizes.size());
+        SDL_GPUTexture* created = SDL_CreateGPUTexture(device_, &info);
+        require(created, "Create texture");
+        copies_.push_back({.item = std::move(item), .number = textures_.size()});
+        textures_.push_back(created);
+        ++applied_.resources;
+    } else if (auto* buffer = std::get_if<load::Buffer>(&item)) {
+        SDL_GPUBufferCreateInfo info{};
+        info.usage = buffer->usage;
+        info.size = static_cast<Uint32>(buffer->data.size());
+        SDL_GPUBuffer* created = SDL_CreateGPUBuffer(device_, &info);
+        require(created, "Create mesh buffer");
+        copies_.push_back({.item = std::move(item), .number = buffers_.size()});
+        buffers_.push_back(created);
+        ++applied_.resources;
+    } else if (auto* model = std::get_if<load::Model>(&item)) {
+        // Moving parts that arrive are posed at the next draw.
+        if (std::ranges::any_of(model->parts, [](const load::Part& part) { return static_cast<bool>(part.animate); })) {
+            posed_seconds_ = std::numeric_limits<float>::quiet_NaN();
+        }
+        models_.push_back(std::move(*model));
+    } else if (const auto* placed = std::get_if<load::Place>(&item)) {
+        place(*placed);
+    } else {
+        applied_.finished = true;
+        applied_.error = std::get<load::Finished>(item).error;
+    }
+}
+
+ModelView::Uploaded ModelView::record_uploads(SDL_GPUCommandBuffer* commands) {
     // Where each item's data starts in the transfer buffer. A texture starts on 512 bytes, where
     // Direct3D 12 copies from without an extra copy of its own, a multiple of every texel and
     // block size as Metal requires.
     std::vector<std::size_t> offsets;
     std::size_t total = 0;
-    for (const load::Item& item : items) {
-        if (std::holds_alternative<load::Texture>(item)) total = (total + 511) / 512 * 512;
+    for (const Copy& copy : copies_) {
+        if (std::holds_alternative<load::Texture>(copy.item)) total = (total + 511) / 512 * 512;
         offsets.push_back(total);
-        total += load::upload_bytes(item);
+        total += load::upload_bytes(copy.item);
     }
-    SDL_GPUTransferBuffer* staging = nullptr;
-    SDL_GPUCopyPass* copy = nullptr;
     if (total > 0) {
         if (total > 0xFFFFFFFFu) throw std::runtime_error("One frame of uploads is larger than 4 GiB");
         SDL_GPUTransferBufferCreateInfo info{};
         info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
         info.size = static_cast<Uint32>(total);
-        staging = SDL_CreateGPUTransferBuffer(device_, &info);
+        SDL_GPUTransferBuffer* staging = SDL_CreateGPUTransferBuffer(device_, &info);
         require(staging, "Create staging buffer");
         auto* memory = static_cast<std::byte*>(SDL_MapGPUTransferBuffer(device_, staging, false));
         require(memory, "Map staging buffer");
-        for (std::size_t i = 0; i < items.size(); ++i) {
-            if (const auto* texture = std::get_if<load::Texture>(&items[i])) std::memcpy(memory + offsets[i], texture->data.data(), texture->data.size());
-            if (const auto* buffer = std::get_if<load::Buffer>(&items[i])) std::memcpy(memory + offsets[i], buffer->data.data(), buffer->data.size());
+        for (std::size_t i = 0; i < copies_.size(); ++i) {
+            if (const auto* texture = std::get_if<load::Texture>(&copies_[i].item)) std::memcpy(memory + offsets[i], texture->data.data(), texture->data.size());
+            if (const auto* buffer = std::get_if<load::Buffer>(&copies_[i].item)) std::memcpy(memory + offsets[i], buffer->data.data(), buffer->data.size());
         }
         SDL_UnmapGPUTransferBuffer(device_, staging);
-        copy = SDL_BeginGPUCopyPass(commands);
+        SDL_GPUCopyPass* pass = SDL_BeginGPUCopyPass(commands);
+        for (std::size_t i = 0; i < copies_.size(); ++i) {
+            std::size_t offset = offsets[i];
+            if (const auto* texture = std::get_if<load::Texture>(&copies_[i].item)) {
+                for (Uint32 level = 0; level < texture->level_sizes.size(); ++level) {
+                    SDL_GPUTextureTransferInfo source{};
+                    source.transfer_buffer = staging;
+                    source.offset = static_cast<Uint32>(offset);
+                    SDL_GPUTextureRegion destination{};
+                    destination.texture = textures_[copies_[i].number];
+                    destination.mip_level = level;
+                    destination.w = std::max<Uint32>(1, texture->width >> level);
+                    destination.h = std::max<Uint32>(1, texture->height >> level);
+                    destination.d = 1;
+                    SDL_UploadToGPUTexture(pass, &source, &destination, false);
+                    offset += texture->level_sizes[level];
+                }
+                ++stats_.textures;
+                stats_.texture_bytes += texture->data.size();
+            } else if (const auto* buffer = std::get_if<load::Buffer>(&copies_[i].item)) {
+                const SDL_GPUTransferBufferLocation source{.transfer_buffer = staging, .offset = static_cast<Uint32>(offset)};
+                const SDL_GPUBufferRegion destination{.buffer = buffers_[copies_[i].number], .offset = 0, .size = static_cast<Uint32>(buffer->data.size())};
+                SDL_UploadToGPUBuffer(pass, &source, &destination, false);
+                ++stats_.buffers;
+                stats_.buffer_bytes += buffer->data.size();
+            }
+        }
+        SDL_EndGPUCopyPass(pass);
+        // Released now, it lives until the copies recorded from it have run.
+        SDL_ReleaseGPUTransferBuffer(device_, staging);
         ++stats_.frames;
         stats_.staging_bytes += total;
         stats_.largest_staging = std::max(stats_.largest_staging, total);
     }
-
-    for (std::size_t i = 0; i < items.size(); ++i) {
-        load::Item& item = items[i];
-        std::size_t offset = offsets[i];
-        if (auto* texture = std::get_if<load::Texture>(&item)) {
-            SDL_GPUTextureCreateInfo info{};
-            info.type = SDL_GPU_TEXTURETYPE_2D;
-            info.format = texture->format;
-            info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
-            info.width = texture->width;
-            info.height = texture->height;
-            info.layer_count_or_depth = 1;
-            info.num_levels = static_cast<Uint32>(texture->level_sizes.size());
-            SDL_GPUTexture* created = SDL_CreateGPUTexture(device_, &info);
-            require(created, "Create texture");
-            textures_.push_back(created);
-            for (Uint32 level = 0; level < texture->level_sizes.size(); ++level) {
-                SDL_GPUTextureTransferInfo source{};
-                source.transfer_buffer = staging;
-                source.offset = static_cast<Uint32>(offset);
-                SDL_GPUTextureRegion destination{};
-                destination.texture = created;
-                destination.mip_level = level;
-                destination.w = std::max<Uint32>(1, texture->width >> level);
-                destination.h = std::max<Uint32>(1, texture->height >> level);
-                destination.d = 1;
-                SDL_UploadToGPUTexture(copy, &source, &destination, false);
-                offset += texture->level_sizes[level];
-            }
-            ++uploaded.resources;
-            ++stats_.textures;
-            stats_.texture_bytes += texture->data.size();
-        } else if (auto* buffer = std::get_if<load::Buffer>(&item)) {
-            SDL_GPUBufferCreateInfo info{};
-            info.usage = buffer->usage;
-            info.size = static_cast<Uint32>(buffer->data.size());
-            SDL_GPUBuffer* created = SDL_CreateGPUBuffer(device_, &info);
-            require(created, "Create mesh buffer");
-            buffers_.push_back(created);
-            const SDL_GPUTransferBufferLocation source{.transfer_buffer = staging, .offset = static_cast<Uint32>(offset)};
-            const SDL_GPUBufferRegion destination{.buffer = created, .offset = 0, .size = info.size};
-            SDL_UploadToGPUBuffer(copy, &source, &destination, false);
-            ++uploaded.resources;
-            ++stats_.buffers;
-            stats_.buffer_bytes += buffer->data.size();
-        } else if (auto* model = std::get_if<load::Model>(&item)) {
-            // Moving parts that arrive are posed at the next draw.
-            if (std::ranges::any_of(model->parts, [](const load::Part& part) { return static_cast<bool>(part.animate); })) {
-                posed_seconds_ = std::numeric_limits<float>::quiet_NaN();
-            }
-            models_.push_back(std::move(*model));
-        } else if (const auto* placed = std::get_if<load::Place>(&item)) {
-            place(*placed);
-        } else {
-            uploaded.finished = true;
-            uploaded.error = std::get<load::Finished>(item).error;
-        }
-    }
-    if (copy) SDL_EndGPUCopyPass(copy);
-    // Released now, it lives until the copies recorded from it have run.
-    if (staging) SDL_ReleaseGPUTransferBuffer(device_, staging);
-    return uploaded;
+    copies_.clear();
+    return std::exchange(applied_, {});
 }
 
 void ModelView::clear() {
@@ -253,6 +257,8 @@ void ModelView::clear() {
     for (SDL_GPUBuffer* buffer : buffers_) SDL_ReleaseGPUBuffer(device_, buffer);
     textures_.clear();
     buffers_.clear();
+    copies_.clear();
+    applied_ = {};
     models_.clear();
     instances_.clear();
     low_ = {1e30f, 1e30f, 1e30f};

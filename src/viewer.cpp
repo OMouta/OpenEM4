@@ -64,14 +64,14 @@ bool move_with_keys(scene::OrbitCamera& camera, float seconds) {
     return forward != 0 || right != 0;
 }
 
-// What one frame uploads at most: 4 MiB, unless a single resource is larger, in 8 resources.
-// Creating a texture or buffer costs about 0.35 ms on Direct3D 12, far more than copying its
-// data, so the count bounds a frame's upload work to about 5 ms, a third of a 60 Hz frame. The
-// bytes bound its staging: each frame copies through one transfer buffer, alive while the frame
-// is recorded, runs, and until SDL frees it at a later submit or wait. With Gpu::submit_frame's
-// two frames in flight that is at most four frames' staging, 16 MiB.
-constexpr std::size_t upload_budget = 4 << 20;
-constexpr std::size_t upload_count = 8;
+// What one frame uploads at most: 4 MiB, unless a single resource is larger, created in 4 ms of
+// the main thread's time, plus the last resource begun and the frame's copies. On Direct3D 12 here
+// creating a buffer takes 0.4 ms and a texture 0.5, at most about 2, and a frame's transfer
+// buffer 0.45, so a frame's uploads stay near 5 ms: under a 144 Hz frame, and a third of a 60 Hz
+// one. The bytes bound its staging: each frame copies through one transfer buffer, alive while
+// the frame is recorded, runs, and until SDL frees it at a later submit or wait. With
+// Gpu::submit_frame's two frames in flight that is at most four frames' staging, 16 MiB.
+constexpr scene::UploadBudget upload_budget{.bytes = 4 << 20, .nanoseconds = 4'000'000};
 // What decoded resources may wait for upload at most, unless a single resource is larger: four
 // frames' worth. The loader waits when it gets this far ahead.
 constexpr std::size_t decoded_limit = 16 << 20;
@@ -154,10 +154,13 @@ void load_step(World& world, ModelView& view, const Gpu& gpu, const ViewerOption
         start_scene(world, view, gpu, options, world.scene + 1);
     }
     const Uint64 begin = SDL_GetTicksNS();
-    std::vector<load::Item> items = world.queue.take(upload_budget, upload_count);
-    if (items.empty()) return;
-    const ModelView::Uploaded uploaded = view.upload(commands, items);
-    items.clear();
+    std::size_t applied = 0;
+    scene::upload_within(world.queue, upload_budget, [] { return SDL_GetTicksNS(); }, [&](load::Item item) {
+        view.apply(std::move(item));
+        ++applied;
+    });
+    if (applied == 0) return;
+    const ModelView::Uploaded uploaded = view.record_uploads(commands);
     world.uploads += uploaded.resources;
     ++world.frames;
     world.longest_upload = std::max(world.longest_upload, SDL_GetTicksNS() - begin);

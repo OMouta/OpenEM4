@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -61,25 +62,18 @@ public:
         return true;
     }
 
-    // Removes items in order while their sizes add up to at most budget and at most count of them
-    // have a size. Items without one, which carry nothing to upload, are always taken. The first
-    // item with a size is taken even if it alone is larger, so that every item is eventually taken.
-    std::vector<Item> take(std::size_t budget, std::size_t count) {
-        std::vector<Item> taken;
+    // Removes the first item and returns it with its size, if it carries nothing to upload or its
+    // size is at most room.
+    std::optional<std::pair<Item, std::size_t>> take(std::size_t room) {
+        std::optional<std::pair<Item, std::size_t>> taken;
         {
             const std::lock_guard lock(mutex_);
-            std::size_t total = 0, sized = 0;
-            while (!items_.empty()) {
-                const std::size_t bytes = items_.front().bytes;
-                if (bytes > 0 && sized > 0 && (total + bytes > budget || sized == count)) break;
-                total += bytes;
-                sized += bytes > 0 ? 1 : 0;
-                bytes_ -= bytes;
-                taken.push_back(std::move(items_.front().item));
-                items_.pop_front();
-            }
+            if (items_.empty() || items_.front().bytes > room) return taken;
+            taken.emplace(std::move(items_.front().item), items_.front().bytes);
+            bytes_ -= taken->second;
+            items_.pop_front();
         }
-        if (!taken.empty()) space_.notify_all();
+        if (taken->second > 0) space_.notify_all();
         return taken;
     }
 
@@ -109,6 +103,40 @@ private:
     std::size_t limit_, bytes_ = 0, peak_ = 0, waits_ = 0;
     std::uint64_t generation_ = 0;
 };
+
+// What one frame may spend on uploads: resources whose data adds up to at most bytes, unless one
+// alone is larger, which bounds the frame's staging, created in nanoseconds of the uploading
+// thread's time.
+struct UploadBudget {
+    std::size_t bytes;
+    std::uint64_t nanoseconds;
+};
+
+// Takes one frame's uploads from queue in order and hands each item to upload, which creates its
+// resource, so that the time this takes counts. Before each item with a size but the frame's
+// first, now() must be under budget.nanoseconds past the start and the item must fit in the bytes
+// left. The first is taken whatever its size and the time, so that loading always moves on, and
+// items without a size whenever they come next. Returns how many items with a size were taken.
+template <typename Item, typename Now, typename Upload>
+std::size_t upload_within(LoadQueue<Item>& queue, const UploadBudget& budget, Now&& now, Upload&& upload) {
+    const std::uint64_t start = now();
+    std::size_t bytes = 0, resources = 0;
+    for (;;) {
+        std::size_t room = 0;
+        if (resources == 0) {
+            room = std::numeric_limits<std::size_t>::max();
+        } else if (bytes < budget.bytes && now() - start < budget.nanoseconds) {
+            room = budget.bytes - bytes;
+        }
+        std::optional<std::pair<Item, std::size_t>> next = queue.take(room);
+        if (!next) return resources;
+        if (next->second > 0) {
+            bytes += next->second;
+            ++resources;
+        }
+        upload(std::move(next->first));
+    }
+}
 
 // Numbered pieces of work, such as the models of a map, done by several workers at once and taken
 // by one consumer in number order, so that what it makes of them does not depend on which worker

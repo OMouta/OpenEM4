@@ -33,10 +33,13 @@ public:
         bool finished = false;      // The load's last item was among them.
         std::string error;          // Why the load failed, if it did.
     };
-    // Applies items in order: creates the textures and buffers they carry and records the copies of
-    // their data into one copy pass on commands, through one transfer buffer, and adds models and
-    // placed instances.
-    Uploaded upload(SDL_GPUCommandBuffer* commands, std::vector<load::Item>& items);
+    // Applies an item a load hands over: creates the texture or buffer it carries, whose data waits
+    // for record_uploads, or adds its model or placed instance.
+    void apply(load::Item item);
+    // Records the copies of the data of every texture and buffer created since the last call into
+    // one copy pass on commands, through one transfer buffer, and returns what has been applied
+    // since then.
+    Uploaded record_uploads(SDL_GPUCommandBuffer* commands);
     // Releases every texture and buffer of the scene and empties it, ready for another load. Call
     // it only between frames.
     void clear();
@@ -97,6 +100,13 @@ private:
     // The scene, by the numbers the load gave them.
     std::vector<SDL_GPUTexture*> textures_;
     std::vector<SDL_GPUBuffer*> buffers_;
+    // Textures and buffers created since the last record_uploads, with their data.
+    struct Copy {
+        load::Item item;
+        std::size_t number;  // Of the texture or buffer created for it.
+    };
+    std::vector<Copy> copies_;
+    Uploaded applied_;
     std::vector<load::Model> models_;
     std::vector<Instance> instances_;
     scene::Vec3 low_{1e30f, 1e30f, 1e30f}, high_{-1e30f, -1e30f, -1e30f};
