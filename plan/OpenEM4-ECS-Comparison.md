@@ -188,7 +188,7 @@ Release history from the GitHub release pages:
 - Flecs made 13 releases from 4.0.0 (July 2024) to 4.2.0 (4 November 2026). All but 4.1.4 list breaking changes, 48 listed in all, patch releases included: 4.1.6 stopped iterating query groups in order by default. 4.1.0 made `get` return references. 4.2.0 lists 13, among them the removal of `defer_begin` and `defer_end`, which the first draft of the tests used, and the move of cached queries and query plans into addons. The `order_by` problem above is still on the master branch of 30 November 2026.
 - EnTT made four releases in the same period: 3.14 (October 2024), 3.15 (March 2025), 3.16 (November 2025) and 4.0.0 (July 2026). Their breaking changes to the entity module number 8, 2, 3 and 1; 3.15 and 3.16 mostly deprecate, and 4.0.0 removes what was deprecated. 4.0.0 requires C++20 and drops its own copies of standard utilities.
 
-Both build here with MSVC 19.50 under C++23. Apple Clang 17 has not compiled them in this project yet. Upstream, Flecs's CI builds on macOS and on Windows with MSVC and clang-cl; EnTT's tests the 64-bit identifier on Windows, macOS and Linux with C++20 and C++23.
+Both build here with MSVC 19.50 under C++23, and with Apple Clang 17.0.0 on the hosted macOS ARM64 runner. Upstream, Flecs's CI builds on macOS and on Windows with MSVC and clang-cl; EnTT's tests the 64-bit identifier on Windows, macOS and Linux with C++20 and C++23.
 
 What the engine would use. From Flecs: entities, components, cached queries, stages, perhaps `order_by`. Not its systems, pipeline or timers, since T07 item 3 writes its own scheduler; not its names; not reflection or JSON unless saves use them. From EnTT: the registry, storages, views and sorting, perhaps snapshots. Not meta, signals, processes or resources.
 
@@ -212,13 +212,32 @@ Against it: about 1.7 s more compile time per file that includes the registry, m
 What would change the answer:
 
 - Profiles from T11 showing passes over large subsets dominating the tick. Flecs's tables are faster there. EnTT's groups, which store chosen components in the same order, were not measured and would come first.
-- macOS ARM64 numbers that reverse the per-object ratios.
+- Numbers from Apple hardware, as opposed to the hosted runner, that reverse the per-object ratios.
 - A scheduler design that needs many workers queueing structural changes, which Flecs's stages provide.
 - A need for engine-wide reflection, where Flecs's addons would do work the host would otherwise write.
 
+## macOS ARM64, hosted runner
+
+[Run 46520186500](https://github.com/OMouta/OpenEM4/actions/runs/46520186500) at `0cc8aac` built both libraries with Apple Clang 17.0.0 (clang-1700.0.13.5) on macos-15-arm64 and ran ctest's tier: 1,000 entities, 100 ticks, 3 repetitions. Every check passed for both libraries. The spawn-order hash is `eeaf4a09afe2473e` for both, the same as on Windows. Median nanoseconds:
+
+| Operation | Flecs | EnTT |
+|---|---:|---:|
+| Spawn from the map, per entity | 266 | 98 |
+| Handle lookup and change | 23.4 | 16.4 |
+| Start a move | 166 | 56 |
+| Spawn and delete, per pair | 578 | 345 |
+| Name lookup | 262 | 168 |
+| Pass over moving units, per tick | 326 | 258 |
+| Timers, per tick | 729 | 698 |
+| Script-callback pass, per tick | 974 | 839 |
+| One tick without the ordered pass | 1,725 | 2,773 |
+| Full pass in spawn order, per tick | 36,014 | 16,686 |
+
+EnTT leads on every per-object operation, by 1.4 to 3.0 times, as on Windows. Flecs leads on the whole tick by 1.6 times. The runner is a shared virtual machine and three repetitions is a small sample, so these show the direction and not the size of the difference.
+
 ## Still open
 
-- macOS ARM64: ctest runs the 1,000-entity tier and the test preset prints its output, so hosted CI will log the numbers and hashes once these commits are pushed. They have not been collected. Compile time and size were measured only with MSVC.
+- macOS ARM64 beyond the hosted 1,000-entity tier above: the 6,000 and 50,000 tiers, memory in a clean process, and a physical Apple Silicon machine. Compile time and size were measured only with MSVC.
 - The selection, to be confirmed by the project owner.
 - Not measured: EnTT groups, either library's bulk creation, and ordering only the subset a pass visits.
 - The `order_by` problem has not been reported upstream.
