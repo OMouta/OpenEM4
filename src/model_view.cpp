@@ -261,8 +261,9 @@ void ModelView::clear() {
     applied_ = {};
     models_.clear();
     instances_.clear();
-    low_ = {1e30f, 1e30f, 1e30f};
-    high_ = {-1e30f, -1e30f, -1e30f};
+    low_ = frame_low_ = {1e30f, 1e30f, 1e30f};
+    high_ = frame_high_ = {-1e30f, -1e30f, -1e30f};
+    has_ground_ = false;
     posed_seconds_ = std::numeric_limits<float>::quiet_NaN();
     stats_ = {};
 }
@@ -322,12 +323,22 @@ void ModelView::place(const load::Place& place) {
     const load::Model& source = models_.at(place.model);
     if (source.parts.empty()) return;
     instances_.push_back({.model = place.model, .world_from_model = place.world_from_model});
+    // The terrain replaces whatever was framed before it, and nothing placed after it widens the frame.
+    if (place.ground) {
+        frame_low_ = {1e30f, 1e30f, 1e30f};
+        frame_high_ = {-1e30f, -1e30f, -1e30f};
+    }
+    const bool frames = place.ground || !has_ground_;
+    has_ground_ = has_ground_ || place.ground;
     for (int corner = 0; corner < 8; ++corner) {
         const scene::Vec3 point = place.world_from_model.transform_point({(corner & 1) ? source.high[0] : source.low[0], (corner & 2) ? source.high[1] : source.low[1],
                                                                           (corner & 4) ? source.high[2] : source.low[2]});
         for (int axis = 0; axis < 3; ++axis) {
             low_[axis] = std::min(low_[axis], point[axis]);
             high_[axis] = std::max(high_[axis], point[axis]);
+            if (!frames) continue;
+            frame_low_[axis] = std::min(frame_low_[axis], point[axis]);
+            frame_high_[axis] = std::max(frame_high_[axis], point[axis]);
         }
     }
 }
@@ -335,8 +346,9 @@ void ModelView::place(const load::Place& place) {
 scene::OrbitCamera ModelView::framing_camera() const {
     scene::OrbitCamera camera;
     if (instances_.empty()) return camera;
-    const scene::Vec3 size{high_[0] - low_[0], high_[1] - low_[1], high_[2] - low_[2]};
-    camera.target = {(low_[0] + high_[0]) / 2, (low_[1] + high_[1]) / 2, (low_[2] + high_[2]) / 2};
+    const scene::Vec3 &low = frame_low_, &high = frame_high_;
+    const scene::Vec3 size{high[0] - low[0], high[1] - low[1], high[2] - low[2]};
+    camera.target = {(low[0] + high[0]) / 2, (low[1] + high[1]) / 2, (low[2] + high[2]) / 2};
     camera.distance = 1.6f * std::sqrt(scene::dot(size, size));
     return camera;
 }

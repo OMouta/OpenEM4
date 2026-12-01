@@ -109,6 +109,9 @@ private:
     Uploaded applied_;
     std::vector<load::Model> models_;
     std::vector<Instance> instances_;
-    scene::Vec3 low_{1e30f, 1e30f, 1e30f}, high_{-1e30f, -1e30f, -1e30f};
+    scene::Vec3 low_{1e30f, 1e30f, 1e30f}, high_{-1e30f, -1e30f, -1e30f};  // Everything placed, for the clip planes.
+    // What framing_camera frames: the terrain if the scene has one, otherwise everything placed.
+    scene::Vec3 frame_low_{1e30f, 1e30f, 1e30f}, frame_high_{-1e30f, -1e30f, -1e30f};
+    bool has_ground_{};
     UploadStats stats_;
 };

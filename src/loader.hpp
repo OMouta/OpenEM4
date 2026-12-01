@@ -75,6 +75,9 @@ struct Model {
 struct Place {
     std::size_t model;
     scene::Mat4 world_from_model;
+    // The map's terrain. The camera frames it in place of the objects, which mods also park
+    // far outside the map.
+    bool ground = false;
 };
 
 // The last item of a load. A load that failed carries the error.

@@ -503,7 +503,7 @@ void Loader::add_terrain(const content::MapTerrain& map) {
         }
     }
     emit(std::move(model));
-    emit(Place{.model = models++, .world_from_model = scene::Mat4{}});
+    emit(Place{.model = models++, .world_from_model = scene::Mat4{}, .ground = true});
 }
 
 // A map's terrain and every object whose prototype loads. Objects that do not load are counted by
