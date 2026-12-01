@@ -1422,6 +1422,7 @@ TEST_CASE("An authored map yields the sections that follow its placed objects") 
     REQUIRE(map.paths[0].mode == content::PathMode::backward);
     REQUIRE(map.paths[0].lane_offsets == std::vector{1.6f, 1.8f});
     REQUIRE(map.paths[0].speed == 2);
+    REQUIRE(map.paths[0].delete_at_end);
     REQUIRE(map.paths[1].name == "Car Circle 01");
     REQUIRE(map.paths[1].closed);
     REQUIRE(map.paths[1].points.back() == std::array{500.0f, 400.0f, -782.0f});
@@ -1432,6 +1433,7 @@ TEST_CASE("An authored map yields the sections that follow its placed objects") 
     REQUIRE(map.paths[2].mode == content::PathMode::ping_pong);
     REQUIRE(map.paths[2].lane_offsets.empty());
     REQUIRE(map.paths[2].speed == 5);
+    REQUIRE_FALSE(map.paths[2].delete_at_end);
 
     REQUIRE(map.fire_objects.size() == 1);
     REQUIRE(map.fire_objects[0].id == 706);

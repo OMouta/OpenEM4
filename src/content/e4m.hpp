@@ -60,6 +60,10 @@ struct E4mPath : E4mShape {
     // vehicle drives, seen in its direction of travel. Placed vehicles stand there.
     std::vector<float> lane_offsets;
     float speed;  // Around 2 on the paths persons follow and 6 to 8 on those vehicles follow.
+    // Taken for the editor's one checkbox, Delete at end (inventory probe 21): the last byte, set on
+    // 1,279 of 1,516 paths and on each path the base missions call SetOnFinishDeleteObject(false)
+    // for.
+    bool delete_at_end;
 };
 
 // A street of the network emergency vehicles route on, drawn as its centre line. Vehicles drive

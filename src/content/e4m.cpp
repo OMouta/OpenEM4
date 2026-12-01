@@ -124,8 +124,12 @@ E4mPath path(ByteReader& reader) {
     result.lane_offsets.reserve(segments);
     for (std::size_t i = 0; i < segments; ++i) result.lane_offsets.push_back(reader.f32());
     result.speed = reader.f32();
-    // 0 or 1, 1 on 1,279 of 1,516 paths. The editor's path dialog has one checkbox, Delete at end.
-    reader.skip(1);
+    if (const std::uint8_t flag = reader.u8(); flag > 1) {
+        reader.back(1);
+        reader.fail("path flag " + std::to_string(flag) + " is neither 0 nor 1");
+    } else {
+        result.delete_at_end = flag == 1;
+    }
     return result;
 }
 
