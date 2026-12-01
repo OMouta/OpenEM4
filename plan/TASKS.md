@@ -193,7 +193,7 @@ Mission 01 draws as its opening scene: the crane collapsed across the scaffolded
 - Textures missing beside a model are in `Data/basedata`. The loader looks in the model's directory in each root, then at the top of each root, then in the last root's `basedata`, the order the original opened them.
 - Attached children such as `funnelsmoke04` are particle effects: prototypes with `isparticle` 1 whose `ModelName` is a bare name in `Emitters`, as the particle notes below record. A child that fails to load is reported and left out, and its parent still draws.
 
-The viewer's shading is one fixed light for legibility. It does not reproduce the original's lighting or reflections. Each object is drawn with its own draw calls and terrain tiles have no mip levels.
+The viewer's shading is one fixed light for legibility. It does not reproduce the original's lighting or reflections. Opaque and cut-out surfaces that share a mesh, texture and pipeline draw as one instanced call, and terrain tiles have no mip levels.
 
 Animation, same build. `read_vmo` reads all 516 installed `.vmo` files, 1,231 animations. The viewer poses skeletal models on the CPU into the existing vertex format, applies vertex animations the same way, and re-uploads the parts that move when the time changes. Captures read for this:
 
@@ -295,7 +295,7 @@ Still open:
 - Comparison with the original: corona size and brightness, adding coronas, the half-period flash, particle sizes and speeds, the rate limit, the random draws, every layer starting in a box, and the units of rotation and gravity.
 - What switches rear lights; whether a child with `Instantiate` 0, which includes both chimney smokes and both funnels on `rowhouse01`, is created; where a map switches a placed object's lights off; light maps, `ilimit` and `capintensity`.
 - A layer is ordered as one draw by its particles' mean position, so smoke that reaches past a glass pane draws wholly in front of it or behind it. A corona draws half its width nearer the eye, so one less than that behind a surface shows through it.
-- Every layer of every placed effect is computed each frame; nothing is culled.
+- Every layer of every placed effect in view is computed each frame; layers whose box lies outside the view are skipped.
 - Nothing has run on Metal; the sprite shaders translate with shadercross. The window path builds but has not run here.
 
 Resource sharing and bounded uploads, same build. `load::SceneLoad` reads and decodes a scene on the viewer's scheduler into `scene::LoadQueue`, ending with an item that carries any error. Each frame the main thread takes items while it has spent under 4 ms creating textures and buffers and they hold at most 4 MiB, at least one a frame, creates them, records their copies through one transfer buffer at the start of the frame's own command buffer, and adds models and placements in the order they were loaded, so objects appear as their resources arrive and draw order is the same as before. `Gpu::submit_frame` keeps at most two frames running, with or without a swapchain. A capture draws the loading frames into a target nobody reads, as a window would, and captures once the scene has loaded. `--switch-after <uploads>` followed by `--map` or `--prototype` and its own `--root`s replaces the scene loading once it has uploaded that many textures and buffers, or finished; it may repeat. Authored tests cover the queue's byte and time budget with a supplied clock, back-pressure, generations and cancellation without sleeping; they passed 50 runs in a row.
@@ -366,6 +366,64 @@ Still open:
 - Until the camera is moved, it reframes as objects arrive.
 - There is no profile selection, only `--switch-after`.
 - A model file named by several prototypes is read for each. `is_file_in_root` works out the root's real path on every lookup, `load_prototype` looks its model up twice, and a DDS header is read apart from its texture. None is the limit now.
+
+Frame costs, 27d5f66 to d7dee72. `--measure <frames>` draws that many frames offscreen once the last scene has loaded, time advancing a 60th of a second a frame, waits for each, and prints the mean and slowest time of each part: posing, particles, the draw list, culling, ordering, uploading and recording on the frame's thread, then submitting and the wait for the GPU. The overlay shows the same parts. A frame now:
+
+- Poses moving parts and simulates particle layers on the scheduler's free workers as well as its own thread (`jobs::parallel_for`). Moving parts playing the same clip of one file share one posed buffer.
+- Skips placed parts, particle layers and lights whose box, worked out at placing around everything they can draw at any time, lies wholly outside the side planes or behind the eye (`scene::outside`). Depth is clamped, so neither the near nor the far plane culls. A moving mesh is posed only for a part in view.
+- Draws opaque and cut-out surfaces that share a mesh, texture and pipeline as one instanced call, clip from model still multiplied on the CPU (`scene::SurfaceBatches`). Surfaces within 16 units of each other keep the order they were placed in, since at equal depth the first drawn stays; a view whose depth steps at the farthest part in view span 16 units draws in placed order instead.
+- Builds the batches when parts are placed, and keeps each blended surface's centre in the world from then. Each frame culls, poses, simulates particles, orders blended draws, fills instance data and records.
+
+Measured headless on D3D12 with an RTX 4060 and a Ryzen 7 2700X, 15 workers, 1280 × 800, 300 frames from 0 s; mean ms a frame over two runs. af27338 is measured through 27d5f66, which adds only the timing; there the list includes building every draw, and nothing is culled. The frame also holds submitting and up to 0.6 ms of other work. Framing is the default camera. Close is 1,500 units from a busy intersection at pitch 30 and yaw 35: South Central (6970, -2882, 0), LA Mod's freeplay (2291, -5098, 0), mission 02 (1552, -788, 0).
+
+| View | Build | Pose | Particles | List | Cull | Order | Upload | Record | GPU | Frame |
+|---|---|---|---|---|---|---|---|---|---|---|
+| South Central, framing | af27338 | 13.9 | 9.9 | 4.2 | – | 0.2 | 0.6 | 18.7 | 12.9 | 60.0–62.5 |
+| | e30cf8f | 2.1 | 0.9 | 1.2 | 0.7 | 18.5 | 1.6 | 6.3 | 12.9 | 44.1–44.6 |
+| | d7dee72 | 2.0 | 0.9 | 0.5 | 0.7 | 0.6 | 1.5 | 7.9 | 5.1 | 19.2–19.7 |
+| South Central, close | af27338 | 14.1 | 9.9 | 4.2 | – | 0.2 | 0.5 | 19.0 | 10.5 | 58.1–60.4 |
+| | e30cf8f | 0.3 | 0.2 | 0.3 | 0.4 | 1.1 | 0.1 | 0.4 | 2.1 | 4.9–5.3 |
+| | d7dee72 | 0.3 | 0.1 | 0.1 | 0.4 | 0.2 | 0.1 | 0.4 | 0.5 | 2.2–2.3 |
+| LA Mod, framing | af27338 | 7.5 | 3.1 | 3.2 | – | 0.1 | 0.2 | 13.1 | 8.8 | 36.1–37.1 |
+| | e30cf8f | 1.3 | 0.4 | 0.9 | 0.6 | 12.9 | 0.9 | 3.7 | 8.7 | 29.2–30.2 |
+| | d7dee72 | 1.3 | 0.4 | 0.3 | 0.6 | 0.4 | 0.9 | 4.7 | 3.4 | 12.0–12.7 |
+| LA Mod, close | af27338 | 7.7 | 3.2 | 3.4 | – | 0.1 | 0.2 | 13.7 | 6.0 | 34.7–35.1 |
+| | e30cf8f | 0.3 | 0.2 | 0.2 | 0.3 | 0.7 | 0.1 | 0.2 | 0.5 | 2.5–2.7 |
+| | d7dee72 | 0.3 | 0.1 | 0.1 | 0.3 | 0.2 | 0.0 | 0.2 | 0.4 | 1.8–1.9 |
+| Mission 02, framing | af27338 | 2.0 | 0.3 | 0.3 | – | 0.0 | 0.0 | 1.2 | 0.4 | 4.1–4.9 |
+| | e30cf8f | 0.4 | 0.2 | 0.2 | 0.1 | 2.0 | 0.1 | 0.6 | 0.4 | 4.0–4.1 |
+| | d7dee72 | 0.4 | 0.2 | 0.0 | 0.1 | 0.1 | 0.1 | 0.6 | 0.3 | 1.9 |
+| Mission 02, close | af27338 | 2.0 | 0.3 | 0.3 | – | 0.0 | 0.0 | 1.1 | 0.4 | 4.1–4.5 |
+| | e30cf8f | 0.2 | 0.1 | 0.1 | 0.1 | 0.3 | 0.0 | 0.1 | 0.2 | 1.3 |
+| | d7dee72 | 0.2 | 0.1 | 0.0 | 0.1 | 0.0 | 0.0 | 0.2 | 0.2 | 0.9 |
+
+- South Central's framing view takes 19.2 to 19.7 ms a frame instead of 60.0 to 62.5, about 51 frames a second instead of 16 with each frame waited for. Its CPU time is 13.9 to 14.3 ms instead of 45.6 to 49.5. It draws 5,685 calls for 17,659 surfaces instead of 19,110.
+- At e30cf8f ordering took 18.5 ms on that view, rebuilding the batches from every surface in view each frame; built at placing, they take 0.6 ms to walk.
+- The GPU column is the wait after submitting, which follows the GPU's clock. Sampled every 0.1 s with `nvidia-smi` on South Central's framing view, the graphics clock had a median of 480 MHz during e30cf8f's frames and 900 MHz during d7dee72's, with the same draw calls. The GPU idles less between shorter frames; the draws did not get cheaper.
+- Recording the same 5,685 calls takes 7.9 ms at d7dee72 against 6.3 at e30cf8f, in both runs, and 4.7 against 3.7 on LA. Why is not known. It is now the largest part of a full view.
+- Batches now hold every surface placed, so a close view can split into more of them: South Central's close view binds 63 pipelines instead of 36 and makes 522 draw calls instead of 521.
+
+Loading frames draw the scene, so a load takes longer the more the camera sees. "Loaded after" in seconds, from the same two runs:
+
+| View | af27338 | e30cf8f | d7dee72 |
+|---|---|---|---|
+| South Central, framing | 18.5, 18.0 | 18.9, 21.3 | 10.0, 10.0 |
+| South Central, close | 18.6, 18.3 | 5.7, 5.7 | 6.0, 5.4 |
+| LA Mod, framing | 5.6, 5.8 | 6.1, 6.8 | 3.9, 3.6 |
+| LA Mod, close | 6.4, 5.9 | 2.6, 2.6 | 2.5, 2.6 |
+| Mission 02, framing | 0.77, 1.00 | 0.77, 0.75 | 0.71, 0.68 |
+| Mission 02, close | 0.78, 0.98 | 0.65, 0.65 | 0.61, 0.65 |
+
+Verified on D3D12:
+
+- Captures of the three maps at both cameras, at 0 and 3.5 s, with no lights switched and with `--lights all`, 24 in all and no two alike: byte-identical between 27d5f66, e30cf8f and d7dee72, and at d7dee72 between `--workers` 1, 2 and the default 15. A view 100 units from LA's intersection at pitch 5, which draws in placed order, is byte-identical between the three builds at 0 and 3.5 s.
+- Switching at d7dee72: LA to mission 02 after 1,500 uploads, mission 02 to South Central once loaded, South Central to LA after 2,000, and LA to South Central to mission 02 to LA after 500, 1,500 and a complete load. Each capture is byte-identical to a direct capture of the last map, and each complete load leaves the direct counts.
+- The test suite with the game data and LA Mod: 137 of 138 cases pass; the symbolic link case skips without the privilege to make links.
+
+Still open:
+
+- No window has been opened, so the rate with CPU and GPU overlapping is not measured. South Central's 14 ms of CPU would allow about 70 frames a second. Nothing has run on Metal.
+- Batching relies on surfaces more than 16 units apart never meeting at one depth value, from the depth step at the farthest part in view (`scene::depth_step`). Every capture so far agrees; it is not proven for every view.
 
 - [ ] Render the ITW vehicle from its prototype on both platforms. Compare chassis orientation, material, door pivots and wheel placement with an original editor view. Preserve the observed transforms in an authored regression fixture.
 - [ ] Render a map with terrain, props, animation and named attachments. Compare the same camera view on both backends. Check alpha ordering with glass, smoke and flashing lights at multiple times.
