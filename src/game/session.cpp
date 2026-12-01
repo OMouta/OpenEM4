@@ -230,6 +230,9 @@ struct Session::State {
     std::vector<std::string> actor_lists;
     // Lists of persons as scripts were given them. A PersonList's handle is an index here.
     std::vector<std::vector<Handle>> person_lists;
+    // Lists of objects as scripts were given them, as the selection. A GameObjectList's handle is
+    // an index here.
+    std::vector<std::vector<Handle>> object_lists;
 
     // A command issued and not yet run: a click on the floor or an object, or a command a script
     // issued with Game::ExecuteCommand or an execute action.
@@ -244,6 +247,9 @@ struct Session::State {
         std::optional<Vec3> point;  // Where the floor was clicked.
         std::int32_t child = 0;
         bool scripted = false;
+        // A selection the player makes, or an order given to each object selected when it runs.
+        bool selects = false, to_selection = false;
+        std::vector<Entity> chosen;
     };
     std::vector<Order> pending;  // By due time, then in the order issued.
     std::uint64_t next_order = 0;
@@ -262,7 +268,7 @@ struct Session::State {
 
     TypeId actor = 0, game_object = 0, person = 0, vehicle = 0, command_script = 0, mission_script = 0, vector = 0, move_result = 0;
     // A virtual object, whose handle indexes the navigation's areas, and lists of actors and persons.
-    TypeId virtual_object = 0, actor_list = 0, person_list = 0;
+    TypeId virtual_object = 0, actor_list = 0, person_list = 0, object_list = 0;
 
     void register_host();
     void load_world(std::vector<std::filesystem::path> search, const content::E4mMap& map, std::string_view map_name);
@@ -327,7 +333,9 @@ struct Session::State {
     Entity object_at(const Handle& handle, std::string_view what) const {
         if (handle.type == 0) throw HostError(std::string(what) + " is null");
         if (handle.type == command_script || handle.type == mission_script) throw HostError(std::string(what) + " is a script object, not a world object");
-        if (handle.type == virtual_object || handle.type == actor_list || handle.type == person_list) throw HostError(std::string(what) + " is not an object on the map");
+        if (handle.type == virtual_object || handle.type == actor_list || handle.type == person_list || handle.type == object_list) {
+            throw HostError(std::string(what) + " is not an object on the map");
+        }
         return entity_of(handle);
     }
     // A world object a handle names that is not the floor.
@@ -353,6 +361,30 @@ struct Session::State {
         }
         const auto index = static_cast<std::uint32_t>(found - person_lists.begin());
         return script::Object{person_list, Handle{person_list, index, part_generation()}};
+    }
+    // A list of objects as a script value, shared with an equal list made before.
+    Value object_list_of(const std::vector<Entity>& objects) {
+        std::vector<Handle> handles;
+        for (const Entity entity : objects) handles.push_back(handle_of(entity).handle);
+        auto found = std::ranges::find(object_lists, handles);
+        if (found == object_lists.end()) {
+            if (object_lists.size() == person_lists_per_world) throw HostError("more than " + std::to_string(person_lists_per_world) + " different lists of objects in one world");
+            found = object_lists.insert(object_lists.end(), std::move(handles));
+        }
+        const auto index = static_cast<std::uint32_t>(found - object_lists.begin());
+        return script::Object{object_list, Handle{object_list, index, part_generation()}};
+    }
+    // Whether a person or vehicle made from a prototype is the player's to select: a person whose
+    // Role is ROLE_SQUAD, and a vehicle whose TaskType is a squad vehicle's, every VT_ value but
+    // VT_NOSQUAD, VT_TAXI, VT_BUS and VT_DRIVERCAR. The manual has the player select emergency
+    // vehicles and squad members; which others the original lets the player select is not known
+    // (chosen, probe 31).
+    bool squad(const std::string& logical, Kind kind) {
+        const Prototype& read = prototype_of(logical);
+        if (kind == Kind::person) return read.role == 2;
+        if (kind != Kind::vehicle || !read.task_type) return false;
+        const std::int32_t type = *read.task_type;
+        return type != 0 && type != 25 && type != 26 && type != 27 && std::ranges::any_of(vehicle_types, [&](const auto& named) { return named.second == type; });
     }
     // The persons a PersonList holds; a null list is empty.
     const std::vector<Handle>& persons_in(const HostCall& call) const {
@@ -688,6 +720,7 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
         ++counts[static_cast<int>(kind)];
         const Entity entity = spawn(world, Identity{.kind = kind, .map_id = placed.id, .name = placed.name, .prototype = placed.prototype, .mover = {}}, placed.position, std::move(commands));
         if (kind == Kind::vehicle) world.registry.emplace<Cabin>(entity, cabin_of(placed.prototype));
+        if ((kind == Kind::person || kind == Kind::vehicle) && squad(placed.prototype, kind)) world.registry.emplace<Selectable>(entity);
         placed_all.emplace_back(entity, &placed);
         if (kind == Kind::person || kind == Kind::vehicle) movers.emplace_back(entity, &placed);
         world.next_id = std::max(world.next_id, placed.id + 1);
@@ -824,6 +857,7 @@ void Session::State::unload_world() {
     vehicle_shape.reset();
     std::vector<std::string>().swap(actor_lists);
     std::vector<std::vector<Handle>>().swap(person_lists);
+    std::vector<std::vector<Handle>>().swap(object_lists);
     spec_seats.clear();
     click.reset();
     paused = false;
@@ -839,7 +873,7 @@ void Session::State::register_host() {
     vehicle = host.add_class("Vehicle", "GameObject");
     // Types without functions, so that a script declaring them loads (mission 01's fields).
     host.add_class("Path");
-    host.add_class("GameObjectList");
+    object_list = host.add_class("GameObjectList");
     // Scripts reach virtual objects as Actors from an ActorList. No script names VirtualObject.
     virtual_object = host.add_class("VirtualObject", "Actor");
     actor_list = host.add_class("ActorList");
@@ -913,6 +947,7 @@ void Session::State::register_host() {
         if (handle.type == virtual_object) return world.navigation && handle.index < world.navigation->areas.size() && handle.generation == part_generation();
         if (handle.type == actor_list) return handle.index < actor_lists.size() && handle.generation == part_generation();
         if (handle.type == person_list) return handle.index < person_lists.size() && handle.generation == part_generation();
+        if (handle.type == object_list) return handle.index < object_lists.size() && handle.generation == part_generation();
         const Entity entity = entity_of(handle);
         return alive(world, entity) && type_of(kind(entity)) == handle.type;
     };
@@ -1274,6 +1309,40 @@ void Session::State::register_host() {
             return {};
         });
     }
+    // The selection. A list holds the objects selected when it was asked for, in the order
+    // selected; a script selecting what cannot be selected is traced and refused, not failed
+    // (chosen without evidence, probe 31).
+    add("GameObjectList Game::GetSelectedGameObjects()", [this](HostCall&) -> Value { return object_list_of(world.selection); });
+    add("int Game::GetNumSelectedGameObjects()", [this](HostCall&) -> Value { return static_cast<std::int32_t>(world.selection.size()); });
+    add("int GameObjectList::GetNumObjects()", [this](HostCall& call) -> Value {
+        const Handle handle = std::get<script::Object>(call.self).handle;
+        return static_cast<std::int32_t>(handle.type == 0 ? 0 : object_lists.at(handle.index).size());
+    });
+    // An object deleted since the list was made is a handle that fails when used.
+    add("GameObject* GameObjectList::GetObject(int)", [this](HostCall& call) -> Value {
+        const Handle handle = std::get<script::Object>(call.self).handle;
+        const std::vector<Handle> none;
+        const std::vector<Handle>& objects = handle.type == 0 ? none : object_lists.at(handle.index);
+        const std::int32_t i = call.integer(0);
+        if (i < 0 || static_cast<std::size_t>(i) >= objects.size()) throw HostError("object " + std::to_string(i) + " of a list of " + std::to_string(objects.size()));
+        return script::Object{game_object, objects[static_cast<std::size_t>(i)]};
+    });
+    add("bool GameObject::IsSelected()", [this](HostCall& call) -> Value { return std::ranges::contains(world.selection, self(call)); });
+    add("void GameObject::Select()", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+        if (const std::string refused = select_refusal(world, entity); !refused.empty()) note(world, "select " + label(world, entity) + " refused: " + refused);
+        else game::select(world, entity, "Select");
+        return {};
+    });
+    add("void GameObject::Deselect()", [this](HostCall& call) -> Value {
+        deselect(world, placed_at(std::get<script::Object>(call.self).handle, "the object"), "Deselect");
+        return {};
+    });
+    add("void GameObject::SetSelectable(bool)", [this](HostCall& call) -> Value {
+        set_selectable(world, placed_at(std::get<script::Object>(call.self).handle, "the object"), call.boolean(0));
+        return {};
+    });
+
     // Data's EnterCar asks it whether to offer the command. Its commented-out former body tested
     // the person's type against free vehicles of the kinds it may enter; here, a person outside
     // any vehicle while some vehicle has a free passenger seat (chosen without evidence, probe 30).
@@ -1446,6 +1515,31 @@ void Session::State::queue(Order order) {
 }
 
 void Session::State::run(const Order& order) {
+    // The player's selection replaces the one before; an object deleted since is skipped.
+    if (order.selects) {
+        note(world, "selection by the player: " + std::to_string(order.chosen.size()) + " objects");
+        for (const Entity entity : std::vector<Entity>(world.selection)) deselect(world, entity, "the player selected again");
+        for (const Entity entity : order.chosen) {
+            if (!alive(world, entity)) continue;
+            if (const std::string refused = select_refusal(world, entity); !refused.empty()) note(world, "select " + label(world, entity) + " refused: " + refused);
+            else game::select(world, entity, "the player");
+        }
+        return;
+    }
+    // An order without a named object goes to each object selected when it runs, in the order
+    // selected, as the player's click on the selection would.
+    if (order.to_selection) {
+        if (world.selection.empty()) note(world, "order " + (order.command.empty() ? std::string("to move") : order.command) + " to the selection: nothing is selected");
+        for (const Entity entity : std::vector<Entity>(world.selection)) {
+            if (!alive(world, entity)) continue;
+            Order one = order;
+            one.to_selection = false;
+            one.caller = entity;
+            one.caller_label = label(world, entity);
+            run(one);
+        }
+        return;
+    }
     // A caller or target deleted between the issue and its tick drops the command (chosen
     // without evidence; probe 7).
     if (!alive(world, order.caller)) {
@@ -1576,33 +1670,49 @@ std::int64_t boundary(const World& world, std::optional<std::int64_t> at_ms) {
 }
 }
 
+namespace {
+bool names_selection(std::string_view name) { return lower(name) == "selection"; }
+}
+
 void Session::issue(std::string_view command, std::string_view caller_name, float x, float y, std::optional<std::int64_t> at_ms) {
     State& state = *state_;
     const World& world = state.world;
     const std::int64_t due = boundary(world, at_ms);
-    const Entity caller = find_object(caller_name);
+    const bool to_selection = names_selection(caller_name);
+    const Entity caller = to_selection ? state.floor : find_object(caller_name);
     state.queue({.due_ms = due, .number = 0, .command = std::string(command), .caller = caller, .caller_label = label(world, caller), .target = state.floor,
-                 .target_label = "floor", .point = Vec3{x, y, state.ground(x, y)}, .child = 0, .scripted = false});
+                 .target_label = "floor", .point = Vec3{x, y, state.ground(x, y)}, .child = 0, .scripted = false, .selects = false, .to_selection = to_selection, .chosen = {}});
 }
 
 void Session::issue(std::string_view command, std::string_view caller_name, std::string_view target_name, std::optional<std::int64_t> at_ms) {
     State& state = *state_;
     const World& world = state.world;
     const std::int64_t due = boundary(world, at_ms);
-    const Entity caller = find_object(caller_name);
+    const bool to_selection = names_selection(caller_name);
+    const Entity caller = to_selection ? state.floor : find_object(caller_name);
     const Entity target = find_object(target_name);
     state.queue({.due_ms = due, .number = 0, .command = std::string(command), .caller = caller, .caller_label = label(world, caller), .target = target,
-                 .target_label = label(world, target), .point = {}, .child = 0, .scripted = false});
+                 .target_label = label(world, target), .point = {}, .child = 0, .scripted = false, .selects = false, .to_selection = to_selection, .chosen = {}});
 }
 
 void Session::move(std::string_view object, float x, float y, std::optional<std::int64_t> at_ms) {
     State& state = *state_;
     const World& world = state.world;
     const std::int64_t due = boundary(world, at_ms);
-    const Entity caller = find_object(object);
-    if (state.kind(caller) != Kind::person && state.kind(caller) != Kind::vehicle) throw std::runtime_error(label(world, caller) + " cannot move");
+    const bool to_selection = names_selection(object);
+    const Entity caller = to_selection ? state.floor : find_object(object);
+    if (!to_selection && state.kind(caller) != Kind::person && state.kind(caller) != Kind::vehicle) throw std::runtime_error(label(world, caller) + " cannot move");
     state.queue({.due_ms = due, .number = 0, .command = {}, .caller = caller, .caller_label = label(world, caller), .target = state.floor, .target_label = "floor",
-                 .point = Vec3{x, y, state.ground(x, y)}, .child = 0, .scripted = false});
+                 .point = Vec3{x, y, state.ground(x, y)}, .child = 0, .scripted = false, .selects = false, .to_selection = to_selection, .chosen = {}});
+}
+
+void Session::select(const std::vector<std::string>& objects, std::optional<std::int64_t> at_ms) {
+    State& state = *state_;
+    const std::int64_t due = boundary(state.world, at_ms);
+    std::vector<Entity> chosen;
+    for (const std::string& name : objects) chosen.push_back(find_object(name));
+    state.queue({.due_ms = due, .number = 0, .command = {}, .caller = state.floor, .caller_label = "floor", .target = state.floor, .target_label = "floor", .point = {},
+                 .child = 0, .scripted = false, .selects = true, .to_selection = false, .chosen = std::move(chosen)});
 }
 
 void Session::run_until(std::int64_t ms) {
@@ -1669,9 +1779,9 @@ std::string Session::State::target(const Handle& handle) const {
     if (handle.type == mission_script) return "mission " + std::to_string(handle.index);
     if (handle.type == virtual_object) return "area " + std::to_string(handle.index);
     if (handle.type == actor_list) return "actor list '" + actor_lists[handle.index] + "'";
-    if (handle.type == person_list) {
-        std::string list = "person list [";
-        for (const Handle& person : person_lists[handle.index]) list += (list.ends_with("[") ? "" : " ") + target(person);
+    if (handle.type == person_list || handle.type == object_list) {
+        std::string list = handle.type == person_list ? "person list [" : "object list [";
+        for (const Handle& member : (handle.type == person_list ? person_lists : object_lists)[handle.index]) list += (list.ends_with("[") ? "" : " ") + target(member);
         return list + "]";
     }
     return "spawn " + std::to_string(world.registry.get<Identity>(entity_of(handle)).spawn);
@@ -1717,6 +1827,7 @@ std::string Session::capture() const {
         out += "entity " + std::to_string(identity.spawn) + " " + kinds[static_cast<int>(identity.kind)] + " #" + std::to_string(identity.map_id) + " '" + identity.name + "' '" +
                identity.prototype + "' at " + bits(registry.get<Position>(entity).value);
         if (identity.mover) out += " class " + std::to_string(static_cast<int>(*identity.mover));
+        if (registry.all_of<Selectable>(entity)) out += " selectable";
         if (const auto* faces = registry.try_get<Faces>(entity)) out += " facing " + bits(faces->value[0]) + " " + bits(faces->value[1]);
         if (const auto* inside = registry.try_get<Inside>(entity)) out += " inside " + spawn_of(inside->vehicle) + (inside->transport ? " transport" : " passenger");
         const auto* cabin = registry.try_get<Cabin>(entity);
@@ -1786,8 +1897,17 @@ std::string Session::capture() const {
         out += "timer " + std::to_string(timer->order) + " '" + timer->name + "' due " + std::to_string(timer->due_ms) + " period " + std::to_string(timer->period_ms) +
                (timer->repeat ? " interval\n" : " single\n");
     }
+    out += "selection";
+    for (const Entity entity : world.selection) out += " " + spawn_of(entity);
+    out += "\n";
     for (const State::Order& order : state.pending) {
-        out += "pending " + std::to_string(order.due_ms) + " '" + order.command + "' caller " + spawn_of(order.caller);
+        if (order.selects) {
+            out += "pending " + std::to_string(order.due_ms) + " select";
+            for (const Entity entity : order.chosen) out += " " + spawn_of(entity);
+            out += "\n";
+            continue;
+        }
+        out += "pending " + std::to_string(order.due_ms) + " '" + order.command + "' caller " + (order.to_selection ? std::string("selection") : spawn_of(order.caller));
         out += order.point ? " at " + bits(*order.point) : " target " + spawn_of(order.target);
         out += order.scripted ? " child " + std::to_string(order.child) + " from a script\n" : "\n";
     }

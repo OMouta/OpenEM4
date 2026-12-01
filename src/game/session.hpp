@@ -92,8 +92,11 @@ public:
     void issue(std::string_view command, std::string_view caller, std::string_view target, std::optional<std::int64_t> at_ms = {});
     // Orders a person or vehicle to (x, y) on the ground without a command: at the boundary, in
     // the commands' turn, a move replaces its queue as PushActionMove with ACTION_NEWLIST would.
-    // For harnesses, since the installed MoveTo cannot yet move a vehicle.
     void move(std::string_view object, float x, float y, std::optional<std::int64_t> at_ms = {});
+    // A caller or object named "selection", in any case, gives the order to each object selected
+    // when it runs, in the order selected. select replaces the selection with the objects named,
+    // in that order, at the boundary as the player's click would; none clears it.
+    void select(const std::vector<std::string>& objects, std::optional<std::int64_t> at_ms = {});
     // Runs ticks until the given simulated time, and the commands stamped for it.
     void run_until(std::int64_t ms);
     // The frame driver: runs the ticks that the real time elapsed since the last frame makes

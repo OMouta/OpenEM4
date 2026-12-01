@@ -20,7 +20,7 @@ std::string seconds(std::int64_t ms) {
 void touch(World& world, Entity entity) {
     if (!world.journal || world.journal->entities.contains(entity)) return;
     const Registry& registry = world.registry;
-    Saved saved{registry.get<Identity>(entity), registry.get<Position>(entity), {}, {}, {}, {}};
+    Saved saved{registry.get<Identity>(entity), registry.get<Position>(entity), {}, {}, {}, {}, registry.all_of<Selectable>(entity)};
     if (const auto* commands = registry.try_get<Commands>(entity)) saved.commands = *commands;
     if (const auto* actions = registry.try_get<Actions>(entity)) saved.actions = *actions;
     if (const auto* cabin = registry.try_get<Cabin>(entity)) saved.cabin = *cabin;
@@ -566,6 +566,7 @@ void clear(World& world) {
     for (auto&& [id, storage] : world.registry.storage()) storage.shrink_to_fit();
     std::vector<Entity>().swap(world.spawned);
     world.names.clear();
+    std::vector<Entity>().swap(world.selection);
     std::vector<Trigger>().swap(world.triggers);
     world.next_spawn = 0;
     world.next_id = 1;
@@ -607,6 +608,7 @@ void embody(World& world, Entity entity, std::uint32_t shape, const std::array<f
 void remove_object(World& world, Entity entity) {
     changed(world);
     note(world, "delete " + label(world, entity));
+    if (std::ranges::contains(world.selection, entity)) deselect(world, entity, "deleted");
     if (const Inside* inside = world.registry.try_get<Inside>(entity)) {
         const Entity vehicle = inside->vehicle;
         touch(world, vehicle);
@@ -746,6 +748,7 @@ void seat(World& world, Entity person, Entity vehicle, bool transport, std::stri
     world.registry.emplace<Inside>(person, vehicle, transport);
     world.registry.get<Position>(person).value = world.registry.get<Position>(vehicle).value;
     world.registry.remove<Waiting>(person);
+    if (std::ranges::contains(world.selection, person)) deselect(world, person, "it got into " + label(world, vehicle));
     note(world, "enter " + label(world, person) + " into " + label(world, vehicle) + " (" + std::string(how) + "): " + (transport ? "transport " : "passenger ") + std::to_string(seated.size()) +
                     " of " + std::to_string(transport ? cabin.transport_seats : cabin.passenger_seats));
 }
@@ -778,6 +781,42 @@ void set_seats(World& world, Entity vehicle, bool transport, std::int32_t seats)
     (transport ? changed_cabin.transport_seats : changed_cabin.passenger_seats) = seats;
     changed_cabin.set = true;
     note(world, "seats " + label(world, vehicle) + ": " + std::to_string(changed_cabin.passenger_seats) + " passengers, " + std::to_string(changed_cabin.transport_seats) + " transports");
+}
+
+namespace {
+void keep_selection(World& world) {
+    changed(world);
+    if (world.journal && !world.journal->selection) world.journal->selection = world.selection;
+}
+}
+
+std::string select_refusal(const World& world, Entity entity) {
+    if (!world.registry.all_of<Selectable>(entity)) return label(world, entity) + " is not selectable";
+    if (const Inside* inside = world.registry.try_get<Inside>(entity)) return label(world, entity) + " is inside " + label(world, inside->vehicle);
+    return {};
+}
+
+void select(World& world, Entity entity, std::string_view how) {
+    if (std::ranges::contains(world.selection, entity)) return;
+    keep_selection(world);
+    world.selection.push_back(entity);
+    note(world, "select " + label(world, entity) + " (" + std::string(how) + ")");
+}
+
+void deselect(World& world, Entity entity, std::string_view why) {
+    if (!std::ranges::contains(world.selection, entity)) return;
+    keep_selection(world);
+    std::erase(world.selection, entity);
+    note(world, "deselect " + label(world, entity) + ": " + std::string(why));
+}
+
+void set_selectable(World& world, Entity entity, bool selectable) {
+    touch(world, entity);
+    changed(world);
+    if (selectable) world.registry.emplace_or_replace<Selectable>(entity);
+    else world.registry.remove<Selectable>(entity);
+    note(world, "selectable " + label(world, entity) + (selectable ? ": yes" : ": no"));
+    if (!selectable) deselect(world, entity, "it is no longer selectable");
 }
 
 void assign_command(World& world, Entity entity, std::string_view command) {
@@ -1271,6 +1310,8 @@ std::size_t rollback(World& world) {
         else registry.remove<Cabin>(entity);
         if (saved.inside) registry.emplace_or_replace<Inside>(entity, *saved.inside);
         else registry.remove<Inside>(entity);
+        if (saved.selectable) registry.emplace_or_replace<Selectable>(entity);
+        else registry.remove<Selectable>(entity);
     }
     // A deleted entity kept its slot and components, so it comes back under its own identifier
     // and handles kept before the callback name it again.
@@ -1286,6 +1327,7 @@ std::size_t rollback(World& world) {
         ++world.topology;
     }
     world.timers = std::move(journal.timers);
+    if (journal.selection) world.selection = std::move(*journal.selection);
     if (journal.terrains) {
         world.terrains = std::move(*journal.terrains);
         ++world.topology;

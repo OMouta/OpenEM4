@@ -849,9 +849,10 @@ object Keep : CommandScript { Keep() { SetValidTargets(ACTOR_FLOOR); } void Push
     CHECK(lines[7] == "entity 2 vehicle #102 'van' 'mod:Prototypes/van.e4p' at 43fa0000 43fa0000 c4438000 commands 'Walk'");
     CHECK(lines[9] == "timer 1 'Late' due 1020 period 1020 single");
     CHECK(lines[10] == "timer 2 'Early' due 1010 period 1010 single");
-    CHECK(lines[11] == "pending 1500 'Walk' caller 1 at 00000000 00000000 c4438000");
-    CHECK(lines[12] == "command 0 'Keep' load 1 targets 1");
-    CHECK(lines[13] == "command 1 'Walk' load 2 targets 3 SetIcon(walk) SetPriority(10)");
+    CHECK(lines[11] == "selection");
+    CHECK(lines[12] == "pending 1500 'Walk' caller 1 at 00000000 00000000 c4438000");
+    CHECK(lines[13] == "command 0 'Keep' load 1 targets 1");
+    CHECK(lines[14] == "command 1 'Walk' load 2 targets 3 SetIcon(walk) SetPriority(10)");
     CHECK(std::ranges::count(lines, "  gKept = GameObject spawn 2") == 1);
     CHECK(std::ranges::count(lines, "  static sTimes 3:150 = int 1") == 1);
     CHECK(std::ranges::count(lines, "  Keep = {; base command 0}") == 1);
@@ -3673,6 +3674,119 @@ std::string global(const std::string& capture, std::string_view name) {
 }
 }
 
+namespace {
+// Written for these tests: reading and changing the selection from a command.
+constexpr std::string_view selection_orders = R"(
+int gCount;
+int gListed;
+int gFirst;
+bool gWas;
+object Pick : CommandScript
+{
+	Pick() { SetValidTargets(ACTOR_VEHICLE | ACTOR_PERSON); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		GameObjectList chosen = Game::GetSelectedGameObjects();
+		gListed = chosen.GetNumObjects();
+		gCount = Game::GetNumSelectedGameObjects();
+		gFirst = chosen.GetObject(0)->GetID();
+		gWas = Caller->IsSelected();
+		Caller->Deselect();
+		GameObject t(Target);
+		t.Select();
+	}
+};
+object Shy : CommandScript
+{
+	Shy() { SetValidTargets(ACTOR_VEHICLE | ACTOR_PERSON); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject t(Target); t.SetSelectable(false); }
+};
+object PickBadly : CommandScript
+{
+	PickBadly() { SetValidTargets(ACTOR_VEHICLE | ACTOR_PERSON); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		GameObject t(Target);
+		t.SetSelectable(true);
+		t.Select();
+		Caller->Deselect();
+		Missing();
+	}
+};
+)";
+}
+
+TEST_CASE("The player selects squad units, orders go to the selection, scripts read and change it, and deleted, seated or unselectable units leave it") {
+    const Root root("openem4-game-selection");
+    prepare_car_park(root);
+    root.write("Game/Command/selection.script", selection_orders);
+    game::Session session({root.path}, car_park(), "car park");
+    session.load_commands();
+    const game::World& world = session.world();
+    const auto selected = [&] {
+        std::vector<std::string> names;
+        for (const game::Entity entity : world.selection) names.push_back(world.registry.get<game::Identity>(entity).name);
+        return names;
+    };
+    // Squad members and the van, a squad vehicle, are selectable; the car, a civil car with a
+    // driver, is not.
+    const std::string capture = session.capture();
+    CHECK(capture.find("'driver' 'mod:Prototypes/driver.e4p' at 00000000 00000000 c4438000 selectable") != std::string::npos);
+    CHECK(capture.find("'car' 'mod:Prototypes/car.e4p' at c47a0000 00000000 c4438000 commands") != std::string::npos);
+    CHECK(capture.find("\nselection\n") != std::string::npos);
+
+    session.select({"driver", "van", "car", "mate"}, 1000);
+    session.run_until(1000);
+    CHECK(selected() == std::vector<std::string>{"driver", "van", "mate"});
+    CHECK(std::ranges::contains(world.trace, std::string("1.000 select #705 'car' refused: #705 'car' is not selectable")));
+    CHECK(session.capture().find("\nselection 1 4 2\n") != std::string::npos);
+
+    // A move to the selection goes to each selected, in the order selected.
+    session.move("selection", 100, 300, 1500);
+    session.run_until(1500);
+    CHECK(with_word(world.trace, "1.500 order ") == std::vector<std::string>{
+                "1.500 order #701 'driver' to move to (100.00, 300.00, -782.00)",
+                "1.500 order #704 'van' to move to (100.00, 300.00, -782.00)",
+                "1.500 order #702 'mate' to move to (100.00, 300.00, -782.00)",
+            });
+
+    // A script reads the selection and changes it.
+    issue_now(session, "Pick", "driver", "third");
+    CHECK(global(session.capture(), "gListed") == "gListed = int 3");
+    CHECK(global(session.capture(), "gCount") == "gCount = int 3");
+    CHECK(global(session.capture(), "gFirst") == "gFirst = int 701");
+    CHECK(global(session.capture(), "gWas") == "gWas = true");
+    CHECK(selected() == std::vector<std::string>{"van", "mate", "third"});
+
+    // A failed callback leaves the selection and selectability as they were.
+    std::size_t before = world.trace.size();
+    const std::string kept = session.capture();
+    issue_now(session, "PickBadly", "van", "car");
+    std::vector<std::string> lines = lines_from(world, before, false);
+    CHECK(std::ranges::find(lines, "select #705 'car' (Select)") != lines.end());
+    CHECK(std::ranges::find(lines, "deselect #704 'van': Deselect") != lines.end());
+    CHECK(lines.back() == "rollback 3 changes");
+    CHECK(session.capture() == kept);
+
+    // Made unselectable, seated or deleted, a unit leaves the selection.
+    issue_now(session, "Shy", "driver", "mate");
+    issue_now(session, "Seat", "third", "van");
+    issue_now(session, "Scrap", "driver", "van");
+    CHECK(selected().empty());
+    CHECK(with_word(world.trace, "deselect") == std::vector<std::string>{
+                "1.500 deselect #701 'driver': Deselect",
+                "1.500 deselect #704 'van': Deselect",
+                "1.500 deselect #702 'mate': it is no longer selectable",
+                "1.500 deselect #703 'third': it got into #704 'van'",
+                "1.500 deselect #704 'van': deleted",
+            });
+    // An order to an empty selection goes nowhere, traced.
+    session.move("selection", 0, 0, 2000);
+    session.run_until(2000);
+    CHECK(world.trace.back() == "2.000 order to move to the selection: nothing is selected");
+    REQUIRE(session.failed());
+}
+
 TEST_CASE("Person and Vehicle wrap only objects of their class, casts check the class, and a handle kept past a delete fails") {
     const Root root("openem4-game-wrappers");
     prepare_car_park(root);
@@ -3729,7 +3843,7 @@ TEST_CASE("A person walks to a vehicle's door, turns, gets in, rides with it and
     CHECK(global(session.capture(), "gFree") == "gFree = int 2");
     CHECK(global(session.capture(), "gCar") == "gCar = int -1");
     std::string capture = session.capture();
-    CHECK(capture.find("entity 1 person #701 'driver' 'mod:Prototypes/driver.e4p' at 43fa0000 00000000 c4438000 facing bf19999a 3f4ccccd inside 4 passenger") != std::string::npos);
+    CHECK(capture.find("entity 1 person #701 'driver' 'mod:Prototypes/driver.e4p' at 43fa0000 00000000 c4438000 selectable facing bf19999a 3f4ccccd inside 4 passenger") != std::string::npos);
     CHECK(capture.find(" inside 4 passenger commands") != std::string::npos);
     CHECK(capture.find("  occupants passengers 1 2 transports\n") != std::string::npos);
 

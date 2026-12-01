@@ -179,6 +179,9 @@ struct Inside {
     Entity vehicle{};
     bool transport = false;
 };
+// A person or vehicle the player may select. The session gives it to squad members and squad
+// vehicles at spawn; SetSelectable changes it.
+struct Selectable {};
 
 // A person or vehicle following the path the map gives it, while its action queue is empty.
 struct PathFollow {
@@ -211,6 +214,7 @@ struct Saved {
     std::optional<Actions> actions;
     std::optional<Cabin> cabin;
     std::optional<Inside> inside;
+    bool selectable = false;
 };
 
 // What a script callback changed, so that a callback that fails can be undone. Spawn, action and
@@ -221,6 +225,8 @@ struct Journal {
     std::vector<Entity> created, deleted;  // In the order made and deleted.
     // The areas' terrains before the callback first changed one.
     std::optional<std::shared_ptr<const std::vector<std::int32_t>>> terrains;
+    // The selection before the callback first changed it.
+    std::optional<std::vector<Entity>> selection;
     std::size_t changes = 0;
 };
 
@@ -252,6 +258,8 @@ struct World {
     // The ID the next object a script creates gets. The session starts it after the map's largest.
     std::uint32_t next_id = 1;
     std::vector<Trigger> triggers;  // In the map's order.
+    // What the player has selected, in the order selected (select states the rules).
+    std::vector<Entity> selection;
     std::int64_t now_ms = 0;
     // The tick. The baseline gives the original's frame intervals, not its step; 50 ms is chosen
     // (probe 8).
@@ -402,6 +410,14 @@ void unseat(World& world, Entity person, std::string_view how);
 // Sets a vehicle's passenger or transport seats, traced. Throws std::invalid_argument for fewer
 // seats than persons seated or below 0.
 void set_seats(World& world, Entity vehicle, bool transport, std::int32_t seats);
+// The selection. Only a selectable person or vehicle outside any vehicle is selected, at the end
+// of the selection; one that is deleted, gets into a vehicle or is made unselectable leaves it.
+// Each change is traced; select_refusal says why an object cannot be selected, or nothing.
+// Selecting a selected object leaves it where it is (all chosen without evidence, probe 31).
+std::string select_refusal(const World& world, Entity entity);
+void select(World& world, Entity entity, std::string_view how);
+void deselect(World& world, Entity entity, std::string_view why);
+void set_selectable(World& world, Entity entity, bool selectable);
 // Gives an object a command it does not hold, or takes one away, names compared without case;
 // either is traced, also when it changes nothing.
 void assign_command(World& world, Entity entity, std::string_view command);

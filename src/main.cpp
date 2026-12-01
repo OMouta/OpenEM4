@@ -58,13 +58,16 @@ constexpr const char* usage =
     "      bodies that do not parse.\n"
     "  openem4 --run <map> --root <dir> [--root <dir>...] [--mission <logical>]\n"
     "          [--issue <seconds> <command> <object> (<x> <y> | <target>)]... [--move <seconds> <object> <x> <y>]...\n"
+    "          [--select <seconds> (<object>[,<object>...] | none)]...\n"
     "          --for <seconds> [--frames <per second> | --frames irregular] [--speed <n>] [--workers <n>]\n"
     "          [--triggers origin|shape] [--digest]\n"
     "      Run scripts headless on a map such as mod:Maps/m01.e4m: load every command script and\n"
     "      the mission, if given, and run its Start. At each --issue time, give the command to the\n"
     "      object, named or as #<map ID>, as a click on the floor at (x, y) or on the target object,\n"
     "      named the same way. At each --move time, order the person or vehicle to (x, y) without a\n"
-    "      command. Print the trace after the given simulated time, then the host functions run, the\n"
+    "      command. At each --select time, select those objects in place of the selection. An\n"
+    "      --issue or --move to the object 'selection' goes to each object selected then. Print\n"
+    "      the trace after the given simulated time, then the host functions run, the\n"
     "      route jobs with their cost and, on a map with navigation, the collision world's bodies and\n"
     "      the time ticks spend in it. Exit 1 if a callback failed.\n"
     "      --frames drives the ticks from frames of real time at a steady rate, or at intervals of\n"
@@ -156,6 +159,8 @@ int run_scenario(const std::vector<std::string_view>& args) {
         std::string command, object;  // No command for a --move.
         float x, y;
         std::string target;  // An object clicked instead of the floor.
+        std::vector<std::string> chosen;  // A --select's objects.
+        bool selects = false;
     };
     std::vector<std::filesystem::path> roots;
     std::string mission;
@@ -194,6 +199,15 @@ int run_scenario(const std::vector<std::string_view>& args) {
             order.x = static_cast<float>(std::atof(value().c_str()));
             order.y = static_cast<float>(std::atof(value().c_str()));
             orders.push_back(order);
+        } else if (args[i] == "--select") {
+            Order order{std::atof(value().c_str()), {}, {}, 0, 0, {}, {}, true};
+            const std::string names = value();
+            for (std::size_t start = 0; names != "none" && start <= names.size();) {
+                const std::size_t comma = std::min(names.find(',', start), names.size());
+                order.chosen.push_back(names.substr(start, comma - start));
+                start = comma + 1;
+            }
+            orders.push_back(order);
         } else if (args[i] == "--for") {
             duration = std::atof(value().c_str());
         } else if (args[i] == "--frames") {
@@ -223,7 +237,8 @@ int run_scenario(const std::vector<std::string_view>& args) {
     session.load_commands();
     if (!mission.empty()) session.load_mission(mission);
     for (const Order& order : orders) {
-        if (order.command.empty()) session.move(order.object, order.x, order.y, ms(order.at));
+        if (order.selects) session.select(order.chosen, ms(order.at));
+        else if (order.command.empty()) session.move(order.object, order.x, order.y, ms(order.at));
         else if (!order.target.empty()) session.issue(order.command, order.object, order.target, ms(order.at));
         else session.issue(order.command, order.object, order.x, order.y, ms(order.at));
     }
