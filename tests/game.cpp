@@ -3354,6 +3354,39 @@ TEST_CASE("Two persons meeting head-on and two crossing resolve the same way on 
     }
 }
 
+TEST_CASE("A trigger reports a mover entering when its origin crosses the outline, or with the shape rule when its shape first overlaps it") {
+    const Root root("openem4-game-trigger-shape");
+    prepare_walking(root);
+    put(root, "Prototypes/car.e4p", wall_file("mod:Prototypes/car.e4p", 200, 80, 60, 1));
+    // The walker, a cylinder of radius 20, crosses a square 200 wide at 5 units a tick.
+    const auto walk = [&](bool shapes) {
+        content::E4mMap map = meeting_map({0, 1000, -782});
+        map.triggers = {square("gate", 300, -100, 500, 100)};
+        game::Session session({root.path}, map, "gate");
+        game::set_trigger_shapes(session.world(), shapes);
+        session.move("walker", 1000, 0);
+        session.run_until(12000);
+        return with_word(session.world().trace, "trigger 'gate': #");
+    };
+    REQUIRE(walk(false) == std::vector<std::string>{"3.000 trigger 'gate': #601 'walker' entered", "5.000 trigger 'gate': #601 'walker' left"});
+    REQUIRE(walk(true) == std::vector<std::string>{"2.850 trigger 'gate': #601 'walker' entered", "5.200 trigger 'gate': #601 'walker' left"});
+
+    // The car's box reaches 100 units ahead of its origin: at 20 units a tick, five ticks earlier.
+    const auto drive = [&](bool shapes) {
+        content::E4mMap map = ladder();
+        map.objects.pop_back();
+        map.triggers = {square("gate", -500, -300, -300, 100)};
+        game::Session session({root.path}, map, "gate");
+        game::set_trigger_shapes(session.world(), shapes);
+        session.move("car", 1000, -100);
+        session.run_until(12000);
+        const std::vector<std::string> lines = with_word(session.world().trace, "trigger 'gate': #301 'car' entered");
+        REQUIRE(lines.size() == 1);
+        return std::stoll(lines[0].substr(0, lines[0].find('.'))) * 1000 + std::stoll(lines[0].substr(lines[0].find('.') + 1, 3));
+    };
+    REQUIRE(drive(false) - drive(true) == 250);
+}
+
 TEST_CASE("Routes, detours, gates and paths give the same trace and captures serially and on any number of workers") {
     using std::chrono::nanoseconds;
     const Root root("openem4-game-routes-workers");
@@ -3638,8 +3671,8 @@ TEST_CASE("Installed maps join their streets into one network, and a vehicle dri
                 "1.000 start #15434 'Unnamed' action 1 move from (-503.32, 3679.84, -782.00) to (2600.00, -2700.00, -782.00)",
                 // Round buildings to the street and from it: 9,497.03 units in 15 points with straight legs.
                 "1.050 route #15434 'Unnamed' action 1 by street: 19 points, 9599.60 units",
-                // Persons walking their paths meet it, and three persons and vehicles stand in its
-                // way near the end; without them it arrives at 25.000.
+                // Persons walking their paths meet it, a woman stands in the street and two cars are
+                // parked near its target; without them it arrives at 25.000.
                 "4.800 halt #10444 'Unnamed' behind #15434 'Unnamed' at (534.89, 3013.60, -781.71)",
                 "4.850 pass #15434 'Unnamed' through #10444 'Unnamed': each waits for the other",
                 "4.900 go on #15434 'Unnamed'",

@@ -244,6 +244,8 @@ struct World {
     // How long a mover waits behind one that stands, with no orders and no path, before it goes
     // through it. Chosen without evidence (probe 27).
     std::int64_t stand_ms = 5000;
+    // Whether triggers test a mover's shape rather than its origin (in_trigger). Kept across loads.
+    bool trigger_shapes = false;
     RouteCounts routes;
     TickCosts ticks;
     std::vector<Timer> timers;
@@ -339,6 +341,16 @@ PathFollow join_path(const Navigation& navigation, std::uint32_t path, bool vehi
 bool inside(const Trigger& trigger, Vec3 point);
 // Whether objects of a kind enter triggers: persons and vehicles, the kinds that move.
 bool enters_triggers(Kind kind);
+// Whether an object counts as inside a trigger. By default its origin is tested, as inside() does.
+// With World::trigger_shapes, on a map with a collision world, its body's shape seen from above
+// is: it is inside when that overlaps the outline, a cylinder by its circle and boxes by the hull
+// of their corners turned to the vehicle's facing. Neither rule looks at z. Which the original
+// uses is not known (probe 17); the origin is kept, and the shape is there to measure the
+// difference.
+bool in_trigger(const World& world, const Trigger& trigger, Entity entity);
+// Sets which rule in_trigger follows and finds again who is inside each trigger, as a load does:
+// nobody is reported entering or leaving.
+void set_trigger_shapes(World& world, bool shapes);
 // For each trigger in map order, then each person and vehicle in spawn order, compares where the
 // object stands with where it stood at the last check. One that has come inside is traced and
 // passed to entered, which may run a callback; one that has gone out is traced. The pass covers

@@ -59,7 +59,7 @@ constexpr const char* usage =
     "  openem4 --run <map> --root <dir> [--root <dir>...] [--mission <logical>]\n"
     "          [--issue <seconds> <command> <object> <x> <y>]... [--move <seconds> <object> <x> <y>]...\n"
     "          --for <seconds> [--frames <per second> | --frames irregular] [--speed <n>] [--workers <n>]\n"
-    "          [--digest]\n"
+    "          [--triggers origin|shape] [--digest]\n"
     "      Run scripts headless on a map such as mod:Maps/m01.e4m: load every command script and\n"
     "      the mission, if given, and run its Start. At each --issue time, give the command to the\n"
     "      object, named or as #<map ID>, as a click on the floor at (x, y). At each --move time,\n"
@@ -71,7 +71,8 @@ constexpr const char* usage =
     "      0.1 to 120 ms with a 1.5 s stall every 40 frames, at game speed --speed (1 by default).\n"
     "      Without it, ticks run back to back. --workers runs route jobs on n threads, or with 0 on\n"
     "      the simulation's thread; by default one fewer than the processor's hardware threads.\n"
-    "      --digest prints the state capture's digest last.";
+    "      --triggers shape tests the shape of a person or vehicle against triggers instead of its\n"
+    "      origin, on a map with navigation. --digest prints the state capture's digest last.";
 
 // Prints each candidate as selected, found or missing. Returns 1 if none exists.
 int print_lookup(const std::vector<std::string_view>& args) {
@@ -164,6 +165,7 @@ int run_scenario(const std::vector<std::string_view>& args) {
     const unsigned threads = std::thread::hardware_concurrency();
     long long workers = threads > 1 ? threads - 1 : 1;
     bool digest = false;
+    bool trigger_shapes = false;
     for (std::size_t i = 2; i < args.size(); ++i) {
         const auto value = [&]() -> std::string {
             if (++i >= args.size()) throw std::runtime_error(std::string(args[i - 1]) + " needs a value\n" + usage);
@@ -191,6 +193,10 @@ int run_scenario(const std::vector<std::string_view>& args) {
             speed = std::atoi(value().c_str());
         } else if (args[i] == "--workers") {
             workers = std::atoll(value().c_str());
+        } else if (args[i] == "--triggers") {
+            const std::string rule = value();
+            if (rule != "origin" && rule != "shape") throw std::runtime_error("--triggers takes origin or shape\n" + std::string(usage));
+            trigger_shapes = rule == "shape";
         } else if (args[i] == "--digest") {
             digest = true;
         } else {
@@ -204,6 +210,7 @@ int run_scenario(const std::vector<std::string_view>& args) {
     const content::E4mMap e4m = content::reading(map, [&] { return content::read_e4m(content::read_file(content::find_logical(roots, map))); });
     jobs::Scheduler scheduler(static_cast<std::size_t>(workers));
     game::Session session(roots, e4m, map, &scheduler);
+    if (trigger_shapes) game::set_trigger_shapes(session.world(), true);
     session.load_commands();
     if (!mission.empty()) session.load_mission(mission);
     for (const Order& order : orders) {

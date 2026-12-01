@@ -771,6 +771,125 @@ bool inside(const Trigger& trigger, Vec3 point) { return inside(trigger.outline,
 
 bool enters_triggers(Kind kind) { return kind == Kind::person || kind == Kind::vehicle; }
 
+namespace {
+using Point = std::array<double, 2>;
+
+// Twice the signed area of the triangle o, a, b: positive when b lies left of the way from o to a.
+double cross(Point o, Point a, Point b) {
+    const double left = (a[0] - o[0]) * (b[1] - o[1]);
+    const double right = (a[1] - o[1]) * (b[0] - o[0]);
+    return left - right;
+}
+
+// The convex hull of points, counter-clockwise.
+std::vector<Point> hull(std::vector<Point> points) {
+    std::ranges::sort(points);
+    points.erase(std::unique(points.begin(), points.end()), points.end());
+    if (points.size() < 3) return points;
+    std::vector<Point> made(2 * points.size());
+    std::size_t k = 0;
+    for (const Point& point : points) {
+        while (k >= 2 && cross(made[k - 2], made[k - 1], point) <= 0) --k;
+        made[k++] = point;
+    }
+    for (std::size_t i = points.size() - 1, lower = k + 1; i-- > 0;) {
+        while (k >= lower && cross(made[k - 2], made[k - 1], points[i]) <= 0) --k;
+        made[k++] = points[i];
+    }
+    made.resize(k - 1);
+    return made;
+}
+
+bool in_hull(const std::vector<Point>& hull, Point point) {
+    if (hull.size() < 3) return false;
+    for (std::size_t i = 0; i < hull.size(); ++i) {
+        if (cross(hull[i], hull[(i + 1) % hull.size()], point) < 0) return false;
+    }
+    return true;
+}
+
+// Whether two segments cross, each passing strictly between the other's ends.
+bool crossing(Point a, Point b, Point c, Point d) {
+    const double ab_c = cross(a, b, c), ab_d = cross(a, b, d), cd_a = cross(c, d, a), cd_b = cross(c, d, b);
+    return ((ab_c > 0 && ab_d < 0) || (ab_c < 0 && ab_d > 0)) && ((cd_a > 0 && cd_b < 0) || (cd_a < 0 && cd_b > 0));
+}
+
+// The squared distance from a point to a segment.
+double distance2(Point point, Point a, Point b) {
+    const double dx = b[0] - a[0], dy = b[1] - a[1];
+    const double run = dx * dx;
+    const double rise = dy * dy;
+    const double length2 = run + rise;
+    double t = 0;
+    if (length2 > 0) {
+        const double along_x = (point[0] - a[0]) * dx;
+        const double along_y = (point[1] - a[1]) * dy;
+        t = std::clamp((along_x + along_y) / length2, 0.0, 1.0);
+    }
+    const double moved_x = t * dx, moved_y = t * dy;
+    const double ex = point[0] - (a[0] + moved_x), ey = point[1] - (a[1] + moved_y);
+    const double ex2 = ex * ex;
+    const double ey2 = ey * ey;
+    return ex2 + ey2;
+}
+}
+
+bool in_trigger(const World& world, const Trigger& trigger, Entity entity) {
+    const Vec3 position = world.registry.get<Position>(entity).value;
+    const Body* body = world.registry.try_get<Body>(entity);
+    if (!world.trigger_shapes || !world.collision || !body) return inside(trigger, position);
+    if (inside(trigger, position)) return true;
+    const std::size_t corners = trigger.outline.size();
+    const auto corner = [&](std::size_t i) { return Point{trigger.outline[i % corners][0], trigger.outline[i % corners][1]}; };
+    const BodyShape& shape = world.collision->shape_of(body->shape);
+    const Point centre{position[0], position[1]};
+    if (shape.boxes.empty()) {
+        const double radius2 = static_cast<double>(shape.radius) * shape.radius;
+        for (std::size_t i = 0; i < corners; ++i) {
+            if (distance2(centre, corner(i), corner(i + 1)) < radius2) return true;
+        }
+        return false;
+    }
+    const Faces* faces = world.registry.try_get<Faces>(entity);
+    const Facing facing = faces ? faces->value : Facing{1, 0};
+    for (const content::RouterBox& box : shape.boxes) {
+        std::vector<Point> seen;
+        for (std::size_t c = 0; c < 8; ++c) {
+            std::array<double, 2> model{box.centre[0], box.centre[1]};
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                const double along = ((c >> axis) & 1 ? 1.0 : -1.0) * box.half[axis];
+                for (std::size_t row = 0; row < 2; ++row) {
+                    const double product = box.rotation[row * 3 + axis] * along;
+                    model[row] += product;
+                }
+            }
+            const double x_x = facing[0] * model[0], x_y = facing[1] * model[1], y_x = facing[1] * model[0], y_y = facing[0] * model[1];
+            seen.push_back({centre[0] + (x_x - x_y), centre[1] + (y_x + y_y)});
+        }
+        const std::vector<Point> footprint = hull(std::move(seen));
+        for (const Point& point : footprint) {
+            if (inside(trigger, Vec3{static_cast<float>(point[0]), static_cast<float>(point[1]), 0})) return true;
+        }
+        for (std::size_t i = 0; i < corners; ++i) {
+            if (in_hull(footprint, corner(i))) return true;
+            for (std::size_t j = 0; j < footprint.size(); ++j) {
+                if (crossing(corner(i), corner(i + 1), footprint[j], footprint[(j + 1) % footprint.size()])) return true;
+            }
+        }
+    }
+    return false;
+}
+
+void set_trigger_shapes(World& world, bool shapes) {
+    world.trigger_shapes = shapes;
+    for (Trigger& trigger : world.triggers) {
+        trigger.inside.clear();
+        for (const Entity entity : world.spawned) {
+            if (alive(world, entity) && enters_triggers(world.registry.get<Identity>(entity).kind) && in_trigger(world, trigger, entity)) trigger.inside.push_back(entity);
+        }
+    }
+}
+
 void check_triggers(World& world, const std::function<void(const std::string& trigger, Entity entity)>& entered) {
     // Callbacks can delete and spawn, so the pass runs over a copy of the list.
     const std::vector<Entity> pass = world.spawned;
@@ -779,7 +898,7 @@ void check_triggers(World& world, const std::function<void(const std::string& tr
             if (!alive(world, entity) || !enters_triggers(world.registry.get<Identity>(entity).kind)) continue;
             Trigger& trigger = world.triggers[t];
             const bool was = std::ranges::find(trigger.inside, entity) != trigger.inside.end();
-            if (inside(trigger, world.registry.get<Position>(entity).value) == was) continue;
+            if (in_trigger(world, trigger, entity) == was) continue;
             if (was) {
                 std::erase(trigger.inside, entity);
                 note(world, "trigger '" + trigger.name + "': " + label(world, entity) + " left");

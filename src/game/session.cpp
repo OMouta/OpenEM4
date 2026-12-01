@@ -542,7 +542,7 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
         Trigger trigger{shape.name, {}, {}};
         for (const auto& point : shape.points) trigger.outline.push_back({point[0], point[1]});
         for (const Entity entity : world.spawned) {
-            if (enters_triggers(kind(entity)) && inside(trigger, world.registry.get<Position>(entity).value)) trigger.inside.push_back(entity);
+            if (enters_triggers(kind(entity)) && in_trigger(world, trigger, entity)) trigger.inside.push_back(entity);
         }
         note(world, "trigger '" + trigger.name + "': " + std::to_string(trigger.outline.size()) + " points, " + std::to_string(trigger.inside.size()) + " inside");
         world.triggers.push_back(std::move(trigger));
