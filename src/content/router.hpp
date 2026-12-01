@@ -34,4 +34,10 @@ struct RouterBox {
 // Throws Error for an entry naming a body or geom that does not exist, a geom of another class or
 // a missing number.
 std::vector<RouterBox> router_boxes(const E4pFile& prototype);
+
+// Every geom of every body of the prototype's PhysicsObject as a box, in file order, placed as
+// router_boxes places those its entries name, router collision set or not: the shapes the physics
+// object collides with. None for a physics object that names another file, as persons' do. Throws
+// Error for a geom of another class or a missing number.
+std::vector<RouterBox> physics_boxes(const E4pFile& prototype);
 }

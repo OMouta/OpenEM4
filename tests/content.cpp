@@ -2717,6 +2717,27 @@ TEST_CASE("A prototype's router collisions give the boxes of the physics geoms t
     REQUIRE(error(kiosk_prototype({}, 2, false)) == "mod:Prototypes/Props/kiosk.e4p: router collision 1's geom has no number width");
 }
 
+TEST_CASE("A prototype's physics boxes are every geom of every body, router collision set or not") {
+    const content::E4pFile kiosk = content::read_e4p(kiosk_prototype().data);
+    const std::vector<content::RouterBox> boxes = content::physics_boxes(kiosk);
+    const std::vector<content::RouterBox> routed = content::router_boxes(kiosk);
+    // The four geoms of the first body, the floor slab among them, then the second body's cube,
+    // each placed as the router entry naming it places it.
+    REQUIRE(boxes.size() == 5);
+    REQUIRE(boxes[1].centre == std::array<float, 3>{10, -20, 5});
+    REQUIRE(boxes[1].half == std::array<float, 3>{200, 200, 5});
+    const auto same = [](const content::RouterBox& a, const content::RouterBox& b) { return a.centre == b.centre && a.rotation == b.rotation && a.half == b.half; };
+    REQUIRE(same(boxes[0], routed[0]));
+    REQUIRE(same(boxes[2], routed[1]));
+    REQUIRE(same(boxes[3], routed[2]));
+    REQUIRE(same(boxes[4], routed[3]));
+
+    REQUIRE(content::physics_boxes(content::read_e4p(kiosk_prototype({}, 2, true, true).data)).empty());
+    REQUIRE(content::physics_boxes(content::read_e4p(crate_prototype().data)).empty());
+    REQUIRE(error_from([] { content::physics_boxes(content::read_e4p(kiosk_prototype({}, 5).data)); }) ==
+            "mod:Prototypes/Props/kiosk.e4p: body 0 geom 2 has class 5, not 1 to 4");
+}
+
 // Needs a lawful installation. Set OPENEM4_GAME_DATA to its Data directory to run it.
 TEST_CASE("The installed prototypes' router boxes, placed as the maps place their objects, fill the maps' stored bounds") {
     const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
@@ -2724,19 +2745,25 @@ TEST_CASE("The installed prototypes' router boxes, placed as the maps place thei
     const std::filesystem::path data = data_directory;
     const std::array<std::filesystem::path, 1> roots{data};
 
-    std::size_t prototypes = 0, with_boxes = 0, boxes = 0;
+    std::size_t prototypes = 0, with_boxes = 0, boxes = 0, with_physics = 0, physics = 0;
     for (const auto& entry : std::filesystem::recursive_directory_iterator(data / "Prototypes")) {
         if (entry.path().extension() != ".e4p") continue;
         const std::vector<std::byte> bytes = content::read_file(entry.path());
         if (bytes.size() > 1 && bytes[0] == std::byte{0xFF}) continue;  // The two XML physics files.
-        const std::vector<content::RouterBox> read = content::router_boxes(content::read_e4p(bytes));
+        const content::E4pFile prototype = content::read_e4p(bytes);
+        const std::vector<content::RouterBox> read = content::router_boxes(prototype);
         ++prototypes;
         with_boxes += !read.empty();
         boxes += read.size();
+        const std::size_t geoms = content::physics_boxes(prototype).size();
+        with_physics += geoms > 0;
+        physics += geoms;
     }
     REQUIRE(prototypes == 4293);
     REQUIRE(with_boxes == 2335);
     REQUIRE(boxes == 4872);
+    REQUIRE(with_physics == 2669);
+    REQUIRE(physics == 5269);
 
     // A placed object's boxes, turned by its rotation's rows and moved to its position, against the
     // bounds the map stores for it, in x and y. With the object's rotation transposed 14,019
