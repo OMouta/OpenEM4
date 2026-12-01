@@ -4843,6 +4843,9 @@ TEST_CASE("A person fetches the shears at a vehicle's equipment door and puts th
     CHECK(capture.find("'hand' 'mod:Prototypes/hand.e4p' at 43c80000 c2c80000 c4438000 selectable role 2 tool 2 facing ") != std::string::npos);
     CHECK(capture.find("'pinned' 'mod:Prototypes/pinned.e4p' at 00000000 43960000 c4438000 selectable role 2 flags 80000100 commands") != std::string::npos);
     CHECK(capture.find("'engine' 'mod:Prototypes/engine.e4p' at 43fa0000 00000000 c4438000 selectable flags 00020990 commands") != std::string::npos);
+    // The shears stay with the person when the vehicle they came from is gone.
+    game::remove_object(session.world(), session.find_object("engine"));
+    CHECK(session.capture().find("'hand' 'mod:Prototypes/hand.e4p' at 43c80000 c2c80000 c4438000 selectable role 2 tool 2 facing ") != std::string::npos);
 
     // Put away; set directly; a pistol is nothing this world gives, and a flag whose bit is not
     // established fails rather than guess. Each failure is undone.
@@ -4855,7 +4858,7 @@ TEST_CASE("A person fetches the shears at a vehicle's equipment door and puts th
     before = world.trace.size();
     issue_now(session, "ArmBadly", "hand", 0, 0);
     CHECK(with_word(lines_from(world, before), "EQUIP_PISTOL is nothing a vehicle or object gives in this world").size() == 1);
-    issue_now(session, "Unknown", "hand", "engine");
+    issue_now(session, "Unknown", "hand", "wagon");
     CHECK(with_word(lines_from(world, before), "the bit of the map's object flags that is OF_USABLE has not been established").size() == 1);
     CHECK(session.capture().find("'hand' 'mod:Prototypes/hand.e4p' at 43c80000 c2c80000 c4438000 selectable role 2 tool 8 facing ") != std::string::npos);
 }
@@ -5028,6 +5031,11 @@ object Load : CommandScript
 		Caller->PushActionPutInCar(ACTION_APPEND, Target);
 	}
 };
+object DropBadly : CommandScript
+{
+	DropBadly() { SetValidTargets(ACTOR_PERSON); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject doomed(Target); Game::RemoveGameObject(&doomed); Missing(); }
+};
 object Drop : CommandScript
 {
 	Drop() { SetValidTargets(ACTOR_PERSON); }
@@ -5104,6 +5112,11 @@ TEST_CASE("A team lifts a person and carries it, gets into a vehicle with it in 
     CHECK(global(capture, "gInSelection") == "gInSelection = true");
     CHECK(global(capture, "gCarriedID") == "gCarriedID = int 973");
     CHECK(capture.find(" carries 3 ") != std::string::npos);
+    // A callback that deletes the carried person and then fails leaves it carried.
+    issue_now(session, "DropBadly", "team", "hurt");
+    CHECK(world.trace.back() == "3.000 rollback 2 changes");
+    CHECK(session.capture().find(" carries 3 ") != std::string::npos);
+    CHECK(world.registry.get<game::Held>(session.find_object("hurt")).by == session.find_object("team"));
 
     // Carried, it goes where the team goes, and a move of its own fails.
     session.move("team", 0, 300, 3000);
@@ -5375,4 +5388,33 @@ TEST_CASE("The shears cut a wreck open in the time the command gives and free th
     CHECK(with_word(lines, "21.700 place #994 'trapped' at (560.00, -80.00, -782.00)").size() == 1);
     CHECK(with_word(lines, "42.000 use #995 'empty' by #991 'cutter': it encloses no one").size() == 1);
     CHECK(session.capture().find("'wreck' 'mod:Prototypes/wreck.e4p' at 43fa0000 00000000 c4438000 flags 00000990 commands") != std::string::npos);
+}
+
+TEST_CASE("Treating, carrying, loading and arresting give the same trace and captures serially and on any number of workers, at any frame rate") {
+    const Root root("openem4-game-handoff-workers");
+    prepare_stretcher(root);
+    root.write("Game/Command/treatment.script", treatment_orders);
+    root.write("Game/Command/arrest.script", arrest_orders);
+    put(root, "Prototypes/doc.e4p", unit_file("mod:Prototypes/doc.e4p", {{"Role", 2}}));
+    content::E4mMap map = stretcher_yard();
+    map.objects.push_back(placed(16, 979, "doc", {0, 300, -782}));
+    map.objects.back().commands = {"Treat"};
+    everywhere([&](jobs::Scheduler* jobs, const Drive& drive) {
+        game::Session session({root.path}, map, "freeplay", jobs);
+        session.load_commands();
+        session.issue("Treat", "doc", "hurt", 1000);
+        session.issue("Carry", "team", "hurt", 9000);
+        session.move("team", -300, 300, 13000);
+        session.issue("Board", "team", "van", 20000);
+        session.issue("Carry", "helper", "hurt2", 1000);
+        session.issue("Load", "helper", "coupe", 12000);
+        session.issue("Cuff", "doc", "hurt3", 30000);
+        std::vector<std::string> record;
+        drive.to(session, 20000);
+        record.push_back(session.capture());
+        drive.to(session, 45000);
+        record.push_back(session.capture());
+        record.insert(record.end(), session.world().trace.begin(), session.world().trace.end());
+        return record;
+    });
 }
