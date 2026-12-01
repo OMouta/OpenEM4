@@ -110,6 +110,14 @@ float area_factor(const Navigation& navigation, const std::vector<std::int32_t>&
 // areas overlap, as the editor manual says; 1 where no area lies (chosen without evidence, probe 19).
 float factor_at(const Navigation& navigation, const std::vector<std::int32_t>& terrains, content::MoverClass mover, Vec3 point);
 
+// The segment of a line of points nearest a point in x and y, the first of equals: the squared
+// distance and the index of its last point. A closed line joins its last point to the first.
+struct NearestSegment {
+    double distance2 = 0;
+    std::uint32_t end = 0;
+};
+NearestSegment nearest_segment(const std::vector<Vec3>& points, bool closed, Vec3 point);
+
 // Splits the straight line from a to b where it crosses an area's outline and appends a piece
 // for each part with the areas covering its middle; consecutive parts under the same areas make
 // one piece.

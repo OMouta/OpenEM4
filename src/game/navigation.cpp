@@ -140,6 +140,17 @@ bool inside(const std::vector<std::array<float, 2>>& outline, Vec3 point) {
     return in;
 }
 
+NearestSegment nearest_segment(const std::vector<Vec3>& points, bool closed, Vec3 point) {
+    NearestSegment best{std::numeric_limits<double>::infinity(), 0};
+    const std::size_t segments = closed ? points.size() : points.size() - 1;
+    for (std::size_t k = 0; k < segments; ++k) {
+        const std::uint32_t end = static_cast<std::uint32_t>((k + 1) % points.size());
+        const double distance2 = nearest(point, points[k], points[end]).distance2;
+        if (distance2 < best.distance2) best = {distance2, end};
+    }
+    return best;
+}
+
 void split(const std::vector<Area>& areas, Vec3 a, Vec3 b, std::vector<Piece>& pieces, std::vector<std::uint32_t>& covered) {
     const double length = length_of(a, b);
     std::vector<double> cuts{0, 1};

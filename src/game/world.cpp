@@ -173,6 +173,44 @@ bool drive(World& world, Entity entity, Action& action, const Route& route) {
     return arrived;
 }
 
+// A tick along a path. A vehicle drives its lane as traffic does, at the terrain's factor, and
+// stops short of an area closed to its class; a person walks the path's points and ignores
+// terrain. At the open end of a forward or backward path the object is deleted if the path says
+// so and otherwise stops following it; a loop goes round, a ping-pong path turns back.
+void follow(World& world, Entity entity, PathFollow& following) {
+    const PathLine& line = world.navigation->paths[following.path];
+    const Identity& identity = world.registry.get<Identity>(entity);
+    const bool vehicle = identity.kind == Kind::vehicle;
+    Vec3& position = world.registry.get<Position>(entity).value;
+    const content::MoverClass mover = identity.mover.value_or(content::MoverClass::traffic);
+    const Ground ground = vehicle ? ground_at(world, mover, position) : Ground{};
+    const double speed = static_cast<double>(line.speed) * world.path_speed_unit;
+    double distance = tick_distance(world, speed * ground.factor);
+    Vec3 at = position;
+    PathFollow state = following;
+    bool ended = false;
+    // A path whose points all coincide would turn forever; three passes a tick are enough.
+    for (int pass = 0; pass < 3 && !ended; ++pass) {
+        const std::vector<Vec3>& points = vehicle ? line.lane[state.reverse] : line.centre[state.reverse];
+        if (!chase(at, state.next, points, distance)) break;
+        switch (line.mode) {
+        case content::PathMode::loop: state.next = 0; break;
+        case content::PathMode::ping_pong:
+            state.reverse = !state.reverse;
+            state.next = 0;
+            break;
+        default: ended = true; break;
+        }
+    }
+    if (vehicle && !may_enter(world, mover, ground, at)) return;
+    position = at;
+    following = state;
+    if (!ended) return;
+    note(world, "path end " + label(world, entity) + " '" + line.name + "'" + (line.delete_at_end ? "" : ": stops"));
+    if (line.delete_at_end) remove_object(world, entity);
+    else world.registry.remove<PathFollow>(entity);
+}
+
 // The move at the front of an entity's queue that has asked for a route, if any. Only a started
 // move asks, and only the first action can have started.
 Action* asking(World& world, Entity entity) {
@@ -420,9 +458,18 @@ std::size_t apply_routes(World& world) {
 }
 
 void advance(World& world) {
-    for (const Entity entity : world.spawned) {
+    // The end of a path can delete an object, so the pass runs over a copy of the list.
+    const std::vector<Entity> pass = world.spawned;
+    for (const Entity entity : pass) {
+        if (!alive(world, entity)) continue;
         auto* actions = world.registry.try_get<Actions>(entity);
-        if (!actions || !actions->queue.front().started) continue;
+        if (!actions) {
+            // Path following waits while the object has actions, and goes on from where it then
+            // stands toward the point it made for (chosen without evidence, probe 21).
+            if (auto* following = world.registry.try_get<PathFollow>(entity)) follow(world, entity, *following);
+            continue;
+        }
+        if (!actions->queue.front().started) continue;
         Action& action = actions->queue.front();
         Vec3& position = world.registry.get<Position>(entity).value;
         bool done = false;
@@ -534,6 +581,15 @@ void set_mover(World& world, Entity entity, content::MoverClass mover) {
     note(world, "class " + label(world, entity) + ": " + std::to_string(static_cast<int>(mover)));
     world.registry.get<Identity>(entity).mover = mover;
     ++world.topology;
+}
+
+PathFollow join_path(const Navigation& navigation, std::uint32_t path, bool vehicle, Vec3 position) {
+    const PathLine& line = navigation.paths[path];
+    const bool closed = line.mode == content::PathMode::loop;
+    const std::array<std::vector<Vec3>, 2>& lines = vehicle ? line.lane : line.centre;
+    bool reverse = line.mode == content::PathMode::backward;
+    if (line.mode == content::PathMode::ping_pong && vehicle) reverse = nearest_segment(lines[1], false, position).distance2 < nearest_segment(lines[0], false, position).distance2;
+    return {path, reverse, nearest_segment(lines[reverse], closed, position).end};
 }
 
 void begin(World& world) {

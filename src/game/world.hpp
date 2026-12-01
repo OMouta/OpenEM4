@@ -19,8 +19,9 @@
 // The smallest world in which command and mission scripts run headless: entities with positions
 // and action queues in an EnTT registry, simulated time in fixed steps, timers, and a trace of
 // every change a script can observe. A move follows a route a job computes: over the streets for
-// a vehicle on a map that has them, otherwise a straight line at a fixed speed. Vehicle dynamics
-// and physics are not modelled: a mover advances along its route's points at its speed.
+// a vehicle on a map that has them, otherwise a straight line at a fixed speed. Placed objects
+// follow their paths. Vehicle dynamics and physics are not modelled: a mover advances along its
+// route's points at its speed.
 namespace game {
 // What a route is computed from, copied when it is asked for, so that the job reads nothing the
 // simulation goes on to change.
@@ -121,6 +122,12 @@ struct Actions {
 // world's lists and passes, but its slot stays taken until the callback is kept, so that an undo
 // brings it back under the same identifier and no object made meanwhile can take the slot.
 struct Removed {};
+// A person or vehicle following the path the map gives it, while its action queue is empty.
+struct PathFollow {
+    std::uint32_t path = 0;  // Into Navigation::paths.
+    bool reverse = false;    // Making for the path's points in reverse order.
+    std::uint32_t next = 0;  // The point it makes for.
+};
 
 // A trigger the map draws: an outline on the ground that reports the persons and vehicles
 // entering it to the mission (check_triggers states the test).
@@ -185,7 +192,11 @@ struct World {
     // Map units per second. Chosen without evidence; T08 replaces them with the original's movement.
     float person_speed = 100;
     float vehicle_speed = 400;
-    // What routes read. Null on a map without streets, areas or paths.
+    // Map units per second for each unit of a path's stored speed, so that a person's usual 2
+    // gives person_speed. The manual gives 1.7 to 2.0 for persons and 6 to 9 for cars without a
+    // unit (chosen without evidence, probe 21).
+    float path_speed_unit = 50;
+    // What routes and path followers read. Null on a map without streets, areas or paths.
     std::shared_ptr<const Navigation> navigation;
     // The terrain rule each area is set to now, or -1. Replaced whole on a change, so that a route
     // job keeps the vector it was asked with.
@@ -244,14 +255,19 @@ void settle(World& world);
 // next action starts. Returns how many route jobs failed; each is traced, and its move stays
 // where it is.
 std::size_t apply_routes(World& world);
-// Moves and waits progress to the world's time, and those done finish and are removed, entities
-// in spawn order.
+// Moves and waits progress to the world's time, and those done finish and are removed; an
+// object with no action follows its path. Entities in spawn order; an object reaching the open
+// end of a path that deletes is deleted.
 void advance(World& world);
 
 // Sets the terrain of an area (an index into the navigation's areas) or the class of an object,
 // with a trace line. Either bumps the topology, so routes asked for before are asked for again.
 void set_terrain(World& world, std::uint32_t area, std::int32_t terrain);
 void set_mover(World& world, Entity entity, content::MoverClass mover);
+// How an object placed at position starts along a path: making for the end of the segment of its
+// line nearest it, in the stored direction, a backward path's reverse, or for a ping-pong vehicle
+// whichever direction's lane passes nearer.
+PathFollow join_path(const Navigation& navigation, std::uint32_t path, bool vehicle, Vec3 position);
 
 // Whether a point lies inside a trigger's outline (inside() in navigation.hpp). z is not looked at.
 bool inside(const Trigger& trigger, Vec3 point);

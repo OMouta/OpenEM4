@@ -2813,6 +2813,157 @@ TEST_CASE("Terrain rates each class: rough ground closed to cars slows trucks, a
     }
 }
 
+TEST_CASE("Placed objects follow their paths: forward and backward to the open end, round a loop and back and forth") {
+    const Root root("openem4-game-paths");
+    root.write("Game/Command/orders.script", orders);
+    content::E4mMap map = yard();
+    const auto path = [](std::string name, content::PathMode mode, std::vector<std::array<float, 2>> points, float offset, float speed, bool deletes) {
+        content::E4mPath made{};
+        made.name = std::move(name);
+        made.mode = mode;
+        for (const auto& point : points) made.points.push_back({point[0], point[1], -782});
+        made.closed = mode == content::PathMode::loop;
+        made.lane_offsets.assign(made.closed ? points.size() : points.size() - 1, offset);
+        made.speed = speed;
+        made.delete_at_end = deletes;
+        return made;
+    };
+    map.paths = {path("Walk East", content::PathMode::forward, {{0, -3000}, {300, -3000}}, 14, 2, true),
+                 path("Drive West", content::PathMode::backward, {{1000, -3500}, {1600, -3500}}, 100, 8, true),
+                 path("Stay", content::PathMode::forward, {{0, -4000}, {200, -4000}}, 14, 2, false),
+                 path("Round", content::PathMode::loop, {{2000, -3000}, {2400, -3000}, {2400, -2600}, {2000, -2600}}, 14, 2, true),
+                 path("Shuttle", content::PathMode::ping_pong, {{3000, -3000}, {3400, -3000}}, 100, 8, true)};
+    map.objects = {placed(16, 401, "stroller", {0, -3000, -782}, "Walk East"), placed(8, 402, "leaver", {1550, -3400, -782}, "Drive West"),
+                   placed(16, 403, "stayer", {0, -4000, -782}, "Stay"),          placed(16, 404, "looper", {2000, -3000, -782}, "Round"),
+                   placed(8, 405, "shuttle", {3000, -3100, -782}, "Shuttle"),    placed(16, 406, "lost", {0, 0, -782}, "Nowhere")};
+    game::Session session({root.path}, map, "paths");
+    session.load_commands();
+    game::World& world = session.world();
+    REQUIRE(with_word(world.trace, "following paths") == std::vector<std::string>{"0.000 following paths: persons 3, vehicles 2; naming a path the map lacks 1"});
+    const std::size_t before = world.trace.size();
+    session.run_until(1000);
+    REQUIRE(position(session, "shuttle") == game::Vec3{3400, -3100, -782});
+    session.run_until(1500);
+    // Turned back on the other side of the line.
+    REQUIRE(position(session, "shuttle") == game::Vec3{3400, -2900, -782});
+    REQUIRE(world.registry.get<game::PathFollow>(session.find_object("shuttle")).reverse);
+    session.run_until(3000);
+    REQUIRE(position(session, "shuttle") == game::Vec3{3000, -3100, -782});
+    REQUIRE(lines_from(world, before) == std::vector<std::string>{
+                // 550 units at 8 x 50 units a second, to the first point.
+                "1.400 path end #402 'leaver' 'Drive West'",
+                "1.400 delete #402 'leaver'",
+                "2.000 path end #403 'stayer' 'Stay': stops",
+                // 300 units at 2 x 50.
+                "3.000 path end #401 'stroller' 'Walk East'",
+                "3.000 delete #401 'stroller'",
+            });
+    REQUIRE(position(session, "stayer") == game::Vec3{200, -4000, -782});
+    REQUIRE_FALSE(world.registry.all_of<game::PathFollow>(session.find_object("stayer")));
+    REQUIRE(position(session, "looper") == game::Vec3{2300, -3000, -782});
+    session.run_until(16000);
+    // A lap of 1,600 units.
+    REQUIRE(position(session, "looper") == game::Vec3{2000, -3000, -782});
+    REQUIRE(session.capture().find("  path 'Round' forward next 1\n") != std::string::npos);
+
+    SECTION("an order takes a follower off its path, and it makes for its next point once idle") {
+        issue_now(session, "Walk", "looper", 2000, -2000);
+        session.run_until(26000);
+        REQUIRE(position(session, "looper") == game::Vec3{2000, -2000, -782});
+        session.run_until(28000);
+        REQUIRE(position(session, "looper")[1] < -2000);
+    }
+}
+
+TEST_CASE("Traffic on a path waits at a red light until a script turns it green") {
+    const Root root("openem4-game-light");
+    prepare(root);
+    content::E4mMap map = yard();
+    content::E4mPath road{};
+    road.name = "Light Road";
+    road.mode = content::PathMode::forward;
+    road.points = {{5000, -3000, -782}, {6000, -3000, -782}};
+    road.lane_offsets = {100};
+    road.speed = 8;
+    map.paths = {road};
+    map.virtual_objects = {area("Light", "TLRed", 5400, -3300, 5600, -2700)};
+    map.objects.push_back(placed(8, 501, "commuter", {5000, -3100, -782}, "Light Road"));
+    game::Session session({root.path}, map, "light");
+    session.load_commands();
+    session.run_until(2000);
+    // It stops a tick short of the light, as traffic, though its prototype makes it no class.
+    REQUIRE(position(session, "commuter") == game::Vec3{5380, -3100, -782});
+    session.issue("Green", "walker", 0, 0);
+    session.run_until(4000);
+    const std::vector<std::string> lines = with_word(session.world().trace, "commuter");
+    REQUIRE(lines.size() == 2);
+    REQUIRE(lines[0].starts_with("0.000 prototype mod:Prototypes/commuter.e4p gives no terrain class: "));
+    REQUIRE(lines[0].ends_with("; it moves as class 1"));
+    REQUIRE(lines[1] == "3.550 path end #501 'commuter' 'Light Road': stops");
+    REQUIRE(position(session, "commuter") == game::Vec3{6000, -3100, -782});
+}
+
+TEST_CASE("Routes, detours, gates and paths give the same trace and captures serially and on any number of workers") {
+    using std::chrono::nanoseconds;
+    const Root root("openem4-game-routes-workers");
+    prepare(root);
+    content::E4mMap map = ladder();
+    map.virtual_objects = {area("Gate", "Barricade", 600, -300, 1000, -100), area("Block", "Road Block", -1200, -300, -800, 300)};
+    content::E4mPath loop{};
+    loop.name = "Ring";
+    loop.mode = content::PathMode::loop;
+    loop.points = {{-2000, 3000, -782}, {-1000, 3000, -782}, {-1000, 4000, -782}};
+    loop.closed = true;
+    loop.lane_offsets = {100, 100, 100};
+    loop.speed = 7;
+    map.paths = {loop};
+    map.objects.push_back(placed(8, 303, "bus", {-2000, 2900, -782}, "Ring"));
+    map.objects.push_back(placed(16, 304, "walker", {0, 3000, -782}));
+    struct Result {
+        std::vector<std::string> trace;
+        std::string middle, end;
+        bool operator==(const Result&) const = default;
+    };
+    const auto run = [&](const std::function<void(game::Session&, std::int64_t)>& drive, jobs::Scheduler* scheduler) {
+        game::Session session({root.path}, map, "ladder", scheduler);
+        session.load_commands();
+        session.issue("Walk", "car", 750, -700, 100);
+        session.issue("Walk", "truck", -500, -100, 100);
+        session.issue("OpenGate", "walker", 0, 0, 100);
+        session.issue("Walk", "walker", 500, 3500, 300);
+        session.issue("Walk", "truck", 1900, 100, 4000);
+        Result result;
+        drive(session, 5000);
+        result.middle = session.capture();
+        drive(session, 12000);
+        result.end = session.capture();
+        result.trace = session.world().trace;
+        return result;
+    };
+    const auto unframed = [](game::Session& session, std::int64_t until) { session.run_until(until); };
+    const auto steady = [](game::Session& session, std::int64_t until) {
+        while (session.world().now_ms < until) session.frame(nanoseconds(16'666'667), until);
+    };
+    const auto irregular = [](game::Session& session, std::int64_t until) {
+        std::uint64_t seed = 11;
+        for (int frame = 1; session.world().now_ms < until; ++frame) {
+            session.frame(frame % 40 == 0 ? nanoseconds(1'500'000'000) : nanoseconds(100'000 + mix(seed) % 120'000'000), until);
+        }
+    };
+    const Result reference = run(unframed, nullptr);
+    REQUIRE(with_word(reference.trace, " discard ").size() == 2);
+    REQUIRE(with_word(reference.trace, " by street").size() == 3);
+    REQUIRE(reference.end.find("  path 'Ring' forward next ") != std::string::npos);
+    const std::size_t cores = std::max(1u, std::thread::hardware_concurrency());
+    for (const std::size_t workers : {std::size_t{1}, std::size_t{2}, cores}) {
+        jobs::Scheduler scheduler(workers);
+        INFO(workers << " workers");
+        CHECK(run(unframed, &scheduler) == reference);
+        CHECK(run(steady, &scheduler) == reference);
+        CHECK(run(irregular, &scheduler) == reference);
+    }
+}
+
 namespace {
 // The trace from the first order or the mission's constructor on.
 std::vector<std::string> scenario_lines(const game::World& world) {
@@ -2896,13 +3047,15 @@ TEST_CASE("Installed mission 01 constructs and its Start stops at the first host
     session.load_mission("mod:Scripts/Game/Mission/1.script");
     session.run_until(5000);
     const std::vector<std::string> lines = scenario_lines(session.world());
-    REQUIRE(lines.size() == 7);
+    // Start fails as before; a person walking its path enters target_church at 2.950.
+    REQUIRE(lines.size() == 10);
     REQUIRE(lines[0] == "0.000 enter Mission01::Mission01() [load 1]");
     REQUIRE(lines[1].starts_with("0.000 not called by this world: Mission01::GetMissionState, "));
     REQUIRE(lines[2] == "0.000 enter Mission01::Start() [load 1]");
     REQUIRE(lines[3] ==
             "0.000 error mod:Scripts/Game/Mission/1.script:222:38: function 'Game::CreateAreaLightsAroundTrigger(char[14], char[10], float)' is not declared or registered");
     REQUIRE(lines[6] == "0.000 rollback 0 changes");
+    REQUIRE(lines[7] == "2.950 trigger 'target_church': #3061 'Unnamed' entered");
     REQUIRE(session.world().timers.empty());
     REQUIRE(session.failed());
 }
@@ -2914,8 +3067,9 @@ TEST_CASE("Installed MoveTo walks a mission 01 worker into both of the map's tri
     if (!data_directory) SKIP("OPENEM4_GAME_DATA is not set");
     const std::vector<std::filesystem::path> roots{data_directory};
     game::Session session(roots, mission_01(roots), "mod:Maps/m01.e4m");
-    REQUIRE(session.world().trace[4] == "0.000 trigger 'target_church': 4 points, 6 inside");
-    REQUIRE(session.world().trace[5] == "0.000 trigger 'move_plank': 4 points, 1 inside");
+    REQUIRE(session.world().trace[4] == "0.000 following paths: persons 34, vehicles 1; naming a path the map lacks 0");
+    REQUIRE(session.world().trace[5] == "0.000 trigger 'target_church': 4 points, 6 inside");
+    REQUIRE(session.world().trace[6] == "0.000 trigger 'move_plank': 4 points, 1 inside");
     session.load_commands();
     session.load_mission("mod:Scripts/Game/Mission/1.script");
     session.issue("MoveTo", "worker01", -800, 1100, 1000);
@@ -2924,6 +3078,10 @@ TEST_CASE("Installed MoveTo walks a mission 01 worker into both of the map's tri
     const auto start = std::ranges::find(lines, "1.000 start #1711 'worker01' action 1 move from (-1500.99, 1259.85, -782.00) to (-800.00, 1100.00, -781.32)");
     REQUIRE(start != lines.end());
     REQUIRE(std::vector(start + 1, lines.end()) == std::vector<std::string>{
+                // Persons walking their paths enter too.
+                "2.950 trigger 'target_church': #3061 'Unnamed' entered",
+                "2.950 enter Mission01::OnTrigger('target_church', #3061 'Unnamed') [load 104]",
+                "2.950 return Mission01::OnTrigger",
                 "4.100 trigger 'target_church': #1711 'worker01' entered",
                 // Start failed before it set the mission's state, which no target_church branch tests.
                 "4.100 enter Mission01::OnTrigger('target_church', #1711 'worker01') [load 104]",
@@ -2936,6 +3094,9 @@ TEST_CASE("Installed MoveTo walks a mission 01 worker into both of the map's tri
                 "5.950 error   in (host) at mod:Scripts/Game/Mission/1.script:4199:7",
                 "5.950 rollback 0 changes",
                 "8.200 finish #1711 'worker01' action 1 move at (-800.00, 1100.00, -781.32)",
+                "8.500 trigger 'target_church': #10953 'Unnamed' entered",
+                "8.500 enter Mission01::OnTrigger('target_church', #10953 'Unnamed') [load 104]",
+                "8.500 return Mission01::OnTrigger",
             });
     REQUIRE(session.executed().at("int Actor::GetType()") == 2);
     REQUIRE(session.capture().find("trigger 0 'target_church' inside ") != std::string::npos);

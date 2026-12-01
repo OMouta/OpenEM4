@@ -405,8 +405,8 @@ struct Session::State {
     }
 
     // What routes and paths read, built when a map has streets, virtual objects or paths: the
-    // network, the areas with the terrain rules of Specs/terrain.xml, and each person's and
-    // vehicle's class.
+    // network, the areas with the terrain rules of Specs/terrain.xml, each person's and vehicle's
+    // class, and the placed objects that follow paths.
     void build_navigation(const content::E4mMap& map, const std::vector<std::pair<Entity, const content::E4mObject*>>& movers);
 
     Load& load(std::string_view logical) {
@@ -534,9 +534,29 @@ void Session::State::build_navigation(const content::E4mMap& map, const std::vec
     for (std::size_t i = 0; i < navigation->areas.size(); ++i) {
         if (navigation->terrains[i] < 0 && missing.empty()) note(world, "area " + std::to_string(i) + " '" + navigation->areas[i].name + "' names a terrain the rules lack");
     }
+
+    // A vehicle placed on a path moves as traffic while it follows it. Nothing in the files gives
+    // cars in traffic that class; BH's siren control sets it again on cars that rejoin their path
+    // (chosen without evidence, probe 21). Paths are found by their exact name.
+    std::map<std::string, std::uint32_t> paths;
+    for (std::uint32_t i = 0; i < navigation->paths.size(); ++i) paths.try_emplace(navigation->paths[i].name, i);
+    std::size_t persons = 0, vehicles = 0, lacking = 0;
     for (const auto& [entity, placed] : movers) {
         Identity& identity = world.registry.get<Identity>(entity);
+        const bool vehicle = identity.kind == Kind::vehicle;
         identity.mover = class_of(placed->prototype, identity.kind);
+        if (placed->path.empty()) continue;
+        const auto path = paths.find(placed->path);
+        if (path == paths.end()) {
+            ++lacking;
+            continue;
+        }
+        if (vehicle) identity.mover = content::MoverClass::traffic;
+        world.registry.emplace<PathFollow>(entity, join_path(*navigation, path->second, vehicle, placed->position));
+        ++(vehicle ? vehicles : persons);
+    }
+    if (persons + vehicles + lacking > 0) {
+        note(world, "following paths: persons " + std::to_string(persons) + ", vehicles " + std::to_string(vehicles) + "; naming a path the map lacks " + std::to_string(lacking));
     }
     world.terrains = std::make_shared<const std::vector<std::int32_t>>(navigation->terrains);
     world.navigation = std::move(navigation);
@@ -1195,6 +1215,9 @@ std::string Session::capture() const {
             for (const std::string& name : commands->names) out += " '" + name + "'";
         }
         out += "\n";
+        if (const auto* following = registry.try_get<PathFollow>(entity)) {
+            out += "  path '" + world.navigation->paths[following->path].name + "'" + (following->reverse ? " reverse" : " forward") + " next " + std::to_string(following->next) + "\n";
+        }
         if (const auto* actions = registry.try_get<Actions>(entity)) {
             for (const Action& action : actions->queue) {
                 out += "  action " + std::to_string(action.id);

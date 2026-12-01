@@ -121,8 +121,8 @@ public:
     bool failed() const;
 
     // The world's state as scripts can observe it, as text: simulated time and the next numbers;
-    // entities in spawn order with their components, class and action queues with the points of
-    // routes over streets; each area's terrain; who is inside each
+    // entities in spawn order with their components, class, the path each follows and action
+    // queues with the points of routes over streets; each area's terrain; who is inside each
     // trigger; timers in start order; commands not yet run; the command and mission parts; and
     // each loaded file's variables. Floats are written as
     // their bits. Handles are written as the spawn number of what they name, so the bytes hold
