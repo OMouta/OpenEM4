@@ -3452,6 +3452,479 @@ TEST_CASE("Routes, detours, gates and paths give the same trace and captures ser
 }
 
 namespace {
+// A prototype file of a person or vehicle: integer attributes on its root, and for a vehicle its
+// doors, each an ActionType and a position in the model, as the installed prototypes hold them.
+std::string unit_file(std::string_view logical, const std::vector<std::pair<std::string, std::int32_t>>& attributes,
+                      const std::vector<std::pair<std::int32_t, std::array<float, 3>>>& doors = {}) {
+    std::string out;
+    const auto u32 = [&](std::uint32_t value) {
+        for (int i = 0; i < 4; ++i) out.push_back(static_cast<char>(value >> (8 * i)));
+    };
+    const auto text = [&](std::string_view value) {
+        u32(static_cast<std::uint32_t>(value.size()));
+        for (const char c : value) out += {c, '\0'};
+    };
+    const auto open = [&](std::string_view name, std::uint32_t children) {
+        u32(1);
+        text(name);
+        u32(children);
+    };
+    const auto integer = [&](std::string_view name, std::int32_t value) {
+        text(name);
+        u32(1);
+        u32(static_cast<std::uint32_t>(value));
+    };
+    const auto real = [&](std::string_view name, float value) {
+        text(name);
+        u32(2);
+        u32(std::bit_cast<std::uint32_t>(value));
+    };
+    text(logical);
+    u32(1);
+    open("Prototype", doors.empty() ? 0 : 1);
+    if (!doors.empty()) {
+        open("Doors", static_cast<std::uint32_t>(doors.size()));
+        for (const auto& [action, at] : doors) {
+            open("Child", 1);
+            open("Door", 0);
+            u32(1);
+            integer("ActionType", action);
+            u32(3);
+            real("PosX", at[0]);
+            real("PosY", at[1]);
+            real("PosZ", at[2]);
+        }
+        u32(0);
+    }
+    u32(static_cast<std::uint32_t>(attributes.size()));
+    for (const auto& [name, value] : attributes) integer(name, value);
+    return out;
+}
+
+// Written for these tests: getting into and out of a vehicle as the installed EnterCar and
+// EmptyCar do, seating at once as dispatch scripts do, and the object model's wrappers and casts.
+constexpr std::string_view cabin_orders = R"(
+bool gPersonOfVehicle;
+bool gVehicleOfVehicle;
+bool gObjectOfPerson;
+int gID;
+int gRole;
+int gType;
+int gFree;
+int gCar;
+GameObject gKept;
+
+object Board : CommandScript
+{
+	Board() { SetValidTargets(ACTOR_VEHICLE); }
+	bool CheckTarget(GameObject *Caller, Actor *Target, int childID)
+	{
+		Person p(Caller);
+		Vehicle v(Target);
+		gCar = p.GetEnteredCarID();
+		gFree = v.GetFreePassengers();
+		return p.IsValid() && v.IsValid() && gFree > 0;
+	}
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Caller->PushActionMove(ACTION_NEWLIST, Target, TARGET_PASSENGERDOOR);
+		Caller->PushActionTurnTo(ACTION_APPEND, Target);
+		Caller->PushActionEnterCar(ACTION_APPEND, Target);
+	}
+};
+object Climb : CommandScript
+{
+	Climb() { SetValidTargets(ACTOR_VEHICLE); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionEnterCar(ACTION_NEWLIST, Target); }
+};
+object Unload : CommandScript
+{
+	Unload() { SetValidTargets(ACTOR_VEHICLE); }
+	bool CheckTarget(GameObject *Caller, Actor *Target, int childID)
+	{
+		Vehicle v(Caller);
+		return v.GetNumPassengers() > 0;
+	}
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Vehicle v(Caller);
+		PersonList seated = v.GetPassengers();
+		for (int i = 0; i < seated.GetNumPersons(); i++) seated.GetPerson(i)->PushActionLeaveCar(ACTION_NEWLIST, Target);
+	}
+};
+object Seat : CommandScript
+{
+	Seat() { SetValidTargets(ACTOR_VEHICLE); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Vehicle v(Target);
+		Person p(Caller);
+		v.AddPassenger(&p);
+		gCar = p.GetEnteredCarID();
+	}
+};
+object SeatBadly : CommandScript
+{
+	SeatBadly() { SetValidTargets(ACTOR_VEHICLE); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Vehicle v(Target);
+		Person p(Caller);
+		v.SetMaxPassengers(3);
+		v.AddPassenger(&p);
+		Missing();
+	}
+};
+object Scrap : CommandScript
+{
+	Scrap() { SetValidTargets(ACTOR_VEHICLE | ACTOR_PERSON); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		GameObject doomed(Target);
+		Game::RemoveGameObject(&doomed);
+	}
+};
+object Away : CommandScript
+{
+	Away() { SetValidTargets(ACTOR_FLOOR); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionDeleteOwner(ACTION_NEWLIST); }
+};
+object Drive : CommandScript
+{
+	Drive() { SetValidTargets(ACTOR_FLOOR); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionMove(ACTION_NEWLIST, Vector(2000, 0, -782), false); }
+};
+object Wrap : CommandScript
+{
+	Wrap() { SetValidTargets(ACTOR_VEHICLE | ACTOR_PERSON); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Person asPerson(Target);
+		Vehicle asVehicle(Target);
+		GameObject asObject(Caller);
+		gPersonOfVehicle = asPerson.IsValid();
+		gVehicleOfVehicle = asVehicle.IsValid();
+		gObjectOfPerson = asObject.IsValid();
+		gID = asVehicle.GetID();
+		gType = asVehicle.GetVehicleType();
+		Person *back = (Person*)asObject;
+		gRole = back->GetRole();
+		gKept = asVehicle;
+	}
+};
+object BadCast : CommandScript
+{
+	BadCast() { SetValidTargets(ACTOR_VEHICLE); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		GameObject *thing = Caller;
+		Vehicle *wrong = (Vehicle*)thing;
+	}
+};
+object UseKept : CommandScript
+{
+	UseKept() { SetValidTargets(ACTOR_FLOOR); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID) { gID = gKept.GetID(); }
+};
+)";
+
+// A flat map without navigation: three squad persons west of a van with two passenger seats and
+// a car further west. The van's passenger door is at its front left, its rear door at its back
+// right; the car has no doors.
+content::E4mMap car_park() {
+    content::E4mMap map = yard();
+    const std::vector<std::string> person_commands{"Board", "Climb", "Seat", "SeatBadly", "Scrap", "Wrap", "BadCast", "UseKept"};
+    const std::vector<std::string> vehicle_commands{"Unload", "Drive", "Away", "Wrap", "Scrap"};
+    map.objects = {placed(16, 701, "driver", {0, 0, -782}), placed(16, 702, "mate", {0, -200, -782}), placed(16, 703, "third", {0, 200, -782}),
+                   placed(8, 704, "van", {500, 0, -782}), placed(8, 705, "car", {-1000, 0, -782})};
+    for (content::E4mObject& object : map.objects) object.commands = object.type == 16 ? person_commands : vehicle_commands;
+    return map;
+}
+
+void prepare_car_park(const Root& root) {
+    root.write("Game/Command/cabin.script", cabin_orders);
+    for (const char* name : {"driver", "mate", "third"}) put(root, std::string("Prototypes/") + name + ".e4p", unit_file(std::string("mod:Prototypes/") + name + ".e4p", {{"Role", 2}}));
+    put(root, "Prototypes/van.e4p", unit_file("mod:Prototypes/van.e4p", {{"TaskType", 17}, {"NumPassengers", 2}, {"NumTransports", 1}}, {{2, {60, -40, 50}}, {3, {-100, 40, 60}}}));
+    put(root, "Prototypes/car.e4p", unit_file("mod:Prototypes/car.e4p", {{"TaskType", 27}, {"NumPassengers", 1}, {"NumTransports", 0}}));
+}
+
+// The lines of a trace about getting in, out and turning.
+std::vector<std::string> cabin_lines(const game::World& world, std::size_t start = 0) {
+    std::vector<std::string> lines;
+    for (std::size_t i = start; i < world.trace.size(); ++i) {
+        const std::string& line = world.trace[i];
+        const std::string_view body = std::string_view(line).substr(line.find(' ') + 1);
+        for (const char* word : {"enter #", "leave #", "turn #", "unseat ", "seats ", "delete #", "fail ", "error ", "rollback "}) {
+            if (body.starts_with(word)) {
+                lines.push_back(line);
+                break;
+            }
+        }
+    }
+    return lines;
+}
+
+// The value a capture gives a script global, as "name = value".
+std::string global(const std::string& capture, std::string_view name) {
+    const std::size_t at = capture.find("  " + std::string(name) + " = ");
+    REQUIRE(at != std::string::npos);
+    const std::size_t end = capture.find('\n', at);
+    return capture.substr(at + 2, end - at - 2);
+}
+}
+
+TEST_CASE("Person and Vehicle wrap only objects of their class, casts check the class, and a handle kept past a delete fails") {
+    const Root root("openem4-game-wrappers");
+    prepare_car_park(root);
+    game::Session session({root.path}, car_park(), "car park");
+    session.load_commands();
+    issue_now(session, "Wrap", "driver", "van");
+    REQUIRE_FALSE(session.failed());
+    const std::string capture = session.capture();
+    // A Person of a vehicle is null; a Vehicle of it and a GameObject of a person are not.
+    CHECK(global(capture, "gPersonOfVehicle") == "gPersonOfVehicle = false");
+    CHECK(global(capture, "gVehicleOfVehicle") == "gVehicleOfVehicle = true");
+    CHECK(global(capture, "gObjectOfPerson") == "gObjectOfPerson = true");
+    CHECK(global(capture, "gID") == "gID = int 704");
+    CHECK(global(capture, "gType") == "gType = int 17");
+    // The GameObject cast back to a Person reads the prototype's Role.
+    CHECK(global(capture, "gRole") == "gRole = int 2");
+    CHECK(global(capture, "gKept") == "gKept = GameObject spawn 4");
+
+    // A cast to a class the object is not of fails the callback.
+    std::size_t before = session.world().trace.size();
+    issue_now(session, "BadCast", "driver", "van");
+    std::vector<std::string> lines = lines_from(session.world(), before, false);
+    REQUIRE(with_word(lines, ": a Person is not a Vehicle").size() == 1);
+    REQUIRE(lines.back() == "rollback 0 changes");
+
+    // Kept past the van's deletion, the handle fails before any host function sees it.
+    issue_now(session, "Scrap", "driver", "van");
+    before = session.world().trace.size();
+    issue_now(session, "UseKept", "driver", 0, 0);
+    lines = lines_from(session.world(), before, false);
+    REQUIRE(lines.size() >= 3);
+    CHECK(with_word(lines, ": a Vehicle handle (slot ").size() == 1);
+    CHECK(with_word(lines, ") no longer names an object").size() == 1);
+    CHECK(global(session.capture(), "gKept") == "gKept = GameObject stale");
+}
+
+TEST_CASE("A person walks to a vehicle's door, turns, gets in, rides with it and gets out beside the door, and the capture holds who sits where") {
+    const Root root("openem4-game-cabin");
+    prepare_car_park(root);
+    game::Session session({root.path}, car_park(), "car park");
+    session.load_commands();
+    game::World& world = session.world();
+    session.issue("Board", "driver", "van", 1000);
+    session.issue("Board", "mate", "van", 1000);
+    session.run_until(12000);
+    REQUIRE_FALSE(session.failed());
+    // Both make for the passenger door, 40 units out from the van's left side.
+    CHECK(cabin_lines(world) == std::vector<std::string>{
+                "6.700 turn #701 'driver' to face #704 'van': (-0.600, 0.800)",
+                "6.700 enter #701 'driver' into #704 'van' (action 3): passenger 1 of 2",
+                "6.750 turn #702 'mate' to face #704 'van': (-0.600, 0.800)",
+                "6.750 enter #702 'mate' into #704 'van' (action 6): passenger 2 of 2",
+            });
+    CHECK(global(session.capture(), "gFree") == "gFree = int 2");
+    CHECK(global(session.capture(), "gCar") == "gCar = int -1");
+    std::string capture = session.capture();
+    CHECK(capture.find("entity 1 person #701 'driver' 'mod:Prototypes/driver.e4p' at 43fa0000 00000000 c4438000 facing bf19999a 3f4ccccd inside 4 passenger") != std::string::npos);
+    CHECK(capture.find(" inside 4 passenger commands") != std::string::npos);
+    CHECK(capture.find("  occupants passengers 1 2 transports\n") != std::string::npos);
+
+    // Board is offered no more: the van is full.
+    issue_now(session, "Board", "third", "van");
+    CHECK(global(session.capture(), "gFree") == "gFree = int 0");
+
+    // They ride with the van, and get out in the order they got in beside the passenger door.
+    session.issue("Drive", "van", 0, 0, 12000);
+    session.run_until(17000);
+    CHECK(position(session, "driver") == game::Vec3{2000, 0, -782});
+    CHECK(position(session, "mate") == game::Vec3{2000, 0, -782});
+    std::size_t before = world.trace.size();
+    session.issue("Unload", "van", "van", 17000);
+    session.run_until(17000);
+    CHECK(cabin_lines(world, before) == std::vector<std::string>{
+                "17.000 leave #701 'driver' from #704 'van' (action 8) at (2060.00, -80.00, -782.00)",
+                "17.000 leave #702 'mate' from #704 'van' (action 9) at (2060.00, -80.00, -782.00)",
+            });
+    capture = session.capture();
+    CHECK(capture.find("occupants") == std::string::npos);
+    CHECK(capture.find(" inside ") == std::string::npos);
+}
+
+TEST_CASE("Getting in is refused for a full vehicle, a moving one, one too far away, and a person ordered elsewhere half-way never gets in") {
+    const Root root("openem4-game-refusals");
+    prepare_car_park(root);
+    game::Session session({root.path}, car_park(), "car park");
+    session.load_commands();
+    game::World& world = session.world();
+
+    SECTION("full") {
+        // The car has one seat and no doors: a person gets in from beside its left side.
+        session.issue("Board", "driver", "car", 0);
+        session.issue("Board", "third", "car", 0);
+        session.run_until(15000);
+        CHECK(cabin_lines(world) == std::vector<std::string>{
+                    "10.050 turn #701 'driver' to face #705 'car': (0.000, 1.000)",
+                    "10.050 enter #701 'driver' into #705 'car' (action 3): passenger 1 of 1",
+                    "10.400 turn #703 'third' to face #705 'car': (0.000, 1.000)",
+                    "10.400 enter #703 'third' refused: #705 'car' has no free passenger seat (1 of 1 taken)",
+                });
+    }
+    SECTION("moving") {
+        session.issue("Board", "driver", "van", 0);
+        session.issue("Drive", "van", 0, 0, 5000);
+        session.run_until(12000);
+        // It walked to where the door was when it set off; the van left meanwhile.
+        CHECK(cabin_lines(world) == std::vector<std::string>{
+                    "5.700 turn #701 'driver' to face #704 'van': (0.940, 0.342)",
+                    "5.700 enter #701 'driver' refused: #704 'van' is moving",
+                });
+    }
+    SECTION("too far") {
+        session.issue("Climb", "driver", "van", 0);
+        session.run_until(100);
+        CHECK(cabin_lines(world) == std::vector<std::string>{"0.000 enter #701 'driver' refused: #701 'driver' stands farther than 100 from every door of #704 'van'"});
+    }
+    SECTION("interrupted on the way") {
+        session.issue("Board", "driver", "van", 0);
+        session.issue("Drive", "driver", 0, 0, 3000);
+        session.run_until(12000);
+        CHECK(cabin_lines(world).empty());
+        CHECK(std::ranges::find(world.trace, "3.000 remove #701 'driver' action 2 turn: never started") != world.trace.end());
+        CHECK(std::ranges::find(world.trace, "3.000 remove #701 'driver' action 3 enter: never started") != world.trace.end());
+        CHECK_FALSE(world.registry.all_of<game::Inside>(session.find_object("driver")));
+    }
+    REQUIRE_FALSE(session.failed());
+}
+
+TEST_CASE("Deleting a vehicle deletes its occupants, deleting an occupant frees its seat, and a failed callback undoes seating") {
+    const Root root("openem4-game-occupants");
+    prepare_car_park(root);
+    game::Session session({root.path}, car_park(), "car park");
+    session.load_commands();
+    game::World& world = session.world();
+    issue_now(session, "Seat", "driver", "van");
+    issue_now(session, "Seat", "mate", "van");
+    CHECK(global(session.capture(), "gCar") == "gCar = int 704");
+    CHECK(position(session, "mate") == game::Vec3{500, 0, -782});
+
+    SECTION("an occupant deleted") {
+        std::size_t before = world.trace.size();
+        issue_now(session, "Scrap", "third", "driver");
+        CHECK(cabin_lines(world, before) == std::vector<std::string>{"0.000 delete #701 'driver'", "0.000 unseat #701 'driver' from #704 'van': deleted"});
+        CHECK(session.capture().find("  occupants passengers 2 transports\n") != std::string::npos);
+        // Its seat is free again.
+        issue_now(session, "Seat", "third", "van");
+        CHECK(session.capture().find("  occupants passengers 2 3 transports\n") != std::string::npos);
+    }
+    SECTION("the vehicle deleted by a script") {
+        std::size_t before = world.trace.size();
+        issue_now(session, "Scrap", "third", "van");
+        CHECK(cabin_lines(world, before) == std::vector<std::string>{
+                    "0.000 delete #704 'van'",
+                    "0.000 delete #701 'driver'",
+                    "0.000 unseat #701 'driver' from #704 'van': deleted",
+                    "0.000 delete #702 'mate'",
+                    "0.000 unseat #702 'mate' from #704 'van': deleted",
+                });
+        CHECK_THROWS(session.find_object("mate"));
+    }
+    SECTION("the vehicle leaving the map") {
+        std::size_t before = world.trace.size();
+        issue_now(session, "Away", "van", 0, 0);
+        CHECK(cabin_lines(world, before) == std::vector<std::string>{
+                    "0.000 delete #704 'van'",
+                    "0.000 delete #701 'driver'",
+                    "0.000 unseat #701 'driver' from #704 'van': deleted",
+                    "0.000 delete #702 'mate'",
+                    "0.000 unseat #702 'mate' from #704 'van': deleted",
+                });
+    }
+    SECTION("a full vehicle fails AddPassenger, and a failed callback that seated a person is undone") {
+        std::size_t before = world.trace.size();
+        issue_now(session, "Seat", "third", "van");
+        std::vector<std::string> lines = lines_from(world, before, false);
+        CHECK(with_word(lines, ": #704 'van' has no free passenger seat (2 of 2 taken)").size() == 1);
+        before = world.trace.size();
+        const std::string seated = session.capture();
+        issue_now(session, "SeatBadly", "third", "van");
+        lines = lines_from(world, before, false);
+        CHECK(lines[lines.size() - 6] == "seats #704 'van': 3 passengers, 1 transports");
+        CHECK(lines[lines.size() - 5] == "enter #703 'third' into #704 'van' (AddPassenger): passenger 3 of 3");
+        CHECK(lines.back() == "rollback 2 changes");
+        // Seats, occupants and the person's place are as before the callback.
+        CHECK(session.capture() == seated);
+        CHECK(position(session, "third") == game::Vec3{0, 200, -782});
+    }
+    REQUIRE(world.registry.storage<game::Inside>().size() <= 2);
+}
+
+TEST_CASE("A person in a vehicle is in no trigger and in no mover's way, and the same orders give the same trace and captures on any number of workers") {
+    using std::chrono::nanoseconds;
+    const Root root("openem4-game-cabin-workers");
+    prepare_walking(root);
+    prepare_car_park(root);
+    content::E4mMap map = walking_map({placed(8, 704, "van", {500, 0, -782})});
+    map.objects[0].commands = {"Board", "Seat", "Walk"};
+    map.objects[1].commands = {"Walk"};
+    map.objects[2].commands = {"Unload", "Drive", "Walk"};
+    put(root, "Prototypes/walker.e4p", unit_file("mod:Prototypes/walker.e4p", {{"Role", 1}, {"TerrainClass", 9}}));
+    // A trigger round the van and the place it drives to.
+    content::E4mShape yard_trigger{};
+    yard_trigger.name = "yard";
+    yard_trigger.points = {{300, -300, -782}, {2300, -300, -782}, {2300, 300, -782}, {300, 300, -782}};
+    yard_trigger.closed = true;
+    map.triggers = {yard_trigger};
+    const auto run = [&](const std::function<void(game::Session&, std::int64_t)>& drive, jobs::Scheduler* scheduler) {
+        game::Session session({root.path}, map, "cabin", scheduler);
+        session.load_commands();
+        session.issue("Board", "walker", "van", 100);
+        // The guard walks to where the walker stood at the door, where its body stays.
+        session.issue("Walk", "guard", 560, -80, 9000);
+        session.issue("Drive", "van", 0, 0, 16000);
+        session.issue("Unload", "van", "van", 24000);
+        std::vector<std::string> captures;
+        drive(session, 10000);
+        captures.push_back(session.capture());
+        drive(session, 26000);
+        captures.push_back(session.capture());
+        return std::pair(session.world().trace, captures);
+    };
+    const auto unframed = [](game::Session& session, std::int64_t until) { session.run_until(until); };
+    const auto irregular = [](game::Session& session, std::int64_t until) {
+        std::uint64_t seed = 5;
+        for (int frame = 1; session.world().now_ms < until; ++frame) {
+            session.frame(frame % 40 == 0 ? nanoseconds(1'500'000'000) : nanoseconds(100'000 + mix(seed) % 120'000'000), until);
+        }
+    };
+    const auto reference = run(unframed, nullptr);
+    const std::vector<std::string>& trace = reference.first;
+    // In the yard trigger it leaves once inside and enters again once out.
+    CHECK(with_word(trace, "trigger 'yard': #601") == std::vector<std::string>{
+                "3.150 trigger 'yard': #601 'walker' entered",
+                "5.800 trigger 'yard': #601 'walker' left",
+                "24.050 trigger 'yard': #601 'walker' entered",
+            });
+    CHECK(with_word(trace, " enter #601") == std::vector<std::string>{"5.800 enter #601 'walker' into #704 'van' (action 3): passenger 1 of 2"});
+    // It rode to the van's new place and got out beside its door there.
+    CHECK(with_word(trace, " leave #601").size() == 1);
+    CHECK(with_word(trace, " leave #601")[0].starts_with("24.000 leave #601 'walker' from #704 'van' (action "));
+    // The guard is held by nobody: the walker's body stays where it got in, met by no mover.
+    CHECK(with_word(trace, " halt #602").empty());
+    CHECK(reference.second[0].find(" inside 3 passenger") != std::string::npos);
+    const std::size_t cores = std::max(1u, std::thread::hardware_concurrency());
+    for (const std::size_t workers : {std::size_t{1}, std::size_t{2}, cores}) {
+        jobs::Scheduler scheduler(workers);
+        INFO(workers << " workers");
+        CHECK(run(unframed, &scheduler) == reference);
+        CHECK(run(irregular, &scheduler) == reference);
+    }
+}
+
+namespace {
 // The trace from the first order or the mission's constructor on.
 std::vector<std::string> scenario_lines(const game::World& world) {
     std::vector<std::string> lines;
@@ -3552,7 +4025,7 @@ TEST_CASE("Installed mission 01 constructs and its Start stops at the first host
 
 // Needs a lawful installation, as above. worker01 walks from outside both of the map's triggers
 // into target_church and on into move_plank, with mission 01 loaded.
-TEST_CASE("Installed MoveTo walks a mission 01 worker into both of the map's triggers, and OnTrigger stops at the Person constructor") {
+TEST_CASE("Installed MoveTo walks a mission 01 worker into both of the map's triggers, and OnTrigger runs to the end for a civilian") {
     const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
     if (!data_directory) SKIP("OPENEM4_GAME_DATA is not set");
     const std::vector<std::filesystem::path> roots{data_directory};
@@ -3582,17 +4055,18 @@ TEST_CASE("Installed MoveTo walks a mission 01 worker into both of the map's tri
                 "3.850 return Mission01::OnTrigger",
                 "5.850 trigger 'move_plank': #1711 'worker01' entered",
                 "5.850 enter Mission01::OnTrigger('move_plank', #1711 'worker01') [load 104]",
-                // GetType ran and matched ACTOR_PERSON; Person p(Collider) is next.
-                "5.850 error mod:Scripts/Game/Mission/1.script:4207:13: constructor 'Person(Actor*)' is not registered",
-                "5.850 error   in Mission01::OnTrigger at mod:Scripts/Game/Mission/1.script:4207:13",
-                "5.850 error   in (host) at mod:Scripts/Game/Mission/1.script:4199:7",
-                "5.850 rollback 0 changes",
+                // GetType matched ACTOR_PERSON and Person p(Collider) wrapped the worker, whose
+                // prototype's Role is a civilian's, so no hint plays.
+                "5.850 return Mission01::OnTrigger",
                 "8.200 finish #1711 'worker01' action 1 move at (-800.00, 1100.00, -781.32)",
                 "8.500 trigger 'target_church': #10953 'Unnamed' entered",
                 "8.500 enter Mission01::OnTrigger('target_church', #10953 'Unnamed') [load 104]",
                 "8.500 return Mission01::OnTrigger",
             });
     REQUIRE(session.executed().at("int Actor::GetType()") == 2);
+    REQUIRE(session.executed().at("Person(Actor*)") == 1);
+    REQUIRE(session.executed().at("int Person::GetRole()") == 1);
+    REQUIRE(session.failed());  // Start still fails at its first statement.
     REQUIRE(session.capture().find("trigger 0 'target_church' inside ") != std::string::npos);
 }
 
@@ -3617,10 +4091,11 @@ TEST_CASE("With the world's host, most installed command and mission objects con
         }
         return totals;
     };
-    CHECK(count(data_directory, "Command") == std::vector<std::size_t>{103, 107, 104, 100});
+    // Every command object constructs since T08 item 3 registered TargetPoint and VehicleType.
+    CHECK(count(data_directory, "Command") == std::vector<std::size_t>{103, 107, 107, 103});
     // Three missions declare ActorList fields, a type T08 registers.
     CHECK(count(data_directory, "Mission") == std::vector<std::size_t>{25, 25, 10, 9});
-    CHECK(count(mod_directory, "Command") == std::vector<std::size_t>{102, 242, 240, 100});
+    CHECK(count(mod_directory, "Command") == std::vector<std::size_t>{102, 242, 242, 102});
     CHECK(count(mod_directory, "Mission") == std::vector<std::size_t>{15, 11, 8, 12});
 }
 

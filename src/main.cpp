@@ -57,16 +57,16 @@ constexpr const char* usage =
     "      Print a script's objects, functions with their parameters and globals, and the function\n"
     "      bodies that do not parse.\n"
     "  openem4 --run <map> --root <dir> [--root <dir>...] [--mission <logical>]\n"
-    "          [--issue <seconds> <command> <object> <x> <y>]... [--move <seconds> <object> <x> <y>]...\n"
+    "          [--issue <seconds> <command> <object> (<x> <y> | <target>)]... [--move <seconds> <object> <x> <y>]...\n"
     "          --for <seconds> [--frames <per second> | --frames irregular] [--speed <n>] [--workers <n>]\n"
     "          [--triggers origin|shape] [--digest]\n"
     "      Run scripts headless on a map such as mod:Maps/m01.e4m: load every command script and\n"
     "      the mission, if given, and run its Start. At each --issue time, give the command to the\n"
-    "      object, named or as #<map ID>, as a click on the floor at (x, y). At each --move time,\n"
-    "      order the person or vehicle to (x, y) without a command. Print the trace after the given\n"
-    "      simulated time, then the host functions run, the route jobs with their cost and, on a map\n"
-    "      with navigation, the collision world's bodies and the time ticks spend in it. Exit 1 if\n"
-    "      a callback failed.\n"
+    "      object, named or as #<map ID>, as a click on the floor at (x, y) or on the target object,\n"
+    "      named the same way. At each --move time, order the person or vehicle to (x, y) without a\n"
+    "      command. Print the trace after the given simulated time, then the host functions run, the\n"
+    "      route jobs with their cost and, on a map with navigation, the collision world's bodies and\n"
+    "      the time ticks spend in it. Exit 1 if a callback failed.\n"
     "      --frames drives the ticks from frames of real time at a steady rate, or at intervals of\n"
     "      0.1 to 120 ms with a 1.5 s stall every 40 frames, at game speed --speed (1 by default).\n"
     "      Without it, ticks run back to back. --workers runs route jobs on n threads, or with 0 on\n"
@@ -155,6 +155,7 @@ int run_scenario(const std::vector<std::string_view>& args) {
         double at;
         std::string command, object;  // No command for a --move.
         float x, y;
+        std::string target;  // An object clicked instead of the floor.
     };
     std::vector<std::filesystem::path> roots;
     std::string mission;
@@ -176,9 +177,17 @@ int run_scenario(const std::vector<std::string_view>& args) {
         } else if (args[i] == "--mission") {
             mission = value();
         } else if (args[i] == "--issue") {
-            Order order{std::atof(value().c_str()), value(), value(), 0, 0};
-            order.x = static_cast<float>(std::atof(value().c_str()));
-            order.y = static_cast<float>(std::atof(value().c_str()));
+            Order order{std::atof(value().c_str()), value(), value(), 0, 0, {}};
+            // A point on the floor, or an object named as callers are.
+            const std::string first = value();
+            char* end = nullptr;
+            const float x = std::strtof(first.c_str(), &end);
+            if (end != first.c_str() && *end == '\0') {
+                order.x = x;
+                order.y = static_cast<float>(std::atof(value().c_str()));
+            } else {
+                order.target = first;
+            }
             orders.push_back(order);
         } else if (args[i] == "--move") {
             Order order{std::atof(value().c_str()), {}, value(), 0, 0};
@@ -215,6 +224,7 @@ int run_scenario(const std::vector<std::string_view>& args) {
     if (!mission.empty()) session.load_mission(mission);
     for (const Order& order : orders) {
         if (order.command.empty()) session.move(order.object, order.x, order.y, ms(order.at));
+        else if (!order.target.empty()) session.issue(order.command, order.object, order.target, ms(order.at));
         else session.issue(order.command, order.object, order.x, order.y, ms(order.at));
     }
     session.set_speed(speed);

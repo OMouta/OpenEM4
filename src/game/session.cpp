@@ -3,6 +3,7 @@
 #include "content/files.hpp"
 #include "content/router.hpp"
 #include "content/terrain_rules.hpp"
+#include "content/xml.hpp"
 #include "game/walk.hpp"
 #include <algorithm>
 #include <bit>
@@ -11,6 +12,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <initializer_list>
 #include <iterator>
@@ -76,6 +78,76 @@ void collect_commands(const content::E4pElement& element, std::string_view paren
     for (const content::E4pElement& child : element.children) collect_commands(child, element.name, names);
 }
 
+std::optional<std::int32_t> integer_attribute(const content::E4pElement& element, std::string_view name) {
+    const content::E4pValue* value = element.attribute(name);
+    if (!value || !std::holds_alternative<std::int32_t>(*value)) return std::nullopt;
+    return std::get<std::int32_t>(*value);
+}
+
+float real_attribute(const content::E4pElement& element, std::string_view name) {
+    const content::E4pValue* value = element.attribute(name);
+    if (!value) return 0;
+    if (const auto* x = std::get_if<float>(value)) return *x;
+    if (const auto* x = std::get_if<std::int32_t>(value)) return static_cast<float>(*x);
+    return 0;
+}
+
+// A vehicle prototype's doors: each child under Doors with its Door element's ActionType.
+std::vector<Door> doors_of(const content::E4pElement& root) {
+    std::vector<Door> doors;
+    for (const content::E4pElement& group : root.children) {
+        if (group.name != "Doors") continue;
+        for (const content::E4pElement& child : group.children) {
+            if (child.name != "Child") continue;
+            Door door{-1, {real_attribute(child, "PosX"), real_attribute(child, "PosY"), real_attribute(child, "PosZ")}};
+            for (const content::E4pElement& part : child.children) {
+                if (part.name == "Door") door.action = integer_attribute(part, "ActionType").value_or(-1);
+            }
+            doors.push_back(door);
+        }
+    }
+    return doors;
+}
+
+// The scripts' TargetPoint names, TARGET_ANY first. Which value the engine gives each is not
+// known; TARGET_ANY is 0 because LA's EnterCar passes an unassigned TargetPoint, which this
+// runtime starts at 0, for every vehicle but three (chosen without evidence, probe 30). The rest
+// take this host's own values.
+constexpr std::string_view target_names[]{
+    "TARGET_ANY", "TARGET_AXE", "TARGET_CHAINSAW", "TARGET_DLK_BASKET_BASE", "TARGET_ENGINE", "TARGET_ENGINE_EXTINGUISH", "TARGET_ENTRANCEDOOR",
+    "TARGET_ENTRY_WINDOW_PARKING", "TARGET_EQUIPMENTDOOR", "TARGET_EXTINGUISH", "TARGET_EXTINGUISH_PERSON", "TARGET_FIREHOSE_HOOKUP", "TARGET_FLAME_EFFECT",
+    "TARGET_FOLLOW", "TARGET_FREE_CONNECTOR", "TARGET_INSTALL_FGRB", "TARGET_LOADUP", "TARGET_MEGAPHONE_DISTANCE", "TARGET_OBJECTSURFACE", "TARGET_PASSENGERDOOR",
+    "TARGET_RANDOM", "TARGET_REARDOOR", "TARGET_SHEARSDOOR", "TARGET_SHOOT", "TARGET_TOUCHPERSON", "TARGET_TREATMENT", "TARGET_UNLOAD", "TARGET_UNLOAD_TFMB", "TARGET_USE",
+};
+constexpr std::int32_t target_value(std::string_view name) {
+    for (std::size_t i = 0; i < std::size(target_names); ++i) {
+        if (target_names[i] == name) return static_cast<std::int32_t>(i);
+    }
+    return -1;
+}
+
+// A vehicle type is its prototype's TaskType, the editor's TaskForce Vehicle Type. In Data each
+// value is held by one kind of vehicle whose file names the constant (T08 item 3). No prototype
+// holds 28, which VT_GANGSTER_GETAWAY may be, and VT_ALL_SQUAD_VEHICLES selects rather than names
+// a type, so neither is registered.
+constexpr std::pair<std::string_view, std::int32_t> vehicle_types[]{
+    {"VT_NOSQUAD", 0},           {"VT_THW_FGRR_BKF", 1},          {"VT_THW_FGRB_BLF", 2},       {"VT_THW_FGRI_EKW", 3},        {"VT_FIREFIGHTERS_ASF", 4},
+    {"VT_FIREFIGHTERS_DEKONP", 5}, {"VT_FIREFIGHTERS_DLK", 6},    {"VT_FIREFIGHTERS_RW", 7},    {"VT_FIREFIGHTERS_TLF", 8},    {"VT_FIREFIGHTERS_LF", 9},
+    {"VT_FIREFIGHTERS_FLB", 10}, {"VT_FIREFIGHTERS_LPF", 11},     {"VT_FIREFIGHTERS_FMB", 12},  {"VT_FIREFIGHTERS_TFMB", 13},  {"VT_POLICE_SW", 14},
+    {"VT_POLICE_MTW", 15},       {"VT_POLICE_PHC", 16},           {"VT_POLICE_STW", 17},        {"VT_POLICE_WAW", 18},         {"VT_POLICE_GETAWAY", 19},
+    {"VT_AMBULANCE_ITW", 20},    {"VT_AMBULANCE_NEF", 21},        {"VT_AMBULANCE_RHC", 22},     {"VT_AMBULANCE_RHF", 23},      {"VT_AMBULANCE_RTW", 24},
+    {"VT_TAXI", 25},             {"VT_BUS", 26},                  {"VT_DRIVERCAR", 27},         {"VT_THW_FGRR_RL", 100},       {"VT_THW_FGRR_TRL", 101},
+    {"VT_THW_FGRT_BH", 102},     {"VT_FIREFIGHTERS_GTF", 200},    {"VT_POLICE_GTW", 300},       {"VT_AMBULANCE_TRANSEVAC", 400},
+};
+
+// The engine's action names, which IsCurrentAction takes, for the actions this world has, in the
+// order of Action::Type. Execute and delete owner end as they start; no script names them.
+constexpr std::string_view action_names[]{"EActionMove", "EActionWait", "", "", "EActionEnterCar", "EActionLeaveCar", "EActionTurnTo"};
+
+// Lists of persons a script holds, as GetPassengers returns them, are kept per world and shared
+// when equal; a world that makes more distinct ones than this fails the call loudly.
+constexpr std::size_t person_lists_per_world = 4096;
+
 std::string root_label(const std::filesystem::path& root) {
     const std::filesystem::path name = root.filename().empty() ? root.parent_path().filename() : root.filename();
     return name.generic_string();
@@ -138,6 +210,11 @@ struct Session::State {
     // What a prototype file gives the objects made from it, read once.
     struct Prototype {
         std::vector<std::string> commands;
+        std::vector<std::string> animations;  // The names its animations element lists.
+        // A person's Role, a vehicle's TaskType, NumPassengers and NumTransports, and its doors.
+        std::optional<std::int32_t> role, task_type;
+        std::int32_t passengers = 0, transports = 0;
+        std::shared_ptr<const std::vector<Door>> doors;
         std::optional<content::MoverClass> mover;
         std::vector<content::RouterBox> boxes, physics;
         // Why it gives no commands, no class, no router boxes, or no physics boxes.
@@ -146,8 +223,13 @@ struct Session::State {
         std::optional<std::uint32_t> shape;  // Its body's shape in the world's collision world.
     };
     std::map<std::string, Prototype> prototypes;  // By logical path.
+    // Seats of the vehicles Specs/vehicles.xml lists, by prototype in lower case: space, then
+    // loadspace.
+    std::map<std::string, std::pair<std::int32_t, std::int32_t>> spec_seats;
     // The names Game::GetActors was asked for, lower case. An ActorList's handle is an index here.
     std::vector<std::string> actor_lists;
+    // Lists of persons as scripts were given them. A PersonList's handle is an index here.
+    std::vector<std::vector<Handle>> person_lists;
 
     // A command issued and not yet run: a click on the floor or an object, or a command a script
     // issued with Game::ExecuteCommand or an execute action.
@@ -179,8 +261,8 @@ struct Session::State {
     std::function<void(std::string_view, const HostCall&)> on_call;
 
     TypeId actor = 0, game_object = 0, person = 0, vehicle = 0, command_script = 0, mission_script = 0, vector = 0, move_result = 0;
-    // A virtual object, whose handle indexes the navigation's areas, and a list of actors.
-    TypeId virtual_object = 0, actor_list = 0;
+    // A virtual object, whose handle indexes the navigation's areas, and lists of actors and persons.
+    TypeId virtual_object = 0, actor_list = 0, person_list = 0;
 
     void register_host();
     void load_world(std::vector<std::filesystem::path> search, const content::E4mMap& map, std::string_view map_name);
@@ -245,8 +327,38 @@ struct Session::State {
     Entity object_at(const Handle& handle, std::string_view what) const {
         if (handle.type == 0) throw HostError(std::string(what) + " is null");
         if (handle.type == command_script || handle.type == mission_script) throw HostError(std::string(what) + " is a script object, not a world object");
-        if (handle.type == virtual_object || handle.type == actor_list) throw HostError(std::string(what) + " is not an object on the map");
+        if (handle.type == virtual_object || handle.type == actor_list || handle.type == person_list) throw HostError(std::string(what) + " is not an object on the map");
         return entity_of(handle);
+    }
+    // A world object a handle names that is not the floor.
+    Entity placed_at(const Handle& handle, std::string_view what) const {
+        const Entity entity = object_at(handle, what);
+        if (kind(entity) == Kind::floor) throw HostError(std::string(what) + " is the floor");
+        return entity;
+    }
+    // The vehicle a handle names, with its cabin.
+    Entity vehicle_at(const Handle& handle, std::string_view what) const {
+        const Entity entity = placed_at(handle, what);
+        if (kind(entity) != Kind::vehicle || !world.registry.all_of<Cabin>(entity)) throw HostError(label(world, entity) + " is not a vehicle");
+        return entity;
+    }
+    // A list of persons as a script value, shared with an equal list made before.
+    Value list_of(const std::vector<Entity>& persons) {
+        std::vector<Handle> handles;
+        for (const Entity entity : persons) handles.push_back(handle_of(entity).handle);
+        auto found = std::ranges::find(person_lists, handles);
+        if (found == person_lists.end()) {
+            if (person_lists.size() == person_lists_per_world) throw HostError("more than " + std::to_string(person_lists_per_world) + " different lists of persons in one world");
+            found = person_lists.insert(person_lists.end(), std::move(handles));
+        }
+        const auto index = static_cast<std::uint32_t>(found - person_lists.begin());
+        return script::Object{person_list, Handle{person_list, index, part_generation()}};
+    }
+    // The persons a PersonList holds; a null list is empty.
+    const std::vector<Handle>& persons_in(const HostCall& call) const {
+        static const std::vector<Handle> none;
+        const Handle handle = std::get<script::Object>(call.self).handle;
+        return handle.type == 0 ? none : person_lists.at(handle.index);
     }
     // The areas an ActorList holds: the virtual objects of its name, in the map's order.
     std::vector<std::uint32_t> listed(const HostCall& call) const {
@@ -359,6 +471,18 @@ struct Session::State {
             try {
                 const content::E4pFile file = content::read_e4p(content::read_file(content::find_logical(roots, logical)));
                 collect_commands(file.root, "", read.commands);
+                read.role = integer_attribute(file.root, "Role");
+                read.task_type = integer_attribute(file.root, "TaskType");
+                read.passengers = integer_attribute(file.root, "NumPassengers").value_or(0);
+                read.transports = integer_attribute(file.root, "NumTransports").value_or(0);
+                read.doors = std::make_shared<const std::vector<Door>>(doors_of(file.root));
+                for (const content::E4pElement& group : file.root.children) {
+                    if (group.name != "animations") continue;
+                    for (const content::E4pElement& animation : group.children) {
+                        const content::E4pValue* name = animation.attribute("name");
+                        if (animation.name == "animation" && name && std::holds_alternative<std::string>(*name)) read.animations.push_back(std::get<std::string>(*name));
+                    }
+                }
                 try {
                     read.mover = content::mover_class(file);
                 } catch (const content::Error& error) {
@@ -398,6 +522,45 @@ struct Session::State {
         if (!read.told_class) note(world, "prototype " + logical + " gives no terrain class: " + read.class_error + "; it moves as class " + std::to_string(static_cast<int>(fallback)));
         read.told_class = true;
         return fallback;
+    }
+
+    // The vehicles Specs/vehicles.xml lists and the seats it gives them. Data alone holds the file,
+    // and a map loads without it.
+    void read_vehicle_spec() {
+        spec_seats.clear();
+        std::filesystem::path file;
+        try {
+            file = content::find_logical(roots, "mod:Specs/vehicles.xml");
+        } catch (const content::Error&) {
+            return;
+        }
+        try {
+            const content::XmlElement spec = content::read_xml(content::read_file(file));
+            for (const content::XmlElement& group : spec.children) {
+                for (const content::XmlElement& entry : group.children) {
+                    const std::string* prototype = entry.attribute("prototype");
+                    if (entry.name != "vehicle" || !prototype) continue;
+                    const auto seats = [&](std::string_view name) {
+                        const std::string* value = entry.attribute(name);
+                        return value ? std::atoi(value->c_str()) : 0;
+                    };
+                    spec_seats.try_emplace(lower(*prototype), seats("space"), seats("loadspace"));
+                }
+            }
+        } catch (const content::Error& error) {
+            note(world, std::string("vehicle spec not read: ") + error.what());
+        }
+    }
+
+    // A vehicle's seats and doors. Specs/vehicles.xml gives seats for the 29 vehicles it lists,
+    // whose prototypes in Data mostly hold none, RTW and NEF among them; any other vehicle takes
+    // its prototype's NumPassengers and NumTransports. Where both give them they agree but for
+    // DEKONP's passengers, 3 in the spec and 0 in the prototype (chosen, probe 30).
+    Cabin cabin_of(const std::string& logical) {
+        const Prototype& read = prototype_of(logical);
+        Cabin cabin{read.passengers, read.transports, false, read.doors, {}, {}};
+        if (const auto spec = spec_seats.find(lower(logical)); spec != spec_seats.end()) std::tie(cabin.passenger_seats, cabin.transport_seats) = spec->second;
+        return cabin;
     }
 
     // The boxes a prototype's router collisions name, none if it cannot be read.
@@ -511,6 +674,7 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
     clear(world);
     roots = std::move(search);
     heights = {map.height_columns, map.height_rows, map.heights};
+    read_vehicle_spec();
 
     // An object's commands are the map's list, or its prototype's when the map's is empty. In the
     // 12 placed objects of the base maps that have a list, the list replaces the prototype's;
@@ -523,6 +687,7 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
         const Kind kind = kind_of(placed.type);
         ++counts[static_cast<int>(kind)];
         const Entity entity = spawn(world, Identity{.kind = kind, .map_id = placed.id, .name = placed.name, .prototype = placed.prototype, .mover = {}}, placed.position, std::move(commands));
+        if (kind == Kind::vehicle) world.registry.emplace<Cabin>(entity, cabin_of(placed.prototype));
         placed_all.emplace_back(entity, &placed);
         if (kind == Kind::person || kind == Kind::vehicle) movers.emplace_back(entity, &placed);
         world.next_id = std::max(world.next_id, placed.id + 1);
@@ -658,6 +823,8 @@ void Session::State::unload_world() {
     person_shape.reset();
     vehicle_shape.reset();
     std::vector<std::string>().swap(actor_lists);
+    std::vector<std::vector<Handle>>().swap(person_lists);
+    spec_seats.clear();
     click.reset();
     paused = false;
     speed = 1;
@@ -676,6 +843,12 @@ void Session::State::register_host() {
     // Scripts reach virtual objects as Actors from an ActorList. No script names VirtualObject.
     virtual_object = host.add_class("VirtualObject", "Actor");
     actor_list = host.add_class("ActorList");
+    // A vehicle's passengers or transports as GetPassengers and GetTransports return them.
+    person_list = host.add_class("PersonList");
+    // Enumerations scripts declare variables and fields of: PushActionMove's door, and the
+    // vehicle type Install keeps.
+    host.add_enum("TargetPoint");
+    host.add_enum("VehicleType");
     command_script = host.add_class("CommandScript");
     mission_script = host.add_class("MissionScript");
     vector = host.add_struct("struct Vector { float x; float y; float z; };");
@@ -723,12 +896,23 @@ void Session::State::register_host() {
                                       std::pair{"TERRAIN_BOAT", content::MoverClass::boat}, std::pair{"TERRAIN_TRAFFIC", content::MoverClass::traffic}}) {
         host.add_constant(name, static_cast<std::int32_t>(mover));
     }
+    for (const auto& [name, type] : vehicle_types) host.add_constant(name, type);
+    for (std::size_t i = 0; i < std::size(target_names); ++i) host.add_constant(target_names[i], static_cast<std::int32_t>(i));
+    // A person's Role, the editor's Person Role: 1 on every civilian prototype, 2 on every person of
+    // a squad folder, 3 on Data's rebels and street racer, 5 on every animal; no prototype holds 4,
+    // which scripts set on persons in water (T08 item 3).
+    for (const auto& [name, role] : {std::pair{"ROLE_CIVILIAN", 1}, std::pair{"ROLE_SQUAD", 2}, std::pair{"ROLE_GANGSTER", 3}, std::pair{"ROLE_DROWNING", 4}, std::pair{"ROLE_ANIMAL", 5}}) {
+        host.add_constant(name, role);
+    }
+    // GetObjectType's values, this host's own: scripts compare them only by name.
+    enumeration(host, {"TYPE_OBJECT", "TYPE_HOUSE", "TYPE_OPEN_HOUSE", "TYPE_VEHICLE", "TYPE_PERSON"}, 1);
 
     host.alive = [this](const Handle& handle) {
         if (handle.type == command_script) return handle.index < commands.size() && handle.generation == part_generation();
         if (handle.type == mission_script) return handle.index < missions.size() && handle.generation == part_generation();
         if (handle.type == virtual_object) return world.navigation && handle.index < world.navigation->areas.size() && handle.generation == part_generation();
         if (handle.type == actor_list) return handle.index < actor_lists.size() && handle.generation == part_generation();
+        if (handle.type == person_list) return handle.index < person_lists.size() && handle.generation == part_generation();
         const Entity entity = entity_of(handle);
         return alive(world, entity) && type_of(kind(entity)) == handle.type;
     };
@@ -906,6 +1090,240 @@ void Session::State::register_host() {
         fields[0] = std::int32_t{MOVE_TO_POSITION};
         fields[1] = make_vector(call, *click);
         return result;
+    });
+
+    // The object model. Person p(Caller) and Vehicle v(Target) wrap the object a GameObject* or
+    // Actor* names when it is of that class. A wrapper of an object of another class, the floor
+    // or a virtual object is null, so that its IsValid() is false (chosen without evidence, probe
+    // 7). A wrapper of the same class or a base, as Actor a = v, copies the handle in the runtime.
+    const auto wrapper = [this](TypeId wanted) {
+        return [this, wanted](HostCall& call) -> Value {
+            const Handle handle = call.handle(0);
+            if (handle.type != person && handle.type != vehicle && handle.type != game_object) return script::Object{wanted, {}};
+            const bool fits = wanted == game_object || handle.type == wanted;
+            return script::Object{wanted, fits ? handle : Handle{}};
+        };
+    };
+    add("Person(Actor*)", wrapper(person));
+    add("Vehicle(Actor*)", wrapper(vehicle));
+    add("GameObject(Actor*)", wrapper(game_object));
+    // A null handle reaches the host; one the host deleted fails before it (probe 7).
+    add("bool Actor::IsValid()", [](HostCall& call) -> Value { return std::get<script::Object>(call.self).handle.type != 0; });
+    add("int Actor::GetID()", [this](HostCall& call) -> Value {
+        return static_cast<std::int32_t>(world.registry.get<Identity>(placed_at(std::get<script::Object>(call.self).handle, "the object")).map_id);
+    });
+    add("Vector Actor::GetPosition()", [this](HostCall& call) -> Value {
+        return make_vector(call, world.registry.get<Position>(placed_at(std::get<script::Object>(call.self).handle, "the object")).value);
+    });
+    add("int GameObject::GetObjectType()", [this](HostCall& call) -> Value {
+        // TYPE_OBJECT, TYPE_HOUSE, TYPE_OPEN_HOUSE, TYPE_VEHICLE and TYPE_PERSON, in the order of Kind.
+        return static_cast<std::int32_t>(kind(placed_at(std::get<script::Object>(call.self).handle, "the object")));
+    });
+    add("const char* GameObject::GetPrototypeFileName()", [this](HostCall& call) -> Value { return script::text(world.registry.get<Identity>(self(call)).prototype); });
+    add("void GameObject::AssignCommand(const char*)", [this](HostCall& call) -> Value {
+        assign_command(world, placed_at(std::get<script::Object>(call.self).handle, "the object"), call.text(0));
+        return {};
+    });
+    add("void GameObject::RemoveCommand(const char*)", [this](HostCall& call) -> Value {
+        remove_command(world, placed_at(std::get<script::Object>(call.self).handle, "the object"), call.text(0));
+        return {};
+    });
+    // The first action in the queue, started or pushed in this callback, by the engine's name for
+    // it, compared without case as one script writes EActionloadup (chosen without evidence,
+    // probe 10). No action of this world has the name of one it does not have, such as EActionCool.
+    add("bool GameObject::IsCurrentAction(const char*)", [this](HostCall& call) -> Value {
+        const auto* actions = world.registry.try_get<Actions>(self(call));
+        if (!actions) return false;
+        const std::string_view name = action_names[static_cast<int>(actions->queue.front().type)];
+        return !name.empty() && lower(name) == lower(call.text(0));
+    });
+    add("bool GameObject::HasObjectPath(Path*)", [this](HostCall& call) -> Value {
+        // No host call yields a Path, so only NULL reaches here: whether it follows any path.
+        const Entity entity = self(call);
+        return world.registry.all_of<PathFollow>(entity) && !world.registry.all_of<Inside>(entity);
+    });
+    add("int Person::GetRole()", [this](HostCall& call) -> Value {
+        const Identity& identity = world.registry.get<Identity>(self(call));
+        const Prototype& read = prototype_of(identity.prototype);
+        if (!read.role) throw HostError("prototype " + identity.prototype + " gives no Role" + (read.error.empty() ? "" : ": " + read.error));
+        return *read.role;
+    });
+    // Whether the prototype's animations element lists the name. Scripts ask only for "bark" and
+    // "attack", which dog and animal prototypes list; the adult animations persons share from
+    // Models/Persons/adult_anim.vmo are not looked at (chosen, probe 30).
+    add("bool GameObject::HasAnimation(const char*)", [this](HostCall& call) -> Value {
+        const Prototype& read = prototype_of(world.registry.get<Identity>(self(call)).prototype);
+        return std::ranges::find(read.animations, call.text(0)) != read.animations.end();
+    });
+    add("int Vehicle::GetVehicleType()", [this](HostCall& call) -> Value {
+        const Identity& identity = world.registry.get<Identity>(self(call));
+        const Prototype& read = prototype_of(identity.prototype);
+        if (!read.task_type) throw HostError("prototype " + identity.prototype + " gives no TaskType" + (read.error.empty() ? "" : ": " + read.error));
+        return *read.task_type;
+    });
+
+    // Questions both installed EnterCar scripts ask of every person or vehicle, about systems
+    // this world does not have yet. Each answers what this world holds: nothing here carries,
+    // leads or pulls a person, gives equipment, contaminates, damages or destroys, or switches a
+    // light, and a headless world has no keyboard. The map's per-object equipment, contamination,
+    // energy and light switches are not read; a vehicle's energy is the editor's default, 1000.
+    // The part of T08 item 3 or 4 that adds each system replaces its answer here.
+    add("bool Person::IsCarryingPerson()", [this](HostCall& call) -> Value {
+        self(call);
+        return false;
+    });
+    add("bool Person::IsLinkedWithPerson()", [this](HostCall& call) -> Value {
+        self(call);
+        return false;
+    });
+    add("bool Person::IsContaminated()", [this](HostCall& call) -> Value {
+        self(call);
+        return false;
+    });
+    add("bool GameObject::IsPulling()", [this](HostCall& call) -> Value {
+        self(call);
+        return false;
+    });
+    add("int GameObject::GetEquipment()", [this](HostCall& call) -> Value {
+        self(call);
+        return std::int32_t{0};
+    });
+    add("bool GameObject::IsBlueLightEnabled()", [this](HostCall& call) -> Value {
+        self(call);
+        return false;
+    });
+    add("bool Vehicle::IsLightOn()", [this](HostCall& call) -> Value {
+        self(call);
+        return false;
+    });
+    add("bool Vehicle::IsDestroyed()", [this](HostCall& call) -> Value {
+        self(call);
+        return false;
+    });
+    add("float Vehicle::GetEnergy()", [this](HostCall& call) -> Value {
+        self(call);
+        return 1000.0f;
+    });
+    add("float Vehicle::GetMaxEnergy()", [this](HostCall& call) -> Value {
+        self(call);
+        return 1000.0f;
+    });
+    for (const char* key : {"bool Input::PriorityKeyPressed()", "bool Input::LShiftPressed()", "bool Input::RShiftPressed()"}) {
+        add(key, [](HostCall&) -> Value { return false; });
+    }
+    // C's strcmp: negative, zero or positive, comparing bytes with case (chosen without evidence:
+    // scripts test only for 0, on prototype file names; probe 30).
+    add("int StrCompare(const char*, const char*)", [](HostCall& call) -> Value {
+        const int order = call.text(0).compare(call.text(1));
+        return std::int32_t{order < 0 ? -1 : order > 0 ? 1 : 0};
+    });
+
+    // Seats and occupants.
+    add("int Person::GetEnteredCarID()", [this](HostCall& call) -> Value {
+        const Inside* inside = world.registry.try_get<Inside>(self(call));
+        return inside ? static_cast<std::int32_t>(world.registry.get<Identity>(inside->vehicle).map_id) : std::int32_t{-1};
+    });
+    const auto cabin_of_self = [this](const HostCall& call) -> const Cabin& { return world.registry.get<Cabin>(vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle")); };
+    add("int Vehicle::GetNumPassengers()", [cabin_of_self](HostCall& call) -> Value { return static_cast<std::int32_t>(cabin_of_self(call).passengers.size()); });
+    add("int Vehicle::GetNumTransported()", [cabin_of_self](HostCall& call) -> Value { return static_cast<std::int32_t>(cabin_of_self(call).transports.size()); });
+    add("int Vehicle::GetFreePassengers()", [cabin_of_self](HostCall& call) -> Value {
+        const Cabin& cabin = cabin_of_self(call);
+        return cabin.passenger_seats - static_cast<std::int32_t>(cabin.passengers.size());
+    });
+    add("int Vehicle::GetFreeTransports()", [cabin_of_self](HostCall& call) -> Value {
+        const Cabin& cabin = cabin_of_self(call);
+        return cabin.transport_seats - static_cast<std::int32_t>(cabin.transports.size());
+    });
+    // A list holds the persons seated when it was asked for, in the order they got in (chosen
+    // without evidence, probe 30).
+    add("PersonList Vehicle::GetPassengers()", [this, cabin_of_self](HostCall& call) -> Value { return list_of(cabin_of_self(call).passengers); });
+    add("PersonList Vehicle::GetTransports()", [this, cabin_of_self](HostCall& call) -> Value { return list_of(cabin_of_self(call).transports); });
+    add("int PersonList::GetNumPersons()", [this](HostCall& call) -> Value { return static_cast<std::int32_t>(persons_in(call).size()); });
+    // A person deleted since the list was made is a handle that fails when used.
+    add("Person* PersonList::GetPerson(int)", [this](HostCall& call) -> Value {
+        const std::vector<Handle>& persons = persons_in(call);
+        const std::int32_t i = call.integer(0);
+        if (i < 0 || static_cast<std::size_t>(i) >= persons.size()) throw HostError("person " + std::to_string(i) + " of a list of " + std::to_string(persons.size()));
+        return script::Object{person, persons[static_cast<std::size_t>(i)]};
+    });
+    // Scripts seat persons at once, as dispatch commands do after creating a car and its crew:
+    // no door, no distance, no action. A full vehicle fails the call.
+    for (const bool transport : {false, true}) {
+        const std::string noun = transport ? "Transport" : "Passenger";
+        add("void Vehicle::Add" + noun + "(Person*)", [this, transport](HostCall& call) -> Value {
+            const Entity car = vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle");
+            const Entity person = placed_at(call.handle(0), "the person");
+            if (const std::string refused = seat_refusal(world, person, car, transport); !refused.empty()) throw HostError(refused);
+            seat(world, person, car, transport, transport ? "AddTransport" : "AddPassenger");
+            return {};
+        });
+        add("void Vehicle::Remove" + noun + "(Person*)", [this, transport](HostCall& call) -> Value {
+            const Entity car = vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle");
+            const Entity person = placed_at(call.handle(0), "the person");
+            const Inside* inside = world.registry.try_get<Inside>(person);
+            if (!inside || inside->vehicle != car || inside->transport != transport) throw HostError(label(world, person) + " is not a " + (transport ? "transport" : "passenger") + " of " + label(world, car));
+            unseat(world, person, transport ? "RemoveTransport" : "RemovePassenger");
+            return {};
+        });
+        add("void Vehicle::SetMax" + noun + "s(int)", [this, transport](HostCall& call) -> Value {
+            try {
+                set_seats(world, vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle"), transport, call.integer(0));
+            } catch (const std::invalid_argument& error) {
+                throw HostError(error.what());
+            }
+            return {};
+        });
+    }
+    // Data's EnterCar asks it whether to offer the command. Its commented-out former body tested
+    // the person's type against free vehicles of the kinds it may enter; here, a person outside
+    // any vehicle while some vehicle has a free passenger seat (chosen without evidence, probe 30).
+    add("bool Commands::IsEnterCarPossible(GameObject*)", [this](HostCall& call) -> Value {
+        const Entity caller = placed_at(call.handle(0), "the caller");
+        if (kind(caller) != Kind::person || world.registry.all_of<Inside>(caller)) return false;
+        for (const Entity entity : world.spawned) {
+            const Cabin* cabin = world.registry.try_get<Cabin>(entity);
+            if (cabin && static_cast<std::int64_t>(cabin->passengers.size()) < cabin->passenger_seats) return true;
+        }
+        return false;
+    });
+
+    // Actions of getting in and out, as the installed EnterCar and EmptyCar push them.
+    add("void GameObject::PushActionMove(int, Actor*, TargetPoint)", [this](HostCall& call) -> Value {
+        const Entity entity = self(call);
+        if (kind(entity) != Kind::person && kind(entity) != Kind::vehicle) throw HostError(label(world, entity) + " cannot move");
+        const Entity target = placed_at(call.handle(1), "the target");
+        if (kind(target) != Kind::vehicle) throw HostError("a move to a target point of " + label(world, target) + " is not implemented, only to a vehicle's door");
+        const std::int32_t point = call.integer(2);
+        DoorKind door = DoorKind::any;
+        if (point == target_value("TARGET_PASSENGERDOOR")) door = DoorKind::passenger;
+        else if (point == target_value("TARGET_REARDOOR")) door = DoorKind::rear;
+        else if (point == target_value("TARGET_EQUIPMENTDOOR")) door = DoorKind::equipment;
+        else if (point != target_value("TARGET_ANY")) throw HostError("target point " + std::to_string(point) + " of a vehicle is not implemented");
+        push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::move, .object = target, .object_label = label(world, target), .door = door});
+        return {};
+    });
+    add("void GameObject::PushActionTurnTo(int, Actor*)", [this](HostCall& call) -> Value {
+        const Entity entity = self(call);
+        if (kind(entity) != Kind::person && kind(entity) != Kind::vehicle) throw HostError(label(world, entity) + " cannot turn");
+        const Entity target = placed_at(call.handle(1), "the target");
+        push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::turn, .object = target, .object_label = label(world, target)});
+        return {};
+    });
+    add("void GameObject::PushActionEnterCar(int, Actor*)", [this](HostCall& call) -> Value {
+        const Entity entity = self(call);
+        if (kind(entity) != Kind::person) throw HostError(label(world, entity) + " is not a person");
+        const Entity car = vehicle_at(call.handle(1), "the target");
+        push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::enter, .object = car, .object_label = label(world, car)});
+        return {};
+    });
+    // The second argument, the vehicle itself in EmptyCar, is kept and printed; whether the
+    // original uses it is not known (probe 30).
+    add("void GameObject::PushActionLeaveCar(int, Actor*)", [this](HostCall& call) -> Value {
+        const Entity entity = self(call);
+        if (kind(entity) != Kind::person) throw HostError(label(world, entity) + " is not a person");
+        const Entity by = object_at(call.handle(1), "the target");
+        push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::leave, .object = by, .object_label = label(world, by)});
+        return {};
     });
 
     // Timers belong to the mission (Appendix C lists them under Mission).
@@ -1251,6 +1669,11 @@ std::string Session::State::target(const Handle& handle) const {
     if (handle.type == mission_script) return "mission " + std::to_string(handle.index);
     if (handle.type == virtual_object) return "area " + std::to_string(handle.index);
     if (handle.type == actor_list) return "actor list '" + actor_lists[handle.index] + "'";
+    if (handle.type == person_list) {
+        std::string list = "person list [";
+        for (const Handle& person : person_lists[handle.index]) list += (list.ends_with("[") ? "" : " ") + target(person);
+        return list + "]";
+    }
     return "spawn " + std::to_string(world.registry.get<Identity>(entity_of(handle)).spawn);
 }
 
@@ -1295,11 +1718,21 @@ std::string Session::capture() const {
                identity.prototype + "' at " + bits(registry.get<Position>(entity).value);
         if (identity.mover) out += " class " + std::to_string(static_cast<int>(*identity.mover));
         if (const auto* faces = registry.try_get<Faces>(entity)) out += " facing " + bits(faces->value[0]) + " " + bits(faces->value[1]);
+        if (const auto* inside = registry.try_get<Inside>(entity)) out += " inside " + spawn_of(inside->vehicle) + (inside->transport ? " transport" : " passenger");
+        const auto* cabin = registry.try_get<Cabin>(entity);
+        if (cabin && cabin->set) out += " seats " + std::to_string(cabin->passenger_seats) + " " + std::to_string(cabin->transport_seats);
         if (const auto* commands = registry.try_get<Commands>(entity)) {
             out += " commands";
             for (const std::string& name : commands->names) out += " '" + name + "'";
         }
         out += "\n";
+        if (cabin && (!cabin->passengers.empty() || !cabin->transports.empty())) {
+            out += "  occupants passengers";
+            for (const Entity occupant : cabin->passengers) out += " " + spawn_of(occupant);
+            out += " transports";
+            for (const Entity occupant : cabin->transports) out += " " + spawn_of(occupant);
+            out += "\n";
+        }
         if (const auto* waiting = registry.try_get<Waiting>(entity)) {
             out += "  waiting behind " + (waiting->behind ? spawn_of(*waiting->behind) : std::string("none")) + " since " + std::to_string(waiting->since_ms) + " through";
             for (const Entity other : waiting->through) out += " " + spawn_of(other);
@@ -1312,12 +1745,18 @@ std::string Session::capture() const {
             for (const Action& action : actions->queue) {
                 out += "  action " + std::to_string(action.id);
                 switch (action.type) {
-                case Action::Type::move: out += " move to " + bits(action.target) + (action.flag ? " flag true" : " flag false"); break;
+                case Action::Type::move:
+                    out += " move to " + bits(action.target) + (action.flag ? " flag true" : " flag false");
+                    if (action.door) out += " door " + std::to_string(static_cast<int>(*action.door)) + " of " + spawn_of(action.object);
+                    break;
                 case Action::Type::wait: out += " wait " + std::to_string(action.remaining_ms); break;
                 case Action::Type::execute:
                     out += " execute '" + action.command + "' target " + spawn_of(action.object) + " child " + std::to_string(action.child) + (action.flag ? " flag true" : " flag false");
                     break;
                 case Action::Type::delete_owner: out += " delete owner"; break;
+                case Action::Type::enter: out += " enter " + spawn_of(action.object); break;
+                case Action::Type::leave: out += " leave by " + spawn_of(action.object); break;
+                case Action::Type::turn: out += " turn toward " + spawn_of(action.object); break;
                 }
                 if (action.started) out += " started " + std::to_string(action.started_ms) + " from " + bits(action.from);
                 if (action.route && !action.route->via.empty()) {

@@ -82,20 +82,35 @@ enum class Insert : std::uint8_t { newlist, append, insert, insert_after_first, 
 enum class Entity : std::uint64_t {};
 using Registry = entt::basic_registry<Entity>;
 
+// Which of a vehicle's doors a person makes for: the scripts' TargetPoint values TARGET_ANY,
+// TARGET_PASSENGERDOOR, TARGET_REARDOOR and TARGET_EQUIPMENTDOOR (door_point says which door).
+enum class DoorKind : std::uint8_t { any, passenger, rear, equipment };
+
+// A door of a vehicle's prototype: its Door element's ActionType and the door child's position in
+// the vehicle's model.
+struct Door {
+    std::int32_t action = 0;
+    Vec3 position{};
+};
+
 struct Action {
-    // execute and delete_owner end as they start: execute issues its command, which runs with the
-    // commands of that tick boundary, and delete_owner deletes the object.
-    enum class Type : std::uint8_t { move, wait, execute, delete_owner };
+    // execute, delete_owner, enter, leave and turn end as they start: execute issues its command,
+    // which runs with the commands of that tick boundary; delete_owner deletes the object; enter
+    // seats it in a vehicle, leave puts it out of one, turn turns it to face an object.
+    enum class Type : std::uint8_t { move, wait, execute, delete_owner, enter, leave, turn };
     std::uint32_t id = 0;  // In push order, from 1.
     Type type = Type::wait;
     Vec3 target{};                 // A move's destination.
     bool flag = false;             // A move's third argument or an execute's fifth, whose meanings are unknown.
     std::int64_t remaining_ms = 0;  // What a wait has left to run.
-    // What an execute runs: the command, its target and childID.
+    // What an execute runs: the command, its target and childID. Also the object an enter, leave,
+    // turn or a move to a door names.
     std::string command;
     Entity object{};
     std::string object_label;  // For the trace, should the target be deleted first.
     std::int32_t child = 0;
+    // A move to a vehicle's door: which door. Its target is found when it starts.
+    std::optional<DoorKind> door;
     bool started = false;
     std::int64_t started_ms = 0;
     Vec3 from{};  // Where a move started.
@@ -149,6 +164,22 @@ struct Waiting {
     std::int64_t since_ms = 0;
     std::vector<Entity> through;  // In the order it began to go through them.
 };
+// A vehicle's seats and who sits in them, each list in the order they got in. The session sets
+// the seats from Specs/vehicles.xml for a vehicle it lists and otherwise from the prototype's
+// NumPassengers and NumTransports; scripts change them (set).
+struct Cabin {
+    std::int32_t passenger_seats = 0, transport_seats = 0;
+    bool set = false;  // Changed by a script, and so written in the capture.
+    std::shared_ptr<const std::vector<Door>> doors;
+    std::vector<Entity> passengers, transports;
+};
+// A person inside a vehicle, as a passenger or a transport: not on the map, standing where the
+// vehicle stands, in no trigger, met by no mover, following no path.
+struct Inside {
+    Entity vehicle{};
+    bool transport = false;
+};
+
 // A person or vehicle following the path the map gives it, while its action queue is empty.
 struct PathFollow {
     std::uint32_t path = 0;  // Into Navigation::paths.
@@ -178,6 +209,8 @@ struct Saved {
     Position position;
     std::optional<Commands> commands;
     std::optional<Actions> actions;
+    std::optional<Cabin> cabin;
+    std::optional<Inside> inside;
 };
 
 // What a script callback changed, so that a callback that fails can be undone. Spawn, action and
@@ -244,6 +277,12 @@ struct World {
     // How long a mover waits behind one that stands, with no orders and no path, before it goes
     // through it. Chosen without evidence (probe 27).
     std::int64_t stand_ms = 5000;
+    // How far out from a door, in map units, a person stands to get in or out: a person's radius
+    // and the contact gap. Chosen without evidence (probe 30).
+    float door_clearance = 40;
+    // How near, in map units in x and y, a person must stand to a door it may use for its enter
+    // action to seat it. Chosen without evidence (probe 30).
+    float enter_reach = 100;
     // Whether triggers test a mover's shape rather than its origin (in_trigger). Kept across loads.
     bool trigger_shapes = false;
     RouteCounts routes;
@@ -280,7 +319,9 @@ Entity spawn(World& world, Identity identity, Vec3 position, std::vector<std::st
 void embody(World& world, Entity entity, std::uint32_t shape, const std::array<float, 9>& rotation);
 // Deletes an entity with its actions, each traced as removed, and discards its route if one is
 // asked for. Its handle fails from then on. Inside a callback its slot stays taken until the
-// callback is kept (Removed).
+// callback is kept (Removed). An occupant leaves its seat; a vehicle's occupants are deleted with
+// it, passengers then transports, each in the order they got in, so a vehicle leaving the map at
+// a path's end takes them along (chosen without evidence, probe 30).
 void remove_object(World& world, Entity entity);
 // Whether an entity is in the world: valid, and not deleted by the callback running.
 bool alive(const World& world, Entity entity);
@@ -295,8 +336,14 @@ void note(World& world, std::string_view line);
 // inserting in front of one suspends it until it is first again.
 void push(World& world, Entity entity, Insert mode, Action action);
 // Starts the first action of each entity that has one waiting, in spawn order. A move asks for
-// its route. An execute or delete_owner ends as it starts, and the next action starts after it.
-// The pass covers the entities alive when it begins; one deleted during it is skipped.
+// its route; a move to a vehicle's door first finds its target with door_point, nearest the
+// mover, and a move of an occupant, or to a door of a vehicle deleted since, fails at once. An
+// execute, delete_owner, enter, leave or turn ends as it starts, and the next action starts after
+// it. An enter seats its person as a passenger unless seat_refusal refuses, the vehicle is moving,
+// or the person stands farther than enter_reach from every door point of the vehicle, each traced.
+// A leave puts out an occupant (unseat) and does nothing but trace for anyone else. A turn faces
+// its object (Faces). The pass covers the entities alive when it begins; one deleted during it is
+// skipped.
 void settle(World& world);
 // Applies the routes asked for at the last tick boundary, entities in spawn order, waiting for
 // each job that has not finished. A route asked for before the topology changed is discarded with
@@ -306,9 +353,10 @@ void settle(World& world);
 // where it is.
 std::size_t apply_routes(World& world);
 // Moves and waits progress to the world's time, and those done finish and are removed; an
-// object with no action follows its path. Entities in spawn order, each mover's body following it
-// before the next entity's turn; an object reaching the open end of a path that deletes is
-// deleted.
+// object with no action follows its path, unless it is inside a vehicle. Entities in spawn order,
+// each mover's body following it before the next entity's turn, an object that has a facing
+// turning to the way it went, and a vehicle's occupants standing where it stands; an object
+// reaching the open end of a path that deletes is deleted.
 //
 // Contact, on a map with a collision world, for a mover on a route over streets or ground or on a
 // path (a straight move, as a helicopter's, goes through): its shape, a vehicle's turned to the way
@@ -328,6 +376,35 @@ std::size_t apply_routes(World& world);
 // MCC_HALT_CONTINUE; the shapes, the sweep, the gap, the ring and the wait behind a standing mover
 // are chosen without evidence (probe 27).
 void advance(World& world);
+
+// Vehicles, seats and doors. A person gets in as a passenger or a transport, each taking a seat of
+// its kind. Getting in or out is traced; occupants keep the order they got in.
+//
+// Where a person stands to use a door of a kind: beside a door of the vehicle's prototype whose
+// ActionType the kind names (2 the passenger door, 3 the rear door, 1 the equipment door, any for
+// any), turned with the vehicle, door_clearance out from its side, or from its end for a door on
+// the model's centre line; the one nearest near if given, else the first in the prototype's order.
+// Without a door of the kind, any door; without any door, door_clearance beyond the vehicles'
+// walking radius left of the vehicle's origin (all chosen without evidence, probe 30).
+Vec3 door_point(const World& world, Entity vehicle, DoorKind kind, std::optional<Vec3> near = {});
+// Whether a vehicle is on its way: a move of its has started, or it follows a path while idle.
+bool moving(const World& world, Entity vehicle);
+// Why a person cannot get into a vehicle now as a passenger or a transport, or nothing: it is not
+// a person, is inside a vehicle already, the vehicle is no vehicle, or has no free seat of the kind.
+std::string seat_refusal(const World& world, Entity person, Entity vehicle, bool transport);
+// Seats a person, who must pass seat_refusal: it leaves every trigger at the next check, its body
+// meets no mover, it stands where the vehicle stands, and how is traced.
+void seat(World& world, Entity person, Entity vehicle, bool transport, std::string_view how);
+// Puts an occupant out beside its vehicle's passenger door, or a transport its rear door, with
+// door_point's first door of the kind.
+void unseat(World& world, Entity person, std::string_view how);
+// Sets a vehicle's passenger or transport seats, traced. Throws std::invalid_argument for fewer
+// seats than persons seated or below 0.
+void set_seats(World& world, Entity vehicle, bool transport, std::int32_t seats);
+// Gives an object a command it does not hold, or takes one away, names compared without case;
+// either is traced, also when it changes nothing.
+void assign_command(World& world, Entity entity, std::string_view command);
+void remove_command(World& world, Entity entity, std::string_view command);
 
 // Sets the terrain of an area (an index into the navigation's areas) or the class of an object,
 // with a trace line. Either bumps the topology, so routes asked for before are asked for again.
@@ -353,7 +430,9 @@ bool in_trigger(const World& world, const Trigger& trigger, Entity entity);
 // nobody is reported entering or leaving.
 void set_trigger_shapes(World& world, bool shapes);
 // For each trigger in map order, then each person and vehicle in spawn order, compares where the
-// object stands with where it stood at the last check. One that has come inside is traced and
+// object stands with where it stood at the last check; a person inside a vehicle is inside no
+// trigger, so one that gets in leaves at the next check and one that gets out may enter (chosen
+// without evidence, probe 30). One that has come inside is traced and
 // passed to entered, which may run a callback; one that has gone out is traced. The pass covers
 // the entities alive when it begins: one deleted during it is skipped, one spawned during it
 // waits for the next check.
