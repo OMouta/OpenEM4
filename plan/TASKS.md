@@ -1453,8 +1453,8 @@ Not done:
 
 - The comparison with the original: probes 30 and 31.
 - The vehicle browser and HUD (T09); `SEND` to the assembly point without a target, sending several of a type, choosing crew, buying and selling at the freeplay base, upgrade levels; `sendmode`; helicopters' landing; transevac.
-- `UpdatePlacement`, `SetRotation`, `FindFreePosition`, `Hide`, `PushActionShowHide`, `SetObjectsSelectable`, `PushActionPutInBase`, and the `GameObjectList` constructor and `Game::GetGameObjects`, which LA's dispatch commands need after `IsEquipped`.
-- A person's return to base.
+- `UpdatePlacement`, `SetRotation`, `FindFreePosition`, `Hide`, `PushActionShowHide`, `SetObjectsSelectable`, `PushActionPutInBase`, and the `GameObjectList` constructor and `Game::GetGameObjects`, which LA's dispatch commands need after `IsEquipped`. Done in the block on unit host calls below.
+- A person's return to base. Still open after the block on unit host calls below: no Data person holds `GoHome`.
 - macOS, confirmed at `185d83f`: the hosted run builds these commits and passes, and on the M5 Air `m01 dispatch` and `Data freeplay dispatch` give the Windows digests. `LA freeplay dispatch` needs LA Mod and was not run there.
 
 What part (c) needs for its three scenarios, replacing part (a)'s list for (c):
@@ -1652,8 +1652,8 @@ Corrected earlier statements: part (a)'s "Equipment, life, injury and contaminat
 What remains of T08 item 3:
 
 - The comparison with the original: probes 30 to 34.
-- The map's per-person equipment bits, contamination, the gangster behaviour block, and bit 1 of the injured byte, not read.
-- Firefighters carrying with `PickUp` and `Drop`, `UnloadPerson`, houses (`EnterHouse`, `OpenHouse` functions), towing, dogs, the crane and the other uses of equipment; LA's scripted medical and police commands (`LAHeal`, `VcmdToHospital`, `VcmdToPoliceStation`) and LA's `GoHome`, which need `IsCollidingWithVirtualObject` and lights; gangsters that flee or fight; injuring anyone at run time.
+- The map's per-person equipment bits, contamination, the gangster behaviour block, and bit 1 of the injured byte, not read. Since the block on unit host calls below, bit 1 of the injured byte and two equipment bits are read.
+- Firefighters carrying with `PickUp` and `Drop`, `UnloadPerson` (done in the block on unit host calls below), houses (`EnterHouse`, `OpenHouse` functions), towing, dogs, the crane and the other uses of equipment; LA's scripted medical and police commands (`LAHeal`, `VcmdToHospital`, `VcmdToPoliceStation`) and LA's `GoHome`, which need `IsCollidingWithVirtualObject` and lights; gangsters that flee or fight; injuring anyone at run time (done in item 4's block on script calls).
 - macOS, confirmed at `185d83f`: the hosted run builds these commits and passes, and on the M5 Air `m15 medical handoff`, `m03 arrest and transport` and `Data freeplay rescue` give the Windows digests.
 
 What T08 item 4, fire, finds in place: persons have health and life, an injured flag, a drain that kills and treatment that stops it, and `IsWoundedSquad` reading health below 1000, so damage from fire can lower health, injure (with `INJUREREASON_FIRE`) and drain life through the same `Traits`; objects carry the map's flags, where `OF_COOLABLE` and the burning and destroyed states have no established bit yet and `IsFlagSet` fails for them (corrected in item 4: `OF_COOLABLE` is 0x80, and the scripts name no flag for burning or destroyed); the four tools of the fire service, extinguisher, hose, axe and chain saw, are held and given by flag, but only the shears' use is implemented, so extinguishing needs `PushActionUseEquipment` for the extinguisher and hose; `IsDestroyed`, `GetEnergy` and `GetMaxEnergy` still answer whole vehicles; `IsInsideWater` answers false; the person record's `INJUREREASON_` value is read but the constants' values are this host's own.
@@ -1922,6 +1922,60 @@ Still open:
 - `FireObject::GetEnergy`, `HasNamePrefix` and `SetEnergy`, which d03 asks on a scale the files do not give. `SetFireObjectBurning` is registered on `GameObject`; mission 18 calls it on an `OpenHouse`, whose constructor is not registered.
 - The manual's 35 counters of objects and persons; `Injure` with an amount; the blast, wrecks and contamination of an explosion.
 - `HasName`, which mission 15's `OnStartBurning` now reaches.
+
+The T08 checkbox stays open.
+
+**Item 3, macOS: unit host calls, picking up, and the map's pistols, rifles and dead.** The sources were Data's scripts and 28 maps, the editor's `TraitsEditor_Person.xml`, the inventory's Appendix C, and a throwaway copy of the map reader outside the repository that prints each person record's equipment u32 and injured byte. Revision `2de764f`, macOS ARM64, Apple Clang 21, the M5 Air; not run on Windows, and LA Mod not run. `ctest --preset native` passes, 195 of 212 cases with 17 skipped; with `OPENEM4_GAME_DATA` set, 204 of 212 pass and the 8 that need LA Mod skip.
+
+What the files show:
+
+- The person record's equipment u32. Of the 3,602 persons Data's 28 maps place, 77 hold one bit: 0x80 on 29, 0x40 on 16, 0x80000 on 13, 0x10000 on 10, 0x40000 on 6, and 0x20000, 0x4000 and 0x2000 on one each. 0x40 is on m06's guard group, m18's outside guards, d01's town rebels, two of m15's soldiers and six of m20's 13 marauders, three of seven named `marauder_a` and three of six `marauder_b`; mission 20 counts at load the marauders whose `GetEquipment()` is `EQUIP_PISTOL` as those with a gun. 0x80 is on d01's other rebels, m06's sniper group, m15's terrorists and six soldiers, and the tutorial's sharpshooter; mission 6 gives its snipers `EQUIP_RIFLE` again before they shoot. 0x80000 is on press reporters and three civilians, 0x2000 on the tutorial's engineer and 0x20000 on its scout. The traits dialog lists an `Equipment` droplist but not its items. Read: 0x40 the pistol, 0x80 the rifle; the six other bits are not established.
+- Bit 1 of the injured byte is set on exactly the 69 persons of Data's maps whose life is 0: 62 doves and a deer on the Deluxe freeplay map, four civilians on d02 named `dead01` to `dead04`, and two on m06; each has bit 0 too. Read: dead.
+- `Game::GetGameObjects` (165 Data calls) takes a name in 91% and nothing in 6%, the latter in seven missions' `Start`; d02 passes `ACTOR_PERSON` and d03 `TYPE_PERSON`, two families for one argument. The `GameObjectList` constructor takes a name (49); mission 1 finds its hydrants with `GetGameObjectsWithPrefix`.
+- `Hide` (216 Data calls), `Show` (115) and `IsHidden` (27); mission 9 hides and shows an object in turn with `PushActionShowHide`. `SetRotation` (20): nine values in mission 4, another object's rotation (`SetRotation(&other)`) in missions 13 and d03. `UpdatePlacement` (5) on mission 13's sunk cars. `FindFreePosition` (3): mission 19 places squad members it moves with a radius of 100, mission 8 a barrel's start with 200, writing the position back through its reference. `Game::SetObjectsSelectable` (32): all in the tutorial, off while a hint shows and on after. `PushActionPutInBase`: 9 calls, none in Data.
+- Picking up. Data's `PickUp` lets a person pick up only a dead animal with `OF_PULLABLE`, the fire boat a drowning person while it has a free transport seat, or flotsam, and the bulldozer its load; `Drop` is offered while `IsCarryingObjects`; `UnloadPerson` puts down the person carried. Mission 1 unloads a patient that is not classified when its team is sent into a car; missions 9 and 20 have their marauders drop their loot.
+- Returning a person to base: no Data person prototype holds `GoHome`, which 28 Data vehicle prototypes hold, and Data's `GoHome` takes only vehicles. Only mods send persons home; not implemented.
+
+What the world does now:
+
+- `read_e4m` returns a person's equipment bits and dead flag. A placed person with 0x40 holds a pistol, with 0x80 a rifle (`person_tool`), and one the map has dead is dead and injured from load. `EQUIP_PISTOL` and `EQUIP_RIFLE` name the two tools, so `SetEquipment` takes them; no vehicle or object gives them. The capture writes them as tools 9 and 10.
+- `Game::GetGameObjects()`, `GetGameObjects(const char*)`, `GetGameObjectsWithPrefix(const char*)` and `GameObjectList(const char*)` list the objects on the map, by name or prefix without case, in spawn order, the floor in none. The form taking an int is not registered.
+- `Actor::Hide`, `Show`, `GameObject::IsHidden` and `PushActionShowHide(int, bool)` hide and show an object, traced and written in the capture as `hidden`; nothing else follows from it.
+- `SetRotation` with nine values gives an object the facing they give, the model x axis seen from above, as a turn does, its body turned with it; with another object, that object's facing, failing for one that has none. `UpdatePlacement` puts an object on the ground where it stands.
+- `Game::FindFreePosition(GameObject*, Vector&, float)` tries a square grid round the point, twice the object's walking radius apart, nearest first and then row by row; a point counts where the walkable ground of the object's kind lies within half a step of it, within the radius of the point asked, and no person or vehicle outside a vehicle stands within the two walking radii. It writes the first such point and returns true, else leaves the point and returns false. Without walkable ground every point is ground. `nearest_walkable` in `walk.cpp` is Detour's nearest polygon.
+- `Game::SetObjectsSelectable(false)` refuses every selection, by the player or a script, until it is turned on again; the objects selected stay selected; the capture writes `objects not selectable`.
+- `PushActionPutInBase` sends a person or vehicle off the map at the next boundary, as a vehicle that reached its exit leaves: `OnMissionLeft` for it and its occupants, then deleted with them.
+- `PushActionPickUp(int, Actor*)` makes a person pick up a person as lifting does; a vehicle takes a person within reach into a free transport seat; picking up anything but a person fails the call. `PushActionDrop` and `PushActionUnloadPerson` put down the person carried where the holder stands. `IsCarryingAnything` and `IsCarryingObjects` are true for a person carrying someone, as only persons are carried here. `IsCurrentAction` names `EActionShowHide`, `EActionPickUp`, `EActionDrop` and `EActionUnloadPerson`.
+- A failed callback undoes hiding, facings and whether objects are selectable, as it undoes the rest.
+
+Tests, authored only: object lists by name, case, prefix and all; hiding, showing, and hiding for a second by actions; turning to face y and copying a facing that is not there; placing a crate 500 up and back on the ground; a callback that turned, hid and locked selection and then failed, undone to the byte; `FindFreePosition` finding the point 40 south of a person standing on the point asked for and none within 10; Detour's nearest walkable point to a point inside a wall, beside the wall, and none within 30; selection refused while locked and taken after; a van put in base leaving with its passenger, `OnMissionLeft` twice; picking up, dropping and unloading, a boat taking a person into its one transport seat and refusing a second; a pistol, a rifle and an unestablished bit from the map, a person dead from load who does not die again, and `SetEquipment(EQUIP_PISTOL)`. Item 3 (c)'s equipment test now fails `EQUIP_BOTTLE` where it failed `EQUIP_PISTOL`.
+
+Digests, at `2de764f` on the M5 Air, unframed on the default 9 workers, with `--workers 0`, `--frames 144 --workers 1` and `--frames irregular --speed 2 --workers 2`: 17 Data scenarios give their recorded digests in all four, and two changed, the same in all four:
+
+| Scenario | Digest before | Digest | Capture bytes |
+|---|---|---|---:|
+| Tutorial `EnterCar`, Data | `c2f7bafabf6b6b52` | `0503fce39a2c316d` | 348,113 |
+| m15 medical handoff | `5905e78455f573fe` | `be2c46db2d3802ba` | 332,977 |
+
+Why, from captures of the starting revision `e9a52b7` and of `2de764f` written by a temporary change to `--run` that was not committed, compared line by line: the tutorial's sharpshooter's entity line gains ` tool 10`, 8 bytes; on m15 two soldiers gain ` tool 9` and six soldiers and four terrorists ` tool 10`, 94 bytes. No other capture line changes, and of the 19 traces only m15's differs, by item 4's change to mission 15's `OnStartBurning`.
+
+Missions, loaded with their maps for 10 s: mission 2 and 13's `Start` now run past `GetGameObjects` and stop at `GameObject::HasName`; mission 19's stops at `ActorList::GetActor(0)` of an empty list, as it asks `GetActors` for its trigger `NAME_TRIGGER_ENTER`; d02's at `HasNamePrefix`; 17's still at a `VehicleList` field.
+
+Chosen without evidence, each marked in the code; probe 38 added to [inventory section 8](OpenEM4-Script-Inventory.md):
+
+- 0x80 as the rifle; the other six bits not read.
+- Object lists by name and prefix without case, in spawn order, without the floor; the int form left unregistered.
+- Hiding changing nothing else; `SetRotation` keeping only the facing, and failing to copy an object without one; `UpdatePlacement` putting an object on the ground.
+- `FindFreePosition`'s grid, spacing, order, ground test and mover test.
+- `SetObjectsSelectable` refusing scripts' selections too and keeping the selection.
+- `PushActionPutInBase` leaving at the next boundary as a return does; picking up as lifting, and a vehicle's into a transport seat; dropping and unloading the person carried; carrying objects as carrying a person.
+
+Still open:
+
+- The comparison with the original: probe 38.
+- A person's return to base, which only mods use.
+- Mission 19 takes a trigger from `Game::GetActors`, so actor lists hold triggers as well as virtual objects (probe 22); they do not here.
+- `HasName` and `HasNamePrefix`, where missions 2, 13, 15 and d02 now stop; `GetGameObjects(int)`; the six other equipment bits.
 
 The T08 checkbox stays open.
 
