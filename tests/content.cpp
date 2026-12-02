@@ -2262,6 +2262,121 @@ TEST_CASE("An uncompressed image reads as red, green, blue and alpha, with or wi
     REQUIRE_THROWS_WITH(content::read_dds(image(32, 0x40, 0).data), ContainsSubstring("of 32 bits is not supported"));
 }
 
+namespace {
+// A JPEG image written for these tests: 16 by 16 pixels in four blocks of 8 by 8, each of one
+// level per component, so that each block holds only its first coefficient, 8 times the level
+// less 128. The quantization table is all ones. Its Huffman tables code that coefficient's
+// difference category in four bits, the end of a block as 00 and, for progressive scans, a run
+// of 4 or more blocks without coefficients as 01. A progressive image sends the first
+// coefficients in one scan and then each component's empty rest as one such run.
+Bytes jpeg_image(std::size_t components, bool progressive) {
+    constexpr std::array<std::array<int, 4>, 3> levels{{{128, 136, 120, 144}, {128, 132, 124, 128}, {128, 124, 132, 128}}};
+    Bytes file;
+    const auto marker = [&](std::uint8_t code, std::size_t length) { file.u8(0xFF).u8(code).u8(static_cast<std::uint8_t>(length >> 8)).u8(static_cast<std::uint8_t>(length)); };
+    file.u8(0xFF).u8(0xD8);
+    marker(0xDB, 67);
+    file.u8(0).raw(std::string(64, '\x01'));
+    marker(progressive ? 0xC2 : 0xC0, 8 + 3 * components);
+    file.u8(8).u8(0).u8(16).u8(0).u8(16).u8(static_cast<std::uint8_t>(components));
+    for (std::size_t c = 0; c < components; ++c) file.u8(static_cast<std::uint8_t>(c + 1)).u8(0x11).u8(0);
+    marker(0xC4, 2 + 17 + 12 + 17 + 2);
+    file.u8(0x00);
+    for (int length = 1; length <= 16; ++length) file.u8(length == 4 ? 12 : 0);
+    for (std::uint8_t category = 0; category < 12; ++category) file.u8(category);
+    file.u8(0x10);
+    for (int length = 1; length <= 16; ++length) file.u8(length == 2 ? 2 : 0);
+    file.u8(0x00).u8(0x20);
+
+    // Entropy-coded bits, most significant first, with a zero after each 0xFF byte.
+    std::uint32_t pending = 0;
+    int count = 0;
+    const auto put = [&](std::uint32_t bits, int length) {
+        for (int i = length - 1; i >= 0; --i) {
+            pending = pending << 1 | ((bits >> i) & 1);
+            if (++count < 8) continue;
+            file.u8(static_cast<std::uint8_t>(pending));
+            if (pending == 0xFF) file.u8(0);
+            pending = 0;
+            count = 0;
+        }
+    };
+    const auto finish = [&] {
+        while (count != 0) put(1, 1);
+    };
+    const auto scan = [&](std::size_t first, std::size_t count_of, std::uint8_t start, std::uint8_t end) {
+        marker(0xDA, 6 + 2 * count_of);
+        file.u8(static_cast<std::uint8_t>(count_of));
+        for (std::size_t c = first; c < first + count_of; ++c) file.u8(static_cast<std::uint8_t>(c + 1)).u8(0);
+        file.u8(start).u8(end).u8(0);
+    };
+    std::array<int, 3> previous{};
+    scan(0, components, 0, progressive ? 0 : 63);
+    for (std::size_t block = 0; block < 4; ++block) {
+        for (std::size_t c = 0; c < components; ++c) {
+            const int value = 8 * (levels[c][block] - 128), difference = value - previous[c];
+            previous[c] = value;
+            int category = 0;
+            for (int magnitude = difference < 0 ? -difference : difference; magnitude != 0; magnitude >>= 1) ++category;
+            put(static_cast<std::uint32_t>(category), 4);
+            put(static_cast<std::uint32_t>(difference >= 0 ? difference : difference + (1 << category) - 1), category);
+            if (!progressive) put(0, 2);
+        }
+    }
+    finish();
+    if (progressive) {
+        for (std::size_t c = 0; c < components; ++c) {
+            scan(c, 1, 1, 63);
+            put(1, 2);
+            put(0, 2);
+            finish();
+        }
+    }
+    file.u8(0xFF).u8(0xD9);
+    return file;
+}
+}
+
+TEST_CASE("An authored JPEG decodes to the levels it was written with, baseline or progressive") {
+    for (const bool progressive : {false, true}) {
+        INFO("progressive " << progressive);
+        const content::JpegImage grey = content::read_jpeg(jpeg_image(1, progressive).data);
+        REQUIRE((grey.width == 16 && grey.height == 16));
+        // The first pixel of each block, in block order.
+        const auto pixel = [](const content::JpegImage& image, std::size_t block) {
+            const std::size_t at = ((block / 2) * 8 * image.width + (block % 2) * 8) * 4;
+            return std::array{image.pixels[at], image.pixels[at + 1], image.pixels[at + 2], image.pixels[at + 3]};
+        };
+        REQUIRE(pixel(grey, 0) == std::array<std::uint8_t, 4>{128, 128, 128, 255});
+        REQUIRE(pixel(grey, 1) == std::array<std::uint8_t, 4>{136, 136, 136, 255});
+        REQUIRE(pixel(grey, 2) == std::array<std::uint8_t, 4>{120, 120, 120, 255});
+        REQUIRE(pixel(grey, 3) == std::array<std::uint8_t, 4>{144, 144, 144, 255});
+        const content::JpegImage colour = content::read_jpeg(jpeg_image(3, progressive).data);
+        REQUIRE(pixel(colour, 0) == std::array<std::uint8_t, 4>{128, 128, 128, 255});
+        REQUIRE(pixel(colour, 1) == std::array<std::uint8_t, 4>{130, 137, 143, 255});
+        REQUIRE(pixel(colour, 2) == std::array<std::uint8_t, 4>{126, 119, 113, 255});
+    }
+}
+
+TEST_CASE("A JPEG may not decode to more than 1,032 times its size") {
+    // The same image claiming 16384 by 16384 pixels. stb_image would size its buffers for all of
+    // them before reading one, and take the missing data for zeros.
+    for (const bool progressive : {false, true}) {
+        std::vector<std::byte> claimed = jpeg_image(3, progressive).data;
+        const auto sof = std::ranges::search(claimed, std::array{std::byte{0xFF}, std::byte{progressive ? std::uint8_t{0xC2} : std::uint8_t{0xC0}}});
+        REQUIRE(!sof.empty());
+        const auto at = static_cast<std::size_t>(sof.begin() - claimed.begin());
+        // The height and width follow the marker, its length and the sample precision.
+        for (const std::size_t offset : {5u, 7u}) {
+            claimed[at + offset] = std::byte{0x40};
+            claimed[at + offset + 1] = std::byte{0};
+        }
+        std::string message;
+        const std::size_t held = peak_heap([&] { message = error_from([&] { content::read_jpeg(claimed); }); });
+        REQUIRE_THAT(message, ContainsSubstring("JPEG of 16384 by 16384 pixels in " + std::to_string(claimed.size()) + " bytes would decode to more than 1,032 times its size"));
+        REQUIRE(held < 65536);
+    }
+}
+
 TEST_CASE("A JPEG image is told by how it starts, and one that does not decode is an error") {
     Bytes file;
     for (const std::uint8_t byte : {0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10}) file.u8(byte);
@@ -3400,6 +3515,18 @@ TEST_CASE("Every reader returns or rejects each truncated or altered fixture wit
         const std::vector<std::byte> file = terrain_file(3, 2).data;
         const std::span<const std::byte> header = std::span(file).first(content::EftLayout::header_bytes);
         REQUIRE(sweep(header, heap_for(header, text_heap), [&](std::span<const std::byte> data) { content::read_eft_layout(data, file.size()); }) == "");
+    }
+    SECTION("JPEG, baseline and progressive, grey and in colour") {
+        // stb_image allocates through operator new, so the counter sees its buffers. A file may
+        // decode to 1,032 times its size, and stb_image holds about 13 bytes a pixel at most
+        // while it decodes a progressive image of three components, a fourth of that per byte
+        // decoded, beside its own state of about 20 KiB.
+        for (const std::size_t components : {1u, 3u}) {
+            for (const bool progressive : {false, true}) {
+                const Bytes fixture = jpeg_image(components, progressive);
+                REQUIRE(sweep(fixture.data, 65536 + 3400 * fixture.data.size(), [](std::span<const std::byte> data) { content::read_jpeg(data); }) == "");
+            }
+        }
     }
     SECTION("DDS, plain and packed") {
         // The viewer copies every level the reader lists, so each must lie inside the image.

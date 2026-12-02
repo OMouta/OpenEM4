@@ -14,7 +14,8 @@ struct JpegImage {
 // Whether data starts as a JPEG file does.
 bool is_jpeg(std::span<const std::byte> data);
 
-// Reads a baseline or progressive JPEG image of at most 16384 pixels a side. Throws Error for
-// anything else.
+// Reads a baseline or progressive JPEG image of at most 16384 pixels a side whose pixels, as red,
+// green, blue and alpha bytes, take at most 1,032 times the file's size. Throws Error for anything
+// else.
 JpegImage read_jpeg(std::span<const std::byte> data);
 }
