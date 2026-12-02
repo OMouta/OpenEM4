@@ -1,5 +1,6 @@
 #include "content/error.hpp"
 #include "content/files.hpp"
+#include "content/fire.hpp"
 #include "content/jpeg.hpp"
 #include "content/map.hpp"
 #include "content/packed.hpp"
@@ -1083,14 +1084,15 @@ void map_object(Bytes& file, std::uint32_t type, std::uint32_t id, std::u16strin
     file.u32(0xFFFFFFFF).u32(1).u32(7).u32(1).u32(2).u32(8).u32(9);
     zeros(1);
     file.u32(0x80).u32(0xFFFFFFFF).data.push_back(std::byte{1});
-    file.u32(1).u32(3941).u16(0x101);
+    // Entries for two fire children: the first burns when the map loads, the second does not.
+    file.u32(2).u32(3941).u16(0x101).u32(3942).u16(0);
     zeros(1);
     file.data.push_back(std::byte{1});
     wide(u"Injured");
 
     if (type == 8) {
         file.u32(0x108);
-        real(5000);
+        real(4035);
         real(5000);
         zeros(1);
         file.data.push_back(std::byte{1});
@@ -1170,7 +1172,7 @@ void map_sections(Bytes& file) {
     // A fire object holds two lists of effects.
     file.u32(1);
     record_start(file, 128, 706, u"Oil Fire", 0x104);
-    file.f32(40).f32(-60).f32(-700).f32(345).f32(345).narrow("Barrel Oil").u32(0);
+    file.f32(40).f32(-60).f32(-700).f32(120).f32(345).narrow("Barrel Oil").u32(0);
     file.u32(1).narrow("burningobject03a");
     for (int i = 0; i < 6; ++i) file.f32(i == 2 ? -54.0f : 0.0f);
     file.u32(2);
@@ -1361,10 +1363,15 @@ TEST_CASE("An authored map yields heights, the terrain reference, prototypes and
         REQUIRE(crate.commands.empty());
         REQUIRE(crate.path.empty());
 
+        REQUIRE(crate.burning == std::vector<std::int32_t>{3941});
+
         REQUIRE(map.objects[1].type == 8);
         REQUIRE(map.objects[1].id == 15434);
         REQUIRE(map.objects[1].prototype == "mod:Prototypes/Props/lamp.e4p");
         REQUIRE(map.objects[1].path == "Car Circle 01");
+        REQUIRE(map.objects[1].energy == 4035);
+        REQUIRE(map.objects[1].max_energy == 5000);
+        REQUIRE(crate.energy == 5000);  // Not a vehicle: the default.
         REQUIRE(map.objects[2].type == 16);
         REQUIRE(map.objects[2].position == std::array{-5.0f, 6.0f, 7.0f});
         REQUIRE(map.objects[2].children.empty());
@@ -1445,6 +1452,8 @@ TEST_CASE("An authored map yields the sections that follow its placed objects") 
     REQUIRE(map.fire_objects[0].name == "Oil Fire");
     REQUIRE(map.fire_objects[0].position == std::array{40.0f, -60.0f, -700.0f});
     REQUIRE(map.fire_objects[0].material == "Barrel Oil");
+    REQUIRE(map.fire_objects[0].inner_radius == 120);
+    REQUIRE(map.fire_objects[0].outer_radius == 345);
 
     REQUIRE(map.triggers.size() == 1);
     REQUIRE(map.triggers[0].name == "target_yard");
@@ -1622,6 +1631,167 @@ TEST_CASE("An authored map yields the sections that follow its placed objects") 
         REQUIRE_THROWS_WITH(content::read_e4m(replaced(good, record_flag, other_flag)),
                             ContainsSubstring("named record 2 of 2: ") && ContainsSubstring("named record flag 2 is neither 0 nor 1"));
     }
+}
+
+namespace {
+// A fire child as tests write one: name, ID, place, inner and outer radius, material.
+struct FireSpec {
+    std::string name;
+    std::int32_t id;
+    std::array<float, 3> at;
+    float inner, outer;
+    std::string material;
+};
+
+// A prototype whose Children element holds fire children, each with a small fire effect, as the
+// installed prototypes hold them.
+std::vector<std::byte> fire_prototype(const std::vector<FireSpec>& fires) {
+    Bytes out;
+    const auto text = [&](std::string_view value) { out.text(std::u16string(value.begin(), value.end())); };
+    const auto open = [&](std::string_view name, std::uint32_t children) {
+        out.u32(1);
+        text(name);
+        out.u32(children);
+    };
+    const auto real = [&](std::string_view name, float value) {
+        text(name);
+        out.u32(2).f32(value);
+    };
+    const auto integer = [&](std::string_view name, std::int32_t value) {
+        text(name);
+        out.u32(1).u32(static_cast<std::uint32_t>(value));
+    };
+    const auto string = [&](std::string_view name, std::string_view value) {
+        text(name);
+        out.u32(4);
+        text(value);
+    };
+    text("mod:Prototypes/fires.e4p");
+    out.u32(1);
+    open("Prototype", 1);
+    open("Children", static_cast<std::uint32_t>(fires.size()));
+    for (const FireSpec& fire : fires) {
+        open("FireChild", 1);
+        open("SmallFire", 0);
+        out.u32(1);
+        string("Effect", "burningobject01a");
+        out.u32(10);
+        string("Name", fire.name);
+        real("PosX", fire.at[0]);
+        real("PosY", fire.at[1]);
+        real("PosZ", fire.at[2]);
+        real("InnerRadius", fire.inner);
+        real("OuterRadius", fire.outer);
+        string("Material", fire.material);
+        integer("ID", fire.id);
+        integer("Inhouse", 0);
+        integer("Unlink", 1);
+    }
+    out.u32(0);
+    out.u32(0);
+    return out.data;
+}
+}
+
+TEST_CASE("A placed object's fire child entries hold 0 0 or 1 1, and 1 1 burns at load") {
+    const Bytes good = map_file(291);
+    Bytes entry, half, two;
+    entry.u32(3942).u16(0);
+    half.u32(3942).u16(0x0001);
+    two.u32(3942).u16(0x0202);
+    // Each of the three objects holds the same entries, so the whole map is searched object by
+    // object: the first object's second entry is damaged.
+    std::vector<std::byte> damaged = good.data;
+    const auto found = std::ranges::search(damaged, entry.data);
+    REQUIRE(!found.empty());
+    std::ranges::copy(half.data, found.begin());
+    REQUIRE_THROWS_WITH(content::read_e4m(damaged), ContainsSubstring("object 1 of 3: ") && ContainsSubstring("fire child entry 2 holds 1 0, not 0 0 or 1 1"));
+    std::ranges::copy(two.data, found.begin());
+    REQUIRE_THROWS_WITH(content::read_e4m(damaged), ContainsSubstring("fire child entry 2 holds 2 2"));
+    for (const content::E4mObject& object : content::read_e4m(good.data).objects) REQUIRE(object.burning == std::vector<std::int32_t>{3941});
+}
+
+TEST_CASE("Materials hold the ten parameters of the editor's material dialog, and anything else is rejected") {
+    const auto file = [](std::string_view materials) {
+        const std::string text = "<?xml version=\"1.0\"?>\n<Materials>\n" + std::string(materials) + "</Materials>\n";
+        const std::span<const std::byte> bytes = bytes_of(text);
+        return std::vector<std::byte>(bytes.begin(), bytes.end());
+    };
+    const std::string shrub = R"(<material name="Shrub" combustion="900.00" maxtemp="250.00" burntime="120.00" chargetime="30.00" cooling="4.00" heatres="0.00" force="2.00" forceradius="2.00" explode="0" />)";
+    const std::string tank = R"(<material name="Tank" combustion="50000.00" maxtemp="40000.00" burntime="1.00" chargetime="0.00" cooling="150.00" heatres="120.00" force="2500.00" forceradius="600.00" explode="1" />)";
+    const std::vector<content::Material> materials = content::read_materials(file(shrub + "\n" + tank + "\n"));
+    REQUIRE(materials.size() == 2);
+    REQUIRE(materials[0].name == "Shrub");
+    REQUIRE(materials[0].combustion == 900);
+    REQUIRE(materials[0].max_temperature == 250);
+    REQUIRE(materials[0].burn_time == 120);
+    REQUIRE(materials[0].charge_time == 30);
+    REQUIRE(materials[0].cooling == 4);
+    REQUIRE(materials[0].resistance == 0);
+    REQUIRE_FALSE(materials[0].explode);
+    REQUIRE(materials[1].resistance == 120);
+    REQUIRE(materials[1].blast_force == 2500);
+    REQUIRE(materials[1].blast_radius == 600);
+    REQUIRE(materials[1].explode);
+
+    const auto edited = [&](std::string_view from, std::string_view to) {
+        std::string text = shrub;
+        text.replace(text.find(from), from.size(), to);
+        return text;
+    };
+    const auto changed = [&](std::string_view from, std::string_view to) { return file(edited(from, to)); };
+    REQUIRE_THROWS_WITH(content::read_materials(changed("cooling=\"4.00\" ", "")), ContainsSubstring("material 1 has 9 of the 10 attributes"));
+    REQUIRE_THROWS_WITH(content::read_materials(changed("cooling", "warmth")), ContainsSubstring("material 1's warmth is not a material parameter"));
+    REQUIRE_THROWS_WITH(content::read_materials(changed("\"30.00\"", "\"-1\"")), ContainsSubstring("material 1's chargetime is '-1', not a number from 0"));
+    REQUIRE_THROWS_WITH(content::read_materials(changed("\"30.00\"", "\"30s\"")), ContainsSubstring("chargetime is '30s'"));
+    REQUIRE_THROWS_WITH(content::read_materials(changed("explode=\"0\"", "explode=\"2\"")), ContainsSubstring("explode is '2', neither 0 nor 1"));
+    REQUIRE_THROWS_WITH(content::read_materials(changed("cooling=\"4.00\"", "combustion=\"4.00\"")), ContainsSubstring("material 1 gives combustion twice"));
+    REQUIRE_THROWS_WITH(content::read_materials(file(shrub + "\n" + edited("\"Shrub\"", "\"SHRUB\""))), ContainsSubstring("material 2 is named 'SHRUB', as an earlier one is"));
+    REQUIRE_THROWS_WITH(content::read_materials(bytes_of("<Stuff></Stuff>")), ContainsSubstring("not <Materials>"));
+}
+
+TEST_CASE("A prototype's fire children are read with their material, place and radii") {
+    const std::vector<std::byte> data = fire_prototype({{"FireObject", 3941, {1, -2, 48}, 20, 300, "Shrub"}, {"Roof", 7, {0, 0, 420}, 150, 600, "none"}});
+    const std::vector<content::FireChild> children = content::fire_children(content::read_e4p(data));
+    REQUIRE(children.size() == 2);
+    REQUIRE(children[0].id == 3941);
+    REQUIRE(children[0].name == "FireObject");
+    REQUIRE(children[0].position == std::array{1.0f, -2.0f, 48.0f});
+    REQUIRE(children[0].inner_radius == 20);
+    REQUIRE(children[0].outer_radius == 300);
+    REQUIRE(children[0].material == "Shrub");
+    REQUIRE_FALSE(children[0].inhouse);
+    REQUIRE(children[1].material == "none");
+    REQUIRE_THROWS_WITH(content::fire_children(content::read_e4p(fire_prototype({{"Wide", 1, {0, 0, 0}, 400, 300, "Shrub"}}))),
+                        ContainsSubstring("fire child 1 has radii 400.000000 and 300.000000"));
+}
+
+// Needs a lawful installation. Set OPENEM4_GAME_DATA to its Data directory to run it.
+TEST_CASE("Installed materials and mission 01's barrel and heap hold what the T08 notes count") {
+    const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
+    if (!data_directory) SKIP("OPENEM4_GAME_DATA is not set");
+    const std::array roots{std::filesystem::path(data_directory)};
+    const std::vector<content::Material> materials = content::read_materials(content::read_file(content::find_logical(roots, "mod:Specs/materials.xml")));
+    REQUIRE(materials.size() == 151);
+    REQUIRE(std::ranges::count_if(materials, &content::Material::explode) == 24);
+    const auto heap = std::ranges::find(materials, std::string("heapm01"), &content::Material::name);
+    REQUIRE(heap != materials.end());
+    REQUIRE(heap->combustion == 10000000);
+    REQUIRE(heap->max_temperature == 300);
+    REQUIRE(heap->burn_time == 180);
+    REQUIRE(heap->charge_time == 45);
+
+    const content::E4mMap map = content::read_e4m(content::read_file(content::find_logical(roots, "mod:Maps/m01.e4m")));
+    std::size_t burning = 0;
+    for (const content::E4mObject& object : map.objects) burning += object.burning.size();
+    REQUIRE(burning == 1);
+    const auto barrel = std::ranges::find(map.objects, std::string("Barrel"), &content::E4mObject::name);
+    REQUIRE(barrel->burning == std::vector<std::int32_t>{3941});
+    const std::vector<content::FireChild> fires = content::fire_children(content::read_e4p(content::read_file(content::find_logical(roots, barrel->prototype))));
+    REQUIRE(fires.size() == 1);
+    REQUIRE(fires[0].id == 3941);
+    REQUIRE(fires[0].material == "Barrel2_M01");
+    REQUIRE(map.fire_objects.empty());
 }
 
 TEST_CASE("A terrain file has its tile grid validated against its size and table") {

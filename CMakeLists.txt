@@ -81,7 +81,7 @@ target_link_libraries(imgui PUBLIC SDL3::SDL3)
 configure_file("${imgui_SOURCE_DIR}/LICENSE.txt" "${output_dir}/licenses/Dear ImGui.txt" COPYONLY)
 
 add_library(openem4_content STATIC src/content/bytes.cpp src/content/dds.cpp src/content/e4m.cpp src/content/e4p.cpp src/content/effect.cpp
-  src/content/eft.cpp src/content/files.cpp src/content/jpeg.cpp src/content/map.cpp src/content/packed.cpp src/content/prototype.cpp
+  src/content/eft.cpp src/content/files.cpp src/content/fire.cpp src/content/jpeg.cpp src/content/map.cpp src/content/packed.cpp src/content/prototype.cpp
   src/content/router.cpp src/content/terrain_rules.cpp src/content/tga.cpp src/content/units.cpp src/content/v3o.cpp src/content/vmo.cpp src/content/xml.cpp src/scene/animation.cpp src/scene/batch.cpp src/scene/light.cpp src/scene/material.cpp src/scene/mesh.cpp
   src/scene/particles.cpp src/scene/sprite.cpp src/scene/visibility.cpp src/script/host.cpp src/script/lexer.cpp src/script/parser.cpp src/script/runtime.cpp
   src/game/collision.cpp src/game/navigation.cpp src/game/session.cpp src/game/walk.cpp src/game/world.cpp src/jobs/scheduler.cpp

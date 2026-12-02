@@ -41,6 +41,13 @@ struct E4mObject {
     float health = 1000, life = 1000;  // The editor's default, for objects made without a map.
     std::uint32_t injury_reason = 0;
     float life_drain = 0, life_gain = 0;
+    // The IDs of the prototype's fire children that burn when the map loads: entries of a list
+    // the record keeps for fire children, holding 1 in the 189 of 569 installed entries that lie in
+    // the maps of missions starting with fire (T08 item 4).
+    std::vector<std::int32_t> burning;
+    // For vehicles, the traits dialog's energy and its maximum: 5,000 and 5,000 on all but three
+    // of the 10,912 placed vehicles.
+    float energy = 5000, max_energy = 5000;
 };
 
 // A named outline or line drawn in the editor, such as a water body or a path.
@@ -98,6 +105,9 @@ struct E4mFireObject {
     std::string name;
     std::array<float, 3> position;
     std::string material;  // A material from Specs/materials.xml.
+    // The radius of its hottest core and the radius its energy reaches, as a prototype's fire
+    // child holds them: the first is never beyond the second in the 66 installed (T08 item 4).
+    float inner_radius = 0, outer_radius = 0;
 };
 
 // Places persons or vehicles at intervals on a path.

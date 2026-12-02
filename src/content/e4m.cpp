@@ -136,9 +136,10 @@ E4mPath path(ByteReader& reader) {
 E4mFireObject fire_object(ByteReader& reader) {
     const E4mShape start = record_start(reader, 128, 0x104, "fire object");
     E4mFireObject result{.id = start.id, .name = start.name, .position = {reader.f32(), reader.f32(), reader.f32()}, .material = {}};
-    reader.skip(8);
+    result.inner_radius = reader.f32();
+    result.outer_radius = reader.f32();
     result.material = narrow(reader);
-    reader.skip(4);
+    reader.skip(4);  // 0 in all 66 installed fire objects.
     // Two lists of effects, each an emitter name from Data's Emitters directory and two vectors.
     for (int i = 0; i < 2; ++i) {
         records(reader, 29, "fire effect", [&] {
@@ -382,7 +383,10 @@ void type_data(ByteReader& reader, E4mObject& object) {
         break;
     case 8:
         expect_version(reader, 0x108, "vehicle data");
-        reader.skip(10);
+        // The traits dialog's energy and the maximum it is shown against, then two bytes.
+        object.energy = reader.f32();
+        object.max_energy = reader.f32();
+        reader.skip(2);
         path = wide(reader);
         wide(reader);
         // Empty or the name of a person on the map: 579 of the 652 vehicles that name one hold
@@ -476,7 +480,19 @@ E4mObject object(ByteReader& reader) {
     reader.skip(1);
     result.flags = reader.u32();
     reader.skip(5);
-    skip_list(reader, 6, "object link");
+    // An entry for some of the prototype's fire children: its ID and two bytes, 0 0 or 1 1 in all
+    // 569 installed entries. 1 1 lies only in the maps of missions that start with fire, as on
+    // mission 01's barrel, so the fire child burns at load (T08 item 4).
+    const std::uint32_t fires = reader.count(6, "fire child entry");
+    for (std::uint32_t i = 0; i < fires; ++i) {
+        const auto id = static_cast<std::int32_t>(reader.u32());
+        const std::uint8_t first = reader.u8(), second = reader.u8();
+        if (first > 1 || second != first) {
+            reader.back(2);
+            reader.fail("fire child entry " + std::to_string(i + 1) + " holds " + std::to_string(first) + " " + std::to_string(second) + ", not 0 0 or 1 1");
+        }
+        if (first == 1) result.burning.push_back(id);
+    }
     reader.skip(2);
     wide(reader);
 
