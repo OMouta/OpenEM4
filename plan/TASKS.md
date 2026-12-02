@@ -1117,7 +1117,7 @@ The contact rule, `advance` in `world.hpp`:
 - The capture writes each waiting mover's state, `waiting behind <spawn> since <ms> through <spawn>...`, and each vehicle's facing.
 - The movers that took their turn this tick stand where they went and the others where they stood, so the outcome depends on spawn order, as everything in the pass does.
 
-Trigger entry by shape. `set_trigger_shapes`, or `--triggers shape` on `--run`, makes a trigger test a mover's body seen from above instead of its origin: a person's circle, or the hull of each of a vehicle's boxes turned to its facing, overlapping the outline. A walker of radius 20 at 5 units a tick enters a square at 3.000 and leaves at 5.000 by its origin, at 2.850 and 5.200 by its shape; a car whose box reaches 100 units ahead enters 250 ms earlier. On mission 01 with worker01 ordered to (-800, 1100), it enters `target_church` at 3.000 by its shape against 3.850 by its origin, its route running along the outline, and `move_plank` at 5.600 against 5.850; two persons on paths enter `target_church` 200 and 50 ms earlier. Trigger heights and kinds are still not read: every trigger reports persons and vehicles, at any height.
+Trigger entry by shape. `set_trigger_shapes`, or `--triggers shape` on `--run`, makes a trigger test a mover's body seen from above instead of its origin: a person's circle, or the hull of each of a vehicle's boxes turned to its facing, overlapping the outline. A walker of radius 20 at 5 units a tick enters a square at 3.000 and leaves at 5.000 by its origin, at 2.850 and 5.200 by its shape; a car whose box reaches 100 units ahead enters 250 ms earlier. On mission 01 with worker01 ordered to (-800, 1100), it enters `target_church` at 3.000 by its shape against 3.850 by its origin, its route running along the outline, and `move_plank` at 5.600 against 5.850; two persons on paths enter `target_church` 200 and 50 ms earlier. Trigger heights and kinds are still not read: every trigger reports persons and vehicles, at any height. Read since the block on collision callbacks and triggers below.
 
 Dependency: Jolt Physics 5.7.0 (MIT) at `cf16769bb0ede9c45d57d06068ff0689e9702f5c`, the commit of tag `v5.7.0`, from codeload, built from its `Build` directory as a subproject, which makes only the library. Options and why:
 
@@ -1198,9 +1198,9 @@ Not done:
 
 - The comparison with the original, which the checkbox needs: probes 17 and 27 to 29.
 - Rigid bodies. Mission 01's collapse needs its `Start` to run and then `UnfreezePhysics`, falling bodies with the prototypes' masses, `OnCollision`, `ApplyForce`, `IsBurning`, `Burn` and `Person::Injure`. Item 4 registers `IsBurning` and `Burn`. Its debris' prototypes have `Enabled` 0, so the switch that lets them fall is the map's or the script's (probe 28).
-- `OnCheckMoveCollision` is not called and the `MCC_*` constants are not registered, so no mission can let a mover through or end its move. None of the runnable scenarios' missions defines it.
-- Movable objects are not in the contact rule: of the enabled prototypes, mission 01 places 44 objects, LA freeplay 96 and South Central 198. The walkable meshes route round them; movers on lanes and paths go through them, as through any object.
-- Trigger heights and kinds are read past, not used.
+- `OnCheckMoveCollision` is not called and the `MCC_*` constants are not registered, so no mission can let a mover through or end its move. None of the runnable scenarios' missions defines it. Done in the block on collision callbacks and triggers below.
+- Movable objects are not in the contact rule: of the enabled prototypes, mission 01 places 44 objects, LA freeplay 96 and South Central 198. The walkable meshes route round them; movers on lanes and paths go through them, as through any object. Still so after the block below, which gives the reason.
+- Trigger heights and kinds are read past, not used. Read and used since the block on collision callbacks and triggers below.
 - Attachments. Occupants move with their vehicle since item 3.
 - A map without navigation has no contact; helicopters go through everything; vehicles turn at once.
 - macOS, confirmed at `185d83f`: the hosted run builds Jolt and these commits with Apple Clang and passes. On the M5 Air `Mission 01 triggers by shape` and the other Data scenarios, contacts included, give the Windows digests (T08 as a whole). LA's scenarios were not run there.
@@ -1976,6 +1976,70 @@ Still open:
 - A person's return to base, which only mods use.
 - Mission 19 takes a trigger from `Game::GetActors`, so actor lists hold triggers as well as virtual objects (probe 22); they do not here.
 - `HasName` and `HasNamePrefix`, where missions 2, 13, 15 and d02 now stop; `GetGameObjects(int)`; the six other equipment bits.
+
+The T08 checkbox stays open.
+
+**Item 2, macOS: collision callbacks, and triggers' kinds, heights and switches.** The mission now hears of movers that halt behind one another and may let them through or end their moves, and triggers report only the movers their kinds select between their heights. The sources were Data's scripts and 28 maps, the editor's `trigger.xml` dialog, and the throwaway map reader copy outside the repository, here printing each trigger's height, kinds and name and the placed persons and vehicles inside each outline. Revision `0ae22c5`, macOS ARM64, Apple Clang 21, the M5 Air; not run on Windows, and LA Mod not run. `ctest --preset native` passes, 197 of 214 cases with 17 skipped; with `OPENEM4_GAME_DATA` set, 206 of 214 pass and the 8 that need LA Mod skip.
+
+What the files show:
+
+- `OnCheckMoveCollision(GameObject*, Actor*)`: the first argument is the mover, the second what it meets. Mission 8's train and mission 20's ship kill the persons and destroy the vehicles they meet and return `MCC_IGNORE_CONTINUE`; mission 3 lets its dealers' car and persons through during its cutscene; mission 10 starts a timer when its fleeing van halts; d01's convoy plays a hint; 2, 13 and the tutorial return `MCC_HALT_CONTINUE` alone. The type is `MoveCollCheck`.
+- Triggers. Data's 28 maps hold 177. Kinds, read as the dialog's boxes Objects, Vehicles, Persons, By name, Person squads and Vehicle squads in bits 1 to 32: 4 on 55, none on 28, 2 on 26, 16 on 16, 6 and 12 on 15 each, 48 on 10, 1 on 6, 18 on 2, and 50, 36, 32 and 20 on one each. The 15 with bit 8 are exactly those that name an object: m05's five `tdealer` triggers name `customer`, m08's six `drowningtrigger`s their `drowning` persons, m09's four marauder triggers `mobperson`. m06's `alarm_terrorists` holds no bit, and mission 6's `OnTrigger` handles squad vehicles and members entering it: no bit means no restriction. Mission 01's `target_church` holds 2 and its `OnTrigger` waits there for a vehicle; `move_plank` holds 4.
+- Heights: 512 on 127, 200 on 15, 212 on 10, 2,000 on 5, 50 to 1,500 on the rest. Of the 852 persons and vehicles Data's maps place inside a trigger's outline in x and y, 318 stand between its lowest point and its highest point plus its height, 524 up to 100 units below its lowest point and none farther, and 10 above it: four persons on a roof inside both of m11's `h3` and `h4`, one in d01's `mine2` and one on m20's `skyscraper`.
+- `Game::DeactivateTrigger` is named 80 times in Data's scripts and `ActivateTrigger` 6; mission 01's `OnTrigger` switches `move_plank` off once a squad member or vehicle has entered it. `Game::IsSquadInTrigger` is named 11 times (missions 3 and 4).
+- Movable objects: the 112 prototypes with `Enabled` physics are small rigid bodies, barrels, bins and pylons, frozen until something unfreezes them. Without rigid bodies the original's push cannot be reproduced, and holding traffic behind a barrel until the 5 s rule lets it through would be a behaviour the files do not show, so they stay out of the contact rule.
+
+What the world does now:
+
+- A mover that comes to halt behind another is recorded in the movement pass; after the pass, in its order, the mission's `OnCheckMoveCollision(mover, other)` runs for each, and its answer holds from the next tick: `MCC_HALT_CONTINUE` keeps it waiting as before; `MCC_IGNORE_CONTINUE` makes it go through the other, traced `pass #601 'walker' through #602 'guard': the mission lets it`, as the ring and stand rules do; `MCC_HALT_DONE` ends its move where it stands, so that its next action starts, or takes a path follower off its path. A value that is no `MCC_` constant is traced as an error and taken as halting. Without the callback, nothing changes. `MoveCollCheck` and the three constants are registered with this host's own values.
+- `read_e4m` returns each trigger's height, kinds and the name it selects. A trigger reports a mover by its kinds (`reports`): with none, every person and vehicle; a vehicle for Vehicles, or a squad vehicle type for Vehicle squads; a person for Persons, or one of `ROLE_SQUAD` for Person squads; with By name, only one of that name, without case; Objects reports nothing, objects not moving here. Who is inside a trigger, at load and at each check, is who it reports.
+- A mover counts as inside only between 100 units below the trigger's lowest point and its highest point plus its height, as virtual objects apply.
+- `Game::DeactivateTrigger` and `ActivateTrigger` switch the triggers of a name off and on, traced; one switched off keeps who is inside, traces `entered while it is switched off` and reports no one to the mission. The capture writes `off` on its line, and a failed callback undoes the switch. `Game::IsSquadInTrigger` asks whether a squad member or squad vehicle outside any vehicle stands in a trigger of the name, whatever its kinds.
+- The load line of a trigger now gives its kinds, and with By name its target: `trigger 'target_church': 4 points, kinds 2, 0 inside`.
+
+Tests, authored only: a walker meeting a standing guard with a mission returning each of the three answers, hearing `(#601 'walker', #602 'guard')` once at 4.400 and then waiting until the 5 s rule lets it through, going through at once, or stopping at 440 with no actions left; four movers, a civilian, a firefighter, a squad van and a civil car, crossing eight triggers of one square, each reporting those its kinds select, the one drawn 300 units up and the one whose top lies 100 below the yard reporting no one, one switched off tracing entries without calling the mission and reporting the walker after it is switched on again, `IsSquadInTrigger`, and a failed callback's switch undone to the byte. The existing tests of triggers' load lines and of mission 01's triggers now expect the kinds: target_church reports no person, so worker01 and the path walkers no longer enter it.
+
+Digests, at `0ae22c5` on the M5 Air, unframed on the default 9 workers, with `--workers 0`, `--frames 144 --workers 1` and `--frames irregular --speed 2 --workers 2`, each the same in all four:
+
+| Scenario | Digest before | Digest | Capture bytes |
+|---|---|---|---:|
+| Base `MoveTo` | `3dabc9cc79bc524d` | `1440815b76604fe3` | 153,217 |
+| Interrupted | `ac83fd4052f247a2` | `0cb7d75f989bb73c` | 153,217 |
+| Data on a vehicle | `9302b04660306d7e` | `3b7c6c8be8ae3aad` | 153,930 |
+| Mission 01 | `c2f50f59c760955e` | `e82fc3a0d101ba97` | 154,724 |
+| Mission 01 triggers | `4f8dcc7f7dbb88d5` | `16e8f6b1be844be7` | 154,732 |
+| m01 by street | `971887047b0b6712` | `af6ed6a735c32e06` | 153,224 |
+| m01 person round buildings | `bd3029904fb64432` | `4f9e3bf193d649ae` | 153,227 |
+| Mission 01 triggers by shape | `4f8dcc7f7dbb88d5` | `16e8f6b1be844be7` | 154,732 |
+| m01 lorry by `MoveTo` | `0e2cadaf37d6d1b6` | `203f7ea22bc7de7a` | 153,224 |
+| Tutorial `EnterCar`, Data | `0503fce39a2c316d` | `0503fce39a2c316d` | 348,113 |
+| m01 dispatch | `564d1873f9b31e5a` | `9bfa1e1688c8ffb5` | 155,336 |
+| Data freeplay dispatch | `1447c6b69da8a2f8` | `bbdb6c9815f8d325` | 888,360 |
+| m15 medical handoff | `be2c46db2d3802ba` | `f8148696db5fd9bd` | 332,967 |
+| m03 arrest and transport | `98bcd366d1dff662` | `98bcd366d1dff662` | 331,980 |
+| Data freeplay rescue | `dfc98b3485be4f34` | `1474cefb935411a4` | 876,197 |
+| m01 heap fire and worker01 | `0459799e0b88e5d2` | `69de543ed8de3a4e` | 154,730 |
+| m01 heap, extinguisher | `c339101e81be2cd0` | `97d6f43429c39270` | 155,455 |
+| m01 heap, hose | `e0146bb787a89783` | `750bb82dc1d72657` | 155,534 |
+| Data freeplay row house fire | `9b5677abe4d75fc6` | `b86541bdd8120fe4` | 865,263 |
+
+Why, from traces and captures of this revision and of the starting revision `e9a52b7`, compared line by line through throwaway scripts, the captures written by a temporary change to `--run` that was not committed, and with the block above's tool lines set aside:
+
+- Captures. Only the triggers' lines change. On mission 01's map `target_church`, kinds 2, holds none of the nine persons it held, and in the dispatch also `move_plank` is `off`; on Data's freeplay map `industry_contam02` and `03`, kinds 4, lose the vehicles they held and `traffic10` and `traffic2`, kinds 2, the persons; on m15 `trigger_asf`, kinds 2, loses two terrorists. Persons and vehicles stand where they stood: the triggers' callbacks here change nothing they reach.
+- Traces. Every trigger's load line gains its kinds and some their inside counts change; the entering and leaving lines of movers a trigger's kinds do not select are gone, with the `OnTrigger` calls they made; in the m01 dispatch the RW no longer enters `move_plank`, and the firefighter's entry runs `OnTrigger` to the end, which plays its hint and switches `move_plank` off, so the paramedic team's entry is traced as entering while it is switched off and calls nothing. The tutorial's and m03's traces and captures are those before, their triggers reporting the same movers.
+- Heights change nothing in these 19: a build that left them out gave the same traces and captures.
+
+Chosen without evidence, each marked in the code; probes 17 and 27 extended in [inventory section 8](OpenEM4-Script-Inventory.md):
+
+- The mission asked after the movement pass, its answer from the next tick; asked once when a mover first halts behind another; `MCC_HALT_DONE` ending a move or a path; a value that is no constant taken as halting (probe 27).
+- No kind as every mover; squad vehicles by type and squad persons by role; By name as a further condition, without case; Objects reporting nothing; the 100 units below a trigger's outline; a switched-off trigger keeping who is inside; `IsSquadInTrigger` ignoring the kinds (probe 17).
+
+Still open:
+
+- The comparison with the original: probes 17 and 27.
+- Movable objects in the contact rule, which waits for rigid bodies.
+- Objects entering triggers: Objects (bit 1) reports nothing, as objects do not move here.
+- Mission 19 asks `Game::GetActors` for a trigger (item 3's block above).
 
 The T08 checkbox stays open.
 
