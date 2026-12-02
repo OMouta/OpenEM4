@@ -4,7 +4,7 @@
 
 30 November 2026. Windows 11 Pro build 26200, AMD Ryzen 7 2700X (8 cores, 16 logical processors), 32 GiB RAM across two 16 GiB modules, NVIDIA GeForce RTX 4060, Windows driver 32.0.16.1692. Windows reports a 1920×1080 desktop at 144 Hz. The local Steam Deluxe executable has SHA-256 `58be708110c4ff07f59833a040726e4a9f6cb2b804f8e14040b06cde1893b536`. See the [reference inventory](OpenEM4-Reference-Inventory.md) for edition and locale.
 
-The game configuration requests 1920×1080 fullscreen. The installed tweak launcher is configured for borderless presentation, blocked display-mode changes, file-I/O tracing, the launch overlay and skipped intro movies. These settings affect both load time and presentation. Attribute tweaks to a measured run only if its launcher or module evidence confirms them. Keep the M5 Air (16 GiB unified memory) as a separate native target. Access to an older Apple Silicon machine and a Windows integrated GPU remains unconfirmed.
+The game configuration requests 1920×1080 fullscreen. The installed tweak launcher is configured for borderless presentation, blocked display-mode changes, file-I/O tracing, the launch overlay and skipped intro movies. These settings affect both load time and presentation. Attribute tweaks to a measured run only if its launcher or module evidence confirms them. Keep the M5 Air (`Mac17,3`, Apple M5 with 10 CPU cores and an 8-core GPU, 16 GiB unified memory, built-in 2560×1664 display, macOS 26.7.3 on 2 December 2026) as a separate native target. Access to an older Apple Silicon machine and a Windows integrated GPU remains unconfirmed.
 
 ## Repeatable player scenarios
 
