@@ -32,6 +32,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <numbers>
 #include <optional>
@@ -199,6 +200,31 @@ Bytes packed(std::string_view text) {
     file.raw({reinterpret_cast<const char*>(&inverse), 2});
     file.raw(text);
     for (const std::uint32_t part : {b >> 8, b & 0xFF, a >> 8, a & 0xFF}) file.data.push_back(static_cast<std::byte>(part));
+    return file;
+}
+
+// The pyramid model compressed by Python's zlib at level 9, with dynamic Huffman codes and with the
+// fixed ones (strategy Z_FIXED), to exercise more of inflate than the stored block above.
+constexpr std::string_view pyramid_dynamic_hex =
+    "78da9d915d6b83301486ef03f90ff9012e3d49fcd82ebc585b3b069d16b3968d524699c2c63e0ad5fdff25316a6af14648cec979f33e8713"
+    "ddefd2ed53cca82f0e18cd66e4f8577f9cce6541eab2aac9cfa928bf31c268af5c729bafee17898cd9a1117649fefca885c00af375922eb5"
+    "2a63b0d2265bbf3e64a98cc3d693a549738d91cc571e793f1febf2adfafafcf508b4ab176951541e0958e4dc3ac728ecb756305a7ae48607"
+    "d0c66ea932744a70fce37606dcbf24584f8c03038c3b538d0c35208421ec1305eb1a6977c0b80d9dddc768a320d5c6443e18f9fad9575fa1"
+    "c37d73988cebd1a6e2dcc4c9b830c34fc67d639e80cfb317f52345b3a11de516a3d4f1dd61b4688c9c06007d060a3ad9caa6880aa63aff03"
+    "4f54abbf";
+constexpr std::string_view pyramid_fixed_hex =
+    "78018b0ef30bf5b535d433318ee5e5d2d757482c2dc9c82f4a4d5128492d2e51c8cd4f49cde1e5e2e58a06aa0a0e0d727374760db6358c85"
+    "0884b906857882044ca1024e3eae7e2e20d1605b03a85080bf4fa4bbbf5fb0ad194c8dbf9f2b449a972b38c84d4721b928b12435be383b33"
+    "4f47c1008610827a2929c53a0aa686e648b2484c7333040689f072b9e828e81a991ac048380272cd90b80648ea712b3734303241d56188d0"
+    "815b039a36232457e170149a0e63b00ea8178d0de10681549b1a1a4109b872135eae00a026a03160d208cdc998dec60805b8761330836ced"
+    "20a791abdd084c92addd18ec78b2b59b801593a1ddc93f021891c6106c00738a052f971f923a4b5e2e678842233d530303046da06700a2a0"
+    "3c2865ae676c083419004f54abbf";
+
+// A zlib stream given in hex, in the packed container with the size it inflates to.
+Bytes packed_stream(std::string_view hex, std::size_t inflated) {
+    Bytes file;
+    file.u32(0x1337C0D3).u32(1).u32(static_cast<std::uint32_t>(inflated)).u32(0).u32(0);
+    for (std::size_t i = 0; i + 1 < hex.size(); i += 2) file.u8(static_cast<std::uint8_t>(std::stoul(std::string(hex.substr(i, 2)), nullptr, 16)));
     return file;
 }
 
@@ -1673,7 +1699,8 @@ struct FireSpec {
 
 // A prototype whose Children element holds fire children, each with a small fire effect, as the
 // installed prototypes hold them.
-std::vector<std::byte> fire_prototype(const std::vector<FireSpec>& fires) {
+// With real_numbers, the ID and Inhouse values are stored as floats, which the reader accepts.
+std::vector<std::byte> fire_prototype(const std::vector<FireSpec>& fires, bool real_numbers = false) {
     Bytes out;
     const auto text = [&](std::string_view value) { out.text(std::u16string(value.begin(), value.end())); };
     const auto open = [&](std::string_view name, std::uint32_t children) {
@@ -1711,8 +1738,13 @@ std::vector<std::byte> fire_prototype(const std::vector<FireSpec>& fires) {
         real("InnerRadius", fire.inner);
         real("OuterRadius", fire.outer);
         string("Material", fire.material);
-        integer("ID", fire.id);
-        integer("Inhouse", 0);
+        if (real_numbers) {
+            real("ID", static_cast<float>(fire.id));
+            real("Inhouse", 0);
+        } else {
+            integer("ID", fire.id);
+            integer("Inhouse", 0);
+        }
         integer("Unlink", 1);
     }
     out.u32(0);
@@ -1739,14 +1771,22 @@ TEST_CASE("A placed object's fire child entries hold 0 0 or 1 1, and 1 1 burns a
     for (const content::E4mObject& object : content::read_e4m(good.data).objects) REQUIRE(object.burning == std::vector<std::int32_t>{3941});
 }
 
+namespace {
+constexpr std::string_view shrub_material = R"(<material name="Shrub" combustion="900.00" maxtemp="250.00" burntime="120.00" chargetime="30.00" cooling="4.00" heatres="0.00" force="2.00" forceradius="2.00" explode="0" />)";
+constexpr std::string_view tank_material = R"(<material name="Tank" combustion="50000.00" maxtemp="40000.00" burntime="1.00" chargetime="0.00" cooling="150.00" heatres="120.00" force="2500.00" forceradius="600.00" explode="1" />)";
+
+// A Specs/materials.xml file holding these materials.
+std::vector<std::byte> materials_file(std::string_view materials) {
+    const std::string text = "<?xml version=\"1.0\"?>\n<Materials>\n" + std::string(materials) + "</Materials>\n";
+    const std::span<const std::byte> bytes = bytes_of(text);
+    return std::vector<std::byte>(bytes.begin(), bytes.end());
+}
+}
+
 TEST_CASE("Materials hold the ten parameters of the editor's material dialog, and anything else is rejected") {
-    const auto file = [](std::string_view materials) {
-        const std::string text = "<?xml version=\"1.0\"?>\n<Materials>\n" + std::string(materials) + "</Materials>\n";
-        const std::span<const std::byte> bytes = bytes_of(text);
-        return std::vector<std::byte>(bytes.begin(), bytes.end());
-    };
-    const std::string shrub = R"(<material name="Shrub" combustion="900.00" maxtemp="250.00" burntime="120.00" chargetime="30.00" cooling="4.00" heatres="0.00" force="2.00" forceradius="2.00" explode="0" />)";
-    const std::string tank = R"(<material name="Tank" combustion="50000.00" maxtemp="40000.00" burntime="1.00" chargetime="0.00" cooling="150.00" heatres="120.00" force="2500.00" forceradius="600.00" explode="1" />)";
+    const auto file = materials_file;
+    const std::string shrub(shrub_material);
+    const std::string tank(tank_material);
     const std::vector<content::Material> materials = content::read_materials(file(shrub + "\n" + tank + "\n"));
     REQUIRE(materials.size() == 2);
     REQUIRE(materials[0].name == "Shrub");
@@ -2847,9 +2887,9 @@ TEST_CASE("An XML file reads as nested elements with attributes, in UTF-16 or AS
     REQUIRE_THAT(error(deep), ContainsSubstring("nest deeper"));
 }
 
-TEST_CASE("A unit file reads into the missions each block offers the unit in, its prototype, price, seats and crew") {
-    // Written for this test in the layout of the installed unit files.
-    const std::string_view truck = R"(<unit id="PUMPER">
+namespace {
+// Written for these tests in the layout of the installed unit files and specs.
+constexpr std::string_view truck_unit_text = R"(<unit id="PUMPER">
 	<campaign>
 		<missions value = "3 7  12">
 			<prototype name="mod:Prototypes/Vehicles/pumper.e4p" />
@@ -2863,7 +2903,19 @@ TEST_CASE("A unit file reads into the missions each block offers the unit in, it
 		<missions value="22"><prototype name="mod:Prototypes/Vehicles/pumper.e4p" /><count value="4" /><price value="700" /><hidden value="1" /></missions>
 	</freeplay>
 </unit>)";
-    const content::Unit unit = content::read_unit(bytes_of(truck));
+constexpr std::string_view hoseman_unit_text = R"(<unit id="HOSEMAN"><campaign><missions value="3"><prototypes>
+		<prototype name="mod:Prototypes/Persons/hoseman_up.e4p" level="1"/><prototype name="mod:Prototypes/Persons/hoseman.e4p" alternative="mod:Prototypes/Persons/hosewoman.e4p" level="0"/>
+	</prototypes><price value="40" /><space value="1" /></missions></campaign></unit>)";
+constexpr std::string_view campaign_text =
+    "<campaign><mission name=\"ONE\" index=\"1\" budget=\"7500\" map=\"mod:Maps/one.e4m\"/><mission index = \"23\" map=\"mod:Maps/two.e4m\" transevac=\"1\"/></campaign>";
+constexpr std::string_view freeplay_base_text = "<freeplaybase><vehicle prototype=\"mod:a.e4p\" count=\"3\" /></freeplaybase>";
+constexpr std::string_view start_budget_text =
+    "<freeplayparameters>\n\t<!-- comment -->\n\t<BuyFactor value=\"10.0\"/><StartBudget value=\"75000\"/></freeplayparameters>";
+}
+
+TEST_CASE("A unit file reads into the missions each block offers the unit in, its prototype, price, seats and crew") {
+
+    const content::Unit unit = content::read_unit(bytes_of(truck_unit_text));
     REQUIRE(unit.id == "PUMPER");
     REQUIRE(unit.campaign.size() == 2);
     REQUIRE(unit.campaign[0].missions == std::vector<std::uint32_t>{3, 7, 12});
@@ -2875,10 +2927,8 @@ TEST_CASE("A unit file reads into the missions each block offers the unit in, it
     REQUIRE(unit.freeplay.size() == 1);
     REQUIRE((unit.freeplay[0].price == 700 && unit.freeplay[0].hidden));
 
-    const std::string_view hoseman = R"(<unit id="HOSEMAN"><campaign><missions value="3"><prototypes>
-		<prototype name="mod:Prototypes/Persons/hoseman_up.e4p" level="1"/><prototype name="mod:Prototypes/Persons/hoseman.e4p" alternative="mod:Prototypes/Persons/hosewoman.e4p" level="0"/>
-	</prototypes><price value="40" /><space value="1" /></missions></campaign></unit>)";
-    const content::Unit person = content::read_unit(bytes_of(hoseman));
+
+    const content::Unit person = content::read_unit(bytes_of(hoseman_unit_text));
     REQUIRE(person.campaign[0].prototype == "mod:Prototypes/Persons/hoseman.e4p");
     REQUIRE(person.campaign[0].price == 40);
 
@@ -2888,14 +2938,13 @@ TEST_CASE("A unit file reads into the missions each block offers the unit in, it
     REQUIRE_THAT(error("<unit id=\"A\"><campaign><missions value=\"1 x\"/></campaign></unit>"), ContainsSubstring("mission 'x' is not a whole number"));
     REQUIRE_THAT(error("<unit id=\"A\"><freeplay><missions value=\"22\"><price value=\"1.5\"/></missions></freeplay></unit>"), ContainsSubstring("price '1.5'"));
 
-    const std::vector<content::CampaignMission> campaign = content::read_campaign(bytes_of(
-        "<campaign><mission name=\"ONE\" index=\"1\" budget=\"7500\" map=\"mod:Maps/one.e4m\"/><mission index = \"23\" map=\"mod:Maps/two.e4m\" transevac=\"1\"/></campaign>"));
+    const std::vector<content::CampaignMission> campaign = content::read_campaign(bytes_of(campaign_text));
     REQUIRE(campaign.size() == 2);
     REQUIRE((campaign[0].index == 1 && campaign[0].map == "mod:Maps/one.e4m" && campaign[0].budget == 7500));
     REQUIRE((campaign[1].index == 23 && campaign[1].budget == 0));
-    REQUIRE(content::read_freeplay_base(bytes_of("<freeplaybase><vehicle prototype=\"mod:a.e4p\" count=\"3\" /></freeplaybase>")) ==
+    REQUIRE(content::read_freeplay_base(bytes_of(freeplay_base_text)) ==
             std::vector<std::pair<std::string, std::int32_t>>{{"mod:a.e4p", 3}});
-    REQUIRE(content::read_start_budget(bytes_of("<freeplayparameters>\n\t<!-- comment -->\n\t<BuyFactor value=\"10.0\"/><StartBudget value=\"75000\"/></freeplayparameters>")) == 75000);
+    REQUIRE(content::read_start_budget(bytes_of(start_budget_text)) == 75000);
     REQUIRE_THAT(error_from([] { content::read_start_budget(bytes_of("<freeplayparameters/>")); }), ContainsSubstring("has no StartBudget"));
 }
 
@@ -3147,14 +3196,20 @@ namespace {
 // A kiosk whose physics object has two bodies: the first holds a box turned a quarter about z, a
 // floor slab, a sphere and a capsule, the second a cube and is moved and turned. Its router
 // entries name each geom, the floor with collision 0, and then the entry given, if any.
-Bytes kiosk_prototype(std::optional<std::array<std::int32_t, 3>> extra = {}, std::int32_t third_class = 2, bool sized = true, bool elsewhere = false) {
+// With real_numbers, geom classes and the entries' body, geom and collision values are stored as
+// floats, which the reader accepts.
+Bytes kiosk_prototype(std::optional<std::array<std::int32_t, 3>> extra = {}, std::int32_t third_class = 2, bool sized = true, bool elsewhere = false,
+                      bool real_numbers = false) {
     Bytes file;
+    const auto whole = [&](std::u16string_view name, std::int32_t value) -> Bytes& {
+        return real_numbers ? file.real(name, static_cast<float>(value)) : file.integer(name, value);
+    };
     file.text(u"mod:Prototypes/Props/kiosk.e4p").u32(1);
     file.open(u"Prototype", 2);
     file.open(u"PhysicsObject", 2);
     const auto geom = [&](std::int32_t kind, std::array<float, 3> at, float roll, std::initializer_list<std::pair<std::u16string_view, float>> sizes) {
         file.open(u"Geom", 0).u32(static_cast<std::uint32_t>(7 + sizes.size()));
-        file.integer(u"class", kind).real(u"x", at[0]).real(u"y", at[1]).real(u"z", at[2]).real(u"Yaw", 0).real(u"Pitch", 0).real(u"Roll", roll);
+        whole(u"class", kind).real(u"x", at[0]).real(u"y", at[1]).real(u"z", at[2]).real(u"Yaw", 0).real(u"Pitch", 0).real(u"Roll", roll);
         for (const auto& [name, value] : sizes) file.real(name, value);
     };
     const auto body = [&](std::uint32_t geoms, std::array<float, 3> at, std::array<float, 9> rows) {
@@ -3182,7 +3237,12 @@ Bytes kiosk_prototype(std::optional<std::array<std::int32_t, 3>> extra = {}, std
         return made;
     }();
     file.open(u"RouterCollisions", static_cast<std::uint32_t>(entries.size()));
-    for (const auto& [body_index, geom_index, collision] : entries) file.open(u"Collision", 0).u32(3).integer(u"body", body_index).integer(u"geom", geom_index).integer(u"collision", collision);
+    for (const auto& [body_index, geom_index, collision] : entries) {
+        file.open(u"Collision", 0).u32(3);
+        whole(u"body", body_index);
+        whole(u"geom", geom_index);
+        whole(u"collision", collision);
+    }
     file.u32(0);
     file.u32(0);
     return file;
@@ -3472,10 +3532,46 @@ TEST_CASE("Every reader returns or rejects each truncated or altered fixture wit
     // A packed container may declare up to 1032 bytes for each compressed byte.
     constexpr std::size_t text_heap = 64, packed_heap = 1100;
 
-    SECTION("E4P") {
-        for (const Bytes& fixture : {crate_prototype(), cart_prototype(), beacon_prototype()}) {
-            REQUIRE(sweep(fixture.data, heap_for(fixture.data, text_heap), [](std::span<const std::byte> data) { content::read_lights(content::read_e4p(data)); }) == "");
+    SECTION("E4P, and each reader of what a prototype holds") {
+        // Each reader runs on the tree, whichever of the others rejects it.
+        const auto prototype = [](std::span<const std::byte> data) {
+            const content::E4pFile file = content::read_e4p(data);
+            const auto each = [](const auto& read) {
+                try {
+                    read();
+                } catch (const Error&) {
+                }
+            };
+            each([&] { content::read_lights(file); });
+            each([&] { content::fire_children(file); });
+            each([&] { content::router_boxes(file); });
+            each([&] { content::physics_boxes(file); });
+            each([&] { content::mover_class(file); });
+            each([&] { content::child_placements(file, "mod:Prototypes/swept.e4p"); });
+            content::plays_once(file, "open");
+        };
+        Bytes moving;
+        moving.text(u"mod:Prototypes/Vehicles/barge.e4p").u32(1).open(u"Prototype", 0).u32(1).integer(u"TerrainClass", 6);
+        const std::vector<FireSpec> fires{{"FireObject", 3941, {1, -2, 48}, 20, 300, "Shrub"}, {"Roof", 7, {0, 0, 420}, 150, 600, "none"}};
+        for (const Bytes& fixture : {crate_prototype(), cart_prototype(), beacon_prototype(), puffs_prototype(), kiosk_prototype(),
+                                     kiosk_prototype({}, 2, true, false, true), Bytes{fire_prototype(fires)}, Bytes{fire_prototype(fires, true)}, moving}) {
+            REQUIRE(sweep(fixture.data, heap_for(fixture.data, text_heap), prototype) == "");
         }
+    }
+    SECTION("XML, in UTF-16 and in ASCII") {
+        constexpr std::string_view text = "<?xml version=\"1.0\" ?>\r\n<!-- h\xF6her -->\r\n<a x=\"1\" y=\"two words\">\r\n\t<b/>\n  <c z = \"\"><d><e f=\"g\"/></d></c>\n</a>\n";
+        for (const Bytes& fixture : {utf16(text), Bytes{std::vector<std::byte>(bytes_of(text).begin(), bytes_of(text).end())}}) {
+            REQUIRE(sweep(fixture.data, heap_for(fixture.data, text_heap), [](std::span<const std::byte> data) { content::read_xml(data); }) == "");
+        }
+    }
+    SECTION("Unit files, the campaign, the freeplay base, a start budget and materials") {
+        const auto unit = [](std::span<const std::byte> data) { content::read_unit(data); };
+        for (const std::string_view text : {truck_unit_text, hoseman_unit_text}) REQUIRE(sweep(bytes_of(text), heap_for(bytes_of(text), text_heap), unit) == "");
+        REQUIRE(sweep(bytes_of(campaign_text), heap_for(bytes_of(campaign_text), text_heap), [](std::span<const std::byte> data) { content::read_campaign(data); }) == "");
+        REQUIRE(sweep(bytes_of(freeplay_base_text), heap_for(bytes_of(freeplay_base_text), text_heap), [](std::span<const std::byte> data) { content::read_freeplay_base(data); }) == "");
+        REQUIRE(sweep(bytes_of(start_budget_text), heap_for(bytes_of(start_budget_text), text_heap), [](std::span<const std::byte> data) { content::read_start_budget(data); }) == "");
+        const std::vector<std::byte> materials = materials_file(std::string(shrub_material) + "\n" + std::string(tank_material) + "\n");
+        REQUIRE(sweep(materials, heap_for(materials, text_heap), [](std::span<const std::byte> data) { content::read_materials(data); }) == "");
     }
     SECTION("Emitter XML") {
         const Bytes fixture = utf16(puffs_text);
@@ -3501,13 +3597,30 @@ TEST_CASE("Every reader returns or rejects each truncated or altered fixture wit
             REQUIRE(sweep(container.data, heap_for(container.data, packed_heap), model) == "");
         }
     }
+    SECTION("Packed models compressed with dynamic and fixed Huffman codes") {
+        // Inflated whole, as images are, and as a model that may end early.
+        const auto model = [](std::span<const std::byte> data) {
+            try {
+                content::inflate_packed(data);
+            } catch (const Error&) {
+            }
+            scene::build_mesh(content::read_v3o(data));
+        };
+        for (const std::string_view hex : {pyramid_dynamic_hex, pyramid_fixed_hex}) {
+            const Bytes container = packed_stream(hex, pyramid_text.size());
+            REQUIRE(content::read_v3o(container.data).triangles.size() == 6);
+            REQUIRE(sweep(container.data, heap_for(container.data, packed_heap), model) == "");
+        }
+    }
     SECTION("VMO") {
         for (const Bytes& fixture : {arm_vmo(), arm_vmo(0x141)}) {
             REQUIRE(sweep(fixture.data, heap_for(fixture.data, text_heap), [](std::span<const std::byte> data) { content::read_vmo(data); }) == "");
         }
     }
     SECTION("E4M") {
-        for (const Bytes& fixture : {map_file(292), map_file(291, "mod:Maps/shared.eft", 16, 3)}) {
+        // Every object type, and each behaviour form a person's record takes.
+        for (const Bytes& fixture : {map_file(292), map_file(291, "mod:Maps/shared.eft", 16, 3), map_file(292, "base:/Maps/shared.eft", 16, 4),
+                                     map_file(291, "mod:Maps/shared.eft", 4), map_file(292, "mod:Maps/shared.eft", 8192)}) {
             REQUIRE(sweep(fixture.data, heap_for(fixture.data, text_heap), [](std::span<const std::byte> data) { content::read_e4m(data); }) == "");
         }
     }
@@ -3530,16 +3643,35 @@ TEST_CASE("Every reader returns or rejects each truncated or altered fixture wit
     }
     SECTION("DDS, plain and packed") {
         // The viewer copies every level the reader lists, so each must lie inside the image.
+        // Alpha and uncompressed levels are decoded too.
         const auto image = [](std::span<const std::byte> data) {
             std::vector<std::byte> bytes(data.begin(), data.end());
             if (content::is_packed(bytes)) bytes = content::inflate_packed(bytes);
-            for (const content::DdsImage::Level& level : content::read_dds(bytes).levels) {
-                if (level.offset + level.size > bytes.size()) throw std::out_of_range("a DDS level lies outside the image");
+            const content::DdsImage read = content::read_dds(bytes);
+            for (std::size_t i = 0; i < read.levels.size(); ++i) {
+                if (read.levels[i].offset + read.levels[i].size > bytes.size()) throw std::out_of_range("a DDS level lies outside the image");
+                if (read.info.pixel_bytes != 0) content::read_dds_rgba(bytes, read, i);
             }
+            content::read_dds_alpha(bytes, read);
         };
         Bytes wide_blocks = dds_image("DXT5");
         wide_blocks.data.resize(128 + 64 + 16 + 16 + 16);
-        for (const Bytes& fixture : {dds_image(), wide_blocks}) {
+        Bytes three = dds_image("DXT3");
+        three.data.resize(128 + 64 + 16 + 16 + 16);
+        // 4 by 4 pixels of blue, green, red and alpha, with three levels.
+        Bytes pixels;
+        pixels.raw("DDS ").u32(124).u32(0x2100F).u32(4).u32(4).u32(16).u32(0).u32(3);
+        while (pixels.data.size() < 76) pixels.u32(0);
+        pixels.u32(32).u32(0x41).u32(0).u32(32).u32(0xFF0000).u32(0xFF00).u32(0xFF).u32(0xFF000000);
+        while (pixels.data.size() < 128) pixels.u32(0);
+        for (std::size_t i = 0; i < 4 * (16 + 4 + 1); ++i) pixels.u8(static_cast<std::uint8_t>(i * 7));
+        Bytes opaque = pixels;
+        opaque.data[80] = std::byte{0x40};
+        opaque.data[88] = std::byte{24};
+        opaque.data.resize(128 + 3 * (16 + 4 + 1));
+        REQUIRE((content::read_dds(pixels.data).levels.size() == 3 && content::read_dds(pixels.data).info.pixel_bytes == 4));
+        REQUIRE((content::read_dds(opaque.data).levels.size() == 3 && content::read_dds(opaque.data).info.pixel_bytes == 3));
+        for (const Bytes& fixture : {dds_image(), wide_blocks, three, pixels, opaque}) {
             REQUIRE(sweep(fixture.data, heap_for(fixture.data, text_heap), image) == "");
             const Bytes container = packed(as_text(fixture.data));
             REQUIRE(sweep(container.data, heap_for(container.data, packed_heap), image) == "");
