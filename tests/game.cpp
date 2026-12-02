@@ -3234,6 +3234,34 @@ TEST_CASE("A vehicle drives round a building to reach the street") {
     REQUIRE(position(session, "car") == game::Vec3{500, -150, -782});
 }
 
+// Three walls along y -150, from x -7000 to 7000, beyond the walkable ground's extent, stand between
+// the car and the south and west streets, the nearest to it in a straight line. Over the ground it
+// reaches the middle street, which runs on south of the walls, and joins it there.
+TEST_CASE("A vehicle joins the nearest street it can reach over the ground when a wall shuts it off from the nearest one") {
+    const Root root("openem4-game-reach");
+    prepare_walking(root);
+    content::E4mMap map = ladder();
+    map.objects[0].position = {-1000, -300, -782};
+    for (const float x : {-4500.0f, 0.0f, 4500.0f}) {
+        content::E4mObject wall = placed(2, static_cast<std::uint32_t>(304 + x / 4500), "barrier", {x, -150, -782});
+        wall.rotation = {0, -1, 0, 1, 0, 0, 0, 0, 1};
+        map.objects.push_back(wall);
+    }
+    game::Session session({root.path}, map, "reach");
+    session.load_commands();
+    const game::World& world = session.world();
+    issue_now(session, "Walk", "car", 500, 500);
+    session.run_until(50);
+    REQUIRE(with_word(world.trace, "fail #301").empty());
+    const std::vector<game::Vec3> route = via(session, "car");
+    REQUIRE_FALSE(route.empty());
+    // It joins the middle street's lane south of the wall, never crossing the wall to the south street.
+    const auto joined = std::ranges::find_if(route, [](const game::Vec3& point) { return std::abs(point[0]) <= 100 && point[1] < -200; });
+    CHECK(joined != route.end());
+    for (auto point = route.begin(); point != joined; ++point) CHECK((*point)[1] < -200);
+    CHECK(route.back() == game::Vec3{500, 500, -782});
+}
+
 TEST_CASE("Objects with a physics shape, persons and vehicles have bodies, which go with deletes, undos and unloads") {
     const Root root("openem4-game-bodies");
     root.write("Game/Command/rules.script", std::string(rules) + R"(

@@ -3,6 +3,7 @@
 #include "content/terrain_rules.hpp"
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -148,10 +149,19 @@ struct StreetRoute {
     std::string failure;    // Why there is no route.
 };
 
+// Whether a mover can go from a point to another off the streets, as the vehicles' walkable mesh
+// says; route_streets asks it of the legs to and from the streets.
+using GroundTest = std::function<bool(Vec3 from, Vec3 to)>;
+
 // The quickest way from one point to another for a class of mover: straight onto the nearest
 // street it can reach so, along lanes and through junctions, then straight off the street nearest
 // the target to it. Travel time is length over the terrain's factor; a way through an area closed
 // to the class is not taken, except out of one the mover stands in. Equal times take the way
-// found first, so the same query always gives the same route.
-StreetRoute route_streets(const Navigation& navigation, const Network& network, const std::vector<std::int32_t>& terrains, content::MoverClass mover, Vec3 from, Vec3 to);
+// found first, so the same query always gives the same route. Given a ground test, the street to
+// join or leave is the nearest whose leg passes it as well, of the ground_tries nearest that a
+// straight line reaches; if none of them passes, the nearest a straight line reaches, as without
+// one (chosen without evidence, probe 26).
+inline constexpr int ground_tries = 16;
+StreetRoute route_streets(const Navigation& navigation, const Network& network, const std::vector<std::int32_t>& terrains, content::MoverClass mover, Vec3 from, Vec3 to,
+                          const GroundTest* ground = nullptr);
 }

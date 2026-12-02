@@ -404,7 +404,8 @@ Navigation build_navigation(const content::E4mMap& map, std::vector<content::Ter
     return navigation;
 }
 
-StreetRoute route_streets(const Navigation& navigation, const Network& network, const std::vector<std::int32_t>& terrains, content::MoverClass mover, Vec3 from, Vec3 to) {
+StreetRoute route_streets(const Navigation& navigation, const Network& network, const std::vector<std::int32_t>& terrains, content::MoverClass mover, Vec3 from, Vec3 to,
+                          const GroundTest* ground) {
     constexpr double never = std::numeric_limits<double>::infinity();
     constexpr std::uint32_t none = std::numeric_limits<std::uint32_t>::max();
     StreetRoute result;
@@ -453,13 +454,21 @@ StreetRoute route_streets(const Navigation& navigation, const Network& network, 
         std::vector<std::pair<Nearest, std::uint32_t>> stretches;
         for (std::uint32_t l = 0; l < network.lanes.size(); l += 2) stretches.emplace_back(nearest(point, network.nodes[network.lanes[l].from], network.nodes[network.lanes[l].to]), l);
         std::ranges::sort(stretches, [](const auto& a, const auto& b) { return std::pair(a.first.distance2, a.second) < std::pair(b.first.distance2, b.second); });
+        std::optional<std::pair<std::uint32_t, double>> straight;
+        int tries = 0;
         for (const auto& [found, stretch] : stretches) {
             for (const std::uint32_t lane : {stretch, stretch + 1}) {
                 const Vec3 on = point_on(lane, fraction(lane, stretch, found.t));
-                if ((leaving ? leg(point, on) : leg(on, point)) != never) return std::pair{stretch, found.t};
+                if ((leaving ? leg(point, on) : leg(on, point)) == never) continue;
+                if (!straight) straight = std::pair{stretch, found.t};
+                if (!ground) return straight;
+                if (leaving ? (*ground)(point, on) : (*ground)(on, point)) return std::pair{stretch, found.t};
+                ++tries;
+                break;
             }
+            if (tries == ground_tries) break;
         }
-        return std::nullopt;
+        return straight;
     };
 
     const auto joined = reachable_stretch(from, true);

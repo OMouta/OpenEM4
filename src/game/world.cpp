@@ -509,9 +509,24 @@ Route straight_route(const RouteQuery& query) {
 Route find_route(const RouteQuery& query) {
     Route route{query.from, query.to, {}, 0, {}, {}, {}, false};
     route.terrains = query.terrains;
-    const auto walked = [&](Vec3 from, Vec3 to) { return walk(*query.navigation, *query.walk, *query.terrains, query.mover, from, to); };
+    // Legs searched while choosing the street to join or leave, kept so that the leg the route then
+    // takes is not searched again.
+    std::vector<std::tuple<Vec3, Vec3, WalkRoute>> searched;
+    const auto walked = [&](Vec3 from, Vec3 to) {
+        for (const auto& [a, b, leg] : searched) {
+            if (a == from && b == to) return leg;
+        }
+        return walk(*query.navigation, *query.walk, *query.terrains, query.mover, from, to);
+    };
     if (query.network && !query.network->lanes.empty()) {
-        StreetRoute found = route_streets(*query.navigation, *query.network, *query.terrains, query.mover, query.from, query.to);
+        // A leg the mesh does not reach at an end stays straight, so it passes (probe 26).
+        const GroundTest ground = [&](Vec3 a, Vec3 b) {
+            WalkRoute leg = walked(a, b);
+            const bool passes = leg.failure.empty() || leg.start_off || leg.end_off;
+            searched.emplace_back(a, b, std::move(leg));
+            return passes;
+        };
+        StreetRoute found = route_streets(*query.navigation, *query.network, *query.terrains, query.mover, query.from, query.to, query.walk ? &ground : nullptr);
         route.by_street = true;
         route.failure = std::move(found.failure);
         if (!route.failure.empty() || !query.walk) {
@@ -519,11 +534,11 @@ Route find_route(const RouteQuery& query) {
             route.length = found.length;
             return route;
         }
-        // The street to join and leave is chosen as before, by the straight line to it; the legs
-        // to it and from it then go over the vehicles' mesh. A leg with an end the mesh does not
-        // reach, such as a street on an overpass, stays a straight line, as before (both chosen
-        // without evidence, probe 26). found.via ends at the target; the point before it is where
-        // the vehicle leaves the street.
+        // The street to join and leave is the nearest whose leg the vehicles' mesh passes, of
+        // those a straight line reaches (route_streets); the legs to it and from it go over the
+        // mesh. A leg with an end the mesh does not reach, such as a street on an overpass, stays
+        // a straight line, as before (both chosen without evidence, probe 26). found.via ends at
+        // the target; the point before it is where the vehicle leaves the street.
         const std::vector<Vec3>& lanes = found.via;
         std::vector<Vec3> via;
         const auto append = [&](const std::vector<Vec3>& points) {
