@@ -61,6 +61,15 @@ struct E4mShape {
     bool closed;
 };
 
+// A trigger: how far above its outline it reaches, which movers it reports, as the editor's
+// trigger dialog's boxes Objects, Vehicles, Persons, By name, Person squads and Vehicle squads in
+// bits 1 to 32, and the name By name selects.
+struct E4mTrigger : E4mShape {
+    float height = 0;
+    std::uint32_t kinds = 0;
+    std::string target;
+};
+
 struct E4mWater : E4mShape {
     std::string effect;  // A shader in Data's shader.vsf, such as "Liquid4" or "River2".
 };
@@ -222,7 +231,7 @@ struct E4mMap {
     std::vector<E4mVirtualObject> virtual_objects;
     std::vector<E4mPath> paths;
     std::vector<E4mFireObject> fire_objects;
-    std::vector<E4mShape> triggers;  // Areas that report entering objects to the mission script.
+    std::vector<E4mTrigger> triggers;  // Areas that report entering objects to the mission script.
     std::vector<E4mStreet> streets;
     std::vector<E4mSpawnPoint> spawn_points;
     std::array<std::uint32_t, 3> time_of_day;  // Hour, minute and second, as set in the editor.

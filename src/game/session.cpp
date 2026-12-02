@@ -17,6 +17,7 @@
 #include <functional>
 #include <initializer_list>
 #include <iterator>
+#include <ranges>
 #include <stdexcept>
 #include <tuple>
 #include <utility>
@@ -52,13 +53,13 @@ enum MoveMode : std::int32_t { MOVE_ABORT, MOVE_HOUSE_TO_HOUSE, MOVE_HOUSE_TO_PO
 
 // Callbacks the engine evidently calls on a mission by name (inventory section 3). The world
 // calls the constructor, Start, OnTimer, OnTrigger, OnSquadVehicleArrived, OnSquadArrived,
-// OnMissionLeft, OnStartBurning, OnStopBurning, OnExplode and OnObjectFullburned; a trace lists the
-// others a mission defines.
+// OnMissionLeft, OnStartBurning, OnStopBurning, OnExplode, OnObjectFullburned and
+// OnCheckMoveCollision; a trace lists the others a mission defines.
 constexpr std::string_view mission_callbacks[]{
     "GetMissionState", "GetFailReason", "GetFailComment", "GetSuccessComment", "SerializeTo", "SerializeFrom", "OnPreAction", "OnPostAction",
     "OnAbortAction", "OnPathFinished", "OnCameraTransitionFinished",
     "Update", "OnPostCommand", "OnCheckCommand", "OnPreCommand", "OnPhysicsEvent",
-    "OnCheckMoveCollision", "GetRating", "OnHit", "OnCollision", "OnPersonInjured", "OnPersonKilled", "OnHalt", "OnRedirectVehicle",
+    "GetRating", "OnHit", "OnCollision", "OnPersonInjured", "OnPersonKilled", "OnHalt", "OnRedirectVehicle",
     "OnActionTag", "OnCountDownEnded", "OnJumpToEntryPoint", "OnLoadSavegame", "OnUnitSelected", "OnVehicleBrowserOpened",
     "OnVehicleBrowserClicked", "OnHeliHasReachedFollowTarget", "OnDummyRifleShoot", "OnCheckSendToTarget",
     "OnClickedElement", "OnKey0", "OnKey8",
@@ -1053,6 +1054,30 @@ struct Session::State {
         }
     }
 
+    // Each mover that came to halt behind another in this tick's movement pass, in the pass's
+    // order, asks the mission's OnCheckMoveCollision(mover, other), as the installed missions
+    // define it; its answer applies from the next tick (chosen without evidence, probe 27). A
+    // value that is no MCC_ constant is traced as an error and taken as MCC_HALT_CONTINUE.
+    void ask_contacts() {
+        std::vector<std::pair<Entity, Entity>> contacts;
+        contacts.swap(world.contacts);
+        if (!mission || !loads[*mission].module->defines(mission_object, "OnCheckMoveCollision")) return;
+        for (const auto& [mover, other] : contacts) {
+            if (!alive(world, mover) || !alive(world, other)) continue;
+            const std::optional<Value> result =
+                callback(*mission, mission_object, "OnCheckMoveCollision", {handle_of(mover), handle_of(other)}, label(world, mover) + ", " + label(world, other));
+            if (!result || !alive(world, mover) || !alive(world, other)) continue;
+            const auto* answer = std::get_if<std::int32_t>(&*result);
+            if (!answer || *answer < 0 || *answer > static_cast<std::int32_t>(ContactAnswer::halt_done)) {
+                note(world, "error OnCheckMoveCollision for " + label(world, mover) + " returned no MCC_ constant; it halts");
+                failed = true;
+                continue;
+            }
+            answer_contact(world, mover, other, static_cast<ContactAnswer>(*answer));
+            settle(world);
+        }
+    }
+
     void fire(const Timer& timer) {
         if (!mission) {
             note(world, "timer '" + timer.name + "' has no mission to call");
@@ -1455,13 +1480,19 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
     }
     // A person or vehicle the map places inside a trigger is inside from the start and is not
     // reported (chosen without evidence; probe 17).
-    for (const content::E4mShape& shape : map.triggers) {
-        Trigger trigger{shape.name, {}, {}};
+    for (const content::E4mTrigger& shape : map.triggers) {
+        Trigger trigger{shape.name, {}, {}, shape.kinds, shape.target};
         for (const auto& point : shape.points) trigger.outline.push_back({point[0], point[1]});
-        for (const Entity entity : world.spawned) {
-            if (enters_triggers(kind(entity)) && in_trigger(world, trigger, entity)) trigger.inside.push_back(entity);
+        if (!shape.points.empty()) {
+            const auto [low, high] = std::ranges::minmax(shape.points | std::views::transform([](const std::array<float, 3>& point) { return point[2]; }));
+            trigger.bottom = low - 100;
+            trigger.top = high + shape.height;
         }
-        note(world, "trigger '" + trigger.name + "': " + std::to_string(trigger.outline.size()) + " points, " + std::to_string(trigger.inside.size()) + " inside");
+        for (const Entity entity : world.spawned) {
+            if (enters_triggers(kind(entity)) && reports(world, trigger, entity) && in_trigger(world, trigger, entity)) trigger.inside.push_back(entity);
+        }
+        note(world, "trigger '" + trigger.name + "': " + std::to_string(trigger.outline.size()) + " points, kinds " + std::to_string(trigger.kinds) +
+                        (trigger.kinds & trigger_by_name ? " '" + trigger.target + "'" : "") + ", " + std::to_string(trigger.inside.size()) + " inside");
         world.triggers.push_back(std::move(trigger));
     }
     runtime = std::make_unique<script::Runtime>(host);
@@ -1678,6 +1709,9 @@ void Session::State::register_host() {
     host.add_enum("PersonType");
     for (std::size_t i = 0; i < std::size(person_types); ++i) host.add_constant(person_types[i].second, static_cast<std::int32_t>(i));
     for (std::size_t i = 0; i < std::size(injure_reasons); ++i) host.add_constant(injure_reasons[i], static_cast<std::int32_t>(i));
+    // What OnCheckMoveCollision returns, this host's own values: scripts use only the names.
+    host.add_enum("MoveCollCheck");
+    enumeration(host, {"MCC_HALT_CONTINUE", "MCC_IGNORE_CONTINUE", "MCC_HALT_DONE"}, 0);
     // GetObjectType's values, this host's own: scripts compare them only by name.
     enumeration(host, {"TYPE_OBJECT", "TYPE_HOUSE", "TYPE_OPEN_HOUSE", "TYPE_VEHICLE", "TYPE_PERSON"}, 1);
 
@@ -2839,6 +2873,31 @@ void Session::State::register_host() {
         });
     }
 
+    // Triggers by name, compared without case (set_trigger_active). Missions switch one off once
+    // it has done its work, mission 01's target_church among them. A name no trigger has is traced.
+    add("void Game::DeactivateTrigger(const char*)", [this](HostCall& call) -> Value {
+        set_trigger_active(world, call.text(0), false);
+        return {};
+    });
+    add("void Game::ActivateTrigger(const char*)", [this](HostCall& call) -> Value {
+        set_trigger_active(world, call.text(0), true);
+        return {};
+    });
+    // Whether a squad member or squad vehicle outside any vehicle stands in a trigger of the name,
+    // by in_trigger, whatever the trigger's kinds (chosen without evidence, probe 17).
+    add("bool Game::IsSquadInTrigger(const char*)", [this](HostCall& call) -> Value {
+        const std::string name = lower(call.text(0));
+        for (const Trigger& trigger : world.triggers) {
+            if (lower(trigger.name) != name) continue;
+            for (const Entity entity : world.spawned) {
+                if (!enters_triggers(kind(entity)) || world.registry.all_of<Inside>(entity)) continue;
+                const Trigger squads{trigger.name, {}, {}, trigger_person_squads | trigger_vehicle_squads, {}};
+                if (reports(world, squads, entity) && in_trigger(world, trigger, entity)) return true;
+            }
+        }
+        return false;
+    });
+
     // Timers belong to the mission (Appendix C lists them under Mission).
     const auto timer = [this](HostCall& call, bool repeat) -> Value {
         const double seconds = call.real(1);
@@ -3099,6 +3158,8 @@ void Session::State::run(const Order& order) {
 //   1. Actions advance to t: each entity's current action progresses, and one that is done
 //      finishes and the next starts, entities in spawn order. A move asks for its route when it
 //      starts, and moves from the next boundary on.
+//      Each mover that came to halt behind another in the pass then asks the mission's
+//      OnCheckMoveCollision, in the pass's order (ask_contacts).
 //      Vehicles that reached their exit on a return to base then leave the map, in the order
 //      they reached it, each with the mission's OnMissionLeft for it and its occupants.
 //   1b. Fire steps once (fire_step): heat from the fires burning after the last step, water from
@@ -3168,6 +3229,7 @@ void Session::State::tick() {
     if (world.collision) world.collision->step(static_cast<float>(world.step_ms) / 1000);
     // A route job running in serial mode, on this thread, may have asked for an unload.
     checkpoint();
+    ask_contacts();
     leave();
     const auto fire_start = std::chrono::steady_clock::now();
     const std::vector<FireEvent> events = fire_step(world);
@@ -3512,7 +3574,7 @@ std::string Session::capture() const {
     }
     for (const auto& [name, fire] : world.loose_fires) write_fire(out, "fire object " + std::to_string(fire.id) + " '" + name + "'", fire);
     for (std::size_t i = 0; i < world.triggers.size(); ++i) {
-        out += "trigger " + std::to_string(i) + " '" + world.triggers[i].name + "' inside";
+        out += "trigger " + std::to_string(i) + " '" + world.triggers[i].name + (world.triggers[i].active ? "' inside" : "' off inside");
         for (const Entity entity : world.triggers[i].inside) out += " " + spawn_of(entity);
         out += "\n";
     }

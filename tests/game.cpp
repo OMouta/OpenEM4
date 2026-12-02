@@ -1382,8 +1382,12 @@ TEST_CASE("An execute action whose target is deleted while it waits issues its c
 }
 
 namespace {
-content::E4mShape square(std::string name, float left, float bottom, float right, float top) {
-    return {.id = 0, .name = std::move(name), .points = {{left, bottom, -782}, {right, bottom, -782}, {right, top, -782}, {left, top, -782}}, .closed = true};
+content::E4mTrigger square(std::string name, float left, float bottom, float right, float top) {
+    content::E4mTrigger made{};
+    made.name = std::move(name);
+    made.points = {{left, bottom, -782}, {right, bottom, -782}, {right, top, -782}, {left, top, -782}};
+    made.closed = true;
+    return made;
 }
 
 game::Trigger outline(std::vector<std::array<float, 2>> points) { return {.name = "test", .outline = std::move(points), .inside = {}}; }
@@ -1435,7 +1439,7 @@ object Watch : MissionScript
     map.objects[2].position = {150, 0, -782};
     game::Session session({root.path}, map, "yard");
     game::World& world = session.world();
-    REQUIRE(lines_from(world, 5, false) == std::vector<std::string>{"trigger 'gate': 4 points, 0 inside", "trigger 'lot': 4 points, 1 inside"});
+    REQUIRE(lines_from(world, 5, false) == std::vector<std::string>{"trigger 'gate': 4 points, kinds 0, 0 inside", "trigger 'lot': 4 points, kinds 0, 1 inside"});
     session.load_commands();
     session.load_mission("mod:Scripts/Game/Mission/watch.script");
     const std::size_t before = world.trace.size();
@@ -3342,6 +3346,55 @@ TEST_CASE("A person stops the gap short of one standing in its way, goes on when
     }
 }
 
+namespace {
+// A mission whose OnCheckMoveCollision gives the answer named, and keeps who met whom.
+std::string contact_mission(std::string_view answer) {
+    return "int gMover;\nint gOther;\nobject Contact : MissionScript\n{\n\tContact() {}\n\tMoveCollCheck OnCheckMoveCollision(GameObject *Collider1, Actor *Collider2)\n\t{\n"
+           "\t\tgMover = Collider1->GetID();\n\t\tgOther = Collider2->GetID();\n\t\treturn " +
+           std::string(answer) + ";\n\t}\n};\n";
+}
+}
+
+// The walker of the test above meets the guard standing in its way at 4.400. The mission hears of
+// it after the movement pass and its answer holds from the next tick (chosen, probe 27).
+TEST_CASE("A mission's OnCheckMoveCollision hears who meets whom and halts the mover, lets it through or ends its move") {
+    const Root root("openem4-game-contact-check");
+    prepare_walking(root);
+    for (const std::string_view answer : {"MCC_HALT_CONTINUE", "MCC_IGNORE_CONTINUE", "MCC_HALT_DONE"}) {
+        root.write("Game/Mission/contact.script", contact_mission(answer));
+        game::Session session({root.path}, meeting_map({500, 0, -782}), "contact");
+        session.load_commands();
+        session.load_mission("mod:Scripts/Game/Mission/contact.script");
+        game::World& world = session.world();
+        session.move("walker", 1000, 0);
+        session.run_until(15000);
+        REQUIRE_FALSE(session.failed());
+        CHECK(with_word(world.trace, "4.400 enter Contact::OnCheckMoveCollision(#601 'walker', #602 'guard') [load 2]").size() == 1);
+        CHECK(with_word(world.trace, "enter Contact::OnCheckMoveCollision").size() == 1);
+        const std::string capture = session.capture();
+        CHECK(capture.find("  gMover = int 601\n") != std::string::npos);
+        CHECK(capture.find("  gOther = int 602\n") != std::string::npos);
+        if (answer == "MCC_HALT_CONTINUE") {
+            CHECK(contact_lines(world) == std::vector<std::string>{
+                      "4.400 halt #601 'walker' behind #602 'guard' at (440.00, 0.00, -782.00)",
+                      "9.400 pass #601 'walker' through #602 'guard': it has stood in the way 5.000 s",
+                      "10.050 go on #601 'walker'",
+                  });
+        } else if (answer == "MCC_IGNORE_CONTINUE") {
+            CHECK(contact_lines(world) == std::vector<std::string>{
+                      "4.400 halt #601 'walker' behind #602 'guard' at (440.00, 0.00, -782.00)",
+                      "4.400 pass #601 'walker' through #602 'guard': the mission lets it",
+                      "5.100 go on #601 'walker'",
+                  });
+            CHECK(position(session, "walker") == game::Vec3{1000, 0, -782});
+        } else {
+            CHECK(with_word(world.trace, "4.400 end #601 'walker' action 1 move at (440.00, 0.00, -782.00): the mission ends it").size() == 1);
+            CHECK(std::abs(position(session, "walker")[0] - 440) < 0.01f);
+            CHECK_FALSE(world.registry.all_of<game::Actions>(session.find_object("walker")));
+        }
+    }
+}
+
 TEST_CASE("A car stops the gap short of a parked truck's box, measured along the lane") {
     const Root root("openem4-game-queue");
     prepare(root);
@@ -4338,7 +4391,7 @@ TEST_CASE("A person in a vehicle is in no trigger and in no mover's way, and the
     map.objects[2].commands = {"Unload", "Drive", "Walk"};
     put(root, "Prototypes/walker.e4p", unit_file("mod:Prototypes/walker.e4p", {{"Role", 1}, {"TerrainClass", 9}}));
     // A trigger round the van and the place it drives to.
-    content::E4mShape yard_trigger{};
+    content::E4mTrigger yard_trigger{};
     yard_trigger.name = "yard";
     yard_trigger.points = {{300, -300, -782}, {2300, -300, -782}, {2300, 300, -782}, {300, 300, -782}};
     yard_trigger.closed = true;
@@ -4494,15 +4547,15 @@ TEST_CASE("Installed mission 01 constructs and its Start stops at the first host
     session.load_mission("mod:Scripts/Game/Mission/1.script");
     session.run_until(5000);
     const std::vector<std::string> lines = scenario_lines(session.world());
-    // Start fails as before; a person walking its path enters target_church at 2.950.
-    REQUIRE(lines.size() == 10);
+    // Start fails as before. target_church reports vehicles only, its kinds being 2, so the person
+    // walking its path into it at 2.950 is not reported.
+    REQUIRE(lines.size() == 7);
     REQUIRE(lines[0] == "0.000 enter Mission01::Mission01() [load 1]");
     REQUIRE(lines[1].starts_with("0.000 not called by this world: Mission01::GetMissionState, "));
     REQUIRE(lines[2] == "0.000 enter Mission01::Start() [load 1]");
     REQUIRE(lines[3] ==
             "0.000 error mod:Scripts/Game/Mission/1.script:222:38: function 'Game::CreateAreaLightsAroundTrigger(char[14], char[10], float)' is not declared or registered");
     REQUIRE(lines[6] == "0.000 rollback 0 changes");
-    REQUIRE(lines[7] == "2.950 trigger 'target_church': #3061 'Unnamed' entered");
     REQUIRE(session.world().timers.empty());
     REQUIRE(session.failed());
 }
@@ -4520,8 +4573,8 @@ TEST_CASE("Installed MoveTo walks a mission 01 worker into both of the map's tri
     REQUIRE(session.world().trace[8] == "0.000 following paths: persons 34, vehicles 1; naming a path the map lacks 0");
     REQUIRE(session.world().trace[9] == "0.000 walkable ground: 711 router boxes of 606 objects; persons 143 tiles, 1761 polygons; vehicles 72 tiles, 1400 polygons");
     REQUIRE(session.world().trace[10] == "0.000 collision: bodies for 633 objects and 106 persons and vehicles, 151 shapes");
-    REQUIRE(session.world().trace[11] == "0.000 trigger 'target_church': 4 points, 6 inside");
-    REQUIRE(session.world().trace[12] == "0.000 trigger 'move_plank': 4 points, 1 inside");
+    REQUIRE(session.world().trace[11] == "0.000 trigger 'target_church': 4 points, kinds 2, 0 inside");
+    REQUIRE(session.world().trace[12] == "0.000 trigger 'move_plank': 4 points, kinds 4, 1 inside");
     session.load_commands();
     session.load_mission("mod:Scripts/Game/Mission/1.script");
     session.issue("MoveTo", "worker01", -800, 1100, 1000);
@@ -4532,29 +4585,19 @@ TEST_CASE("Installed MoveTo walks a mission 01 worker into both of the map's tri
     REQUIRE(std::vector(start + 1, lines.end()) == std::vector<std::string>{
                 // Straight, the way is 718.99 units; over the mesh it bends at two corners.
                 "1.050 route #1711 'worker01' action 1 over the ground: 3 points, 719.39 units",
-                // Persons walking their paths enter too.
-                "2.950 trigger 'target_church': #3061 'Unnamed' entered",
-                "2.950 enter Mission01::OnTrigger('target_church', #3061 'Unnamed') [load 104]",
-                "2.950 return Mission01::OnTrigger",
-                "3.850 trigger 'target_church': #1711 'worker01' entered",
-                // Start failed before it set the mission's state, which no target_church branch tests.
-                "3.850 enter Mission01::OnTrigger('target_church', #1711 'worker01') [load 104]",
-                "3.850 return Mission01::OnTrigger",
+                // target_church reports vehicles only (kinds 2), move_plank persons (kinds 4).
                 "5.850 trigger 'move_plank': #1711 'worker01' entered",
                 "5.850 enter Mission01::OnTrigger('move_plank', #1711 'worker01') [load 104]",
                 // GetType matched ACTOR_PERSON and Person p(Collider) wrapped the worker, whose
                 // prototype's Role is a civilian's, so no hint plays.
                 "5.850 return Mission01::OnTrigger",
                 "8.200 finish #1711 'worker01' action 1 move at (-800.00, 1100.00, -781.32)",
-                "8.500 trigger 'target_church': #10953 'Unnamed' entered",
-                "8.500 enter Mission01::OnTrigger('target_church', #10953 'Unnamed') [load 104]",
-                "8.500 return Mission01::OnTrigger",
             });
     REQUIRE(session.executed().at("int Actor::GetType()") == 2);
     REQUIRE(session.executed().at("Person(Actor*)") == 1);
     REQUIRE(session.executed().at("int Person::GetRole()") == 1);
     REQUIRE(session.failed());  // Start still fails at its first statement.
-    REQUIRE(session.capture().find("trigger 0 'target_church' inside ") != std::string::npos);
+    REQUIRE(session.capture().find("trigger 0 'target_church' inside\ntrigger 1 'move_plank' inside ") != std::string::npos);
 }
 
 // Needs a lawful installation with Los Angeles Mod v2.1, as above. The tutorial places an
@@ -6684,6 +6727,94 @@ TEST_CASE("The map's persons hold a pistol or a rifle by their equipment bits an
     const std::string capture = session.capture();
     CHECK(capture.find("'marauder' 'mod:Prototypes/bystander.e4p' at 00000000 00000000 c4438000 role 1 tool 9 commands") != std::string::npos);
     CHECK(capture.find("'sniper' 'mod:Prototypes/bystander.e4p' at 43fa0000 00000000 c4438000 role 1 tool 10 commands") != std::string::npos);
+}
+
+namespace {
+constexpr std::string_view trigger_mission = R"(
+int gEntered;
+int gSquadInside;
+object Gatekeeper : MissionScript
+{
+	Gatekeeper() {}
+	void OnTrigger(const char *Trigger, Actor *Collider) { gEntered = gEntered + 1; }
+};
+)";
+
+constexpr std::string_view trigger_orders = R"(
+bool gSquad;
+object CloseAll : CommandScript { CloseAll() { SetValidTargets(ACTOR_FLOOR | ACTOR_PERSON); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Game::DeactivateTrigger("ALL"); } };
+object OpenAll : CommandScript { OpenAll() { SetValidTargets(ACTOR_FLOOR | ACTOR_PERSON); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Game::ActivateTrigger("all"); } };
+object CloseBadly : CommandScript { CloseBadly() { SetValidTargets(ACTOR_FLOOR | ACTOR_PERSON); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Game::DeactivateTrigger("people"); Caller->PushActionFly(ACTION_APPEND); } };
+object AskSquad : CommandScript { AskSquad() { SetValidTargets(ACTOR_FLOOR | ACTOR_PERSON); } void PushActions(GameObject *Caller, Actor *Target, int childID) { gSquad = Game::IsSquadInTrigger("cars"); } };
+)";
+
+content::E4mTrigger kinded(std::string name, std::uint32_t kinds, std::string target = {}, float z = -782, float height = 0) {
+    content::E4mTrigger made = square(std::move(name), 400, -100, 600, 100);
+    for (auto& point : made.points) point[2] = z;
+    made.kinds = kinds;
+    made.target = std::move(target);
+    made.height = height;
+    return made;
+}
+}
+
+// Two persons, a civilian and a firefighter, and two vehicles, a squad van and a civil car, cross
+// the same square on a yard without walkable ground; each trigger reports those its kinds select.
+TEST_CASE("Triggers report the movers their kinds select, between their heights, and none while switched off") {
+    const Root root("openem4-game-trigger-kinds");
+    prepare_units(root);
+    root.write("Game/Mission/gatekeeper.script", trigger_mission);
+    root.write("Game/Command/triggers.script", trigger_orders);
+    put(root, "Prototypes/car.e4p", fire_file("mod:Prototypes/car.e4p", {}, {{"TaskType", 0}}));
+    content::E4mMap map = unit_yard({{16, "walker", "bystander", 0, 0}, {16, "crew", "firefighter", 0, 20}, {8, "van", "van", -2000, -20}, {8, "car", "car", -2000, 40}});
+    map.triggers = {kinded("cars", 2), kinded("people", 4), kinded("squads", 16 | 32), kinded("named", 4 | 8, "WALKER"), kinded("objects", 1),
+                    kinded("high", 0, {}, -482), kinded("tall", 0, {}, -1082, 200), kinded("all", 0)};
+    game::Session session({root.path}, map, "kinds");
+    session.load_commands();
+    session.load_mission("mod:Scripts/Game/Mission/gatekeeper.script");
+    const game::World& world = session.world();
+    session.issue("CloseAll", "walker", 0, 0, 1000);
+    session.issue("AskSquad", "walker", 0, 0, 5000);
+    session.move("walker", 1000, 0, 1000);
+    session.move("crew", 1000, 20, 1000);
+    session.move("van", 1000, -20, 1000);
+    session.move("car", 1000, 40, 1000);
+    session.run_until(12000);
+    REQUIRE_FALSE(session.failed());
+    std::vector<std::string> entered;
+    for (const std::string& line : world.trace) {
+        if (line.find("' entered") != std::string::npos || line.find("entered while") != std::string::npos) entered.push_back(line);
+    }
+    // Neither the trigger drawn 300 units up nor the one whose top lies 100 below the yard reports
+    // anyone, nor the one for objects; the one for all is switched off at 1 s.
+    CHECK(entered == std::vector<std::string>{
+              "5.000 trigger 'people': #801 'walker' entered",
+              "5.000 trigger 'people': #802 'crew' entered",
+              "5.000 trigger 'squads': #802 'crew' entered",
+              "5.000 trigger 'named': #801 'walker' entered",
+              "5.000 trigger 'all': #801 'walker' entered while it is switched off",
+              "5.000 trigger 'all': #802 'crew' entered while it is switched off",
+              "7.000 trigger 'cars': #803 'van' entered",
+              "7.000 trigger 'cars': #804 'car' entered",
+              "7.000 trigger 'squads': #803 'van' entered",
+              "7.000 trigger 'all': #803 'van' entered while it is switched off",
+              "7.000 trigger 'all': #804 'car' entered while it is switched off",
+          });
+    std::string capture = session.capture();
+    CHECK(global(capture, "gSquad") == "gSquad = true");
+    CHECK(global(capture, "gEntered") == "gEntered = int 7");
+    CHECK(capture.find("trigger 7 'all' off inside") != std::string::npos);
+    const std::string before = session.capture();
+    const std::size_t lines = world.trace.size();
+    issue_now(session, "CloseBadly", "walker", 0, 0);
+    CHECK(with_word(lines_from(world, lines), "rollback ").size() == 1);
+    CHECK(game::compare_captures(before, session.capture()) == "");
+    // Switched on again, the trigger reports the walker coming back.
+    session.issue("OpenAll", "walker", 0, 0, 12000);
+    session.move("walker", 0, 0, 12000);
+    session.run_until(20000);
+    CHECK(with_word(world.trace, "16.050 trigger 'all': #801 'walker' entered").size() == 1);
+    CHECK(global(session.capture(), "gEntered") == "gEntered = int 10");
 }
 
 // Needs a lawful installation, as above. Mission 01's heap set alight, and a called RW's

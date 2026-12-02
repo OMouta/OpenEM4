@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -354,7 +355,21 @@ struct Trigger {
     std::string name;
     std::vector<std::array<float, 2>> outline;  // x and y of each point, in the map's order.
     std::vector<Entity> inside;                 // In spawn order.
+    // Which movers it reports, the map's kinds (reports states the rule), and the name By name
+    // selects.
+    std::uint32_t kinds = 0;
+    std::string target;
+    // The heights between which it applies: as a virtual object, from 100 units below its
+    // outline's lowest point to its highest point plus its height (chosen, probe 17). Of the 852
+    // persons and vehicles Data's maps place inside a trigger's outline in x and y, 524 stand up
+    // to 100 units below its lowest point, none farther, and 10 above the top, on roofs.
+    float bottom = -std::numeric_limits<float>::infinity(), top = std::numeric_limits<float>::infinity();
+    // Switched on, as Game::DeactivateTrigger and ActivateTrigger leave it: one switched off keeps
+    // who is inside but reports no one to the mission.
+    bool active = true;
 };
+// The kind bits of a trigger, the dialog's boxes in order.
+inline constexpr std::uint32_t trigger_objects = 1, trigger_vehicles = 2, trigger_persons = 4, trigger_by_name = 8, trigger_person_squads = 16, trigger_vehicle_squads = 32;
 
 struct Timer {
     std::string name;
@@ -399,6 +414,8 @@ struct Journal {
     std::optional<std::vector<std::pair<std::string, FireObject>>> loose_fires;
     // Whether objects could be selected before the callback first changed it.
     std::optional<bool> objects_selectable;
+    // Whether each trigger was switched on before the callback first switched one.
+    std::optional<std::vector<bool>> triggers_active;
     std::size_t changes = 0;
 };
 
@@ -438,6 +455,9 @@ struct World {
     // The ID the next object a script creates gets. The session starts it after the map's largest.
     std::uint32_t next_id = 1;
     std::vector<Trigger> triggers;  // In the map's order.
+    // Movers that came to halt behind another this tick, mover then the other, in the movement
+    // pass's order: the session asks the mission's OnCheckMoveCollision of each after the pass.
+    std::vector<std::pair<Entity, Entity>> contacts;
     // What the player has selected, in the order selected (select states the rules).
     std::vector<Entity> selection;
     // Whether anything can be selected: Game::SetObjectsSelectable, which the tutorial turns off
@@ -695,7 +715,22 @@ PathFollow join_path(const Navigation& navigation, std::uint32_t path, bool vehi
 bool inside(const Trigger& trigger, Vec3 point);
 // Whether objects of a kind enter triggers: persons and vehicles, the kinds that move.
 bool enters_triggers(Kind kind);
-// Whether an object counts as inside a trigger. By default its origin is tested, as inside() does.
+// Whether a trigger reports a mover by its kinds: with none, every person and vehicle, as mission
+// 6's OnTrigger handles squads entering alarm_terrorists, which holds no kind; otherwise a vehicle
+// for Vehicles, or for Vehicle squads one of a squad vehicle type (a TaskType other than 0, 25,
+// 26 and 27), and a person for Persons, or for Person squads one whose role is ROLE_SQUAD; with By
+// name, only one named as its target, compared without case. Objects do not move, so Objects
+// reports nothing here (chosen, probe 17).
+bool reports(const World& world, const Trigger& trigger, Entity entity);
+// Switches the triggers of a name, compared without case, off or on, traced; returns how many.
+std::size_t set_trigger_active(World& world, std::string_view name, bool active);
+// What a mission's OnCheckMoveCollision answers for a mover halted behind another: halt and go on
+// waiting, the default; go through it, as the ring and stand rules let a mover; or halt and end
+// the move, a path follower then leaving its path (chosen without evidence, probe 27).
+enum class ContactAnswer : std::uint8_t { halt_continue, ignore_continue, halt_done };
+void answer_contact(World& world, Entity mover, Entity other, ContactAnswer answer);
+// Whether an object counts as inside a trigger. Its origin's z must lie between the trigger's bottom
+// and top. By default its origin is tested, as inside() does.
 // With World::trigger_shapes, on a map with a collision world, its body's shape seen from above
 // is: it is inside when that overlaps the outline, a cylinder by its circle and boxes by the hull
 // of their corners turned to the vehicle's facing. Neither rule looks at z. Which the original

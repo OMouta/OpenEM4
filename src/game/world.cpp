@@ -315,7 +315,10 @@ void wait_or_go(World& world, Entity entity, const Clearance& clear) {
         return;
     }
     const bool held_before = waiting && clear.behind && waiting->behind == clear.behind;
-    if (clear.behind && !held_before) note(world, "halt " + label(world, entity) + " behind " + label(world, *clear.behind) + " at " + text(world.registry.get<Position>(entity).value));
+    if (clear.behind && !held_before) {
+        note(world, "halt " + label(world, entity) + " behind " + label(world, *clear.behind) + " at " + text(world.registry.get<Position>(entity).value));
+        world.contacts.emplace_back(entity, *clear.behind);
+    }
     world.registry.emplace_or_replace<Waiting>(entity, clear.behind, held_before ? waiting->since_ms : world.now_ms, clear.through);
 }
 
@@ -600,6 +603,7 @@ void clear(World& world) {
     world.names.clear();
     std::vector<Entity>().swap(world.selection);
     std::vector<Trigger>().swap(world.triggers);
+    std::vector<std::pair<Entity, Entity>>().swap(world.contacts);
     world.next_spawn = 0;
     world.next_id = 1;
     world.now_ms = 0;
@@ -1637,6 +1641,67 @@ bool inside(const Trigger& trigger, Vec3 point) { return inside(trigger.outline,
 
 bool enters_triggers(Kind kind) { return kind == Kind::person || kind == Kind::vehicle; }
 
+bool reports(const World& world, const Trigger& trigger, Entity entity) {
+    const std::uint32_t kinds = trigger.kinds;
+    if (kinds == 0) return true;
+    const Identity& identity = world.registry.get<Identity>(entity);
+    if ((kinds & trigger_by_name) && lower(identity.name) != lower(trigger.target)) return false;
+    if (identity.kind == Kind::vehicle) {
+        if (kinds & trigger_vehicles) return true;
+        const Cabin* cabin = world.registry.try_get<Cabin>(entity);
+        const std::int32_t type = cabin ? cabin->type : 0;
+        return (kinds & trigger_vehicle_squads) && type != 0 && type != 25 && type != 26 && type != 27;
+    }
+    if (identity.kind == Kind::person) {
+        if (kinds & trigger_persons) return true;
+        const Traits* traits = world.registry.try_get<Traits>(entity);
+        return (kinds & trigger_person_squads) && traits && traits->role == 2;
+    }
+    return false;
+}
+
+std::size_t set_trigger_active(World& world, std::string_view name, bool active) {
+    std::size_t count = 0;
+    for (Trigger& trigger : world.triggers) {
+        if (lower(trigger.name) != lower(name)) continue;
+        changed(world);
+        if (world.journal && !world.journal->triggers_active) {
+            std::vector<bool> saved;
+            for (const Trigger& kept : world.triggers) saved.push_back(kept.active);
+            world.journal->triggers_active = std::move(saved);
+        }
+        trigger.active = active;
+        ++count;
+    }
+    note(world, std::string(active ? "activate" : "deactivate") + " trigger '" + std::string(name) + "': " + std::to_string(count) + " of that name");
+    return count;
+}
+
+void answer_contact(World& world, Entity mover, Entity other, ContactAnswer answer) {
+    if (answer == ContactAnswer::halt_continue || !alive(world, mover)) return;
+    if (answer == ContactAnswer::ignore_continue) {
+        Waiting& waiting = world.registry.get_or_emplace<Waiting>(mover);
+        waiting.behind.reset();
+        if (!std::ranges::contains(waiting.through, other)) waiting.through.push_back(other);
+        note(world, "pass " + label(world, mover) + " through " + label(world, other) + ": the mission lets it");
+        return;
+    }
+    world.registry.remove<Waiting>(mover);
+    auto* actions = world.registry.try_get<Actions>(mover);
+    if (actions && actions->queue.front().started && actions->queue.front().type == Action::Type::move) {
+        note(world, "end " + label(world, mover) + " action " + std::to_string(actions->queue.front().id) + " move at " + text(world.registry.get<Position>(mover).value) + ": the mission ends it");
+        actions->queue.pop_front();
+        if (actions->queue.empty()) world.registry.erase<Actions>(mover);
+        return;
+    }
+    if (!actions && world.registry.all_of<PathFollow>(mover)) {
+        note(world, "path stop " + label(world, mover) + ": the mission ends its way");
+        world.registry.remove<PathFollow>(mover);
+        return;
+    }
+    note(world, "halt " + label(world, mover) + ": the mission ends its move, which has none");
+}
+
 namespace {
 using Point = std::array<double, 2>;
 
@@ -1702,6 +1767,7 @@ double distance2(Point point, Point a, Point b) {
 
 bool in_trigger(const World& world, const Trigger& trigger, Entity entity) {
     const Vec3 position = world.registry.get<Position>(entity).value;
+    if (position[2] < trigger.bottom || position[2] > trigger.top) return false;
     const Body* body = world.registry.try_get<Body>(entity);
     if (!world.trigger_shapes || !world.collision || !body) return inside(trigger, position);
     if (inside(trigger, position)) return true;
@@ -1751,7 +1817,8 @@ void set_trigger_shapes(World& world, bool shapes) {
     for (Trigger& trigger : world.triggers) {
         trigger.inside.clear();
         for (const Entity entity : world.spawned) {
-            if (alive(world, entity) && enters_triggers(world.registry.get<Identity>(entity).kind) && !world.registry.all_of<Inside>(entity) && in_trigger(world, trigger, entity)) {
+            if (alive(world, entity) && enters_triggers(world.registry.get<Identity>(entity).kind) && !world.registry.all_of<Inside>(entity) && reports(world, trigger, entity) &&
+                in_trigger(world, trigger, entity)) {
                 trigger.inside.push_back(entity);
             }
         }
@@ -1766,7 +1833,7 @@ void check_triggers(World& world, const std::function<void(const std::string& tr
             if (!alive(world, entity) || !enters_triggers(world.registry.get<Identity>(entity).kind)) continue;
             Trigger& trigger = world.triggers[t];
             const bool was = std::ranges::find(trigger.inside, entity) != trigger.inside.end();
-            const bool is = !world.registry.all_of<Inside>(entity) && in_trigger(world, trigger, entity);
+            const bool is = !world.registry.all_of<Inside>(entity) && reports(world, trigger, entity) && in_trigger(world, trigger, entity);
             if (is == was) continue;
             if (was) {
                 std::erase(trigger.inside, entity);
@@ -1774,6 +1841,10 @@ void check_triggers(World& world, const std::function<void(const std::string& tr
                 continue;
             }
             insert_in_order(world.registry, trigger.inside, entity);
+            if (!trigger.active) {
+                note(world, "trigger '" + trigger.name + "': " + label(world, entity) + " entered while it is switched off");
+                continue;
+            }
             note(world, "trigger '" + trigger.name + "': " + label(world, entity) + " entered");
             entered(std::string(trigger.name), entity);
         }
@@ -1920,6 +1991,9 @@ std::size_t rollback(World& world) {
     }
     if (journal.loose_fires) world.loose_fires = std::move(*journal.loose_fires);
     if (journal.objects_selectable) world.objects_selectable = *journal.objects_selectable;
+    if (journal.triggers_active) {
+        for (std::size_t i = 0; i < world.triggers.size(); ++i) world.triggers[i].active = (*journal.triggers_active)[i];
+    }
     return journal.changes;
 }
 }

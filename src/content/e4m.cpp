@@ -150,10 +150,14 @@ E4mFireObject fire_object(ByteReader& reader) {
     return result;
 }
 
-E4mShape trigger(ByteReader& reader) {
-    E4mShape result = record_start(reader, 2048, 0x102, "trigger");
-    reader.skip(8);
-    wide(reader);
+// The height, a float, then the kinds, a u32 whose bits follow the dialog's boxes: in Data's 28 maps
+// bit 8 is set on exactly the 15 triggers that name an object, and mission 01's target_church,
+// which waits for a vehicle, holds 2 and move_plank 4. Then the name By name selects.
+E4mTrigger trigger(ByteReader& reader) {
+    E4mTrigger result{record_start(reader, 2048, 0x102, "trigger")};
+    result.height = reader.f32();
+    result.kinds = reader.u32();
+    result.target = wide(reader);
     outline(reader, result);
     return result;
 }
