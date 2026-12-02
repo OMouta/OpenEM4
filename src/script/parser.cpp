@@ -115,7 +115,12 @@ private:
         return take();
     }
 
-    [[noreturn]] void fail(const Token& token, std::string message) const { throw Error(std::string(file_), token.where, std::move(message)); }
+    // A parse stops at an invalid token without consuming it, so whatever stops there reports the
+    // token's own problem.
+    [[noreturn]] void fail(const Token& token, std::string message) const {
+        if (token.kind == Kind::invalid) throw Error(std::string(file_), token.where, describe(token));
+        throw Error(std::string(file_), token.where, std::move(message));
+    }
     // Names the token if the dialect never uses it, so that a construct outside the dialect is
     // reported as such rather than as a misplaced token.
     [[noreturn]] void fail_expected(std::string_view what) const {
@@ -370,12 +375,16 @@ private:
         } catch (const Error& error) {
             // Some installed function bodies do not parse, and the original loaded those files
             // (inventory section 2). The body is skipped to its closing brace and its error kept
-            // for a call to report.
+            // for a call to report. A lexical error costs only its body as well: no installed
+            // script has one, and CINT, which the manual credits, reads a body a statement at a
+            // time. Chosen without evidence; probe C in inventory section 2.
             function.body.clear();
             function.error = BodyError{.where = error.where, .message = error.message};
             at_ = start;
             for (std::size_t open_braces = 0;;) {
                 const Token& token = take();
+                // Nothing after an unclosed comment can close the body.
+                if (token.kind == Kind::invalid && token.problem == Problem::comment) fail(token, {});
                 if (token.kind == Kind::end) fail(open, "the body of '" + function.name + "' is not closed");
                 if (token.kind == Kind::left_brace) ++open_braces;
                 if (token.kind == Kind::right_brace && --open_braces == 0) {

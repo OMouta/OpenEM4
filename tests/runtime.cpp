@@ -612,8 +612,13 @@ TEST_CASE("A function whose body did not parse fails when called, and the rest o
 int Fine() { return 1; }
 void Broken() { if (a) && b) { return; } }
 int Caller() { Broken(); return 2; }
+int Lexical() { char c = 'x'; return 3; }
 )");
     REQUIRE(fixture.integer("Fine") == 1);
+    const script::RuntimeError lexical = failure([&] { fixture.call("Lexical"); });
+    REQUIRE(lexical.fault == Fault::unparsed);
+    REQUIRE(lexical.where == script::Location{5, 26});
+    REQUIRE(lexical.message == "'Lexical' does not parse: character literals are not supported");
     const script::RuntimeError broken = failure([&] { fixture.call("Caller"); });
     REQUIRE(broken.fault == Fault::unparsed);
     REQUIRE(broken.where == script::Location{3, 24});

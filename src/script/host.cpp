@@ -24,6 +24,9 @@ public:
     };
 
     Result parse() {
+        for (const Token& token : tokens_) {
+            if (token.kind == script::Kind::invalid) fail(token.where, describe(token));
+        }
         Result result;
         result.entry.signature = std::string(signature_);
         result.is_static = accept(script::Kind::static_);

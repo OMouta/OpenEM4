@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <sstream>
@@ -418,6 +419,56 @@ TEST_CASE("A body that does not parse is kept with its error, and the functions 
     const Function& h = as<Function>(script.items[2]);
     REQUIRE(h.error->where == Location{3, 21});
     REQUIRE(h.error->message == "'goto' is not supported");
+}
+
+TEST_CASE("A lexical error in a function body costs only that function, and lexing goes on after it") {
+    using namespace script;
+    // Several bodies hold a brace inside the text that is rejected, which skipping the body to its
+    // closing brace must not count.
+    struct Case {
+        std::string body;
+        std::uint32_t column;
+        std::string message;
+    };
+    const std::vector<Case> cases{
+        {"char c = '{';", 11, "character literals are not supported"},
+        {"char c = '\\'';", 11, "character literals are not supported"},
+        {"Log(\"a\\\"{\");", 8, "escape sequences are not supported"},
+        {"Log(\"{ not closed);", 6, "a string literal is not closed on its line"},
+        {"Log(\"\x01{\");", 7, "unexpected byte 0x01 in a string literal"},
+        {"Log(\"" + std::string(5000, 'x') + "{\");", 6, "a string literal is longer than 4096 bytes"},
+        {"#define OPEN {", 2, "preprocessor directives are not supported"},
+        {"#define OPEN \\\r\n {", 2, "preprocessor directives are not supported"},
+        {"int x = 1 @ 2;", 12, "unexpected character '@'"},
+        {"int \xE4x = 1;", 6, "unexpected byte 0xE4"},
+        {"int " + std::string(300, 'a') + " = 1;", 6, "an identifier is longer than 256 bytes"},
+        {"Log(L\"wide {\");", 6, "wide and Unicode literals are not supported"},
+        {"float f = 1.5d;", 12, "number '1.5d' is malformed or has an unsupported suffix"},
+        {"int x = 0xg;", 10, "a hexadecimal number has no digits"},
+        {"float f = 1e+;", 12, "an exponent has no digits"},
+        {"int x = 09;", 10, "number '09' has a digit that is not octal"},
+        {"int x = 4294967296;", 10, "number '4294967296' does not fit in 32 bits"},
+        {"float f = 1e99f;", 12, "number '1e99f' is out of range"},
+        {"int x = " + std::string(70, '1') + ";", 10, "a number is longer than 64 characters"},
+    };
+    for (const Case& expected : cases) {
+        INFO(expected.body.substr(0, 40));
+        const Script script = parse("int Before() { return 1; }\nobject Patrol : CommandScript\n{\n\tvoid Broken() {\n\t" + expected.body +
+                                    "\n\t\treturn;\n\t}\n\tint After() { return 2; }\n};\nint Last() { return 3; }\n");
+        REQUIRE(script.items.size() == 3);
+        CHECK_FALSE(as<Function>(script.items[0]).error);
+        const Class& patrol = as<Class>(script.items[1]);
+        const Function& broken = method(patrol, "Broken");
+        REQUIRE(broken.error);
+        CHECK(broken.error->where == Location{5, expected.column});
+        CHECK(broken.error->message == expected.message);
+        CHECK(spell_all(method(patrol, "After").body) == "(return 2)");
+        CHECK(spell_all(as<Function>(script.items[2]).body) == "(return 3)");
+    }
+    // Nothing after an unclosed comment can close the body, so the file is rejected.
+    const Error open = error_of("void f() { int a; /* never closed\n}\n");
+    CHECK(open.where == Location{1, 19});
+    CHECK(open.message == "a comment is not closed");
 }
 
 TEST_CASE("Text outside the dialect is rejected with the file, line, column and what was expected") {
