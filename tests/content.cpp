@@ -43,6 +43,7 @@
 #include <vector>
 
 using Catch::Matchers::ContainsSubstring;
+using Catch::Matchers::StartsWith;
 using content::Error;
 
 namespace {
@@ -859,7 +860,7 @@ TEST_CASE("A logical name lists every candidate in search order and selects the 
         }
         root.write("mod/Maps/mod_only.eft", bytes_of("mod only"));
         REQUIRE_THROWS_WITH(content::find_logical(roots, "base:Maps/mod_only.eft"),
-                            ContainsSubstring("'base:Maps/mod_only.eft' not found (tried " + (base / "Maps/mod_only.eft").generic_string() + ")"));
+                            ContainsSubstring("'base:Maps/mod_only.eft' not found (tried Maps/mod_only.eft in root 1)"));
     }
     SECTION("a directory with the file's name does not hide the next root's file") {
         std::filesystem::create_directories(mod / "Maps/base_only.eft");
@@ -867,15 +868,18 @@ TEST_CASE("A logical name lists every candidate in search order and selects the 
         REQUIRE(!lookup.candidates[0].exists);
         REQUIRE(text_of(lookup.selected) == "base only");
     }
-    SECTION("a file in no root names every candidate it tried") {
+    SECTION("a file in no root names every root it tried by its place, never by its path") {
         const content::Lookup lookup = content::trace_logical(roots, "mod:Maps/none.eft");
         REQUIRE(lookup.candidates.size() == 2);
         REQUIRE(!lookup.candidates[0].exists);
         REQUIRE(!lookup.candidates[1].exists);
+        REQUIRE((lookup.candidates[0].index == 0 && lookup.candidates[1].index == 1));
         REQUIRE(lookup.selected.empty());
-        REQUIRE_THROWS_WITH(content::find_logical(roots, "mod:Maps/none.eft"),
-                            ContainsSubstring("'mod:Maps/none.eft' not found (tried " + (mod / "Maps/none.eft").generic_string() + ", " +
-                                              (base / "Maps/none.eft").generic_string() + ")"));
+        // The message reaches simulation traces, whose digests must not depend on the machine.
+        REQUIRE(error_from([&] { content::find_logical(roots, "mod:Maps\\none.eft"); }) == "'mod:Maps\\none.eft' not found (tried Maps/none.eft in root 0 and root 1)");
+        const std::array three{mod, base, root.path / "third"};
+        REQUIRE_THAT(error_from([&] { content::find_logical(three, "mod:/Maps//none.eft"); }), ContainsSubstring("(tried Maps/none.eft in root 0, root 1 and root 2)"));
+        REQUIRE(error_from([&] { content::find_logical(content::Roots{}, "mod:Maps/none.eft"); }) == "'mod:Maps/none.eft' not found (no content roots)");
     }
     SECTION("names without a supported prefix or that leave a root are rejected") {
         for (const char* logical : {"Maps/shared.eft", "shared.eft", "lang:strings.xml", "C:/Windows/win.ini"}) {
@@ -954,7 +958,7 @@ TEST_CASE("A prototype resolves to its model and texture through logical paths")
     SECTION("a damaged model names the prototype and the model") {
         root.write("Models/Props/crate.v3o", bytes_of("D, 1, 2\r\n"));
         REQUIRE_THROWS_WITH(content::load_prototype(roots, "mod:Prototypes/Props/crate.e4p"),
-                            ContainsSubstring("mod:Prototypes/Props/crate.e4p: mod:Models/Props/crate.v3o: V3O line 1"));
+                            ContainsSubstring("mod:Prototypes/Props/crate.e4p: mod:Models/Props/crate.v3o in root 0: V3O line 1"));
     }
     SECTION("a missing model names the prototype and the model") {
         std::filesystem::remove(root.path / "Models/Props/crate.v3o");
@@ -964,7 +968,7 @@ TEST_CASE("A prototype resolves to its model and texture through logical paths")
     SECTION("a texture that is found but cannot be read names the model, surface and texture") {
         root.write("Models/Props/crate_skin.dds", {});
         REQUIRE_THROWS_WITH(content::load_prototype(roots, "mod:Prototypes/Props/crate.e4p"),
-                            ContainsSubstring("mod:Models/Props/crate.v3o surface 'crate_skin' texture 'crate_skin.dds': not a DDS header"));
+                            ContainsSubstring("mod:Prototypes/Props/crate.e4p: mod:Models/Props/crate.v3o surface 'crate_skin' texture 'crate_skin.dds' in root 0: not a DDS header"));
     }
     SECTION("references cannot leave the root") {
         root.write("Prototypes/Props/crate.e4p", crate_prototype(u"mod:Models/../../outside.v3o").data);
@@ -1020,14 +1024,13 @@ TEST_CASE("A file reached through a link must stay inside its content root") {
     if (error) SKIP("cannot create symbolic links here: " << error.message());
     const std::array roots{mod};
 
-    SECTION("a file or directory link that leaves the root is rejected and named") {
-        // The message names the target with links followed, which also expands a short 8.3 name
-        // in the temporary directory's own path.
-        const std::string secret = std::filesystem::canonical(outside / "Maps/secret.eft").generic_string();
-        REQUIRE_THROWS_WITH(content::find_logical(roots, "mod:Maps/secret.eft"),
-                            ContainsSubstring("'mod:Maps/secret.eft' links to " + secret + ", outside the content root"));
-        REQUIRE_THROWS_WITH(content::find_logical(roots, "mod:Links/Maps/secret.eft"),
-                            ContainsSubstring("'mod:Links/Maps/secret.eft' links to " + secret));
+    SECTION("a file or directory link that leaves the root is rejected and named, without the path it leads to") {
+        REQUIRE(error_from([&] { content::find_logical(roots, "mod:Maps/secret.eft"); }) == "'mod:Maps/secret.eft' links outside root 0");
+        REQUIRE(error_from([&] { content::find_logical(roots, "mod:Links/Maps/secret.eft"); }) == "'mod:Links/Maps/secret.eft' links outside root 0");
+        // A later root holding the file does not excuse the link: the lookup stops at it.
+        root.write("base/Maps/secret.eft", bytes_of("base"));
+        const std::array two{mod, root.path / "base"};
+        REQUIRE_THROWS_WITH(content::find_logical(two, "mod:Maps/secret.eft"), ContainsSubstring("links outside root 0"));
     }
     SECTION("a link that stays inside the root is followed") {
         REQUIRE(content::find_logical(roots, "mod:Links/inside.eft") == mod / "Links/inside.eft");
@@ -1040,11 +1043,11 @@ TEST_CASE("A file reached through a link must stay inside its content root") {
     SECTION("a root reached through a link holds its own files and no others") {
         const std::array linked{root.path / "mod_link"};
         REQUIRE(content::find_logical(linked, "mod:Maps/inside.eft") == root.path / "mod_link/Maps/inside.eft");
-        REQUIRE_THROWS_WITH(content::find_logical(linked, "mod:Maps/secret.eft"), ContainsSubstring("outside the content root"));
+        REQUIRE_THROWS_WITH(content::find_logical(linked, "mod:Maps/secret.eft"), ContainsSubstring("links outside root 0"));
     }
     SECTION("a texture link that leaves the root names the model and the texture") {
         REQUIRE_THROWS_WITH(content::load_prototype(roots, "mod:Prototypes/Props/crate.e4p"),
-                            ContainsSubstring("mod:Models/Props/crate.v3o surface 'crate_skin' texture 'crate_skin.dds': 'crate_skin.dds' links to "));
+                            ContainsSubstring("mod:Prototypes/Props/crate.e4p: mod:Models/Props/crate.v3o surface 'crate_skin' texture 'crate_skin.dds': 'crate_skin.dds' links outside root 0"));
     }
 }
 
@@ -1888,14 +1891,78 @@ TEST_CASE("A map finds its terrain across content roots in the order given") {
     }
     SECTION("a damaged terrain names the map and the terrain") {
         root.write("base/Maps/shared.eft", bytes_of("short"));
-        REQUIRE_THROWS_WITH(content::load_map_terrain(roots, "mod:Maps/yard.e4m"), ContainsSubstring("mod:Maps/yard.e4m: mod:Maps/shared.eft: EFT is shorter"));
+        REQUIRE_THROWS_WITH(content::load_map_terrain(roots, "mod:Maps/yard.e4m"), ContainsSubstring("mod:Maps/yard.e4m: mod:Maps/shared.eft in root 1: EFT is shorter"));
     }
     SECTION("a terrain shorter than its header claims names the map and the terrain") {
         std::vector<std::byte> short_terrain = terrain_file(3, 2).data;
         short_terrain.resize(short_terrain.size() - content::EftLayout::tile_bytes);
         root.write("base/Maps/shared.eft", short_terrain);
         REQUIRE_THROWS_WITH(content::load_map_terrain(roots, "mod:Maps/yard.e4m"),
-                            ContainsSubstring("mod:Maps/yard.e4m: mod:Maps/shared.eft: EFT of 3 by 2 tiles should be 787472 bytes, file is 656400"));
+                            ContainsSubstring("mod:Maps/yard.e4m: mod:Maps/shared.eft in root 1: EFT of 3 by 2 tiles should be 787472 bytes, file is 656400"));
+    }
+}
+
+TEST_CASE("A failed load names the logical files and their roots, and no path on this machine") {
+    const TemporaryRoot root;
+    const std::array roots{root.path / "mod", root.path / "base"};
+    root.write("mod/Maps/yard.e4m", map_file(292).data);
+    root.write("base/Maps/shared.eft", terrain_file(3, 2).data);
+    root.write("base/Prototypes/Props/crate.e4p", crate_prototype().data);
+    root.write("base/Models/Props/crate.v3o", packed(pyramid_text).data);
+    // Messages reach simulation traces, whose digests must be the same on every machine.
+    const std::string here = root.path.filename().generic_string();
+    const auto message = [&](const auto& call) {
+        const std::string text = error_from(call);
+        CHECK(text.find(here) == std::string::npos);
+        return text;
+    };
+
+    SECTION("a map whose prototype is missing loads, and loading the prototype names it and the roots tried") {
+        const content::MapTerrain map = content::load_map_terrain(roots, "mod:Maps/yard.e4m");
+        REQUIRE(map.map.prototypes == std::vector<std::string>{"mod:Prototypes/Props/crate.e4p", "mod:Prototypes/Props/lamp.e4p"});
+        // A model whose texture is missing loads, and its surface has no file.
+        REQUIRE(content::load_prototype(roots, map.map.prototypes[0]).textures.at(0).file.empty());
+        REQUIRE(message([&] { content::load_prototype(roots, map.map.prototypes[1]); }) ==
+                "'mod:Prototypes/Props/lamp.e4p' not found (tried Prototypes/Props/lamp.e4p in root 0 and root 1)");
+    }
+    SECTION("a map whose terrain is missing names the map, the terrain and the roots tried") {
+        std::filesystem::remove(root.path / "base/Maps/shared.eft");
+        REQUIRE(message([&] { content::load_map_terrain(roots, "mod:Maps/yard.e4m"); }) ==
+                "mod:Maps/yard.e4m: 'mod:Maps/shared.eft' not found (tried Maps/shared.eft in root 0 and root 1)");
+    }
+    SECTION("a missing or damaged map names itself, and once found its root") {
+        REQUIRE(message([&] { content::load_map_terrain(roots, "mod:Maps/none.e4m"); }) == "'mod:Maps/none.e4m' not found (tried Maps/none.e4m in root 0 and root 1)");
+        const Bytes yard = map_file(292);
+        root.write("mod/Maps/yard.e4m", std::span(yard.data).first(100));
+        REQUIRE_THAT(message([&] { content::load_map_terrain(roots, "mod:Maps/yard.e4m"); }), StartsWith("mod:Maps/yard.e4m in root 0: E4M offset "));
+    }
+    SECTION("a prototype whose model is missing names the prototype, the model and the roots tried") {
+        std::filesystem::remove(root.path / "base/Models/Props/crate.v3o");
+        REQUIRE(message([&] { content::load_prototype(roots, "mod:Prototypes/Props/crate.e4p"); }) ==
+                "mod:Prototypes/Props/crate.e4p: 'mod:Models/Props/crate.v3o' not found (tried Models/Props/crate.v3o in root 0 and root 1)");
+    }
+    SECTION("a damaged prototype or model names the file and its root") {
+        root.write("base/Models/Props/crate.v3o", bytes_of("D, 1, 2\r\n"));
+        REQUIRE_THAT(message([&] { content::load_prototype(roots, "mod:Prototypes/Props/crate.e4p"); }),
+                     StartsWith("mod:Prototypes/Props/crate.e4p: mod:Models/Props/crate.v3o in root 1: V3O line 1: "));
+        root.write("base/Prototypes/Props/crate.e4p", bytes_of("E4P"));
+        REQUIRE(message([&] { content::load_prototype(roots, "mod:Prototypes/Props/crate.e4p"); }) ==
+                "mod:Prototypes/Props/crate.e4p in root 1: E4P offset 0: file ends inside a value");
+    }
+    SECTION("a texture that cannot be read names the prototype, model, surface, texture and the root it is in") {
+        root.write("mod/Models/Props/crate_skin.dds", bytes_of("DDS"));
+        REQUIRE(message([&] { content::load_prototype(roots, "mod:Prototypes/Props/crate.e4p"); }) ==
+                "mod:Prototypes/Props/crate.e4p: mod:Models/Props/crate.v3o surface 'crate_skin' texture 'crate_skin.dds' in root 0: not a DDS header");
+    }
+    SECTION("a file that cannot be opened is named without its directory") {
+        const std::filesystem::path file = root.path / "base/Prototypes/Props/crate.e4p";
+        std::filesystem::permissions(file, std::filesystem::perms::none);
+        // Windows and an administrator's account can still read it.
+        if (!std::ifstream(file)) {
+            REQUIRE(message([&] { content::load_prototype(roots, "mod:Prototypes/Props/crate.e4p"); }) ==
+                    "mod:Prototypes/Props/crate.e4p in root 1: cannot open crate.e4p");
+        }
+        std::filesystem::permissions(file, std::filesystem::perms::owner_all);
     }
 }
 
@@ -2073,8 +2140,7 @@ TEST_CASE("A prototype's children load with the placement the ambulance render c
         REQUIRE(bare.root.model.triangles.size() == 6);
         REQUIRE(bare.children.empty());
         REQUIRE(bare.unloaded_children.size() == 2);
-        REQUIRE_THAT(bare.unloaded_children[0], ContainsSubstring("mod:Prototypes/Props/cart.e4p: Wheels child mod:Prototypes/Props/crate.e4p: "
-                                                                  "'mod:Prototypes/Props/crate.e4p' not found (tried "));
+        REQUIRE(bare.unloaded_children[0] == "mod:Prototypes/Props/cart.e4p: Wheels child 'mod:Prototypes/Props/crate.e4p' not found (tried Prototypes/Props/crate.e4p in root 0)");
         REQUIRE_THAT(bare.unloaded_children[1], ContainsSubstring("mod:Prototypes/Props/cart.e4p: Doors child "));
     }
     SECTION("a child whose model is missing names the parent, the child and the model") {
@@ -2096,7 +2162,7 @@ TEST_CASE("A prototype's children load with the placement the ambulance render c
         REQUIRE(skeletal.children[1].assets.animations->bones.size() == 2);
         root.write("Models/Props/crate.vmo", bytes_of("VMOT"));
         REQUIRE_THROWS_WITH(content::load_prototype_tree(roots, "mod:Prototypes/Props/cart.e4p"),
-                            ContainsSubstring("mod:Prototypes/Props/cart.e4p: mod:Models/Props/crate.vmo: VMO offset 4: file ends inside a value"));
+                            ContainsSubstring("mod:Prototypes/Props/cart.e4p: mod:Models/Props/crate.vmo in root 0: VMO offset 4: file ends inside a value"));
     }
 }
 
@@ -2863,7 +2929,7 @@ TEST_CASE("A particle prototype loads the effect its ModelName names, as a map o
 
     root.write("data/Emitters/puffs.xml", bytes_of("<effect><layer><Enabled Enabled=\"1\" /></layer></effect>"));
     REQUIRE_THROWS_WITH(content::load_prototype(roots, "mod:Prototypes/Objects/puffs.e4p"),
-                        ContainsSubstring("mod:Prototypes/Objects/puffs.e4p: mod:Emitters/puffs.xml: layer 1 has no Type"));
+                        ContainsSubstring("mod:Prototypes/Objects/puffs.e4p: mod:Emitters/puffs.xml in root 1: layer 1 has no Type"));
 }
 
 namespace {

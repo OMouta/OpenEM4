@@ -31,56 +31,78 @@ TextureFile texture_header(const std::filesystem::path& file, std::string_view n
     return texture;
 }
 
+// The candidate trace_logical selects, or null.
+const Candidate* selected(const Lookup& lookup) {
+    for (const Candidate& candidate : lookup.candidates) {
+        if (candidate.exists) return &candidate;
+    }
+    return nullptr;
+}
+
 // A texture an effect names by logical path. One found nowhere leaves the TextureFile empty.
 TextureFile texture_file(Roots roots, std::string_view logical) {
-    const std::filesystem::path file = trace_logical(roots, logical).selected;
-    return file.empty() ? TextureFile{} : reading(logical, [&] { return texture_header(file, logical); });
+    const Lookup lookup = trace_logical(roots, logical);
+    const Candidate* found = selected(lookup);
+    if (!found) return {};
+    return reading(std::string(logical) + " in " + root_name(found->index), [&] { return texture_header(found->file, logical); });
 }
 }
 
 PrototypeAssets load_prototype(Roots roots, std::string_view logical) {
     PrototypeAssets assets;
-    assets.prototype = reading(logical, [&] { return read_e4p(read_file(find_logical(roots, logical))); });
+    std::size_t prototype_root = 0;
+    const std::filesystem::path prototype_file = find_logical(roots, logical, &prototype_root);
+    // What is wrong with the prototype's own file names it and its root.
+    const std::string prototype_name = std::string(logical) + " in " + root_name(prototype_root);
+    assets.prototype = reading(prototype_name, [&] { return read_e4p(read_file(prototype_file)); });
 
     const E4pValue* model_name = assets.prototype.root.attribute("ModelName");
     const std::string* reference = model_name ? std::get_if<std::string>(model_name) : nullptr;
-    if (!reference || reference->empty()) throw Error(std::string(logical) + ": prototype names no model");
+    if (!reference || reference->empty()) throw Error(prototype_name + ": prototype names no model");
     assets.model_reference = *reference;
 
     // 290 of the 292 installed prototypes with isparticle 1 name a file in Emitters by a bare name.
     if (const E4pValue* particle = assets.prototype.root.attribute("isparticle"); particle && *particle == E4pValue(1)) {
         const std::string effect = effect_logical(*reference);
-        assets.effect = reading(logical, [&] { return reading(effect, [&] { return read_effect(read_file(find_logical(roots, effect))); }); });
+        assets.effect = reading(logical, [&] { return read_logical(roots, effect, [](std::span<const std::byte> data) { return read_effect(data); }); });
         for (const EffectLayer& layer : assets.effect->layers) {
             assets.effect_textures.push_back(reading(logical, [&] { return reading(effect, [&] { return texture_file(roots, layer.texture); }); }));
         }
         return assets;
     }
 
-    assets.model_file = reading(logical, [&] { return find_logical(roots, assets.model_reference); });
-    assets.model = reading(logical, [&] { return reading(assets.model_reference, [&] { return read_v3o(read_file(assets.model_file)); }); });
+    std::size_t model_root = 0;
+    assets.model_file = reading(logical, [&] { return find_logical(roots, assets.model_reference, &model_root); });
+    assets.model = reading(logical, [&] {
+        return reading(assets.model_reference + " in " + root_name(model_root), [&] { return read_v3o(read_file(assets.model_file)); });
+    });
     const std::vector<Candidate> model_candidates = trace_logical(roots, assets.model_reference).candidates;
 
     for (const V3oSurface& surface : assets.model.surfaces) {
         // The original looked beside the model in each root, then at the top of each root, then in
         // the base installation's basedata. It never opened a mod's basedata.
         const std::string texture_logical = assets.model_reference + " surface '" + surface.name + "' texture '" + surface.texture + "'";
-        assets.textures.push_back(reading(texture_logical, [&] {
-            TextureFile texture;
-            if (!plain_file_name(surface.texture)) return texture;
-
+        TextureFile texture;
+        if (plain_file_name(surface.texture)) {
+            struct Place {
+                const std::filesystem::path& root;
+                std::size_t index;
+                std::filesystem::path file;
+            };
             const std::filesystem::path name(std::u8string(surface.texture.begin(), surface.texture.end()));
-            std::vector<std::pair<std::filesystem::path, std::filesystem::path>> candidates;  // Root and file.
-            for (const Candidate& model : model_candidates) candidates.emplace_back(model.root, model.file.parent_path() / name);
-            for (const std::filesystem::path& root : roots) candidates.emplace_back(root, root / name);
-            candidates.emplace_back(roots.back(), roots.back() / "basedata" / name);
-            for (const auto& [root, candidate] : candidates) {
-                if (!is_file_in_root(root, candidate, surface.texture)) continue;
-                texture = texture_header(candidate, surface.texture);
+            std::vector<Place> candidates;
+            for (const Candidate& model : model_candidates) candidates.push_back({model.root, model.index, model.file.parent_path() / name});
+            for (std::size_t index = 0; index < roots.size(); ++index) candidates.push_back({roots[index], index, roots[index] / name});
+            candidates.push_back({roots.back(), roots.size() - 1, roots.back() / "basedata" / name});
+            for (const Place& place : candidates) {
+                if (!reading(logical, [&] { return reading(texture_logical, [&] { return is_file_in_root(place.root, place.index, place.file, surface.texture); }); })) continue;
+                texture = reading(logical, [&] {
+                    return reading(texture_logical + " in " + root_name(place.index), [&] { return texture_header(place.file, surface.texture); });
+                });
                 break;
             }
-            return texture;
-        }));
+        }
+        assets.textures.push_back(std::move(texture));
     }
 
     for (const E4pElement& element : assets.prototype.root.children) {
@@ -91,10 +113,12 @@ PrototypeAssets load_prototype(Roots roots, std::string_view logical) {
         const std::size_t dot = assets.model_reference.rfind('.');
         const bool extension = dot != std::string::npos && assets.model_reference.find_first_of("/\\:", dot) == std::string::npos;
         const std::string vmo = assets.model_reference.substr(0, extension ? dot : std::string::npos) + ".vmo";
-        const std::filesystem::path file = reading(logical, [&] { return trace_logical(roots, vmo).selected; });
-        if (!file.empty()) assets.animations = reading(logical, [&] { return reading(vmo, [&] { return read_vmo(read_file(file)); }); });
+        const Lookup lookup = reading(logical, [&] { return trace_logical(roots, vmo); });
+        if (const Candidate* found = selected(lookup)) {
+            assets.animations = reading(logical, [&] { return reading(vmo + " in " + root_name(found->index), [&] { return read_vmo(read_file(found->file)); }); });
+        }
     }
-    assets.lights = reading(logical, [&] { return read_lights(assets.prototype); });
+    assets.lights = reading(prototype_name, [&] { return read_lights(assets.prototype); });
     for (PrototypeLight& light : assets.lights) {
         // Every corona texture the installed prototypes name is in Textures/Coronas of the mod or Data.
         if (!light.corona || !plain_file_name(light.corona_texture)) continue;

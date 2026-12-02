@@ -4,6 +4,21 @@
 
 namespace content {
 namespace {
+// A file's name without its directory, as UTF-8 on every system.
+std::string file_name(const std::filesystem::path& file) {
+    const std::u8string name = file.filename().generic_u8string();
+    return {name.begin(), name.end()};
+}
+
+// "root 0", "root 0 and root 1", "root 0, root 1 and root 2".
+std::string root_list(const std::vector<Candidate>& candidates) {
+    std::string list;
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+        list += (i == 0 ? "" : i + 1 == candidates.size() ? " and " : ", ") + root_name(candidates[i].index);
+    }
+    return list;
+}
+
 // Whether text is UTF-8 without overlong forms, surrogates or values above U+10FFFF.
 bool valid_utf8(std::string_view text) {
     for (std::size_t i = 0; i < text.size();) {
@@ -22,15 +37,15 @@ bool valid_utf8(std::string_view text) {
     }
     return true;
 }
-}
 
-std::filesystem::path resolve_logical(const std::filesystem::path& root, std::string_view logical) {
+// The parts of a logical name below its root, checked as resolve_logical states.
+std::vector<std::string_view> logical_parts(std::string_view logical) {
     std::string_view rest;
     if (logical.starts_with("mod:")) rest = logical.substr(4);
     else if (logical.starts_with("base:")) rest = logical.substr(5);
     else throw Error("'" + std::string(logical) + "' has no supported prefix");
 
-    std::filesystem::path file = root;
+    std::vector<std::string_view> parts;
     while (!rest.empty()) {
         const std::size_t slash = std::min(rest.find_first_of("/\\"), rest.size());
         const std::string_view part = rest.substr(0, slash);
@@ -42,28 +57,36 @@ std::filesystem::path resolve_logical(const std::filesystem::path& root, std::st
         // Windows turns a name into UTF-16 and rejects one that is not UTF-8 with an exception of
         // its own; macOS passes the bytes on. Both reject it here alike.
         if (!valid_utf8(part)) throw Error("'" + std::string(logical) + "' is not UTF-8");
-        file /= std::filesystem::path(std::u8string(part.begin(), part.end()));
+        parts.push_back(part);
     }
+    return parts;
+}
+}
+
+std::string root_name(std::size_t index) { return "root " + std::to_string(index); }
+
+std::filesystem::path resolve_logical(const std::filesystem::path& root, std::string_view logical) {
+    std::filesystem::path file = root;
+    for (const std::string_view part : logical_parts(logical)) file /= std::filesystem::path(std::u8string(part.begin(), part.end()));
     return file;
 }
 
-bool is_file_in_root(const std::filesystem::path& root, const std::filesystem::path& file, std::string_view logical) {
+bool is_file_in_root(const std::filesystem::path& root, std::size_t index, const std::filesystem::path& file, std::string_view logical) {
     // Only a missing file means there is none. A name too long for the system or links that loop
     // are errors of their own, which std::filesystem would throw as its own exception.
     std::error_code looked_up;
     const std::filesystem::file_status status = std::filesystem::status(file, looked_up);
     if (status.type() == std::filesystem::file_type::not_found) return false;
-    if (looked_up) throw Error("'" + std::string(logical) + "' cannot be looked up");
+    if (looked_up) throw Error("'" + std::string(logical) + "' cannot be looked up in " + root_name(index));
     if (!std::filesystem::is_regular_file(status)) return false;
     // Both sides are compared with every link followed, so a root reached through a link still
     // holds its own files.
     std::error_code error;
     const std::filesystem::path real_root = std::filesystem::canonical(root, error);
     const std::filesystem::path real_file = error ? std::filesystem::path() : std::filesystem::canonical(file, error);
-    if (error) throw Error("'" + std::string(logical) + "': cannot follow the links to " + file.generic_string());
+    if (error) throw Error("'" + std::string(logical) + "' in " + root_name(index) + " has links that cannot be followed");
     if (std::mismatch(real_root.begin(), real_root.end(), real_file.begin(), real_file.end()).first != real_root.end()) {
-        throw Error("'" + std::string(logical) + "' links to " + real_file.generic_string() + ", outside the content root " +
-                    real_root.generic_string());
+        throw Error("'" + std::string(logical) + "' links outside " + root_name(index));
     }
     return true;
 }
@@ -71,22 +94,29 @@ bool is_file_in_root(const std::filesystem::path& root, const std::filesystem::p
 Lookup trace_logical(Roots roots, std::string_view logical) {
     Lookup lookup;
     // The original game opened Data's copy of a "base:" name even where the mod held one.
-    const Roots searched = logical.starts_with("base:") && !roots.empty() ? roots.last(1) : roots;
-    for (const std::filesystem::path& root : searched) {
+    const bool base = logical.starts_with("base:") && !roots.empty();
+    for (std::size_t index = base ? roots.size() - 1 : 0; index < roots.size(); ++index) {
+        const std::filesystem::path& root = roots[index];
         std::filesystem::path file = resolve_logical(root, logical);
-        const bool exists = is_file_in_root(root, file, logical);
+        const bool exists = is_file_in_root(root, index, file, logical);
         if (exists && lookup.selected.empty()) lookup.selected = file;
-        lookup.candidates.push_back({root, std::move(file), exists});
+        lookup.candidates.push_back({root, std::move(file), exists, index});
     }
     return lookup;
 }
 
-std::filesystem::path find_logical(Roots roots, std::string_view logical) {
+std::filesystem::path find_logical(Roots roots, std::string_view logical, std::size_t* root) {
     Lookup lookup = trace_logical(roots, logical);
-    if (!lookup.selected.empty()) return std::move(lookup.selected);
-    std::string tried;
-    for (const Candidate& candidate : lookup.candidates) tried += (tried.empty() ? "" : ", ") + candidate.file.generic_string();
-    throw Error("'" + std::string(logical) + "' not found (tried " + tried + ")");
+    for (const Candidate& candidate : lookup.candidates) {
+        if (!candidate.exists) continue;
+        if (root) *root = candidate.index;
+        return std::move(lookup.selected);
+    }
+    // The part below the root is the same in every root, so the message names it once.
+    std::string relative;
+    for (const std::string_view part : logical_parts(logical)) relative += (relative.empty() ? "" : "/") + std::string(part);
+    if (lookup.candidates.empty()) throw Error("'" + std::string(logical) + "' not found (no content roots)");
+    throw Error("'" + std::string(logical) + "' not found (tried " + relative + " in " + root_list(lookup.candidates) + ")");
 }
 
 std::vector<std::byte> read_file(const std::filesystem::path& file) {
@@ -99,14 +129,14 @@ std::vector<std::byte> read_file(const std::filesystem::path& file) {
 
 std::vector<std::byte> read_file_start(const std::filesystem::path& file, std::size_t bytes) {
     std::ifstream stream(file, std::ios::binary);
-    if (!stream) throw Error("cannot open " + file.generic_string());
+    if (!stream) throw Error("cannot open " + file_name(file));
     std::error_code error;
     const std::uintmax_t size = std::filesystem::file_size(file, error);
-    if (error) throw Error("cannot size " + file.generic_string());
+    if (error) throw Error("cannot size " + file_name(file));
 
     std::vector<std::byte> data(static_cast<std::size_t>(std::min<std::uintmax_t>(size, bytes)));
     stream.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size()));
-    if (static_cast<std::size_t>(stream.gcount()) != data.size()) throw Error("short read from " + file.generic_string());
+    if (static_cast<std::size_t>(stream.gcount()) != data.size()) throw Error("short read from " + file_name(file));
     return data;
 }
 }
