@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -75,6 +76,10 @@ struct WalkRoute {
     std::string failure;    // Why there is none.
     bool start_off = false, end_off = false;  // The failure is that this end lies too far from the mesh.
 };
+
+// The point of the mesh nearest a point within across units in x and y and up units up or down,
+// Detour's findNearestPoly, on the ground there (ground_height); none if no polygon lies so near.
+std::optional<Vec3> nearest_walkable(const Heights& heights, const WalkMesh& mesh, Vec3 point, float across, float up);
 
 // The quickest way over the mesh: Detour's A* over polygons, each part's length over the terrain
 // factor of the areas covering it, through no polygon closed to the class except where the mover

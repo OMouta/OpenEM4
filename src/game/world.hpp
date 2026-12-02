@@ -92,14 +92,21 @@ using Registry = entt::basic_registry<Entity>;
 // TARGET_ENGINE_EXTINGUISH) and the flame it sprays at (TARGET_FLAME_EFFECT, TARGET_ENGINE).
 enum class DoorKind : std::uint8_t { any, passenger, rear, equipment, beside, extinguish, flame };
 
-// What a person holds that a vehicle or object gives: the eight items an object's flags say it
-// holds, bits 16 to 23 in this order, as the unit files' equipment lists match them (T08 item 3
-// (c)).
-enum class Tool : std::uint8_t { none, extinguisher, shears, chainsaw, hose, jump_pad, road_block, flash_grenade, axe };
-// The bit of an object's flags that says it holds a tool.
-constexpr std::uint32_t holds(Tool tool) { return std::uint32_t{0x10000} << (static_cast<int>(tool) - 1); }
+// What a person holds: the eight items an object's flags say it holds, bits 16 to 23 in this
+// order, as the unit files' equipment lists match them (T08 item 3 (c)); and the pistol and rifle
+// the map gives persons (person_tool).
+enum class Tool : std::uint8_t { none, extinguisher, shears, chainsaw, hose, jump_pad, road_block, flash_grenade, axe, pistol, rifle };
+// The bit of an object's flags that says it holds a tool; none for a tool no object gives.
+constexpr std::uint32_t holds(Tool tool) {
+    return tool >= Tool::extinguisher && tool <= Tool::axe ? std::uint32_t{0x10000} << (static_cast<int>(tool) - 1) : 0;
+}
 // Each tool's name in traces, in the order of Tool.
-inline constexpr const char* tool_names[]{"nothing", "fire extinguisher", "shears", "chain saw", "fire hose", "jump pad", "road block", "flash grenade", "axe"};
+inline constexpr const char* tool_names[]{"nothing", "fire extinguisher", "shears", "chain saw", "fire hose", "jump pad", "road block", "flash grenade", "axe", "pistol", "rifle"};
+// The tool a person record's equipment bits give, the traits dialog's Equipment: 0x40 the pistol,
+// which mission 20 reads from its marauders at load with GetEquipment, and 0x80 the rifle, which
+// the map gives snipers, terrorists, soldiers and the tutorial's sharpshooter (chosen, probe 32).
+// No other bit is established, and a person holding one holds nothing here.
+constexpr Tool person_tool(std::uint32_t bits) { return bits == 0x40 ? Tool::pistol : bits == 0x80 ? Tool::rifle : Tool::none; }
 
 // A door of a vehicle's prototype: its Door element's ActionType and the door child's position in
 // the vehicle's model.
@@ -118,7 +125,12 @@ struct Action {
     // use runs the time its command gives, then the tool takes effect. extinguish and cool spray
     // the person's water on an object's fire objects at each tick's fire step (spray states when
     // they end).
-    enum class Type : std::uint8_t { move, wait, execute, delete_owner, enter, leave, turn, equip, unequip, heal, lift, load, arrest, use, extinguish, cool };
+    //
+    // show_hide, put_in_base, pick_up, drop and unload end as they start too: show_hide shows or
+    // hides its owner by flag; put_in_base sends its owner off the map at the next boundary, as a
+    // vehicle that reached its exit leaves; pick_up holds a person as lift does, or for a vehicle
+    // seats it as a transport; drop and unload put down the person carried.
+    enum class Type : std::uint8_t { move, wait, execute, delete_owner, enter, leave, turn, equip, unequip, heal, lift, load, arrest, use, extinguish, cool, show_hide, put_in_base, pick_up, drop, unload };
     std::uint32_t id = 0;  // In push order, from 1.
     Type type = Type::wait;
     Vec3 target{};                 // A move's destination.
@@ -223,6 +235,9 @@ struct Inside {
 // A person or vehicle the player may select. The session gives it to squad members and squad
 // vehicles at spawn; SetSelectable changes it.
 struct Selectable {};
+// An object a script has hidden (Hide, PushActionShowHide). Nothing else follows from it here:
+// what hiding does besides is not established (chosen without evidence, probe 38).
+struct Hidden {};
 
 // A person's traits, as the map's traits dialog or its prototype gives them, and what it holds.
 struct Traits {
@@ -358,6 +373,8 @@ struct Saved {
     std::optional<Cabin> cabin;
     std::optional<Inside> inside;
     bool selectable = false;
+    bool hidden = false;
+    std::optional<Faces> faces;
     std::optional<Traits> traits;
     std::optional<Flags> flags;
     std::optional<Holding> holding;
@@ -380,6 +397,8 @@ struct Journal {
     std::optional<std::int64_t> money;
     // The map's own fire objects before the callback first changed one.
     std::optional<std::vector<std::pair<std::string, FireObject>>> loose_fires;
+    // Whether objects could be selected before the callback first changed it.
+    std::optional<bool> objects_selectable;
     std::size_t changes = 0;
 };
 
@@ -421,6 +440,9 @@ struct World {
     std::vector<Trigger> triggers;  // In the map's order.
     // What the player has selected, in the order selected (select states the rules).
     std::vector<Entity> selection;
+    // Whether anything can be selected: Game::SetObjectsSelectable, which the tutorial turns off
+    // while it shows a hint, sets it.
+    bool objects_selectable = true;
     // The budget left to call units with; the session sets it from the specs.
     std::int64_t money = 0;
     // Where called vehicles enter the map and returning ones leave it, as the map stores them.
@@ -635,6 +657,14 @@ std::string select_refusal(const World& world, Entity entity);
 void select(World& world, Entity entity, std::string_view how);
 void deselect(World& world, Entity entity, std::string_view why);
 void set_selectable(World& world, Entity entity, bool selectable);
+// Whether anything can be selected, traced. Turned off, every selection is refused until it is
+// turned on again, and the objects selected stay selected (chosen without evidence, probe 38).
+void set_objects_selectable(World& world, bool selectable);
+// Hides or shows an object, traced.
+void set_hidden(World& world, Entity entity, bool hidden, std::string_view how);
+// Turns an object to a facing at once, its body with it: it has a facing from then on, as a turn
+// gives one.
+void set_facing(World& world, Entity entity, Facing facing, std::string_view how);
 // The entry or exit point for a vehicle of a kind and type, its prototype's TaskType: one
 // numbered with the type, else one numbered 500, as every point is but the typed entries of the
 // freeplay, multiplayer and campaign maps and a few exits of LA Mod's. Of several, an entry is

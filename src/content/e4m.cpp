@@ -397,10 +397,14 @@ void type_data(ByteReader& reader, E4mObject& object) {
     case 16: {
         expect_version(reader, 0x10C, "person data");
         // Counted over the 9,285 persons of the installed maps. The equipment, one bit per item in
-        // an order not established, then the injured flag in bit 0 of a byte (bit 1 is on 227
-        // persons, 221 of them animals, and not read), health, life and the injury reason.
-        reader.skip(4);
-        object.injured = (reader.u8() & 1) != 0;
+        // an order T08 established for two bits, then the injured flag in bit 0 of a byte and the
+        // dead flag in bit 1 (on 227 persons, 221 of them animals; in Data's 28 maps on exactly
+        // the 69 persons whose life is 0, four of them named dead01 to dead04), health, life and
+        // the injury reason.
+        object.equipment = reader.u32();
+        const std::uint8_t state = reader.u8();
+        object.injured = (state & 1) != 0;
+        object.dead = (state & 2) != 0;
         reader.skip(3);
         object.health = reader.f32();
         object.life = reader.f32();

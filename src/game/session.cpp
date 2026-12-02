@@ -239,8 +239,8 @@ constexpr std::pair<std::string_view, Tool> equipment[]{
     {"EQUIP_BOTTLE", Tool::none},         {"EQUIP_CHAINSAW", Tool::chainsaw},       {"EQUIP_DEALERCASE", Tool::none},
     {"EQUIP_DUMMYRIFLE", Tool::none},     {"EQUIP_EMERGENCY_CASE", Tool::none},     {"EQUIP_FIREAXE", Tool::axe},
     {"EQUIP_FIREHOSE", Tool::hose},       {"EQUIP_FIRE_EXTINGUISHER", Tool::extinguisher}, {"EQUIP_FLASHGRENADE", Tool::flash_grenade},
-    {"EQUIP_JUMPPAD", Tool::jump_pad},    {"EQUIP_PISTOL", Tool::none},             {"EQUIP_REDIRECTSIGN", Tool::none},
-    {"EQUIP_RIFLE", Tool::none},          {"EQUIP_ROADBLOCK", Tool::road_block},    {"EQUIP_SHEARS", Tool::shears},
+    {"EQUIP_JUMPPAD", Tool::jump_pad},    {"EQUIP_PISTOL", Tool::pistol},           {"EQUIP_REDIRECTSIGN", Tool::none},
+    {"EQUIP_RIFLE", Tool::rifle},         {"EQUIP_ROADBLOCK", Tool::road_block},    {"EQUIP_SHEARS", Tool::shears},
     {"EQUIP_STARTERFLAG", Tool::none},    {"EQUIP_THW_CASE", Tool::none},           {"EQUIP_TVCAMERA", Tool::none},
 };
 
@@ -252,13 +252,13 @@ std::int32_t equip_value(Tool tool) {
     return 0;
 }
 
-// The tool an EQUIP_ value names. Throws HostError for a value no EQUIP_ constant has, or one no
-// vehicle or object gives here.
+// The tool an EQUIP_ value names. Throws HostError for a value no EQUIP_ constant has, or one this
+// world has no tool for.
 Tool tool_of(std::int32_t value) {
     if (value == 0) return Tool::none;
     for (std::size_t i = 0; i < std::size(equipment); ++i) {
         if (value != std::int32_t{1} << i) continue;
-        if (equipment[i].second == Tool::none) throw HostError(std::string(equipment[i].first) + " is nothing a vehicle or object gives in this world");
+        if (equipment[i].second == Tool::none) throw HostError(std::string(equipment[i].first) + " is nothing this world has: no vehicle or object gives it and no map's person holds it");
         return equipment[i].second;
     }
     throw HostError("equipment " + std::to_string(value) + " is not an EQUIP_* constant");
@@ -266,7 +266,9 @@ Tool tool_of(std::int32_t value) {
 
 // The engine's action names, which IsCurrentAction takes, for the actions this world has, in the
 // order of Action::Type. Execute and delete owner end as they start; no script names them.
-constexpr std::string_view action_names[]{"EActionMove", "EActionWait", "", "", "EActionEnterCar", "EActionLeaveCar", "EActionTurnTo", "EActionGetEquipment", "EActionRemoveEquipment", "EActionTreatPerson", "EActionLiftPerson", "EActionPutInCar", "EActionArrest", "EActionUseEquipment", "EActionExtinguish", "EActionCool"};
+// Put in base has no name in the installed scripts.
+constexpr std::string_view action_names[]{"EActionMove", "EActionWait", "", "", "EActionEnterCar", "EActionLeaveCar", "EActionTurnTo", "EActionGetEquipment", "EActionRemoveEquipment", "EActionTreatPerson", "EActionLiftPerson", "EActionPutInCar", "EActionArrest", "EActionUseEquipment", "EActionExtinguish", "EActionCool",
+                                          "EActionShowHide", "", "EActionPickUp", "EActionDrop", "EActionUnloadPerson"};
 
 // Lists of persons a script holds, as GetPassengers returns them, are kept per world and shared
 // when equal; a world that makes more distinct ones than this fails the call loudly.
@@ -622,6 +624,79 @@ struct Session::State {
             if (lower(world.loose_fires[i].first) == lower(name)) found.push_back(static_cast<std::uint32_t>(i));
         }
         return found;
+    }
+    // A list of the objects on the map whose names a test keeps, in spawn order; the floor is in
+    // none.
+    template <typename Keep>
+    Value objects_where(Keep&& keep) {
+        std::vector<Entity> found;
+        for (const Entity entity : world.spawned) {
+            if (entity != floor && keep(world.registry.get<Identity>(entity))) found.push_back(entity);
+        }
+        return object_list_of(found);
+    }
+    // A free position for an object near a point, within radius in x and y: the first of a square
+    // grid of points round it, twice the object's walking radius apart (more where the radius
+    // would take more than 64 a side), nearest first and then row by row, that lies on the walkable
+    // ground of its kind (the persons' mesh for a person, the vehicles' for anything else), moved
+    // onto it within half a step, where no person or vehicle outside a vehicle overlaps it, each
+    // taken as a circle of its walking radius. Without a mesh every point is ground. Chosen
+    // without evidence (probe 38).
+    std::optional<Vec3> free_position(Entity entity, Vec3 wanted, double radius) {
+        const bool person_like = kind(entity) == Kind::person;
+        const double own = person_like ? person_agent.radius : vehicle_agent.radius;
+        double step = own * 2;
+        const double most = 64;
+        if (radius / step > most) step = radius / most;
+        const int n = static_cast<int>(radius / step);
+        std::vector<std::tuple<double, int, int>> candidates;
+        for (int j = -n; j <= n; ++j) {
+            for (int i = -n; i <= n; ++i) {
+                const double dx = i * step;
+                const double dy = j * step;
+                const double xx = dx * dx;
+                const double yy = dy * dy;
+                const double d2 = xx + yy;
+                const double r2 = radius * radius;
+                if (d2 <= r2) candidates.emplace_back(d2, j, i);
+            }
+        }
+        std::ranges::sort(candidates);
+        const WalkMesh* mesh = !world.navigation ? nullptr : person_like ? world.navigation->persons.get() : world.navigation->vehicles.get();
+        for (const auto& [d2, j, i] : candidates) {
+            const double along_x = i * step;
+            const double along_y = j * step;
+            const double x = wanted[0] + along_x;
+            const double y = wanted[1] + along_y;
+            Vec3 point{static_cast<float>(x), static_cast<float>(y), wanted[2]};
+            if (mesh) {
+                const std::optional<Vec3> on = nearest_walkable(heights, *mesh, point, static_cast<float>(step / 2), 400);
+                if (!on) continue;
+                point = *on;
+                const double ex = static_cast<double>(point[0]) - wanted[0];
+                const double ey = static_cast<double>(point[1]) - wanted[1];
+                const double exx = ex * ex;
+                const double eyy = ey * ey;
+                const double e2 = exx + eyy;
+                if (e2 > radius * radius) continue;
+            } else {
+                point[2] = ground(point[0], point[1]);
+            }
+            const bool taken = std::ranges::any_of(world.spawned, [&](Entity other) {
+                const Kind of = kind(other);
+                if (other == entity || (of != Kind::person && of != Kind::vehicle) || world.registry.all_of<Inside>(other)) return false;
+                const Vec3 at = world.registry.get<Position>(other).value;
+                const double ox = static_cast<double>(at[0]) - point[0];
+                const double oy = static_cast<double>(at[1]) - point[1];
+                const double oxx = ox * ox;
+                const double oyy = oy * oy;
+                const double o2 = oxx + oyy;
+                const double reach = own + (of == Kind::person ? person_agent.radius : vehicle_agent.radius);
+                return o2 < reach * reach;
+            });
+            if (!taken) return point;
+        }
+        return std::nullopt;
     }
     // The persons a PersonList holds; a null list is empty.
     const std::vector<Handle>& persons_in(const HostCall& call) const {
@@ -1006,14 +1081,17 @@ struct Session::State {
         callback(*mission, mission_object, std::string(method), {handle_of(entity)}, label(world, entity));
     }
 
-    // A person's traits: where the map places it, its per-object role and injury; else, or for
-    // a role the map does not give, its prototype's Role, and whole and uninjured.
+    // A person's traits: where the map places it, its per-object role, injury, death and the
+    // equipment person_tool reads; else, or for a role the map does not give, its prototype's
+    // Role, and whole and uninjured.
     Traits traits_of(const std::string& prototype, const content::E4mObject* placed) {
         Traits traits;
         if (placed && placed->role >= 1 && placed->role <= 5) traits.role = static_cast<std::int32_t>(placed->role);
         else if (const std::optional<std::int32_t> role = prototype_of(prototype).role) traits.role = *role;
         if (placed) {
-            traits.injured = placed->injured;
+            traits.injured = placed->injured || placed->dead;
+            traits.dead = placed->dead;
+            traits.tool = person_tool(placed->equipment);
             traits.life = placed->life;
             traits.health = placed->health;
             traits.drain = placed->life_drain;
@@ -2635,6 +2713,132 @@ void Session::State::register_host() {
         return {};
     });
 
+    // Lists of objects on the map: all of them, those of a name or with a prefix, compared without
+    // case, in spawn order, the floor in none (chosen without evidence, probe 38). The form that
+    // takes an int, which mission d02 calls with ACTOR_PERSON and d03 with TYPE_PERSON, is not
+    // registered: which of the two families it takes is not established.
+    add("GameObjectList Game::GetGameObjects()", [this](HostCall&) -> Value { return objects_where([](const Identity&) { return true; }); });
+    add("GameObjectList Game::GetGameObjects(const char*)", [this](HostCall& call) -> Value {
+        const std::string name = lower(call.text(0));
+        return objects_where([&](const Identity& identity) { return lower(identity.name) == name; });
+    });
+    add("GameObjectList(const char*)", [this](HostCall& call) -> Value {
+        const std::string name = lower(call.text(0));
+        return objects_where([&](const Identity& identity) { return lower(identity.name) == name; });
+    });
+    add("GameObjectList Game::GetGameObjectsWithPrefix(const char*)", [this](HostCall& call) -> Value {
+        const std::string prefix = lower(call.text(0));
+        return objects_where([&](const Identity& identity) { return lower(identity.name).starts_with(prefix); });
+    });
+
+    // Hiding and showing (World's Hidden).
+    add("void Actor::Hide()", [this](HostCall& call) -> Value {
+        set_hidden(world, placed_at(std::get<script::Object>(call.self).handle, "the object"), true, "Hide");
+        return {};
+    });
+    add("void Actor::Show()", [this](HostCall& call) -> Value {
+        set_hidden(world, placed_at(std::get<script::Object>(call.self).handle, "the object"), false, "Show");
+        return {};
+    });
+    add("bool GameObject::IsHidden()", [this](HostCall& call) -> Value { return world.registry.all_of<Hidden>(self(call)); });
+    add("void GameObject::PushActionShowHide(int, bool)", [this](HostCall& call) -> Value {
+        push(world, placed_at(std::get<script::Object>(call.self).handle, "the object"), insertion(call.integer(0)), Action{.type = Action::Type::show_hide, .flag = call.boolean(1)});
+        return {};
+    });
+
+    // Turning and placing. The nine values are rows applied to columns, as the map's rotation;
+    // only the facing they give, the model x axis seen from above, is kept (set_facing). Copying
+    // another object's rotation copies its facing, and fails for one that has none.
+    add("void GameObject::SetRotation(float, float, float, float, float, float, float, float, float)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+        std::array<float, 9> rows{};
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            const double value = call.real(i);
+            if (!std::isfinite(value)) throw HostError("a rotation value of " + number(value));
+            rows[i] = static_cast<float>(value);
+        }
+        set_facing(world, entity, facing_of(rows), "SetRotation");
+        return {};
+    });
+    add("void GameObject::SetRotation(GameObject*)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+        const Entity other = placed_at(call.handle(0), "the other object");
+        const Faces* faces = world.registry.try_get<Faces>(other);
+        if (!faces) throw HostError(label(world, other) + " has no facing to copy: this world keeps none for an object that has not turned");
+        set_facing(world, entity, faces->value, "SetRotation as " + label(world, other));
+        return {};
+    });
+    // Puts an object on the ground where it stands, as LA Mod's dispatch commands call it after
+    // SetPosition and mission 13 on its sunk cars (chosen without evidence, probe 38).
+    add("void GameObject::UpdatePlacement()", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+        Vec3 at = world.registry.get<Position>(entity).value;
+        at[2] = ground(at[0], at[1]);
+        place(world, entity, at);
+        return {};
+    });
+    // Writes a free position near the one given into it and returns true, or leaves it and returns
+    // false (free_position). Mission 19 places squad members it moves so; LA Mod's dispatch
+    // commands place called cars. Only the form with a radius is registered.
+    add("bool Game::FindFreePosition(GameObject*, Vector&, float)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(call.handle(0), "the object");
+        const auto* pointer = std::get_if<script::Pointer>(&call.arguments[1]);
+        const std::shared_ptr<script::Store> store = pointer && !pointer->null ? pointer->store.lock() : nullptr;
+        if (!store) throw HostError("the position to look near is null");
+        const Vec3 wanted = point_of(store->slots[pointer->index]);
+        const double radius = call.real(2);
+        if (!(radius >= 0) || radius > 1e5) throw HostError("a radius of " + number(radius));
+        const std::optional<Vec3> found = free_position(entity, wanted, radius);
+        if (!found) {
+            note(world, "free position for " + label(world, entity) + " within " + number(radius) + " of " + text(wanted) + ": none");
+            return false;
+        }
+        note(world, "free position for " + label(world, entity) + " within " + number(radius) + " of " + text(wanted) + ": " + text(*found));
+        call.store(1, make_vector(call, *found));
+        return true;
+    });
+
+    // Selectability as a whole (set_objects_selectable), which the tutorial turns off and on.
+    add("void Game::SetObjectsSelectable(bool)", [this](HostCall& call) -> Value {
+        set_objects_selectable(world, call.boolean(0));
+        return {};
+    });
+    // Sends a person or vehicle off the map at the next boundary, as one that reached its exit
+    // leaves, with OnMissionLeft for it and its occupants (chosen without evidence, probe 38).
+    add("void GameObject::PushActionPutInBase(int)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+        if (kind(entity) != Kind::person && kind(entity) != Kind::vehicle) throw HostError(label(world, entity) + " is neither a person nor a vehicle");
+        push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::put_in_base});
+        return {};
+    });
+
+    // Picking up, dropping and unloading (World's pick_up and put_down). Only persons are carried
+    // here, so carrying anything and carrying objects both mean carrying a person: Data's Drop
+    // asks the second of a firefighter who picked up a dead animal.
+    add("void GameObject::PushActionPickUp(int, Actor*)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+        if (kind(entity) != Kind::person && kind(entity) != Kind::vehicle) throw HostError(label(world, entity) + " is neither a person nor a vehicle");
+        const Entity target = placed_at(call.handle(1), "the target");
+        if (kind(target) != Kind::person) throw HostError("picking up " + label(world, target) + ", which is not a person, is not implemented");
+        push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::pick_up, .object = target, .object_label = label(world, target)});
+        return {};
+    });
+    for (const auto& [signature, type] : {std::pair{"void GameObject::PushActionDrop(int)", Action::Type::drop}, std::pair{"void GameObject::PushActionUnloadPerson(int)", Action::Type::unload}}) {
+        const Action::Type made = type;
+        add(signature, [this, made](HostCall& call) -> Value {
+            const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+            if (kind(entity) != Kind::person) throw HostError(label(world, entity) + " is not a person");
+            push(world, entity, insertion(call.integer(0)), Action{.type = made});
+            return {};
+        });
+    }
+    for (const char* signature : {"bool GameObject::IsCarryingAnything()", "bool GameObject::IsCarryingObjects()"}) {
+        add(signature, [this](HostCall& call) -> Value {
+            const Holding* holding = world.registry.try_get<Holding>(self(call));
+            return holding && !holding->arrested;
+        });
+    }
+
     // Timers belong to the mission (Appendix C lists them under Mission).
     const auto timer = [this](HostCall& call, bool repeat) -> Value {
         const double seconds = call.real(1);
@@ -3210,6 +3414,7 @@ std::string Session::capture() const {
                identity.prototype + "' at " + bits(registry.get<Position>(entity).value);
         if (identity.mover) out += " class " + std::to_string(static_cast<int>(*identity.mover));
         if (registry.all_of<Selectable>(entity)) out += " selectable";
+        if (registry.all_of<Hidden>(entity)) out += " hidden";
         if (const auto* traits = registry.try_get<Traits>(entity); traits && traits->role >= 0) out += " role " + std::to_string(traits->role);
         if (const auto* traits = registry.try_get<Traits>(entity); traits && traits->tool != Tool::none) out += " tool " + std::to_string(static_cast<int>(traits->tool));
         if (const auto* traits = registry.try_get<Traits>(entity)) {
@@ -3283,6 +3488,11 @@ std::string Session::capture() const {
                 case Action::Type::use: out += " use " + std::to_string(static_cast<int>(action.tool)) + " on " + spawn_of(action.object) + " " + std::to_string(action.remaining_ms); break;
                 case Action::Type::extinguish: out += " extinguish " + spawn_of(action.object) + " energy " + bits(action.energy); break;
                 case Action::Type::cool: out += " cool " + spawn_of(action.object); break;
+                case Action::Type::show_hide: out += action.flag ? " show" : " hide"; break;
+                case Action::Type::put_in_base: out += " put in base"; break;
+                case Action::Type::pick_up: out += " pick up " + spawn_of(action.object); break;
+                case Action::Type::drop: out += " drop"; break;
+                case Action::Type::unload: out += " unload person"; break;
                 }
                 if (action.started) out += " started " + std::to_string(action.started_ms) + " from " + bits(action.from);
                 if (action.route && !action.route->via.empty()) {
@@ -3315,7 +3525,7 @@ std::string Session::capture() const {
     }
     out += "selection";
     for (const Entity entity : world.selection) out += " " + spawn_of(entity);
-    out += "\n";
+    out += world.objects_selectable ? "\n" : " objects not selectable\n";
     for (const State::Order& order : state.pending) {
         if (order.selects) {
             out += "pending " + std::to_string(order.due_ms) + " select";

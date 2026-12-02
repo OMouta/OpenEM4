@@ -37,7 +37,10 @@ struct E4mObject {
     // For persons, the traits dialog's injury: whether injured, health and life (1000 each on the
     // uninjured, health 0 on the injured), the injury reason, and the life lost per second while
     // injured and regained while treated (T08 item 3 (c)).
-    bool injured = false;
+    // A person's equipment, the traits dialog's droplist, one bit per item (0 when none), and
+    // whether the map has it dead.
+    std::uint32_t equipment = 0;
+    bool injured = false, dead = false;
     float health = 1000, life = 1000;  // The editor's default, for objects made without a map.
     std::uint32_t injury_reason = 0;
     float life_drain = 0, life_gain = 0;

@@ -412,6 +412,22 @@ WalkMesh build_walk_mesh(const WalkInput& input, const Agent& agent, jobs::Sched
     return result;
 }
 
+std::optional<Vec3> nearest_walkable(const Heights& heights, const WalkMesh& mesh, Vec3 point, float across, float up) {
+    Query held;
+    dtNavMeshQuery& query = *held.query;
+    if (dtStatusFailed(query.init(mesh.mesh.get(), 512))) throw std::runtime_error("dtNavMeshQuery::init failed");
+    const dtQueryFilter filter;
+    float at[3], on[3];
+    to_recast(point, at);
+    const float reach[3]{across, up, across};
+    dtPolyRef found = 0;
+    query.findNearestPoly(at, reach, &filter, &found, on);
+    if (!found) return std::nullopt;
+    Vec3 result = from_recast(on);
+    result[2] = ground_height(heights, result[0], result[1]);
+    return result;
+}
+
 WalkRoute walk(const Navigation& navigation, const WalkMesh& mesh, const std::vector<std::int32_t>& terrains, content::MoverClass mover, Vec3 from, Vec3 to) {
     WalkRoute route;
     // Areas closed to the mover that it stands in do not hold it, as on the streets.

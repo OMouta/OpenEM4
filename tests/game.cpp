@@ -3102,6 +3102,24 @@ TEST_CASE("A person walks round a wall instead of through it, on a mesh that is 
     }
 }
 
+// FindFreePosition's ground: a point in the middle of the wall, 100 units thick, moves to the
+// walkable ground beside it, beyond the persons' radius from its face; within 30 units there is
+// none.
+TEST_CASE("The nearest walkable point to a point inside a wall lies beside the wall, and none lies near enough within a small reach") {
+    const Root root("openem4-game-nearest");
+    prepare_walking(root);
+    game::Session session({root.path}, walking_map({placed(2, 603, "wall", {300, 0, -782})}), "wall");
+    const game::World& world = session.world();
+    const game::Navigation& navigation = *world.navigation;
+    const std::optional<game::Vec3> beside = game::nearest_walkable(navigation.heights, *navigation.persons, {300, 0, -782}, 200, 400);
+    REQUIRE(beside);
+    CHECK(std::abs((*beside)[0] - 300) >= 70);
+    CHECK(std::abs((*beside)[0] - 300) <= 90);
+    CHECK(std::abs((*beside)[1]) < 1);
+    CHECK((*beside)[2] == -782);
+    CHECK_FALSE(game::nearest_walkable(navigation.heights, *navigation.persons, {300, 0, -782}, 30, 400));
+}
+
 TEST_CASE("A fence closed to civilians sends a civilian round it while a squad member walks through") {
     const Root root("openem4-game-fence");
     prepare_walking(root);
@@ -4824,7 +4842,7 @@ object Arm : CommandScript
 object ArmBadly : CommandScript
 {
 	ArmBadly() { SetValidTargets(ACTOR_FLOOR); }
-	void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->SetEquipment(EQUIP_PISTOL); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->SetEquipment(EQUIP_BOTTLE); }
 };
 object Unknown : CommandScript
 {
@@ -4888,7 +4906,7 @@ TEST_CASE("A person fetches the shears at a vehicle's equipment door and puts th
     game::remove_object(session.world(), session.find_object("engine"));
     CHECK(session.capture().find("'hand' 'mod:Prototypes/hand.e4p' at 43c80000 c2c80000 c4438000 selectable role 2 tool 2 facing ") != std::string::npos);
 
-    // Put away; set directly; a pistol is nothing this world gives, and a flag whose bit is not
+    // Put away; set directly; a bottle is nothing this world has, and a flag whose bit is not
     // established fails rather than guess. Each failure is undone.
     issue_now(session, "Stow", "hand", "hand");
     session.run_until(world.now_ms + 50);
@@ -4898,7 +4916,7 @@ TEST_CASE("A person fetches the shears at a vehicle's equipment door and puts th
     CHECK(with_word(lines_from(world, before), "equip #951 'hand' with axe (SetEquipment)").size() == 1);
     before = world.trace.size();
     issue_now(session, "ArmBadly", "hand", 0, 0);
-    CHECK(with_word(lines_from(world, before), "EQUIP_PISTOL is nothing a vehicle or object gives in this world").size() == 1);
+    CHECK(with_word(lines_from(world, before), "EQUIP_BOTTLE is nothing this world has: no vehicle or object gives it and no map's person holds it").size() == 1);
     issue_now(session, "Unknown", "hand", "wagon");
     CHECK(with_word(lines_from(world, before), "the bit of the map's object flags that is OF_USABLE has not been established").size() == 1);
     CHECK(session.capture().find("'hand' 'mod:Prototypes/hand.e4p' at 43c80000 c2c80000 c4438000 selectable role 2 tool 8 facing ") != std::string::npos);
@@ -6397,6 +6415,275 @@ TEST_CASE("A vehicle's fire objects turn with it") {
     capture = session.capture();
     CHECK(global(capture, "gX") == "gX = float 43fa0000");
     CHECK(global(capture, "gY") == "gY = float 43960000");
+}
+
+namespace {
+// Written for these tests: the object lists, hiding, turning and placing, free positions,
+// selectability, putting in base, picking up, dropping and unloading, and equipment from the map.
+constexpr std::string_view unit_orders = R"(
+int gAll;
+int gCrates;
+int gPrefixed;
+int gDirect;
+bool gHidden;
+bool gFound;
+float gX;
+float gY;
+float gZ;
+bool gCarrying;
+bool gCarryingObjects;
+int gEquipment;
+bool gDead;
+object Lists : CommandScript
+{
+	Lists() { SetValidTargets(ACTOR_OBJECT | ACTOR_PERSON); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		GameObjectList all = Game::GetGameObjects();
+		gAll = all.GetNumObjects();
+		GameObjectList c = Game::GetGameObjects("CRATE");
+		gCrates = c.GetNumObjects();
+		GameObjectList p = Game::GetGameObjectsWithPrefix("crate");
+		gPrefixed = p.GetNumObjects();
+		GameObjectList d("crate");
+		gDirect = d.GetNumObjects();
+	}
+};
+object Vanish : CommandScript { Vanish() { SetValidTargets(ACTOR_OBJECT | ACTOR_VEHICLE | ACTOR_PERSON); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Target->Hide(); GameObject o(Target); gHidden = o.IsHidden(); } };
+object Appear : CommandScript { Appear() { SetValidTargets(ACTOR_OBJECT | ACTOR_VEHICLE | ACTOR_PERSON); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Target->Show(); GameObject o(Target); gHidden = o.IsHidden(); } };
+object Blink : CommandScript { Blink() { SetValidTargets(ACTOR_OBJECT | ACTOR_VEHICLE | ACTOR_PERSON); } void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject o(Target); o.PushActionShowHide(ACTION_NEWLIST, false); o.PushActionWait(ACTION_APPEND, 1.f); o.PushActionShowHide(ACTION_APPEND, true); } };
+object TurnNorth : CommandScript { TurnNorth() { SetValidTargets(ACTOR_VEHICLE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject o(Target); o.SetRotation(0.f, -1.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f); } };
+object TurnLike : CommandScript { TurnLike() { SetValidTargets(ACTOR_VEHICLE | ACTOR_OBJECT); } void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject o(Target); Caller->SetRotation(&o); } };
+object Drop500 : CommandScript { Drop500() { SetValidTargets(ACTOR_OBJECT); } void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject o(Target); Vector at = o.GetPosition(); o.SetPosition(Vector(at.x, at.y, 500.f)); o.UpdatePlacement(); gZ = o.GetPosition().z; } };
+object Seek : CommandScript
+{
+	Seek() { SetValidTargets(ACTOR_PERSON); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Vector pos = Target->GetPosition();
+		gFound = Game::FindFreePosition(Caller, pos, 100.f);
+		gX = pos.x;
+		gY = pos.y;
+		gZ = pos.z;
+	}
+};
+object SeekTight : CommandScript
+{
+	SeekTight() { SetValidTargets(ACTOR_PERSON); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Vector pos = Target->GetPosition();
+		gFound = Game::FindFreePosition(Caller, pos, 10.f);
+		gX = pos.x;
+	}
+};
+object Lock : CommandScript { Lock() { SetValidTargets(ACTOR_FLOOR | ACTOR_OBJECT | ACTOR_VEHICLE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Game::SetObjectsSelectable(false); } };
+object Unlock : CommandScript { Unlock() { SetValidTargets(ACTOR_FLOOR | ACTOR_OBJECT | ACTOR_VEHICLE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Game::SetObjectsSelectable(true); } };
+object Garage : CommandScript { Garage() { SetValidTargets(ACTOR_VEHICLE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject o(Target); o.PushActionPutInBase(ACTION_NEWLIST); } };
+object Grab : CommandScript { Grab() { SetValidTargets(ACTOR_PERSON); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionPickUp(ACTION_NEWLIST, Target); } };
+object Release : CommandScript { Release() { SetValidTargets(ACTOR_PERSON | ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionDrop(ACTION_NEWLIST); } };
+object Unload : CommandScript { Unload() { SetValidTargets(ACTOR_PERSON | ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionUnloadPerson(ACTION_NEWLIST); } };
+object AskCarry : CommandScript { AskCarry() { SetValidTargets(ACTOR_PERSON | ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { gCarrying = Caller->IsCarryingAnything(); gCarryingObjects = Caller->IsCarryingObjects(); } };
+object AskKit : CommandScript { AskKit() { SetValidTargets(ACTOR_PERSON); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Person p(Target); gEquipment = p.GetEquipment(); gDead = p.IsDead(); if (p.GetEquipment() == EQUIP_PISTOL) gEquipment = 1; if (p.GetEquipment() == EQUIP_RIFLE) gEquipment = 2; } };
+object Arm2 : CommandScript { Arm2() { SetValidTargets(ACTOR_PERSON); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Person p(Target); p.SetEquipment(EQUIP_PISTOL); } };
+object Muddle : CommandScript
+{
+	Muddle() { SetValidTargets(ACTOR_VEHICLE); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		GameObject o(Target);
+		o.SetRotation(0.f, -1.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f);
+		Target->Hide();
+		Game::SetObjectsSelectable(false);
+		Caller->PushActionFly(ACTION_APPEND);
+	}
+};
+)";
+
+constexpr std::string_view leave_log_mission = R"(
+int gLeft;
+object LeaveLog : MissionScript
+{
+	LeaveLog() {}
+	void OnMissionLeft(GameObject *o) { gLeft = gLeft + 1; }
+};
+)";
+
+// A content root with the fire tests' prototypes, a van of two transport seats and a boat of one,
+// and the scripts above.
+void prepare_units(const Root& root) {
+    prepare_fire(root);
+    root.write("Game/Command/units.script", unit_orders);
+    root.write("Game/Mission/leavelog.script", leave_log_mission);
+    put(root, "Prototypes/crate.e4p", fire_file("mod:Prototypes/crate.e4p", {}));
+    put(root, "Prototypes/van.e4p", fire_file("mod:Prototypes/van.e4p", {}, {{"TaskType", 7}, {"NumPassengers", 1}, {"NumTransports", 2}}));
+    put(root, "Prototypes/boat.e4p", fire_file("mod:Prototypes/boat.e4p", {}, {{"TaskType", 12}, {"NumPassengers", 1}, {"NumTransports", 1}}));
+}
+
+// The yard of the fire tests, every object holding every command of unit_orders.
+content::E4mMap unit_yard(const std::vector<OnYard>& placed) {
+    content::E4mMap map = fire_yard(placed);
+    for (content::E4mObject& object : map.objects) {
+        object.commands = {"Lists", "Vanish", "Appear", "Blink", "TurnNorth", "TurnLike", "Drop500", "Seek", "SeekTight", "Lock", "Unlock", "Garage",
+                           "Grab", "Release", "Unload", "AskCarry", "AskKit", "Arm2", "Muddle"};
+    }
+    return map;
+}
+}
+
+// None of these rules is observed in the original (probe 38); the tests pin what world.hpp and
+// session.cpp state.
+TEST_CASE("Scripts list the map's objects by name, by prefix and all, hide and show them, turn and place them, and a failed callback undoes it") {
+    const Root root("openem4-game-unit-objects");
+    prepare_units(root);
+    game::Session session({root.path},
+                          unit_yard({{2, "crate", "crate", 0}, {2, "Crate", "crate", 200}, {2, "crate_big", "crate", 400}, {8, "van", "van", 1000}, {16, "walker", "bystander", 2000}}),
+                          "yard");
+    session.load_commands();
+    const game::World& world = session.world();
+    issue_now(session, "Lists", "walker", "walker");
+    std::string capture = session.capture();
+    CHECK(global(capture, "gAll") == "gAll = int 5");
+    CHECK(global(capture, "gCrates") == "gCrates = int 2");
+    CHECK(global(capture, "gPrefixed") == "gPrefixed = int 3");
+    CHECK(global(capture, "gDirect") == "gDirect = int 2");
+    issue_now(session, "Vanish", "walker", "crate_big");
+    capture = session.capture();
+    CHECK(global(capture, "gHidden") == "gHidden = true");
+    CHECK(capture.find("'crate_big' 'mod:Prototypes/crate.e4p' at 43c80000 00000000 c4438000 hidden commands") != std::string::npos);
+    issue_now(session, "Appear", "walker", "crate_big");
+    CHECK(global(session.capture(), "gHidden") == "gHidden = false");
+    session.issue("Blink", "walker", "van", 1000);
+    session.run_until(1500);
+    CHECK(session.capture().find("'van' 'mod:Prototypes/van.e4p' at 447a0000 00000000 c4438000 selectable hidden") != std::string::npos);
+    session.run_until(2500);
+    CHECK(with_word(world.trace, "1.000 hide #804 'van' (action 1)").size() == 1);
+    CHECK(with_word(world.trace, "2.000 show #804 'van' (action 3)").size() == 1);
+    issue_now(session, "TurnNorth", "walker", "van");
+    CHECK(session.capture().find("selectable facing 00000000 3f800000") != std::string::npos);
+    issue_now(session, "Drop500", "walker", "#801");
+    CHECK(with_word(world.trace, "place #801 'crate' at (0.00, 0.00, 500.00)").size() == 1);
+    CHECK(with_word(world.trace, "place #801 'crate' at (0.00, 0.00, -782.00)").size() == 1);
+    CHECK(global(session.capture(), "gZ") == "gZ = float c4438000");
+    // The crate has turned in no way, so it has no facing to copy.
+    std::size_t lines = world.trace.size();
+    issue_now(session, "TurnLike", "van", "#801");
+    CHECK(with_word(lines_from(world, lines), "#801 'crate' has no facing to copy").size() == 1);
+    const std::string before = session.capture();
+    lines = world.trace.size();
+    issue_now(session, "Muddle", "walker", "van");
+    CHECK(with_word(lines_from(world, lines), "rollback 3 changes").size() == 1);
+    CHECK(game::compare_captures(before, session.capture()) == "");
+}
+
+// On a yard without walkable ground, the first free point round a person standing on the point
+// asked for lies one step, 40 units, south of it, the grid's first row; within 10 units there is
+// none, and the point is left.
+TEST_CASE("FindFreePosition writes the nearest free point and returns true, or leaves the point and returns false") {
+    const Root root("openem4-game-unit-free");
+    prepare_units(root);
+    game::Session session({root.path}, unit_yard({{16, "seeker", "bystander", 1000}, {16, "stander", "bystander", 0}}), "yard");
+    session.load_commands();
+    const game::World& world = session.world();
+    issue_now(session, "Seek", "seeker", "stander");
+    std::string capture = session.capture();
+    CHECK(global(capture, "gFound") == "gFound = true");
+    CHECK(global(capture, "gX") == "gX = float 00000000");
+    CHECK(global(capture, "gY") == "gY = float c2200000");
+    CHECK(global(capture, "gZ") == "gZ = float c4438000");
+    CHECK(with_word(world.trace, "free position for #801 'seeker' within 100.000 of (0.00, 0.00, -782.00): (0.00, -40.00, -782.00)").size() == 1);
+    issue_now(session, "SeekTight", "seeker", "stander");
+    capture = session.capture();
+    CHECK(global(capture, "gFound") == "gFound = false");
+    CHECK(global(capture, "gX") == "gX = float 00000000");
+}
+
+TEST_CASE("Nothing is selected while a mission has made nothing selectable, and a vehicle put in base leaves the map with its occupants") {
+    const Root root("openem4-game-unit-base");
+    prepare_units(root);
+    content::E4mMap map = unit_yard({{8, "van", "van", 0}, {16, "crew", "firefighter", 0}, {16, "crew2", "firefighter", 500}});
+    game::Session session({root.path}, map, "yard");
+    session.load_commands();
+    session.load_mission("mod:Scripts/Game/Mission/leavelog.script");
+    const game::World& world = session.world();
+    game::seat(session.world(), session.find_object("crew"), session.find_object("van"), false, "the test");
+    session.issue("Lock", "van", "van", 1000);
+    session.select({"crew2"}, 1000);
+    session.issue("Unlock", "van", "van", 2000);
+    session.select({"crew2", "van"}, 2000);
+    session.issue("Garage", "crew2", "van", 3000);
+    session.run_until(3100);
+    REQUIRE_FALSE(session.failed());
+    CHECK(with_word(world.trace, "1.000 select #803 'crew2' refused: the mission has made nothing selectable").size() == 1);
+    CHECK(with_word(world.trace, "2.000 select #803 'crew2' (the player)").size() == 1);
+    CHECK(with_word(world.trace, "3.000 put #801 'van' in base: it leaves the map at the next tick boundary").size() == 1);
+    CHECK(with_word(world.trace, "3.050 leave map #801 'van' at (0.00, 0.00, -782.00), occupants 1").size() == 1);
+    const std::string capture = session.capture();
+    CHECK(global(capture, "gLeft") == "gLeft = int 2");
+    CHECK(capture.find("'van'") == std::string::npos);
+    CHECK(capture.find("'crew'") == std::string::npos);
+    CHECK(capture.find("selection 3\n") != std::string::npos);
+}
+
+TEST_CASE("A person picks up a person and drops it, a team unloads its patient, and a boat picks up a person into a transport seat") {
+    const Root root("openem4-game-unit-carry");
+    prepare_units(root);
+    game::Session session({root.path},
+                          unit_yard({{16, "team", "firefighter", 0}, {16, "patient", "bystander", 50}, {16, "other", "firefighter", 1000}, {16, "swimmer", "bystander", 1050},
+                                     {8, "boat", "boat", 3000}, {16, "drowning", "bystander", 3060}, {16, "far", "bystander", 5000}}),
+                          "yard");
+    session.load_commands();
+    const game::World& world = session.world();
+    session.issue("Grab", "team", "patient", 1000);
+    session.issue("AskCarry", "team", "team", 1050);
+    session.issue("Release", "team", "team", 2000);
+    session.issue("Grab", "other", "swimmer", 2000);
+    session.issue("Unload", "other", "other", 3000);
+    session.issue("Unload", "other", "other", 4000);
+    session.issue("Grab", "boat", "drowning", 4000);
+    session.issue("Grab", "boat", "far", 4000);
+    session.run_until(4000);
+    REQUIRE_FALSE(session.failed());
+    CHECK(global(session.capture(), "gCarrying") == "gCarrying = true");
+    CHECK(global(session.capture(), "gCarryingObjects") == "gCarryingObjects = true");
+    CHECK(with_word(world.trace, "1.000 carry #802 'patient' by #801 'team' (action 1)").size() == 1);
+    CHECK(with_word(world.trace, "2.000 release #802 'patient' from #801 'team': drop, action 2").size() == 1);
+    CHECK(with_word(world.trace, "3.000 release #804 'swimmer' from #803 'other': unload, action 4").size() == 1);
+    CHECK(with_word(world.trace, "4.000 unload #803 'other': it carries no one").size() == 1);
+    CHECK(with_word(world.trace, "4.000 enter #806 'drowning' into #805 'boat' (action 6, picked up): transport 1 of 1").size() == 1);
+    CHECK(with_word(world.trace, "4.000 pick up #807 'far' by #805 'boat' refused: #805 'boat' has no free transport seat (1 of 1 taken)").size() == 1);
+}
+
+TEST_CASE("The map's persons hold a pistol or a rifle by their equipment bits and are dead by their injured byte's second bit") {
+    const Root root("openem4-game-unit-kit");
+    prepare_units(root);
+    content::E4mMap map = unit_yard({{16, "marauder", "bystander", 0}, {16, "sniper", "bystander", 500}, {16, "engineer", "bystander", 1000}, {16, "victim", "bystander", 1500}});
+    map.objects[0].equipment = 0x40;
+    map.objects[1].equipment = 0x80;
+    map.objects[2].equipment = 0x2000;
+    map.objects[3].injured = true;
+    map.objects[3].dead = true;
+    map.objects[3].life = 0;
+    map.objects[3].health = 0;
+    game::Session session({root.path}, map, "yard");
+    session.load_commands();
+    const game::World& world = session.world();
+    const auto kit = [&](std::string_view person) {
+        issue_now(session, "AskKit", person, person);
+        return global(session.capture(), "gEquipment");
+    };
+    CHECK(kit("marauder") == "gEquipment = int 1");
+    CHECK(kit("sniper") == "gEquipment = int 2");
+    CHECK(kit("engineer") == "gEquipment = int 0");
+    issue_now(session, "AskKit", "victim", "victim");
+    CHECK(global(session.capture(), "gDead") == "gDead = true");
+    session.run_until(5000);
+    CHECK(with_word(world.trace, "die #804").empty());
+    issue_now(session, "Arm2", "engineer", "engineer");
+    CHECK(kit("engineer") == "gEquipment = int 1");
+    const std::string capture = session.capture();
+    CHECK(capture.find("'marauder' 'mod:Prototypes/bystander.e4p' at 00000000 00000000 c4438000 role 1 tool 9 commands") != std::string::npos);
+    CHECK(capture.find("'sniper' 'mod:Prototypes/bystander.e4p' at 43fa0000 00000000 c4438000 role 1 tool 10 commands") != std::string::npos);
 }
 
 // Needs a lawful installation, as above. Mission 01's heap set alight, and a called RW's

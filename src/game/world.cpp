@@ -33,6 +33,8 @@ void touch(World& world, Entity entity) {
     if (const auto* fire = registry.try_get<Fire>(entity)) saved.fire = *fire;
     if (const auto* heat = registry.try_get<Heat>(entity)) saved.heat = *heat;
     if (const auto* hose = registry.try_get<Hose>(entity)) saved.hose = *hose;
+    saved.hidden = registry.all_of<Hidden>(entity);
+    if (const auto* faces = registry.try_get<Faces>(entity)) saved.faces = *faces;
     world.journal->entities.emplace(entity, std::move(saved));
 }
 
@@ -88,12 +90,18 @@ std::string describe(const Action& action) {
         return "extinguish " + action.object_label + " with " + energy + " a second";
     }
     case Action::Type::cool: return "cool " + action.object_label;
+    case Action::Type::show_hide: return action.flag ? "show" : "hide";
+    case Action::Type::put_in_base: return "put in base";
+    case Action::Type::pick_up: return "pick up " + action.object_label;
+    case Action::Type::drop: return "drop";
+    case Action::Type::unload: return "unload person";
     case Action::Type::delete_owner: break;
     }
     return "delete owner";
 }
 
-constexpr const char* type_names[]{"move", "wait", "execute", "delete owner", "enter", "leave", "turn", "equip", "unequip", "heal", "lift", "load", "arrest", "use", "extinguish", "cool"};
+constexpr const char* type_names[]{"move", "wait", "execute", "delete owner", "enter", "leave", "turn", "equip", "unequip", "heal", "lift", "load", "arrest", "use", "extinguish", "cool",
+                                   "show or hide", "put in base", "pick up", "drop", "unload"};
 
 std::string queue(const std::deque<Action>& actions) {
     std::string text = "[";
@@ -596,6 +604,7 @@ void clear(World& world) {
     world.next_id = 1;
     world.now_ms = 0;
     world.money = 0;
+    world.objects_selectable = true;
     std::vector<content::E4mEntryExit>().swap(world.gates);
     std::vector<Entity>().swap(world.leaving);
     std::vector<Timer>().swap(world.timers);
@@ -873,6 +882,7 @@ void keep_selection(World& world) {
 }
 
 std::string select_refusal(const World& world, Entity entity) {
+    if (!world.objects_selectable) return "the mission has made nothing selectable";
     if (!world.registry.all_of<Selectable>(entity)) return label(world, entity) + " is not selectable";
     if (const Inside* inside = world.registry.try_get<Inside>(entity)) return label(world, entity) + " is inside " + label(world, inside->vehicle);
     return {};
@@ -890,6 +900,32 @@ void deselect(World& world, Entity entity, std::string_view why) {
     keep_selection(world);
     std::erase(world.selection, entity);
     note(world, "deselect " + label(world, entity) + ": " + std::string(why));
+}
+
+void set_objects_selectable(World& world, bool selectable) {
+    changed(world);
+    if (world.journal && !world.journal->objects_selectable) world.journal->objects_selectable = world.objects_selectable;
+    world.objects_selectable = selectable;
+    note(world, selectable ? "objects selectable" : "objects not selectable");
+}
+
+void set_hidden(World& world, Entity entity, bool hidden, std::string_view how) {
+    touch(world, entity);
+    changed(world);
+    if (hidden) world.registry.emplace_or_replace<Hidden>(entity);
+    else world.registry.remove<Hidden>(entity);
+    note(world, std::string(hidden ? "hide " : "show ") + label(world, entity) + " (" + std::string(how) + ")");
+}
+
+void set_facing(World& world, Entity entity, Facing facing, std::string_view how) {
+    touch(world, entity);
+    changed(world);
+    world.registry.emplace_or_replace<Faces>(entity, facing);
+    char text[64];
+    std::snprintf(text, sizeof text, "(%.3f, %.3f)", facing[0], facing[1]);
+    note(world, "turn " + label(world, entity) + " to face " + text + " (" + std::string(how) + ")");
+    const Kind kind = world.registry.get<Identity>(entity).kind;
+    if (world.collision && (kind == Kind::person || kind == Kind::vehicle)) carry(world, entity);
 }
 
 void set_selectable(World& world, Entity entity, bool selectable) {
@@ -1010,7 +1046,7 @@ void enter(World& world, Entity person, const Action& action) {
 
 // Picks up a person within enter_reach, unless it is held, in a vehicle or blocked, or the lifter
 // holds someone or sits in a vehicle (chosen without evidence, probe 34).
-void lift(World& world, Entity lifter, const Action& action) {
+void lift(World& world, Entity lifter, const Action& action, std::string_view verb = "lift") {
     const std::string who = label(world, lifter);
     const Entity person = action.object;
     std::string refused;
@@ -1028,10 +1064,49 @@ void lift(World& world, Entity lifter, const Action& action) {
         refused = who + " stands farther than " + reach + " from " + label(world, person);
     }
     if (!refused.empty()) {
-        note(world, "lift " + action.object_label + " by " + who + " refused: " + refused);
+        note(world, std::string(verb) + " " + action.object_label + " by " + who + " refused: " + refused);
         return;
     }
     hold(world, lifter, person, false, "action " + std::to_string(action.id));
+}
+
+// A person picks up a person as it lifts one. A vehicle takes a person into a transport seat, as
+// Data's PickUp has the fire boat take drowning persons while it has a free transport seat, from
+// within enter_reach of its origin; picking up anything else is not implemented and refused
+// (chosen without evidence, probe 38).
+void pick_up(World& world, Entity owner, const Action& action) {
+    const std::string who = label(world, owner);
+    if (world.registry.get<Identity>(owner).kind != Kind::vehicle) {
+        lift(world, owner, action, "pick up");
+        return;
+    }
+    const Entity person = action.object;
+    std::string refused;
+    if (!alive(world, person)) refused = "its person " + action.object_label + " was deleted";
+    else if (world.registry.get<Identity>(person).kind != Kind::person) refused = "picking up " + label(world, person) + ", which is not a person, is not implemented";
+    else if (const Held* held = world.registry.try_get<Held>(person)) refused = label(world, person) + " is held by " + label(world, held->by);
+    else refused = seat_refusal(world, person, owner, true);
+    if (refused.empty() && !within_reach(world, owner, world.registry.get<Position>(person).value)) {
+        char reach[32];
+        std::snprintf(reach, sizeof reach, "%.0f", world.enter_reach);
+        refused = who + " stands farther than " + reach + " from " + label(world, person);
+    }
+    if (!refused.empty()) {
+        note(world, "pick up " + action.object_label + " by " + who + " refused: " + refused);
+        return;
+    }
+    seat(world, person, owner, true, "action " + std::to_string(action.id) + ", picked up");
+}
+
+// Puts down the person a person carries, where it stands; one leading an arrested person, or
+// holding no one, puts down nothing.
+void put_down(World& world, Entity owner, const Action& action, std::string_view verb) {
+    const Holding* holding = world.registry.try_get<Holding>(owner);
+    if (!holding || holding->arrested) {
+        note(world, std::string(verb) + " " + label(world, owner) + ": it carries no one");
+        return;
+    }
+    release(world, owner, std::string(verb) + ", action " + std::to_string(action.id));
 }
 
 // Puts the person a holder carries or leads into a vehicle's transport seat, the holder staying
@@ -1393,6 +1468,14 @@ void settle(World& world) {
             case Action::Type::unequip: unequip(world, entity, done); break;
             case Action::Type::lift: lift(world, entity, done); break;
             case Action::Type::load: load(world, entity, done); break;
+            case Action::Type::show_hide: set_hidden(world, entity, !done.flag, "action " + std::to_string(done.id)); break;
+            case Action::Type::put_in_base:
+                if (!std::ranges::contains(world.leaving, entity)) world.leaving.push_back(entity);
+                note(world, "put " + label(world, entity) + " in base: it leaves the map at the next tick boundary");
+                break;
+            case Action::Type::pick_up: pick_up(world, entity, done); break;
+            case Action::Type::drop: put_down(world, entity, done, "drop"); break;
+            case Action::Type::unload: put_down(world, entity, done, "unload"); break;
             default: break;
             }
             if (done.type == Action::Type::delete_owner) break;
@@ -1808,6 +1891,10 @@ std::size_t rollback(World& world) {
         else registry.remove<Heat>(entity);
         if (saved.hose) registry.emplace_or_replace<Hose>(entity, *saved.hose);
         else registry.remove<Hose>(entity);
+        if (saved.hidden) registry.emplace_or_replace<Hidden>(entity);
+        else registry.remove<Hidden>(entity);
+        if (saved.faces) registry.emplace_or_replace<Faces>(entity, *saved.faces);
+        else registry.remove<Faces>(entity);
         // A body goes back with its object, as SetPosition or getting out moved it.
         if (world.collision && registry.all_of<Body>(entity)) carry(world, entity);
     }
@@ -1832,6 +1919,7 @@ std::size_t rollback(World& world) {
         ++world.topology;
     }
     if (journal.loose_fires) world.loose_fires = std::move(*journal.loose_fires);
+    if (journal.objects_selectable) world.objects_selectable = *journal.objects_selectable;
     return journal.changes;
 }
 }
