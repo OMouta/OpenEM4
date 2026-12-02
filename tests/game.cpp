@@ -4697,7 +4697,8 @@ content::E4mMap kinds_map() {
     map.objects.clear();
     std::uint32_t id = 900;
     for (const char* name : {"medic", "medic_f", "medic_up", "team", "bearers", "loner", "thug"}) {
-        content::E4mObject person = placed(16, ++id, name, {static_cast<float>(id - 900) * 100, 0, -782});
+        ++id;
+        content::E4mObject person = placed(16, id, name, {static_cast<float>(id - 900) * 100, 0, -782});
         person.commands = {"Ask"};
         person.role = std::string_view(name) == "thug" ? 3 : 2;
         map.objects.push_back(person);
