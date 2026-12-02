@@ -2,7 +2,9 @@
 #include "content/error.hpp"
 #include "content/xml.hpp"
 #include <cctype>
+#include <charconv>
 #include <cmath>
+#include <limits>
 #include <cstdlib>
 #include <string_view>
 #include <utility>
@@ -24,6 +26,16 @@ float amount(const std::string& text, const std::string& context) {
         throw Error(context + " is '" + text + "', not a number from 0");
     }
     return static_cast<float>(value);
+}
+
+// A number as messages give it, the same on every system: a whole number as such, NaN and the
+// infinities by name, anything else in the shortest form that reads back.
+std::string shown(double value) {
+    if (std::isnan(value)) return "NaN";
+    if (std::isinf(value)) return value > 0 ? "infinity" : "minus infinity";
+    if (value == std::floor(value) && std::fabs(value) < 1e15) return std::to_string(static_cast<long long>(value));
+    char text[32];
+    return {text, std::to_chars(text, text + sizeof text, value).ptr};
 }
 
 // An attribute stored as a float or an integer, as the installed prototypes store positions and
@@ -95,7 +107,13 @@ std::vector<FireChild> fire_children(const E4pFile& prototype) {
             };
             const auto value = [&](std::string_view name) { return number(prototype, element, name, context); };
             FireChild child;
-            child.id = static_cast<std::int32_t>(value("ID"));
+            // An ID stored as a float may be NaN, a fraction or out of range, none of which
+            // converts to an integer with a defined result.
+            const double id = value("ID");
+            if (!(id >= std::numeric_limits<std::int32_t>::min() && id <= std::numeric_limits<std::int32_t>::max()) || id != std::floor(id)) {
+                throw Error(prototype.path + ": " + context + " has ID " + shown(id) + ", not a whole number of 32 bits");
+            }
+            child.id = static_cast<std::int32_t>(id);
             child.name = text("Name");
             child.position = {static_cast<float>(value("PosX")), static_cast<float>(value("PosY")), static_cast<float>(value("PosZ"))};
             child.inner_radius = static_cast<float>(value("InnerRadius"));

@@ -1,5 +1,6 @@
 #include "content/router.hpp"
 #include "content/error.hpp"
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -28,6 +29,19 @@ double number(const E4pFile& prototype, const E4pElement& element, std::string_v
     }
     throw Error(prototype.path + ": " + context + " has no number " + std::string(name));
 }
+
+// A number as messages give it, the same on every system: a whole number as such, NaN and the
+// infinities by name, anything else in the shortest form that reads back.
+std::string shown(double value) {
+    if (std::isnan(value)) return "NaN";
+    if (std::isinf(value)) return value > 0 ? "infinity" : "minus infinity";
+    if (value == std::floor(value) && std::fabs(value) < 1e15) return std::to_string(static_cast<long long>(value));
+    char text[32];
+    return {text, std::to_chars(text, text + sizeof text, value).ptr};
+}
+
+// Whether value names one of count things counted from 0. NaN names none.
+bool index_of(double value, std::size_t count) { return value >= 0 && value < static_cast<double>(count) && value == std::floor(value); }
 
 Matrix multiply(const Matrix& a, const Matrix& b) {
     Matrix out{};
@@ -76,16 +90,20 @@ std::optional<Physics> physics_of(const E4pFile& prototype) {
 RouterBox geom_box(const E4pFile& prototype, const Physics& physics, const E4pElement& body, double body_number, const E4pElement& geom, const std::string& context) {
     const auto value = [&](std::string_view name) { return number(prototype, geom, name, context); };
     std::array<double, 3> size{};
-    switch (const auto kind = static_cast<std::int64_t>(value("class"))) {
-    case 1: size = {value("width"), value("height"), value("length")}; break;
-    case 2: size = {2 * value("radius"), 2 * value("radius"), 2 * value("radius")}; break;
-    case 3:
-    case 4: size = {2 * value("radius"), 2 * value("radius"), value("length") + 2 * value("radius")}; break;
-    default: throw Error(prototype.path + ": " + context + " has class " + std::to_string(kind) + ", not 1 to 4");
+    // A class stored as a float is compared as one: converting NaN or one out of range to an
+    // integer would be undefined.
+    if (const double kind = value("class"); kind == 1) {
+        size = {value("width"), value("height"), value("length")};
+    } else if (kind == 2) {
+        size = {2 * value("radius"), 2 * value("radius"), 2 * value("radius")};
+    } else if (kind == 3 || kind == 4) {
+        size = {2 * value("radius"), 2 * value("radius"), value("length") + 2 * value("radius")};
+    } else {
+        throw Error(prototype.path + ": " + context + " has class " + shown(kind) + ", not 1 to 4");
     }
     const Matrix turn = multiply(multiply(about_x(value("Yaw")), about_y(value("Pitch"))), about_z(value("Roll")));
     Matrix placing{};
-    for (std::size_t i = 0; i < 9; ++i) placing[i] = number(prototype, body, "R" + std::to_string(i), "body " + std::to_string(static_cast<long long>(body_number)));
+    for (std::size_t i = 0; i < 9; ++i) placing[i] = number(prototype, body, "R" + std::to_string(i), "body " + shown(body_number));
     const std::array<double, 3> offset{number(prototype, body, "x", "body"), number(prototype, body, "y", "body"), number(prototype, body, "z", "body")};
     const std::array<double, 3> at{value("x"), value("y"), value("z")};
     const Matrix rotation = multiply(placing, turn);
@@ -118,14 +136,14 @@ std::vector<RouterBox> router_boxes(const E4pFile& prototype) {
         if (entry.name != "Collision") throw Error(prototype.path + ": " + context + " is a <" + entry.name + "> element");
         if (number(prototype, entry, "collision", context) == 0) continue;
         const double body_number = number(prototype, entry, "body", context), geom_number = number(prototype, entry, "geom", context);
-        if (body_number < 0 || body_number >= static_cast<double>(physics->bodies.size())) {
-            throw Error(prototype.path + ": " + context + " names body " + std::to_string(static_cast<long long>(body_number)) + " of " + std::to_string(physics->bodies.size()));
+        // Indices stored as floats may be NaN, which every comparison fails, or fractions.
+        if (!index_of(body_number, physics->bodies.size())) {
+            throw Error(prototype.path + ": " + context + " names body " + shown(body_number) + " of " + std::to_string(physics->bodies.size()));
         }
         const E4pElement& body = *physics->bodies[static_cast<std::size_t>(body_number)];
         const std::vector<const E4pElement*> geoms = children_named(body, "Geom");
-        if (geom_number < 0 || geom_number >= static_cast<double>(geoms.size())) {
-            throw Error(prototype.path + ": " + context + " names geom " + std::to_string(static_cast<long long>(geom_number)) + " of " + std::to_string(geoms.size()) +
-                        " in body " + std::to_string(static_cast<long long>(body_number)));
+        if (!index_of(geom_number, geoms.size())) {
+            throw Error(prototype.path + ": " + context + " names geom " + shown(geom_number) + " of " + std::to_string(geoms.size()) + " in body " + shown(body_number));
         }
         boxes.push_back(geom_box(prototype, *physics, body, body_number, *geoms[static_cast<std::size_t>(geom_number)], context + "'s geom"));
     }

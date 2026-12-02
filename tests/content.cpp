@@ -3285,6 +3285,42 @@ TEST_CASE("A prototype's router collisions give the boxes of the physics geoms t
     REQUIRE(error(kiosk_prototype({}, 2, false)) == "mod:Prototypes/Props/kiosk.e4p: router collision 1's geom has no number width");
 }
 
+TEST_CASE("Indices, classes and IDs stored as floats must be whole numbers in range before they are used") {
+    // The installed prototypes store them as integers, and the readers also take floats. NaN fails
+    // every comparison, so a range check alone let it through to index the list of bodies.
+    const auto patched = [](std::vector<std::byte> data, std::u16string_view name, float from, float to) {
+        Bytes was, now;
+        was.text(name).u32(2).f32(from);
+        now.text(name).u32(2).f32(to);
+        const auto last = std::ranges::find_end(data, was.data);
+        REQUIRE(!last.empty());
+        std::ranges::copy(now.data, last.begin());
+        return data;
+    };
+    const auto router = [](const std::vector<std::byte>& data) { return error_from([&] { content::router_boxes(content::read_e4p(data)); }); };
+    const std::vector<std::byte> kiosk = kiosk_prototype(std::array<std::int32_t, 3>{1, 0, 1}, 2, true, false, true).data;
+    REQUIRE(content::router_boxes(content::read_e4p(kiosk)).size() == 5);
+    const std::string entry = "mod:Prototypes/Props/kiosk.e4p: router collision 6 names ";
+    REQUIRE(router(patched(kiosk, u"body", 1, std::numeric_limits<float>::quiet_NaN())) == entry + "body NaN of 2");
+    REQUIRE(router(patched(kiosk, u"body", 1, -std::numeric_limits<float>::quiet_NaN())) == entry + "body NaN of 2");
+    REQUIRE(router(patched(kiosk, u"body", 1, 0.5f)) == entry + "body 0.5 of 2");
+    REQUIRE(router(patched(kiosk, u"body", 1, 1e30f)) == entry + "body 1.0000000150474662e+30 of 2");
+    REQUIRE(router(patched(kiosk, u"body", 1, -std::numeric_limits<float>::infinity())) == entry + "body minus infinity of 2");
+    REQUIRE(router(patched(kiosk, u"geom", 0, std::numeric_limits<float>::quiet_NaN())) == entry + "geom NaN of 1 in body 1");
+    const std::vector<std::byte> unclassed = patched(kiosk, u"class", 2, std::numeric_limits<float>::quiet_NaN());
+    REQUIRE(router(unclassed) == "mod:Prototypes/Props/kiosk.e4p: router collision 3's geom has class NaN, not 1 to 4");
+    REQUIRE(error_from([&] { content::physics_boxes(content::read_e4p(unclassed)); }) == "mod:Prototypes/Props/kiosk.e4p: body 0 geom 2 has class NaN, not 1 to 4");
+    REQUIRE(router(patched(kiosk, u"class", 2, 2.5f)) == "mod:Prototypes/Props/kiosk.e4p: router collision 3's geom has class 2.5, not 1 to 4");
+
+    const std::vector<std::byte> fires = fire_prototype({{"FireObject", 3941, {1, -2, 48}, 20, 300, "Shrub"}}, true);
+    REQUIRE(content::fire_children(content::read_e4p(fires)).at(0).id == 3941);
+    const auto fire = [&](float id) { return error_from([&] { content::fire_children(content::read_e4p(patched(fires, u"ID", 3941, id))); }); };
+    REQUIRE(fire(std::numeric_limits<float>::quiet_NaN()) == "mod:Prototypes/fires.e4p: fire child 1 has ID NaN, not a whole number of 32 bits");
+    REQUIRE(fire(1e10f) == "mod:Prototypes/fires.e4p: fire child 1 has ID 10000000000, not a whole number of 32 bits");
+    REQUIRE(fire(39.5f) == "mod:Prototypes/fires.e4p: fire child 1 has ID 39.5, not a whole number of 32 bits");
+    REQUIRE(fire(-2147483648.0f).empty());
+}
+
 TEST_CASE("A prototype's physics boxes are every geom of every body, router collision set or not") {
     const content::E4pFile kiosk = content::read_e4p(kiosk_prototype().data);
     const std::vector<content::RouterBox> boxes = content::physics_boxes(kiosk);
