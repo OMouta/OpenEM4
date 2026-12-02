@@ -1902,6 +1902,40 @@ TEST_CASE("A map finds its terrain across content roots in the order given") {
     }
 }
 
+TEST_CASE("A terrain read again for its tiles must still be the file its map loaded with") {
+    const TemporaryRoot root;
+    const std::array roots{root.path / "mod", root.path / "base"};
+    root.write("mod/Maps/yard.e4m", map_file(292).data);
+    const Bytes terrain = terrain_file(3, 2);
+    root.write("base/Maps/shared.eft", terrain.data);
+    const content::MapTerrain map = content::load_map_terrain(roots, "mod:Maps/yard.e4m");
+    REQUIRE(map.terrain_root == 1);
+    // The viewer copies every tile out of what this returns, so it must hold each one.
+    const std::vector<std::byte> tiles = content::read_terrain_tiles(map, "mod:Maps/yard.e4m");
+    REQUIRE(tiles == terrain.data);
+    REQUIRE(map.terrain.tile_offset(2, 1) + content::EftLayout::tile_bytes == tiles.size());
+
+    const auto changed = [&](const std::vector<std::byte>& data) {
+        root.write("base/Maps/shared.eft", data);
+        return error_from([&] { content::read_terrain_tiles(map, "mod:Maps/yard.e4m"); });
+    };
+    std::vector<std::byte> shorter = terrain.data;
+    shorter.resize(shorter.size() - 1);
+    REQUIRE(changed(shorter) == "mod:Maps/yard.e4m: mod:Maps/shared.eft in root 1: the file no longer holds the 787472 bytes it held when the map loaded");
+    REQUIRE(changed({}) == "mod:Maps/yard.e4m: mod:Maps/shared.eft in root 1: the file no longer holds the 787472 bytes it held when the map loaded");
+    std::vector<std::byte> longer = terrain.data;
+    longer.resize(longer.size() + content::EftLayout::tile_bytes);
+    REQUIRE_THAT(changed(longer), ContainsSubstring("no longer holds the 787472 bytes"));
+    // No more than one byte past the size checked at load is read, not the tile the file gained.
+    const std::size_t held = peak_heap([&] { error_from([&] { content::read_terrain_tiles(map, "mod:Maps/yard.e4m"); }); });
+    REQUIRE(held < terrain.data.size() + content::EftLayout::tile_bytes / 4);
+    // Six tiles either way: the same size, another grid.
+    REQUIRE(changed(terrain_file(2, 3).data) == "mod:Maps/yard.e4m: mod:Maps/shared.eft in root 1: the file's grid is now 2 by 3 tiles, 3 by 2 when the map loaded");
+    std::filesystem::remove(root.path / "base/Maps/shared.eft");
+    REQUIRE(error_from([&] { content::read_terrain_tiles(map, "mod:Maps/yard.e4m"); }) ==
+            "mod:Maps/yard.e4m: mod:Maps/shared.eft in root 1: cannot open shared.eft");
+}
+
 TEST_CASE("A failed load names the logical files and their roots, and no path on this machine") {
     const TemporaryRoot root;
     const std::array roots{root.path / "mod", root.path / "base"};

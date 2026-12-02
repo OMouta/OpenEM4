@@ -4,10 +4,9 @@ namespace content {
 MapTerrain load_map_terrain(Roots roots, std::string_view logical_map) {
     MapTerrain result;
     result.map = read_logical(roots, logical_map, [](std::span<const std::byte> data) { return read_e4m(data); });
-    std::size_t terrain_root = 0;
-    result.terrain_file = reading(logical_map, [&] { return find_logical(roots, result.map.terrain, &terrain_root); });
+    result.terrain_file = reading(logical_map, [&] { return find_logical(roots, result.map.terrain, &result.terrain_root); });
     result.terrain = reading(logical_map, [&] {
-        return reading(result.map.terrain + " in " + root_name(terrain_root), [&] {
+        return reading(result.map.terrain + " in " + root_name(result.terrain_root), [&] {
             std::error_code error;
             const std::uintmax_t size = std::filesystem::file_size(result.terrain_file, error);
             if (error) throw Error("cannot size the file");
@@ -15,5 +14,24 @@ MapTerrain load_map_terrain(Roots roots, std::string_view logical_map) {
         });
     });
     return result;
+}
+
+std::vector<std::byte> read_terrain_tiles(const MapTerrain& map, std::string_view logical_map) {
+    return reading(logical_map, [&] {
+        return reading(map.map.terrain + " in " + root_name(map.terrain_root), [&] {
+            const std::uint64_t size = map.terrain.tile_offset(0, map.terrain.rows);
+            // One byte more tells a file that has grown from one that has not.
+            std::vector<std::byte> data = read_file_start(map.terrain_file, static_cast<std::size_t>(size) + 1);
+            if (data.size() != size) {
+                throw Error("the file no longer holds the " + std::to_string(size) + " bytes it held when the map loaded");
+            }
+            const EftLayout again = read_eft_layout(std::span(data).first(EftLayout::header_bytes), data.size());
+            if (again.columns != map.terrain.columns || again.rows != map.terrain.rows) {
+                throw Error("the file's grid is now " + std::to_string(again.columns) + " by " + std::to_string(again.rows) + " tiles, " +
+                            std::to_string(map.terrain.columns) + " by " + std::to_string(map.terrain.rows) + " when the map loaded");
+            }
+            return data;
+        });
+    });
 }
 }

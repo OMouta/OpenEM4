@@ -510,7 +510,8 @@ std::size_t Loader::add(Decoded decoded) {
 
 // Every terrain tile of a map, shaped by the map's height grid, as one placed model.
 void Loader::add_terrain(const content::MapTerrain& map) {
-    const std::vector<std::byte> file = content::read_file(map.terrain_file);
+    // The file is read again here. It must still hold the tiles the layout checked at load.
+    const std::vector<std::byte> file = content::read_terrain_tiles(map, load.request.map);
     if (std::ranges::find(load.request.sampled, SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM) == load.request.sampled.end()) {
         throw content::Error("this GPU cannot sample DXT1 terrain");
     }
