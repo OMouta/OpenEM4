@@ -62,7 +62,7 @@ struct TestHost {
     script::Runtime* runtime = nullptr;
     script::Module* module = nullptr;
     std::uintptr_t deepest = std::numeric_limits<std::uintptr_t>::max();  // The lowest stack address Game::Probe saw.
-    TypeId actor, game_object, person, vehicle, command, vector;
+    TypeId actor, game_object, person, vehicle, command, vector, parameter, callback, scoring;
 
     TestHost() {
         actor = host.add_class("Actor");
@@ -71,6 +71,11 @@ struct TestHost {
         vehicle = host.add_class("Vehicle", "GameObject");
         command = host.add_class("CommandScript");
         vector = host.add_struct("struct Vector { float x; float y; float z; };");
+        // The fields missions read of the structs their callbacks receive (inventory section 3).
+        // In C++ terms the four values are a union; here the host fills the one it means.
+        parameter = host.add_struct("struct ActionParameter { int iValue; float fValue; bool bValue; void* pValue; };");
+        callback = host.add_struct("struct ActionCallback { GameObject* Owner; ActionParameter Parameters[8]; };");
+        scoring = host.add_struct("struct Mission::MissionScoring { float Efficiency; float ThingsResult; float PersonResult; };");
         host.add_enum("ActionCallbackResult");
         host.add_constant("NULL", 0);
         host.add_constant("ACTION_NEWLIST", 0);
@@ -266,6 +271,9 @@ TEST_CASE("Host declarations are checked when they are registered") {
     CHECK(refused([&] { host.add("void GameObject::Move(int", {}); }) == "host signature 'void GameObject::Move(int':1:26: expected ')'");
     CHECK(refused([&] { host.add("Vector(float)", {}); }) == "host signature 'Vector(float)': 'Vector' is not a registered class or struct");
     CHECK(refused([&] { host.add_struct("struct Box { float size[n]; };"); }) == "field 'size' in 'Box' needs a positive number as its size");
+    CHECK(refused([&] { host.add_struct("struct Mission::Score { float Value; };"); }) == "registered");
+    CHECK(refused([&] { host.add_struct("struct Mission::Score { float Value; };"); }) == "type 'Mission::Score' is already registered");
+    CHECK(refused([&] { host.add_struct("struct A::B::C { float Value; };"); }) == "a host struct's name has one scope at most, not 'struct A::B::C { float Value; };'");
     CHECK(refused([&] { host.add_constant("NULL", 0); host.add_constant("NULL", 0); }) == "constant 'NULL' is already registered");
     host.add_struct("struct Vector { float x; float y; float z; };");
     CHECK(refused([&] { host.add("Vector operator-(Vector, Vector)", {}); }) == "registered");
@@ -690,6 +698,86 @@ bool Less() { Vector a(1, 2, 3); return a < a; }
     const script::RuntimeError less = failure([&] { fixture.call("Less"); });
     CHECK(less.fault == Fault::unregistered);
     CHECK(less.message == "operator '<' on (Vector, Vector) is not registered");
+}
+
+TEST_CASE("A host struct lent by pointer reaches a callback, which reads and writes it, and a pointer kept past the loan fails") {
+    Fixture fixture;
+    fixture.load(R"(
+ActionCallback* gKept;
+object Story : CommandScript
+{
+	int mOwner;
+	ActionCallbackResult OnPreAction(const char *action, ActionCallback *data)
+	{
+		gKept = data;
+		if (action == "EActionLift" && data->Parameters[0].iValue == 7 && data->Parameters[3].bValue)
+		{
+			mOwner = data->Owner->GetID();
+			float *time = reinterpret_cast<float*>(data->Parameters[2].pValue);
+			*time = (float) 6.f;
+			data->Parameters[1].fValue = data->Parameters[1].fValue * 2.f;
+		}
+		return ACTION_CONTINUE;
+	}
+	char* GetSuccessComment(Mission::MissionScoring *scoring)
+	{
+		if (scoring->Efficiency >= 0.75f && scoring->ThingsResult < 1.f) return "good";
+		return "poor";
+	}
+	bool OnCheckSendToTarget(Vector *pos) { Vector p = *pos; return p.x > 100.f; }
+	int Owner() { return mOwner; }
+	int UseKept() { return gKept->Parameters[0].iValue; }
+	int WrongCast(ActionCallback *data) { int *n = reinterpret_cast<int*>(data->Parameters[2].pValue); return *n; }
+};
+)");
+    script::Lent time(5.f);
+    script::Lent data(fixture.runtime.record(fixture.test.callback));
+    auto& fields = std::get<script::Record>(data.value()).store->slots;
+    const Handle owner = fixture.test.world.make(fixture.test.person, "rescuer");
+    fields[0] = script::Object{fixture.test.game_object, owner};
+    auto& parameters = std::get<script::Array>(fields[1]).store->slots;
+    const auto entry = [&](std::size_t i) -> std::vector<Value>& { return std::get<script::Record>(parameters[i]).store->slots; };
+    entry(0)[0] = std::int32_t{7};
+    entry(1)[1] = 1.25f;
+    entry(2)[3] = time.pointer();
+    entry(3)[2] = true;
+
+    REQUIRE(std::get<std::int32_t>(fixture.call("Story", "OnPreAction", {script::text("EActionLift"), data.pointer()})) == 1);
+    CHECK(std::get<std::int32_t>(fixture.call("Story", "Owner")) == static_cast<std::int32_t>(owner.index));
+    CHECK(std::get<float>(time.value()) == 6.f);
+    CHECK(std::get<float>(entry(1)[1]) == 2.5f);
+    CHECK(std::get<std::int32_t>(fixture.call("Story", "UseKept")) == 7);
+
+    script::Lent result(fixture.runtime.record(fixture.test.scoring));
+    auto& scores = std::get<script::Record>(result.value()).store->slots;
+    scores[0] = 0.8f;
+    scores[1] = 0.5f;
+    CHECK(text_of(fixture.call("Story", "GetSuccessComment", {result.pointer()})) == "good");
+    scores[0] = 0.7f;
+    CHECK(text_of(fixture.call("Story", "GetSuccessComment", {result.pointer()})) == "poor");
+
+    Value point = fixture.runtime.record(fixture.test.vector);
+    std::get<script::Record>(point).store->slots[0] = 150.f;
+    const script::Lent position(point);
+    CHECK(std::get<bool>(fixture.call("Story", "OnCheckSendToTarget", {position.pointer()})));
+
+    // The float the parameter points at is no int.
+    const script::RuntimeError cast = failure([&] { fixture.call("Story", "WrongCast", {data.pointer()}); });
+    CHECK(cast.fault == Fault::unsupported);
+    CHECK(cast.message == "reinterpret_cast<int*> of a pointer to float is not supported");
+    // A pointer to another struct, and a null one.
+    const script::RuntimeError wrong = failure([&] { fixture.call("Story", "GetSuccessComment", {data.pointer()}); });
+    CHECK(wrong.fault == Fault::arguments);
+    CHECK(wrong.message == "'Story::GetSuccessComment' takes (Mission::MissionScoring*), not (pointer)");
+    const script::RuntimeError null = failure([&] { fixture.call("Story", "OnPreAction", {script::text("EActionLift"), script::Pointer{}}); });
+    CHECK(null.fault == Fault::script);
+    CHECK(null.message == "a null pointer is dereferenced");
+
+    // Once the host takes the struct back, the pointer the script kept is detected, not followed.
+    { const script::Lent loan(fixture.runtime.record(fixture.test.callback)); fixture.call("Story", "OnPreAction", {script::text("EActionMove"), loan.pointer()}); }
+    const script::RuntimeError kept = failure([&] { fixture.call("Story", "UseKept"); });
+    CHECK(kept.fault == Fault::script);
+    CHECK(kept.message == "a pointer outlived the variable it pointed at");
 }
 
 TEST_CASE("A function whose body did not parse fails when called, and the rest of its file runs") {

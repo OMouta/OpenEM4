@@ -258,30 +258,45 @@ TypeId Host::add_class(std::string_view name, std::string_view base) {
 }
 
 TypeId Host::add_struct(std::string_view declaration) {
-    auto script = std::make_unique<Script>(parse_script("host struct", std::as_bytes(std::span(declaration.data(), declaration.size()))));
+    // A struct of an engine scope, such as Mission::MissionScoring, which scripts name with its
+    // scope (inventory section 3, callbacks), is declared with it. The dialect has no such
+    // declaration, so the scope is taken off before the rest is read as a script.
+    std::string text(declaration);
+    std::string scope;
+    const std::vector<Token> head = lex("host struct", declaration);
+    if (head.size() > 4 && head[0].kind == script::Kind::struct_ && head[1].kind == script::Kind::identifier && head[2].kind == script::Kind::scope &&
+        head[3].kind == script::Kind::identifier) {
+        if (head[4].kind == script::Kind::scope) throw content::Error("a host struct's name has one scope at most, not '" + std::string(declaration) + "'");
+        scope = head[1].text;
+        const auto from = static_cast<std::size_t>(head[1].text.data() - declaration.data());
+        const auto to = static_cast<std::size_t>(head[3].text.data() - declaration.data());
+        text.erase(from, to - from);
+    }
+    auto script = std::make_unique<Script>(parse_script("host struct", std::as_bytes(std::span(text.data(), text.size()))));
     const Class* declared = script->items.size() == 1 ? std::get_if<Class>(&script->items[0]) : nullptr;
     if (!declared || declared->kind != ClassKind::struct_ || !declared->methods.empty() || !declared->enums.empty()) {
-        throw content::Error("a host struct is declared as 'struct Name { fields };', not '" + std::string(declaration) + "'");
+        throw content::Error("a host struct is declared as 'struct Name { fields };' or 'struct Scope::Name { fields };', not '" + std::string(declaration) + "'");
     }
-    if (find_type(declared->name) != 0) throw content::Error("type '" + declared->name + "' is already registered");
+    const std::string name = scope.empty() ? declared->name : scope + "::" + declared->name;
+    if (find_type(name) != 0) throw content::Error("type '" + name + "' is already registered");
     auto layout = std::make_unique<Layout>();
-    layout->name = declared->name;
+    layout->name = name;
     for (const Declaration& fields : declared->fields) {
         for (const Variable& field : fields.variables) {
             if (field.type.builtin == Builtin::none && find_type(to_string(Type{.name = field.type.name})) == 0) {
-                throw content::Error("type '" + to_string(field.type) + "' of field '" + field.name + "' in '" + declared->name + "' is not registered");
+                throw content::Error("type '" + to_string(field.type) + "' of field '" + field.name + "' in '" + name + "' is not registered");
             }
             for (const std::optional<Expression>& size : field.dimensions) {
                 const auto* number = size ? std::get_if<IntegerLiteral>(&size->node) : nullptr;
-                if (!number || number->value <= 0) throw content::Error("field '" + field.name + "' in '" + declared->name + "' needs a positive number as its size");
+                if (!number || number->value <= 0) throw content::Error("field '" + field.name + "' in '" + name + "' needs a positive number as its size");
             }
-            if (!std::holds_alternative<std::monostate>(field.initializer)) throw content::Error("field '" + field.name + "' in '" + declared->name + "' cannot have an initializer");
+            if (!std::holds_alternative<std::monostate>(field.initializer)) throw content::Error("field '" + field.name + "' in '" + name + "' cannot have an initializer");
             layout->field_index.emplace(field.name, static_cast<std::uint32_t>(layout->fields.size()));
             layout->fields.push_back(&field);
         }
     }
     auto registered = std::make_unique<HostType>();
-    registered->name = declared->name;
+    registered->name = name;
     registered->form = HostType::Form::struct_;
     registered->declaration = std::move(script);
     registered->layout = std::move(layout);

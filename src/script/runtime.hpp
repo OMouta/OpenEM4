@@ -102,6 +102,23 @@ struct Store {
 // A constant string for the host to pass to a script, such as a timer's name.
 Value text(std::string_view text);
 
+// A value the host lends scripts by pointer for as long as it keeps the Lent: a struct a callback
+// receives, such as the ActionCallback* of a mission's OnPreAction or the Mission::MissionScoring*
+// of its GetSuccessComment, or a float that a field of one points at (inventory section 3,
+// callbacks). Scripts read and write the value through the pointer, and the host reads it back
+// after the call. A pointer a script keeps after the Lent is gone fails when it is used, as one
+// to a returned function's local does, and is never followed.
+class Lent {
+public:
+    explicit Lent(Value value);
+    Value pointer() const;  // A Pointer to the value, to pass as an argument or store in a field.
+    Value& value();
+    const Value& value() const;
+
+private:
+    std::shared_ptr<Store> store_;
+};
+
 // What went wrong when a script ran.
 enum class Fault : std::uint8_t {
     script,        // An invalid operation: a division by zero, an index out of bounds, a conversion C++ forbids.
@@ -198,7 +215,8 @@ public:
     // A class of engine objects that scripts reach through handles, such as Person : GameObject.
     TypeId add_class(std::string_view name, std::string_view base = {});
     // A value type that scripts own, declared as a script declares a struct, such as
-    // "struct Vector { float x; float y; float z; };". Array sizes must be numbers.
+    // "struct Vector { float x; float y; float z; };", or with one scope, as in
+    // "struct Mission::MissionScoring { float Efficiency; };". Array sizes must be numbers.
     TypeId add_struct(std::string_view declaration);
     // A type name whose values are integers, such as ActionCallbackResult.
     void add_enum(std::string_view name);

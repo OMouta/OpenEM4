@@ -1819,6 +1819,12 @@ std::vector<std::pair<std::string, Value>> Module::variables() const {
     return result;
 }
 
+// The host's own memory: a Lent's store counts toward no callback's limit.
+Lent::Lent(Value value) : store_(std::make_shared<Store>()) { store_->slots.push_back(std::move(value)); }
+Value Lent::pointer() const { return Pointer{store_, 0, false}; }
+Value& Lent::value() { return store_->slots[0]; }
+const Value& Lent::value() const { return store_->slots[0]; }
+
 Runtime::Runtime(const Host& host, Limits limits) : state_(std::make_unique<State>(*this, host, limits)) {}
 Runtime::~Runtime() = default;
 
