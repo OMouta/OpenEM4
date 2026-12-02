@@ -1599,7 +1599,8 @@ void Session::State::register_host() {
     });
     // The operators Data's scripts apply to vectors: a difference of positions, a sum, and a
     // vector times a number, always in that order (inventory section 4). Component by component
-    // in float, one IEEE operation each. Which others the engine's Vector has is probe A.
+    // in float, one IEEE operation each. Which others the engine's Vector has, and in which
+    // precision, is probe A in inventory section 4.
     add("Vector operator+(Vector, Vector)", [this](HostCall& call) -> Value {
         const Vec3 a = point_of(call.arguments[0]), b = point_of(call.arguments[1]);
         return make_vector(call, {a[0] + b[0], a[1] + b[1], a[2] + b[2]});

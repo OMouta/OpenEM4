@@ -107,7 +107,8 @@ Value text(std::string_view text);
 // of its GetSuccessComment, or a float that a field of one points at (inventory section 3,
 // callbacks). Scripts read and write the value through the pointer, and the host reads it back
 // after the call. A pointer a script keeps after the Lent is gone fails when it is used, as one
-// to a returned function's local does, and is never followed.
+// to a returned function's local does, and is never followed. Chosen without evidence of what
+// the original does with such a pointer: probe B in inventory section 3.
 class Lent {
 public:
     explicit Lent(Value value);
