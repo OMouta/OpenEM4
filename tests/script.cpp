@@ -523,6 +523,287 @@ TEST_CASE("Every truncated or altered authored script parses or is rejected with
     REQUIRE(sweep(input, heap_for(input, per_byte), [](std::span<const std::byte> data) { script::parse_script("sweep.script", data); }) == "");
 }
 
+namespace {
+// An authored mission, written for these tests, and its rewrite in the form the installed
+// .pscript files hold (inventory section 3): script lines end in CRLF, the lines the rewrite adds in LF.
+std::string crlf(std::string_view text) {
+    std::string result;
+    for (const char c : text) result += c == '\n' ? std::string("\r\n") : std::string(1, c);
+    return result;
+}
+
+const std::string drill = crlf(R"(// An authored mission, written for the rewrite tests.
+const char TIMER_CHECK[] = "Check";
+const float INTERVAL = 2.5f;
+enum Stage { STAGE_START, STAGE_END };
+
+object Drill : MissionScript
+{
+	int mStage;
+	Drill()
+	{
+		mStage = STAGE_START;
+	}
+	~Drill() {}
+	void Start() { Mission::StartSingleTimer(TIMER_CHECK, INTERVAL); }
+	void OnTimer(const char *timer, float time)
+	{
+		if (timer == TIMER_CHECK) mStage = STAGE_END;
+	}
+	void Broken() { if (mStage) && 1) {} }
+};
+)");
+
+// The rewrite of a script in drill's shape, with members as given after the field.
+std::string rewritten(std::string_view members, std::string_view space = "_drill5f1a") {
+    return "namespace " + std::string(space) + " { const int PROCESS_ID=98;\n" + crlf(R"(// An authored mission, written for the rewrite tests.
+const char TIMER_CHECK[] = "Check";
+const float INTERVAL = 2.5f;
+enum Stage { STAGE_START, STAGE_END };
+
+)") + "#line 6\n" + crlf("class CLASS_Drill :  public  MissionScript\n") + "{\npublic:\n#line 7\n\r\n" + crlf("\tint mStage;\n") + std::string(members) +
+           crlf("};\n") + "\nCLASS_Drill Drill;\n#line 21\n\n};\n";
+}
+
+const std::string drill_members = "\tCLASS_Drill()\r\n : MissionScript(\"CLASS_Drill\", \"Drill\")\t{\r\n" + crlf(R"(		mStage = STAGE_START;
+	}
+	~CLASS_Drill() {}
+	void Start() { Mission::StartSingleTimer(TIMER_CHECK, INTERVAL); }
+	void OnTimer(const char *timer, float time)
+	{
+		if (timer == TIMER_CHECK) mStage = STAGE_END;
+	}
+	void Broken() { if (mStage) && 1) {} }
+)");
+
+void u32(std::string& out, std::uint32_t value) {
+    for (int i = 0; i < 4; ++i) out += static_cast<char>((value >> (8 * i)) & 0xFF);
+}
+
+// The payload: four bytes, then the source path with its hex suffix, the namespace and the text,
+// each after its 32-bit length.
+std::string payload(std::string_view text, std::string_view source = "mod:Scripts/Game/Mission/drill.script5f1a", std::string_view space = "_drill5f1a") {
+    std::string out;
+    u32(out, 0x12345678);
+    for (const std::string_view field : {source, space, text}) {
+        u32(out, static_cast<std::uint32_t>(field.size()));
+        out += field;
+    }
+    return out;
+}
+
+// The packed container around a payload, as the installed .pscript files have it: the header and
+// one deflate stream that stops without a checksum. One stored block needs no compressor.
+std::vector<std::byte> packed(std::string_view payload) {
+    std::string out;
+    for (const std::uint32_t value : {0x1337C0D3u, 1u, static_cast<std::uint32_t>(payload.size()), 0u, 0xECC83F2Cu}) u32(out, value);
+    out += "\x78\x01\x01";
+    const auto size = static_cast<std::uint16_t>(payload.size());
+    out += static_cast<char>(size & 0xFF);
+    out += static_cast<char>(size >> 8);
+    out += static_cast<char>(~size & 0xFF);
+    out += static_cast<char>((~size >> 8) & 0xFF);
+    out += payload;
+    const auto bytes = std::as_bytes(std::span(out.data(), out.size()));
+    return {bytes.begin(), bytes.end()};
+}
+
+script::Rewrite read(std::string_view text) { return script::read_rewrite("drill.pscript", packed(payload(text))); }
+
+std::string spell(const script::Difference& difference) {
+    constexpr const char* kinds[]{"differs", "only in script", "only in rewrite", "added", "moved"};
+    const auto at = [](const std::optional<script::Location>& where) {
+        return where ? std::to_string(where->line) + ":" + std::to_string(where->column) : std::string("-");
+    };
+    return std::string(kinds[static_cast<int>(difference.kind)]) + " " + difference.what + " " + at(difference.script) + " " + at(difference.rewrite);
+}
+
+std::vector<std::string> differences(const script::Script& script, const script::Script& rewrite) {
+    std::vector<std::string> lines;
+    for (const script::Difference& difference : script::compare(script, rewrite)) lines.push_back(spell(difference));
+    return lines;
+}
+}
+
+TEST_CASE("A .pscript is read back into the script's tree, and differs from its script only by the lines its first line shifts") {
+    using namespace script;
+    const Rewrite rewrite = read(rewritten(drill_members));
+    CHECK(rewrite.tag == 0x12345678);
+    CHECK(rewrite.source == "mod:Scripts/Game/Mission/drill.script");
+    CHECK(rewrite.suffix == "5f1a");
+    CHECK(rewrite.space == "_drill5f1a");
+    CHECK(rewrite.process_id == 98);
+    CHECK(rewrite.text_bytes == rewritten(drill_members).size());
+    REQUIRE(rewrite.objects.size() == 1);
+    CHECK(rewrite.objects[0].name == "Drill");
+    CHECK(rewrite.objects[0].instance == Location{22, 1});
+    CHECK(rewrite.objects[0].base_call);
+
+    // object Drill again, its constructor and destructor named so, at the script's lines.
+    const Class& object = as<Class>(rewrite.script.items[3]);
+    CHECK(object.kind == ClassKind::object);
+    CHECK(object.name == "Drill");
+    CHECK(object.base == "MissionScript");
+    CHECK(object.where == Location{6, 7});
+    CHECK(method(object, "Drill").kind == FunctionKind::constructor);
+    CHECK(method(object, "Drill").where == Location{9, 2});
+    CHECK(spell_all(method(object, "Drill").body) == "(= mStage STAGE_START)");
+    CHECK(method(object, "Drill").end == Location{12, 2});
+    CHECK(method(object, "OnTimer").where == Location{15, 7});
+    REQUIRE(method(object, "Broken").error);
+    CHECK(method(object, "Broken").error->where == Location{19, 30});
+
+    const Script script = parse(drill);
+    // Before the first #line, each line is the script's line after it.
+    CHECK(differences(script, rewrite.script) == std::vector<std::string>{
+              "moved global TIMER_CHECK 2:12 3:12",
+              "moved global INTERVAL 3:13 4:13",
+              "moved enum Stage 4:6 5:6",
+          });
+    // An unparsed body compares by its tokens.
+    const std::string other = rewritten(std::string(drill_members).replace(drill_members.find("&& 1)"), 5, "&& 2)"));
+    CHECK(differences(script, read(other).script).back() == "differs Drill::Broken() 19:7 19:7");
+}
+
+TEST_CASE("A rewrite of another version of a script, an object without a constructor and a base call in a comment are reported") {
+    using namespace script;
+    const Script script = parse(drill);
+    SECTION("an older version lacks a method, has another and changes a statement") {
+        std::string members = drill_members;
+        members.erase(members.find("\tvoid Start()"), members.find("\tvoid OnTimer") - members.find("\tvoid Start()"));
+        members.replace(members.find("mStage = STAGE_END"), 18, "mStage = STAGE_START");
+        members += crlf("\tvoid Extra() {}\n");
+        CHECK(differences(script, read(rewritten(members)).script) == std::vector<std::string>{
+                  "moved global TIMER_CHECK 2:12 3:12",
+                  "moved global INTERVAL 3:13 4:13",
+                  "moved enum Stage 4:6 5:6",
+                  "only in script Drill::Start() 14:7 -",
+                  "differs Drill::OnTimer(const char*, float) 17:3 16:3",
+                  "moved Drill::Broken() 19:7 18:7",
+                  "only in rewrite Drill::Extra() - 19:7",
+              });
+    }
+    SECTION("the rewrite gives an object without a constructor an empty one") {
+        std::string without = drill;
+        without.erase(without.find("\tDrill()"), without.find("\t~Drill") - without.find("\tDrill()"));
+        std::string members = drill_members;
+        members.erase(0, members.find("\t~CLASS_Drill"));
+        members += "\tCLASS_Drill() : MissionScript(\"CLASS_Drill\", \"Drill\") { }\n";
+        const std::vector<std::string> found = differences(parse(without), read(rewritten(members)).script);
+        CHECK(found.back() == "added Drill::Drill() - 16:2");
+    }
+    SECTION("a constructor whose base call fell inside a // comment has none") {
+        std::string members = drill_members;
+        members.replace(0, members.find("\t{"), "\tCLASS_Drill() // starts the drill : MissionScript(\"CLASS_Drill\", \"Drill\")\r\n");
+        const Rewrite rewrite = read(rewritten(members));
+        CHECK_FALSE(rewrite.objects[0].base_call);
+        CHECK(spell_all(method(as<Class>(rewrite.script.items[3]), "Drill").body) == "(= mStage STAGE_START)");
+    }
+}
+
+TEST_CASE("A .pscript that is not laid out as the installed ones are is rejected with what is wrong") {
+    const auto refused = [](const std::vector<std::byte>& data) -> std::string {
+        try {
+            script::read_rewrite("drill.pscript", data);
+        } catch (const content::Error& error) {
+            return error.what();
+        }
+        return "read";
+    };
+    const std::string text = rewritten(drill_members);
+    const auto bytes = [](std::string_view raw) {
+        const auto view = std::as_bytes(std::span(raw.data(), raw.size()));
+        return std::vector<std::byte>(view.begin(), view.end());
+    };
+    CHECK(refused(packed(payload(text))) == "read");
+    CHECK(refused(bytes(text)) == "drill.pscript: not a packed file");
+    std::vector<std::byte> large = packed(payload(text));
+    for (std::size_t i = 0; i < 4; ++i) large[8 + i] = static_cast<std::byte>((5'000'000u >> (8 * i)) & 0xFF);
+    CHECK(refused(large) == "drill.pscript: the header declares 5000000 bytes, more than a rewritten script may hold");
+    std::vector<std::byte> damaged = packed(payload(text));
+    damaged[24] = std::byte{0};
+    CHECK(refused(damaged).starts_with("drill.pscript: packed stream is damaged"));
+    CHECK(refused(packed("\x01\x02")) == "drill.pscript: the payload is shorter than its first four bytes");
+    CHECK(refused(packed(payload(text).substr(0, 6))) == "drill.pscript: the payload ends before the length of the source path");
+    std::string cut = payload(text);
+    cut.resize(cut.size() - 10);
+    CHECK(refused(packed(cut)) == "drill.pscript: the text is " + std::to_string(text.size()) + " bytes, and " + std::to_string(text.size() - 10) + " remain");
+    CHECK(refused(packed(payload(text) + "xy")) == "drill.pscript: 2 bytes follow the text");
+    CHECK(refused(packed(payload(text, "mod:Scripts/Game/Mission/drill.scr5f1a"))) ==
+          "drill.pscript: the source path 'mod:Scripts/Game/Mission/drill.scr5f1a' is not a .script name and a hex string");
+    CHECK(refused(packed(payload(text, "mod:Scripts/Game/Mission/drill.script"))) ==
+          "drill.pscript: the source path 'mod:Scripts/Game/Mission/drill.script' is not a .script name and a hex string");
+    CHECK(refused(packed(payload(text, "mod:Scripts/Game/Mission/drill.script5f1a", "_drill5f1b"))) == "drill.pscript: the namespace's name '_drill5f1b' is not '_drill5f1a'");
+    CHECK(refused(packed(payload(text, "mod:Scripts/Game/Mission/dr\x01ll.script5f1a"))) ==
+          "drill.pscript: the source path or the namespace's name holds a byte that is not printable ASCII");
+
+    const auto replaced = [&](std::string_view from, std::string_view to) {
+        std::string changed = text;
+        changed.replace(changed.find(from), from.size(), to);
+        return refused(packed(payload(changed)));
+    };
+    CHECK(replaced("namespace _drill5f1a", "namespace _drill5f1b") == "drill.pscript:1:11: the namespace '_drill5f1b' is not '_drill5f1a', which the payload names");
+    CHECK(replaced("namespace", "space") == "drill.pscript:1:1: expected the rewrite's 'namespace', found 'space'");
+    CHECK(replaced("PROCESS_ID=98", "PROCESS=98") == "drill.pscript:1:34: expected 'PROCESS_ID', found 'PROCESS'");
+    CHECK(replaced("CLASS_Drill Drill;", "") == "drill.pscript:22:1: the rewrite makes no instance of 'CLASS_Drill'");
+    CHECK(replaced("CLASS_Drill Drill;", "CLASS_Drill Drills;") == "drill.pscript:22:13: the instance of 'CLASS_Drill' is named 'Drills', not 'Drill'");
+    CHECK(replaced("CLASS_Drill Drill;", "CLASS_Drill Drill; CLASS_Drill Drill;") == "drill.pscript:22:20: the rewrite makes a second instance of 'CLASS_Drill'");
+    CHECK(replaced("(\"CLASS_Drill\", \"Drill\")", "(\"CLASS_Drill\", \"Other\")") ==
+          "drill.pscript:10:18: the base call passes \"CLASS_Drill\" and \"Other\", not \"CLASS_Drill\" and \"Drill\"");
+    CHECK(replaced(" : MissionScript(", " : CommandScript(") == "drill.pscript:10:4: the constructor calls 'CommandScript', not the base class 'MissionScript'");
+    CHECK(replaced("#line 6", "#line 0") == "drill.pscript:7:1: a #line directive takes a line number from 1 to 1000000000");
+    CHECK(replaced("#line 6", "#define 6") == "drill.pscript:7:1: preprocessor directives are not supported");
+    CHECK(replaced("\n};\n", "\n};\nint late;\n") == "drill.pscript:23:1: expected the end of the rewrite, found 'int'");
+}
+
+TEST_CASE("Every truncated or altered authored .pscript is read or rejected within a bounded heap") {
+    // The payload is inflated, then tokens and the tree take room in proportion to the text.
+    constexpr std::size_t per_byte = 160;
+    const std::vector<std::byte> input = packed(payload(rewritten(drill_members)));
+    REQUIRE(sweep(input, heap_for(input, per_byte), [](std::span<const std::byte> data) { script::read_rewrite("sweep.pscript", data); }) == "");
+}
+
+// Needs a lawful installation. Set OPENEM4_GAME_DATA to the Data directory to run it.
+TEST_CASE("Every installed Data .pscript holds its script's declarations unchanged, those before the object a line later") {
+    const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
+    if (!data_directory) SKIP("OPENEM4_GAME_DATA is not set");
+    const std::filesystem::path missions = std::filesystem::path(data_directory) / "Scripts" / "Game" / "Mission";
+    std::size_t files = 0, functions = 0, unparsed = 0, moved = 0;
+    std::int32_t lowest = 1 << 30, highest = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(missions)) {
+        if (entry.path().extension() != ".pscript") continue;
+        INFO(entry.path().filename().string());
+        const script::Rewrite rewrite = script::read_rewrite(entry.path().generic_string(), content::read_file(entry.path()));
+        const script::Script script = script::parse_script(entry.path().generic_string(), content::read_file(std::filesystem::path(entry.path()).replace_extension(".script")));
+        ++files;
+        lowest = std::min(lowest, rewrite.process_id);
+        highest = std::max(highest, rewrite.process_id);
+        CHECK(rewrite.source.ends_with(entry.path().stem().string() + ".script"));
+        REQUIRE(rewrite.objects.size() == 1);
+        CHECK(rewrite.objects[0].base_call);
+        const script::Class* object = nullptr;
+        for (const script::Item& item : rewrite.script.items) {
+            const auto* owner = std::get_if<script::Class>(&item);
+            if (!owner) continue;
+            if (owner->kind == script::ClassKind::object) object = owner;
+            for (const script::Function& method : owner->methods) (method.error ? unparsed : functions) += 1;
+        }
+        REQUIRE(object);
+        for (const script::Difference& difference : script::compare(script, rewrite.script)) {
+            CHECK(difference.kind == script::Difference::Kind::moved);
+            CHECK(difference.rewrite->line == difference.script->line + 1);
+            CHECK(difference.script->line < object->where.line);
+            ++moved;
+        }
+    }
+    CHECK(files == 24);
+    CHECK(functions == 723);
+    CHECK(unparsed == 4);
+    CHECK(moved == 2262);
+    CHECK(lowest == 98);
+    CHECK(highest == 105);
+}
+
 // Needs a lawful installation with Los Angeles Mod v2.1. Set OPENEM4_GAME_DATA to the Data
 // directory and OPENEM4_LA_MOD to the mod directory to run it.
 TEST_CASE("Every installed Data and LA Mod script parses, with the recorded bodies left unparsed") {

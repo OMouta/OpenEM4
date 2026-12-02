@@ -193,6 +193,7 @@ struct Statement {
 struct BodyError {
     Location where;
     std::string message;
+    std::uint64_t tokens = 0;  // A hash of the body's tokens as written, so that two copies of it compare.
 };
 
 enum class FunctionKind : std::uint8_t { function, constructor, destructor };
@@ -248,4 +249,48 @@ Script parse_script(std::string file, std::span<const std::byte> source);
 
 // A type as a declaration spells it, such as "const char*" or "Mission::MissionScoring*".
 std::string to_string(const Type& type);
+
+// A .pscript file: the engine's rewrite of a mission script in the packed container (inventory
+// sections 3 and 5), read back into the dialect's tree. Which of a script and its rewrite the
+// original runs is open (inventory section 8, probe 1); nothing here loads a rewrite to run it.
+struct Rewrite {
+    std::uint32_t tag = 0;        // The payload's first four bytes, little-endian. Their meaning is open.
+    std::string source;           // The logical path of the script it was made from, as the payload spells it.
+    std::string suffix;           // The hex digits after that path, which also end the namespace's name.
+    std::string space;            // The namespace: '_', the source's base name and the suffix.
+    std::int32_t process_id = 0;  // The PROCESS_ID the rewrite declares first.
+    std::size_t text_bytes = 0;   // Of the rewritten text.
+    // Each object the rewrite makes a class CLASS_<name> of.
+    struct Object {
+        std::string name;        // As the script names it.
+        Location instance;       // The one global instance, CLASS_<name> <name>;.
+        bool base_call = false;  // Its constructor passes "CLASS_<name>" and "<name>" to the base's.
+    };
+    std::vector<Object> objects;
+    // The text with the rewrite undone: each class CLASS_<name> is object <name> again, with its
+    // constructor and destructor named so; the namespace, PROCESS_ID and instances are taken out.
+    // Locations are the script's where the rewrite's #line directives give them.
+    Script script;
+};
+
+// Reads a .pscript. file names it in errors. Throws content::Error for a container or payload
+// that is not laid out as the installed files are, and Error for text that is not the rewrite of
+// a script in the dialect. A function body that does not parse is kept with its error.
+Rewrite read_rewrite(std::string file, std::span<const std::byte> data);
+
+// A way a rewrite differs from the script it was made from, comparing declarations by content and
+// then by line.
+struct Difference {
+    enum class Kind : std::uint8_t {
+        differs,       // In both, with other content. For a function, the first statement that differs.
+        only_script,   // Not in the rewrite.
+        only_rewrite,  // Not in the script.
+        added,         // The empty constructor the rewrite gives an object that has none.
+        moved,         // The same content on another line.
+    };
+    Kind kind;
+    std::string what;  // Such as "global NAME_SOUND" or "Mission01::OnTimer(const char*, float)".
+    std::optional<Location> script, rewrite;
+};
+std::vector<Difference> compare(const Script& script, const Script& rewrite);
 }

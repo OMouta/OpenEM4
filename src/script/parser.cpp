@@ -1,6 +1,10 @@
+#include "content/files.hpp"
+#include "content/packed.hpp"
 #include "script/lexer.hpp"
 #include "script/syntax.hpp"
 #include <algorithm>
+#include <cstdio>
+#include <map>
 #include <utility>
 
 namespace script {
@@ -62,27 +66,81 @@ public:
 
     Script script() {
         Script result{.file = std::string(file_), .items = {}};
-        while (!at(Kind::end)) {
-            if (accept(Kind::semicolon)) continue;  // An empty declaration. 14 files have them.
-            if (at(Kind::object) || at(Kind::class_) || at(Kind::struct_) || capitalised_object()) {
-                result.items.emplace_back(class_definition());
-            } else if (at(Kind::enum_)) {
-                result.items.emplace_back(enumeration());
-                expect(Kind::semicolon, "';'");
-            } else if (starts_declaration()) {
-                std::variant<Function, Statement> item = declaration_or_function(Scope::file);
-                if (Function* function = std::get_if<Function>(&item)) result.items.emplace_back(std::move(*function));
-                else result.items.emplace_back(std::get<Statement>(std::move(item)));
-            } else {
-                // A statement at file scope: one mod fills a global array with 20 of them
-                // (inventory section 2).
-                result.items.emplace_back(statement());
-            }
+        while (!at(Kind::end)) item(result);
+        return result;
+    }
+
+    // The engine's rewrite of a script, as a .pscript holds it (inventory section 3):
+    //   namespace _<file><hex> { const int PROCESS_ID=<n>;
+    //   ... the script, each object Name : Base written as
+    //   class CLASS_Name :  public  Base { public: ... CLASS_Name() : Base("CLASS_Name", "Name") { ... } ... };
+    //   CLASS_Name Name;
+    //   };
+    // read back into the tree the script itself gives, with what the rewrite adds kept in rewrite.
+    Script rewrite(Rewrite& rewrite) {
+        rewrite_ = &rewrite;
+        Script result{.file = std::string(file_), .items = {}};
+        if (!(at(Kind::unsupported) && peek().text == "namespace")) fail_expected("the rewrite's 'namespace'");
+        take();
+        const Token& space = expect(Kind::identifier, "the namespace's name");
+        if (space.text != rewrite.space) fail(space, "the namespace '" + std::string(space.text) + "' is not '" + rewrite.space + "', which the payload names");
+        expect(Kind::left_brace, "'{'");
+        expect(Kind::const_, "'const int PROCESS_ID'");
+        expect(Kind::int_, "'int PROCESS_ID'");
+        if (!(at(Kind::identifier) && peek().text == "PROCESS_ID")) fail_expected("'PROCESS_ID'");
+        take();
+        expect(Kind::assign, "'='");
+        const Token& id = expect(Kind::integer, "a number");
+        if (id.integer > 0x7FFFFFFF) fail(id, "PROCESS_ID " + std::string(id.text) + " does not fit in an int");
+        rewrite.process_id = static_cast<std::int32_t>(id.integer);
+        expect(Kind::semicolon, "';'");
+        while (!at(Kind::right_brace)) {
+            if (at(Kind::end)) fail_expected("'}' closing the namespace");
+            if (!instance()) item(result);
+        }
+        const Token& close = take();
+        accept(Kind::semicolon);
+        if (!at(Kind::end)) fail_expected("the end of the rewrite");
+        for (const Rewrite::Object& object : rewrite.objects) {
+            if (object.instance.line == 0) fail(close, "the rewrite makes no instance of 'CLASS_" + object.name + "'");
         }
         return result;
     }
 
 private:
+    // A file-scope item.
+    void item(Script& result) {
+        if (accept(Kind::semicolon)) return;  // An empty declaration. 14 files have them.
+        if (at(Kind::object) || at(Kind::class_) || at(Kind::struct_) || capitalised_object()) {
+            result.items.emplace_back(class_definition());
+        } else if (at(Kind::enum_)) {
+            result.items.emplace_back(enumeration());
+            expect(Kind::semicolon, "';'");
+        } else if (starts_declaration()) {
+            std::variant<Function, Statement> item = declaration_or_function(Scope::file);
+            if (Function* function = std::get_if<Function>(&item)) result.items.emplace_back(std::move(*function));
+            else result.items.emplace_back(std::get<Statement>(std::move(item)));
+        } else {
+            // A statement at file scope: one mod fills a global array with 20 of them
+            // (inventory section 2).
+            result.items.emplace_back(statement());
+        }
+    }
+
+    // CLASS_<name> <name>; after an object's class: the rewrite's one global instance of it.
+    bool instance() {
+        if (!(at(Kind::identifier) && peek().text.starts_with("CLASS_") && at(Kind::identifier, 1) && at(Kind::semicolon, 2))) return false;
+        const Token& type = take();
+        const Token& name = take();
+        take();
+        const auto object = std::ranges::find(rewrite_->objects, type.text.substr(6), &Rewrite::Object::name);
+        if (object == rewrite_->objects.end()) fail(type, "'" + std::string(type.text) + "' is not a class of the rewrite");
+        if (name.text != object->name) fail(name, "the instance of '" + std::string(type.text) + "' is named '" + std::string(name.text) + "', not '" + object->name + "'");
+        if (object->instance.line != 0) fail(type, "the rewrite makes a second instance of '" + std::string(type.text) + "'");
+        object->instance = type.where;
+        return true;
+    }
+
     // Counts how deeply the parser has recursed into statements and expressions.
     class Depth {
     public:
@@ -147,12 +205,42 @@ private:
                      .name = std::string(name.text)};
         if (result.kind != ClassKind::struct_) {
             expect(Kind::colon, "':'");
+            if (rewrite_) accept(Kind::public_);  // class CLASS_Name :  public  Base
             result.base = expect(Kind::identifier, "a base class").text;
+        }
+        written_ = name.text;
+        object_ = nullptr;
+        if (rewrite_ && keyword == Kind::class_ && name.text.starts_with("CLASS_") && name.text.size() > 6) {
+            // The rewrite's form of object Name : Base.
+            result.kind = ClassKind::object;
+            result.name = name.text.substr(6);
+            if (std::ranges::find(rewrite_->objects, result.name, &Rewrite::Object::name) != rewrite_->objects.end()) {
+                fail(name, "the rewrite declares '" + std::string(name.text) + "' twice");
+            }
+            object_ = &rewrite_->objects.emplace_back(Rewrite::Object{.name = result.name, .instance = {}, .base_call = false});
         }
         expect(Kind::left_brace, "'{'");
         while (!accept(Kind::right_brace)) member(result);
         expect(Kind::semicolon, "';'");
+        object_ = nullptr;
         return result;
+    }
+
+    // The rewrite's call of the base class's constructor, : Base("CLASS_Name", "Name"), after the
+    // constructor's parentheses.
+    void base_call(const Class& owner) {
+        take();
+        const Token& base = expect(Kind::identifier, "the base class");
+        if (base.text != owner.base) fail(base, "the constructor calls '" + std::string(base.text) + "', not the base class '" + owner.base + "'");
+        expect(Kind::left_paren, "'('");
+        const Token& written = expect(Kind::string, "the class's name");
+        expect(Kind::comma, "','");
+        const Token& name = expect(Kind::string, "the object's name");
+        expect(Kind::right_paren, "')'");
+        if (written.text != written_ || name.text != owner.name) {
+            fail(written, "the base call passes \"" + std::string(written.text) + "\" and \"" + std::string(name.text) + "\", not \"" + std::string(written_) + "\" and \"" + owner.name + "\"");
+        }
+        object_->base_call = true;
     }
 
     void member(Class& owner) {
@@ -168,9 +256,11 @@ private:
             return;
         }
         if (accept(Kind::tilde)) {
-            // Two destructors name another class (inventory section 2). The name is kept as written.
+            // Two destructors name another class (inventory section 2). The name is kept as written,
+            // except that the rewrite's ~CLASS_Name is the script's ~Name.
             const Token& name = expect(Kind::identifier, "a destructor name");
             Function destructor{.where = name.where, .kind = FunctionKind::destructor, .name = std::string(name.text)};
+            if (object_ && name.text == written_) destructor.name = owner.name;
             no_parameters("destructor");
             function_body(destructor);
             owner.methods.push_back(std::move(destructor));
@@ -179,9 +269,13 @@ private:
         if (at(Kind::identifier) && at(Kind::left_paren, 1)) {
             const Token& name = take();
             Function function{.where = name.where, .name = std::string(name.text)};
-            if (name.text == owner.name) {
+            if (name.text == written_) {
                 function.kind = FunctionKind::constructor;
+                function.name = owner.name;
                 no_parameters("constructor");
+                // The rewrite's base call. In one mod's rewrite it fell inside a // comment
+                // (inventory section 3), so a constructor may lack it.
+                if (object_ && at(Kind::colon)) base_call(owner);
                 if (at(Kind::colon)) fail(peek(), "constructor initializer lists are not supported");
             } else {
                 // A method written without a return type: mission 9's OnContact and LA mission 6's
@@ -379,16 +473,22 @@ private:
             // script has one, and CINT, which the manual credits, reads a body a statement at a
             // time. Chosen without evidence; probe C in inventory section 2.
             function.body.clear();
-            function.error = BodyError{.where = error.where, .message = error.message};
+            function.error = BodyError{.where = error.where, .message = error.message, .tokens = 0};
             at_ = start;
+            std::uint64_t hash = 14695981039346656037u;  // FNV-1a over each token's kind and text.
+            const auto mix = [&](unsigned char byte) { hash = (hash ^ byte) * 1099511628211u; };
             for (std::size_t open_braces = 0;;) {
                 const Token& token = take();
                 // Nothing after an unclosed comment can close the body.
                 if (token.kind == Kind::invalid && token.problem == Problem::comment) fail(token, {});
                 if (token.kind == Kind::end) fail(open, "the body of '" + function.name + "' is not closed");
+                mix(static_cast<unsigned char>(token.kind));
+                for (const char c : token.text) mix(static_cast<unsigned char>(c));
+                mix(0);
                 if (token.kind == Kind::left_brace) ++open_braces;
                 if (token.kind == Kind::right_brace && --open_braces == 0) {
                     function.end = token.where;
+                    function.error->tokens = hash;
                     return;
                 }
             }
@@ -739,6 +839,9 @@ private:
     std::size_t at_ = 0;
     std::size_t depth_ = 0;
     std::size_t height_ = 0;
+    Rewrite* rewrite_ = nullptr;  // Set while reading a rewrite.
+    std::string_view written_;      // The class being read, as written: its constructor's name.
+    Rewrite::Object* object_ = nullptr;  // The rewrite's object being read, if it is one.
 };
 }
 
@@ -751,6 +854,74 @@ Script parse_script(std::string file, std::span<const std::byte> source) {
     return Parser(file, std::move(tokens)).script();
 }
 
+namespace {
+// The largest payload a .pscript may declare: the text limit and room for the two names. The
+// installed rewrites inflate to at most 123 KB, 9.8 times their packed size.
+constexpr std::size_t max_payload = (4 << 20) + 8192;
+
+std::uint32_t u32_at(std::span<const std::byte> data, std::size_t at) {
+    std::uint32_t value = 0;
+    for (std::size_t i = 0; i < 4; ++i) value |= std::to_integer<std::uint32_t>(data[at + i]) << (8 * i);
+    return value;
+}
+
+bool printable(std::string_view text) {
+    return std::ranges::all_of(text, [](char c) { return c >= 0x20 && c < 0x7F; });
+}
+
+bool is_hex(char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
+
+char lower(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
+}
+
+Rewrite read_rewrite(std::string file, std::span<const std::byte> data) {
+    const auto refuse = [&](const std::string& message) { throw content::Error(file + ": " + message); };
+    // The container: the 20-byte header and one zlib stream (inventory section 5).
+    if (!content::is_packed(data) || data.size() < 20) refuse("not a packed file");
+    if (u32_at(data, 8) > max_payload) refuse("the header declares " + std::to_string(u32_at(data, 8)) + " bytes, more than a rewritten script may hold");
+    const std::vector<std::byte> payload = content::reading(file, [&] { return content::inflate_packed(data); });
+
+    // The payload: four bytes, then three fields of a 32-bit length and that many bytes.
+    Rewrite rewrite;
+    if (payload.size() < 4) refuse("the payload is shorter than its first four bytes");
+    rewrite.tag = u32_at(payload, 0);
+    std::size_t at = 4;
+    std::string_view fields[3];
+    constexpr const char* names[]{"the source path", "the namespace's name", "the text"};
+    for (std::size_t i = 0; i < 3; ++i) {
+        if (payload.size() - at < 4) refuse("the payload ends before the length of " + std::string(names[i]));
+        const std::uint32_t length = u32_at(payload, at);
+        at += 4;
+        if (length > payload.size() - at) refuse(std::string(names[i]) + " is " + std::to_string(length) + " bytes, and " + std::to_string(payload.size() - at) + " remain");
+        fields[i] = std::string_view(reinterpret_cast<const char*>(payload.data() + at), length);
+        at += length;
+    }
+    if (at != payload.size()) refuse(std::to_string(payload.size() - at) + " bytes follow the text");
+
+    // mod:Scripts/Game/Mission/1.script622f5 and _1622f5.
+    const std::string_view path = fields[0];
+    if (!printable(path) || !printable(fields[1])) refuse("the source path or the namespace's name holds a byte that is not printable ASCII");
+    std::size_t digits = 0;
+    while (digits < path.size() && is_hex(path[path.size() - 1 - digits])) ++digits;
+    // The suffix starts after .script; the last letter of "script" is no hex digit.
+    const std::string_view source = path.substr(0, path.size() - digits);
+    std::string extension(source.substr(source.size() - std::min<std::size_t>(source.size(), 7)));
+    std::ranges::transform(extension, extension.begin(), lower);
+    if (digits == 0 || extension != ".script") refuse("the source path '" + std::string(path) + "' is not a .script name and a hex string");
+    rewrite.source = source;
+    rewrite.suffix = path.substr(source.size());
+    const std::size_t slash = source.find_last_of("/\\:");
+    const std::string_view stem = source.substr(slash == std::string_view::npos ? 0 : slash + 1, source.size() - 7 - (slash == std::string_view::npos ? 0 : slash + 1));
+    rewrite.space = fields[1];
+    if (rewrite.space != "_" + std::string(stem) + rewrite.suffix) refuse("the namespace's name '" + rewrite.space + "' is not '_" + std::string(stem) + rewrite.suffix + "'");
+
+    const std::string_view text = fields[2];
+    rewrite.text_bytes = text.size();
+    std::vector<Token> tokens = lex(file, text, Lexing::rewrite);
+    rewrite.script = Parser(file, std::move(tokens)).rewrite(rewrite);
+    return rewrite;
+}
+
 std::string to_string(const Type& type) {
     std::string text = type.is_const ? "const " : "";
     if (type.builtin == Builtin::none) {
@@ -761,5 +932,194 @@ std::string to_string(const Type& type) {
     if (type.pointer) text += '*';
     if (type.reference) text += '&';
     return text;
+}
+}
+
+namespace script {
+namespace {
+// Spells a tree in prefix form without locations, so that two copies of a declaration compare.
+std::string spell(const Expression& expression);
+std::string spell(const Statement& statement);
+
+template <typename Items>
+std::string spell_all(const Items& items) {
+    std::string text;
+    for (const auto& item : items) text += (text.empty() ? "" : " ") + spell(item);
+    return text;
+}
+
+std::string spell(const Expression& expression) {
+    constexpr const char* unary[]{"!", "-", "&", "*", "++", "--", "post++", "post--"};
+    constexpr const char* binary[]{"||", "&&", "|", "&", "==", "!=", "<", ">", "<=", ">=", "+", "-", "*", "/", "%"};
+    constexpr const char* assign[]{"=", "+=", "-=", "*=", "/=", "%=", "&=", "|="};
+    const auto& node = expression.node;
+    if (const auto* x = std::get_if<IntegerLiteral>(&node)) return std::to_string(x->value);
+    if (const auto* x = std::get_if<FloatLiteral>(&node)) {
+        char text[64];
+        std::snprintf(text, sizeof text, "%a%s", x->value, x->single ? "f" : "");
+        return text;
+    }
+    if (const auto* x = std::get_if<StringLiteral>(&node)) return '"' + x->bytes + '"';  // A literal holds no quote.
+    if (const auto* x = std::get_if<BoolLiteral>(&node)) return x->value ? "true" : "false";
+    if (const auto* x = std::get_if<Name>(&node)) return x->scope.empty() ? x->name : x->scope + "::" + x->name;
+    if (const auto* x = std::get_if<Unary>(&node)) return std::string("(") + unary[static_cast<int>(x->op)] + " " + spell(*x->operand) + ")";
+    if (const auto* x = std::get_if<Binary>(&node)) return std::string("(") + binary[static_cast<int>(x->op)] + " " + spell(*x->left) + " " + spell(*x->right) + ")";
+    if (const auto* x = std::get_if<Assign>(&node)) return std::string("(") + assign[static_cast<int>(x->op)] + " " + spell(*x->target) + " " + spell(*x->value) + ")";
+    if (const auto* x = std::get_if<Conditional>(&node)) return "(? " + spell(*x->condition) + " " + spell(*x->then) + " " + spell(*x->otherwise) + ")";
+    if (const auto* x = std::get_if<Call>(&node)) return "(call " + spell(*x->callee) + " " + spell_all(x->arguments) + ")";
+    if (const auto* x = std::get_if<Member>(&node)) return std::string(x->arrow ? "(-> " : "(. ") + spell(*x->object) + " " + x->name + ")";
+    if (const auto* x = std::get_if<Subscript>(&node)) return "([] " + spell(*x->array) + " " + spell(*x->index) + ")";
+    if (const auto* x = std::get_if<Cast>(&node)) return std::string(x->reinterpret ? "(reinterpret_cast " : "(cast ") + to_string(x->type) + " " + spell(*x->operand) + ")";
+    return "(delete " + spell(*std::get<Delete>(node).operand) + ")";
+}
+
+std::string spell(const Variable& variable) {
+    std::string text = to_string(variable.type) + " " + variable.name;
+    for (const auto& size : variable.dimensions) text += size ? "[" + spell(*size) + "]" : "[]";
+    if (const auto* value = std::get_if<Expression>(&variable.initializer)) text += " = " + spell(*value);
+    if (const auto* list = std::get_if<BraceList>(&variable.initializer)) text += " = {" + spell_all(list->items) + "}";
+    if (const auto* arguments = std::get_if<Arguments>(&variable.initializer)) text += "(" + spell_all(arguments->items) + ")";
+    return text;
+}
+
+std::string spell(const Declaration& declaration) {
+    std::string text = declaration.is_static ? "(static" : "(decl";
+    for (const Variable& variable : declaration.variables) text += " " + spell(variable) + ";";
+    return text + ")";
+}
+
+std::string spell(const Statement& statement) {
+    const auto& node = statement.node;
+    if (std::holds_alternative<Empty>(node)) return ";";
+    if (const auto* x = std::get_if<Block>(&node)) return "{" + spell_all(x->statements) + "}";
+    if (const auto* x = std::get_if<ExpressionStatement>(&node)) return spell(x->expression) + ";";
+    if (const auto* x = std::get_if<Declaration>(&node)) return spell(*x);
+    if (const auto* x = std::get_if<If>(&node)) {
+        std::string text = "(if";
+        for (const Branch& branch : x->branches) text += " " + spell(branch.condition) + " " + spell(*branch.body);
+        return text + (x->otherwise ? " else " + spell(*x->otherwise) : "") + ")";
+    }
+    if (const auto* x = std::get_if<While>(&node)) return "(while " + spell(x->condition) + " " + spell(*x->body) + ")";
+    if (const auto* x = std::get_if<For>(&node)) {
+        return "(for " + (x->init ? spell(*x->init) : "_") + " " + (x->condition ? spell(*x->condition) : "_") + " " + (x->step ? spell(*x->step) : "_") + " " +
+               spell(*x->body) + ")";
+    }
+    if (const auto* x = std::get_if<Switch>(&node)) {
+        std::string text = "(switch " + spell(x->subject);
+        for (const Case& label : x->cases) text += label.value ? " (case " + spell(*label.value) + " " + std::to_string(label.first) + ")" : " (default " + std::to_string(label.first) + ")";
+        return text + " " + spell_all(x->body) + ")";
+    }
+    if (std::holds_alternative<Break>(node)) return "break";
+    if (std::holds_alternative<Continue>(node)) return "continue";
+    const Return& result = std::get<Return>(node);
+    return result.value ? "(return " + spell(*result.value) + ")" : "return";
+}
+
+std::string spell(const Enum& declaration) {
+    std::string text = "(enum " + declaration.name;
+    for (const Enumerator& enumerator : declaration.enumerators) text += " " + enumerator.name + (enumerator.value ? "=" + spell(*enumerator.value) : "");
+    return text + ")";
+}
+
+// "OnTimer(const char*, float)", "~Mission01()": a function as Difference::what names it.
+std::string signature(const Function& function) {
+    std::string text = (function.kind == FunctionKind::destructor ? "~" : "") + function.name + "(";
+    for (const Variable& parameter : function.parameters) text += (&parameter == &function.parameters.front() ? "" : ", ") + to_string(parameter.type);
+    return text + ")";
+}
+
+std::string spell_head(const Function& function) {
+    std::string text = std::to_string(static_cast<int>(function.kind)) + " " + (function.result ? to_string(*function.result) : "-") + " " + function.name + "(";
+    for (const Variable& parameter : function.parameters) text += spell(parameter) + ",";
+    return text + ")";
+}
+
+std::string spell_function(const Function& function) {
+    if (function.error) return spell_head(function) + " unparsed " + function.error->message + " " + std::to_string(function.error->tokens);
+    return spell_head(function) + " {" + spell_all(function.body) + "}";
+}
+
+struct Entry {
+    std::string key;
+    std::string content;
+    Location where;
+    const Function* function = nullptr;
+};
+
+std::vector<Entry> entries_of(const Script& script) {
+    std::vector<Entry> entries;
+    std::map<std::string, int> seen;
+    const auto add = [&](std::string key, std::string content, Location where, const Function* function) {
+        if (const int count = ++seen[key]; count > 1) key += " #" + std::to_string(count);
+        entries.push_back({std::move(key), std::move(content), where, function});
+    };
+    const auto enum_key = [](const Enum& declaration, int& anonymous) { return declaration.name.empty() ? "enum #" + std::to_string(++anonymous) : "enum " + declaration.name; };
+    int anonymous = 0, statements = 0;
+    for (const Item& item : script.items) {
+        if (const auto* owner = std::get_if<Class>(&item)) {
+            constexpr const char* kinds[]{"object ", "class ", "struct "};
+            add(kinds[static_cast<int>(owner->kind)] + owner->name, owner->base, owner->where, nullptr);
+            int inner = 0;
+            for (const Declaration& fields : owner->fields) {
+                for (const Variable& field : fields.variables) add(owner->name + "::" + field.name, (fields.is_static ? "static " : "") + spell(field), field.where, nullptr);
+            }
+            for (const Enum& declaration : owner->enums) add(owner->name + "::" + enum_key(declaration, inner), spell(declaration), declaration.where, nullptr);
+            for (const Function& method : owner->methods) add(owner->name + "::" + signature(method), spell_function(method), method.where, &method);
+        } else if (const auto* function = std::get_if<Function>(&item)) {
+            add("function " + signature(*function), spell_function(*function), function->where, function);
+        } else if (const auto* declaration = std::get_if<Enum>(&item)) {
+            add(enum_key(*declaration, anonymous), spell(*declaration), declaration->where, nullptr);
+        } else {
+            const Statement& statement = std::get<Statement>(item);
+            if (const auto* globals = std::get_if<Declaration>(&statement.node)) {
+                for (const Variable& variable : globals->variables) add("global " + variable.name, (globals->is_static ? "static " : "") + spell(variable), variable.where, nullptr);
+            } else {
+                add("statement #" + std::to_string(++statements), spell(statement), statement.where, nullptr);
+            }
+        }
+    }
+    return entries;
+}
+
+// Where two versions of a declaration first differ: for functions with the same head, the first
+// statement of their bodies that differs, or the closing brace of the shorter.
+std::pair<Location, Location> first_difference(const Entry& script, const Entry& rewrite) {
+    const Function* a = script.function;
+    const Function* b = rewrite.function;
+    if (!a || !b || a->error || b->error || spell_head(*a) != spell_head(*b)) return {script.where, rewrite.where};
+    std::size_t i = 0;
+    while (i < a->body.size() && i < b->body.size() && spell(a->body[i]) == spell(b->body[i])) ++i;
+    return {i < a->body.size() ? a->body[i].where : a->end, i < b->body.size() ? b->body[i].where : b->end};
+}
+}
+
+std::vector<Difference> compare(const Script& script, const Script& rewrite) {
+    const std::vector<Entry> ours = entries_of(script);
+    const std::vector<Entry> theirs = entries_of(rewrite);
+    std::map<std::string_view, const Entry*> by_key;
+    for (const Entry& entry : theirs) by_key.emplace(entry.key, &entry);
+    std::vector<Difference> differences;
+    for (const Entry& entry : ours) {
+        const auto found = by_key.find(entry.key);
+        if (found == by_key.end()) {
+            differences.push_back({Difference::Kind::only_script, entry.key, entry.where, std::nullopt});
+            continue;
+        }
+        const Entry& other = *found->second;
+        by_key.erase(found);
+        if (entry.content != other.content) {
+            const auto [here, there] = first_difference(entry, other);
+            differences.push_back({Difference::Kind::differs, entry.key, here, there});
+        } else if (entry.where.line != other.where.line) {
+            differences.push_back({Difference::Kind::moved, entry.key, entry.where, other.where});
+        }
+    }
+    for (const Entry& entry : theirs) {
+        if (!by_key.contains(entry.key)) continue;
+        // The rewrite gives an object without a constructor an empty one (inventory section 3).
+        const bool added = entry.function && entry.function->kind == FunctionKind::constructor && !entry.function->error && entry.function->body.empty();
+        differences.push_back({added ? Difference::Kind::added : Difference::Kind::only_rewrite, entry.key, std::nullopt, entry.where});
+    }
+    return differences;
 }
 }
