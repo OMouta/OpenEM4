@@ -886,6 +886,24 @@ TEST_CASE("A logical name lists every candidate in search order and selects the 
             REQUIRE_THROWS_WITH(content::trace_logical(roots, logical), ContainsSubstring("leaves the content root"));
         }
     }
+    SECTION("a name that is not UTF-8 is rejected on every system") {
+        // Windows would throw its own exception turning it into UTF-16; macOS would look for the bytes.
+        for (const char* logical : {"mod:Maps/L\xF6sch.eft", "mod:Maps/\xC0\xAE\xC0\xAE/shared.eft", "mod:Maps/\xED\xA0\x80.eft", "mod:Maps/\xF4\x90\x80\x80.eft"}) {
+            REQUIRE_THROWS_WITH(content::trace_logical(roots, logical), ContainsSubstring("' is not UTF-8"));
+        }
+        REQUIRE(content::trace_logical(roots, "mod:Maps/L\xC3\xB6sch.eft").selected.empty());
+    }
+    SECTION("a name the file system refuses is missing or a content error, never another exception") {
+        // macOS refuses a part longer than 255 bytes.
+        const std::string long_name = "mod:Maps/" + std::string(300, 'a') + ".eft";
+        std::optional<content::Lookup> lookup;
+        const std::string message = error_from([&] { lookup = content::trace_logical(roots, long_name); });
+        if (lookup) {
+            REQUIRE(lookup->selected.empty());
+        } else {
+            REQUIRE_THAT(message, ContainsSubstring("'" + long_name + "' cannot be looked up"));
+        }
+    }
 }
 
 TEST_CASE("A prototype resolves to its model and texture through logical paths") {
@@ -997,6 +1015,8 @@ TEST_CASE("A file reached through a link must stay inside its content root") {
     if (!error) std::filesystem::create_symlink(mod / "Maps/inside.eft", mod / "Links/inside.eft", error);
     if (!error) std::filesystem::create_symlink(outside / "Models/Props/crate_skin.dds", mod / "Models/Props/crate_skin.dds", error);
     if (!error) std::filesystem::create_directory_symlink(mod, root.path / "mod_link", error);
+    if (!error) std::filesystem::create_symlink(mod / "Links/loop_b.eft", mod / "Links/loop_a.eft", error);
+    if (!error) std::filesystem::create_symlink(mod / "Links/loop_a.eft", mod / "Links/loop_b.eft", error);
     if (error) SKIP("cannot create symbolic links here: " << error.message());
     const std::array roots{mod};
 
@@ -1011,6 +1031,11 @@ TEST_CASE("A file reached through a link must stay inside its content root") {
     }
     SECTION("a link that stays inside the root is followed") {
         REQUIRE(content::find_logical(roots, "mod:Links/inside.eft") == mod / "Links/inside.eft");
+    }
+    SECTION("links that loop are a content error naming the file, not a missing file") {
+        for (const char* logical : {"mod:Links/loop_a.eft", "mod:Links/loop_b.eft/inner.eft"}) {
+            REQUIRE_THROWS_WITH(content::trace_logical(roots, logical), ContainsSubstring("'" + std::string(logical) + "' cannot be looked up"));
+        }
     }
     SECTION("a root reached through a link holds its own files and no others") {
         const std::array linked{root.path / "mod_link"};

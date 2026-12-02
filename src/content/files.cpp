@@ -3,6 +3,27 @@
 #include <fstream>
 
 namespace content {
+namespace {
+// Whether text is UTF-8 without overlong forms, surrogates or values above U+10FFFF.
+bool valid_utf8(std::string_view text) {
+    for (std::size_t i = 0; i < text.size();) {
+        const auto lead = static_cast<unsigned char>(text[i]);
+        const std::size_t length = lead < 0x80 ? 1 : (lead >> 5) == 0x6 ? 2 : (lead >> 4) == 0xE ? 3 : (lead >> 3) == 0x1E ? 4 : 0;
+        if (length == 0 || length > text.size() - i) return false;
+        char32_t code = length == 1 ? lead : lead & (0x7Fu >> length);
+        for (std::size_t k = 1; k < length; ++k) {
+            const auto next = static_cast<unsigned char>(text[i + k]);
+            if ((next & 0xC0) != 0x80) return false;
+            code = (code << 6) | (next & 0x3Fu);
+        }
+        constexpr char32_t smallest[]{0, 0, 0x80, 0x800, 0x10000};
+        if (code < smallest[length] || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF)) return false;
+        i += length;
+    }
+    return true;
+}
+}
+
 std::filesystem::path resolve_logical(const std::filesystem::path& root, std::string_view logical) {
     std::string_view rest;
     if (logical.starts_with("mod:")) rest = logical.substr(4);
@@ -18,13 +39,22 @@ std::filesystem::path resolve_logical(const std::filesystem::path& root, std::st
         if (part == "." || part == ".." || part.find_first_of(std::string_view(":\0", 2)) != std::string_view::npos) {
             throw Error("'" + std::string(logical) + "' leaves the content root");
         }
+        // Windows turns a name into UTF-16 and rejects one that is not UTF-8 with an exception of
+        // its own; macOS passes the bytes on. Both reject it here alike.
+        if (!valid_utf8(part)) throw Error("'" + std::string(logical) + "' is not UTF-8");
         file /= std::filesystem::path(std::u8string(part.begin(), part.end()));
     }
     return file;
 }
 
 bool is_file_in_root(const std::filesystem::path& root, const std::filesystem::path& file, std::string_view logical) {
-    if (!std::filesystem::is_regular_file(file)) return false;
+    // Only a missing file means there is none. A name too long for the system or links that loop
+    // are errors of their own, which std::filesystem would throw as its own exception.
+    std::error_code looked_up;
+    const std::filesystem::file_status status = std::filesystem::status(file, looked_up);
+    if (status.type() == std::filesystem::file_type::not_found) return false;
+    if (looked_up) throw Error("'" + std::string(logical) + "' cannot be looked up");
+    if (!std::filesystem::is_regular_file(status)) return false;
     // Both sides are compared with every link followed, so a root reached through a link still
     // holds its own files.
     std::error_code error;
