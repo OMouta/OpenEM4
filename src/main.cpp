@@ -8,6 +8,7 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -59,7 +60,9 @@ constexpr const char* usage =
     "      Print where a logical name is looked for, in order, and which file is selected.\n"
     "  openem4 --parse-script <file>\n"
     "      Print a script's objects, functions with their parameters and globals, and the function\n"
-    "      bodies that do not parse.\n"
+    "      bodies that do not parse. For a .pscript, the engine's rewrite of a mission script, print\n"
+    "      what its payload records, the same for the script it holds, the instances it adds, and\n"
+    "      how it differs from the .script of the same name beside it.\n"
     "  openem4 --run <map> --root <dir> [--root <dir>...] [--mission <logical>]\n"
     "          [--issue <seconds> <command> <object> (<x> <y> | <target>)]... [--move <seconds> <object> <x> <y>]...\n"
     "          [--select <seconds> (<object>[,<object>...] | none)]... [--call <seconds> <unit> <x> <y>]...\n"
@@ -115,8 +118,7 @@ std::string signature(const script::Function& function) {
 }
 
 // Prints the declarations, then the function bodies that do not parse.
-void print_script(const std::filesystem::path& file) {
-    const script::Script script = script::parse_script(file.generic_string(), content::read_file(file));
+void print_declarations(const script::Script& script) {
     std::vector<std::string> unparsable;
     const auto print_function = [&](const script::Function& function, const char* prefix, const std::string& owner) {
         std::printf("%s%s %s\n", prefix, signature(function).c_str(), where(function.where).c_str());
@@ -137,6 +139,63 @@ void print_script(const std::filesystem::path& file) {
         }
     }
     for (const std::string& line : unparsable) std::printf("unparsable %s\n", line.c_str());
+}
+
+std::string lowered(std::string text) {
+    std::ranges::transform(text, text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return text;
+}
+
+// A .pscript: what the engine's rewrite records, its declarations as the script's, the instances
+// it adds, and how it differs from the .script of the same name beside it.
+void print_rewrite(const std::filesystem::path& file) {
+    const script::Rewrite rewrite = script::read_rewrite(file.generic_string(), content::read_file(file));
+    std::printf("rewrite of %s, namespace %s, PROCESS_ID %d, first bytes %02x%02x%02x%02x, %zu bytes of text\n", rewrite.source.c_str(), rewrite.space.c_str(),
+                rewrite.process_id, rewrite.tag & 0xFF, (rewrite.tag >> 8) & 0xFF, (rewrite.tag >> 16) & 0xFF, rewrite.tag >> 24, rewrite.text_bytes);
+    print_declarations(rewrite.script);
+    for (const script::Rewrite::Object& object : rewrite.objects) {
+        std::printf("instance %s %s%s\n", object.name.c_str(), where(object.instance).c_str(), object.base_call ? "" : ", whose constructor does not call the base's");
+    }
+    std::filesystem::path twin;
+    const std::string wanted = lowered(file.stem().string() + ".script");
+    for (const auto& entry : std::filesystem::directory_iterator(file.parent_path().empty() ? "." : file.parent_path())) {
+        if (entry.is_regular_file() && lowered(entry.path().filename().string()) == wanted) twin = entry.path();
+    }
+    if (twin.empty()) {
+        std::printf("twin none\n");
+        return;
+    }
+    const script::Script script = script::parse_script(twin.generic_string(), content::read_file(twin));
+    const std::vector<script::Difference> differences = script::compare(script, rewrite.script);
+    std::size_t changed = 0, moved = 0;
+    for (std::size_t i = 0; i < differences.size(); ++i) {
+        const script::Difference& difference = differences[i];
+        using Kind = script::Difference::Kind;
+        if (difference.kind == Kind::moved) {
+            // A run of declarations moved by the same number of lines is one line.
+            const auto offset = [&](const script::Difference& d) { return static_cast<long>(d.rewrite->line) - static_cast<long>(d.script->line); };
+            std::size_t last = i;
+            while (last + 1 < differences.size() && differences[last + 1].kind == Kind::moved && offset(differences[last + 1]) == offset(difference)) ++last;
+            std::printf("moved %zu declarations %+ld lines, script lines %u to %u\n", last - i + 1, offset(difference), difference.script->line, differences[last].script->line);
+            moved += last - i + 1;
+            i = last;
+            continue;
+        }
+        ++changed;
+        if (difference.kind == Kind::differs) {
+            std::printf("differs %s script %s rewrite %s\n", difference.what.c_str(), where(*difference.script).c_str(), where(*difference.rewrite).c_str());
+        } else if (difference.kind == Kind::only_script) {
+            std::printf("only in script %s %s\n", difference.what.c_str(), where(*difference.script).c_str());
+        } else {
+            std::printf("%s %s %s\n", difference.kind == Kind::added ? "added by the rewrite" : "only in rewrite", difference.what.c_str(), where(*difference.rewrite).c_str());
+        }
+    }
+    std::printf("twin %s: %zu declarations differ in content, %zu moved\n", twin.generic_string().c_str(), changed, moved);
+}
+
+void print_script(const std::filesystem::path& file) {
+    if (lowered(file.extension().string()) == ".pscript") return print_rewrite(file);
+    print_declarations(script::parse_script(file.generic_string(), content::read_file(file)));
 }
 
 // Drives a session to a simulated time with frames of real time: rate frames a second, or
