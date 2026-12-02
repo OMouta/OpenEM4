@@ -284,10 +284,10 @@ int run_scenario(const std::vector<std::string_view>& args) {
                     static_cast<unsigned long long>(routes.by_street), static_cast<unsigned long long>(routes.over_ground), static_cast<unsigned long long>(routes.failed), mean,
                     ms(routes.street_worst), ground_mean, ms(routes.ground_worst));
     }
-    if (const game::FireCosts& fires = session.world().fires; fires.steps > 0) {
+    if (const game::FireCosts& fires = session.world().fires; fires.steps + fires.idle > 0) {
         const auto ms = [](std::chrono::nanoseconds time) { return std::chrono::duration<double, std::milli>(time).count(); };
         const double ticks = static_cast<double>(fires.steps + fires.idle);
-        std::printf("fire: %llu steps run, %llu idle, at most %zu fire objects burning; a tick's fire step mean %.4f ms, worst %.3f ms\n",
+        std::printf("fire: %llu steps run, %llu idle, at most %zu fire objects burning; a tick's fire step mean %.5f ms, worst %.4f ms\n",
                     static_cast<unsigned long long>(fires.steps), static_cast<unsigned long long>(fires.idle), fires.most_burning, ms(fires.total) / ticks, ms(fires.worst));
     }
     if (const game::World& world = session.world(); world.collision && world.ticks.ticks > 0) {
