@@ -52,15 +52,15 @@ enum MoveMode : std::int32_t { MOVE_ABORT, MOVE_HOUSE_TO_HOUSE, MOVE_HOUSE_TO_PO
 
 // Callbacks the engine evidently calls on a mission by name (inventory section 3). The world
 // calls the constructor, Start, OnTimer, OnTrigger, OnSquadVehicleArrived, OnSquadArrived,
-// OnMissionLeft, OnStartBurning, OnStopBurning and OnExplode; a trace lists the others a mission
-// defines.
+// OnMissionLeft, OnStartBurning, OnStopBurning, OnExplode and OnObjectFullburned; a trace lists the
+// others a mission defines.
 constexpr std::string_view mission_callbacks[]{
     "GetMissionState", "GetFailReason", "GetFailComment", "GetSuccessComment", "SerializeTo", "SerializeFrom", "OnPreAction", "OnPostAction",
     "OnAbortAction", "OnPathFinished", "OnCameraTransitionFinished",
     "Update", "OnPostCommand", "OnCheckCommand", "OnPreCommand", "OnPhysicsEvent",
     "OnCheckMoveCollision", "GetRating", "OnHit", "OnCollision", "OnPersonInjured", "OnPersonKilled", "OnHalt", "OnRedirectVehicle",
     "OnActionTag", "OnCountDownEnded", "OnJumpToEntryPoint", "OnLoadSavegame", "OnUnitSelected", "OnVehicleBrowserOpened",
-    "OnVehicleBrowserClicked", "OnHeliHasReachedFollowTarget", "OnDummyRifleShoot", "OnCheckSendToTarget", "OnObjectFullburned",
+    "OnVehicleBrowserClicked", "OnHeliHasReachedFollowTarget", "OnDummyRifleShoot", "OnCheckSendToTarget",
     "OnClickedElement", "OnKey0", "OnKey8",
 };
 
@@ -271,6 +271,9 @@ constexpr std::string_view action_names[]{"EActionMove", "EActionWait", "", "", 
 // Lists of persons a script holds, as GetPassengers returns them, are kept per world and shared
 // when equal; a world that makes more distinct ones than this fails the call loudly.
 constexpr std::size_t person_lists_per_world = 4096;
+// Fire objects scripts hold, kept per world and shared when they name the same one. Lamod06's
+// forest holds about 2,000; a world whose scripts name more than this fails the call loudly.
+constexpr std::size_t fire_refs_per_world = 65536;
 
 std::string root_label(const std::filesystem::path& root) {
     const std::filesystem::path name = root.filename().empty() ? root.parent_path().filename() : root.filename();
@@ -298,8 +301,9 @@ std::string bits(Vec3 point) { return bits(point[0]) + " " + bits(point[1]) + " 
 
 // A fire object's state as the capture writes it, once anything differs from a cold one.
 void write_fire(std::string& out, const std::string& lead, const FireObject& fire) {
-    if (fire.energy == 0 && fire.temperature == 0 && fire.burnt_ms == 0 && !fire.burning && !fire.out) return;
-    out += lead + " energy " + bits(fire.energy) + " temperature " + bits(fire.temperature) + " burnt " + std::to_string(fire.burnt_ms) + (fire.burning ? " burning" : fire.out ? " out" : "") + "\n";
+    if (fire.energy == 0 && fire.temperature == 0 && fire.burnt_ms == 0 && !fire.burning && !fire.out && fire.active) return;
+    out += lead + " energy " + bits(fire.energy) + " temperature " + bits(fire.temperature) + " burnt " + std::to_string(fire.burnt_ms) + (fire.burning ? " burning" : fire.out ? " out" : "") +
+           (fire.active ? "" : " off") + "\n";
 }
 std::string hex(std::uint32_t value) {
     char text[16];
@@ -453,6 +457,12 @@ struct Session::State {
     TypeId actor = 0, game_object = 0, person = 0, vehicle = 0, command_script = 0, mission_script = 0, vector = 0, move_result = 0;
     // A virtual object, whose handle indexes the navigation's areas, and lists of actors and persons.
     TypeId virtual_object = 0, actor_list = 0, person_list = 0, object_list = 0;
+    // A fire object, whose handle indexes fire_refs, and a list of the map's fire objects by name,
+    // whose handle indexes fire_lists.
+    TypeId fire_object = 0, fire_object_list = 0;
+    std::vector<FireRef> fire_refs;
+    std::map<std::tuple<std::uint64_t, std::uint32_t, bool>, std::uint32_t> fire_ref_index;
+    std::vector<std::string> fire_lists;  // Lower case.
 
     void register_host();
     void load_world(std::vector<std::filesystem::path> search, const content::E4mMap& map, std::string_view map_name);
@@ -523,7 +533,8 @@ struct Session::State {
     Entity object_at(const Handle& handle, std::string_view what) const {
         if (handle.type == 0) throw HostError(std::string(what) + " is null");
         if (handle.type == command_script || handle.type == mission_script) throw HostError(std::string(what) + " is a script object, not a world object");
-        if (handle.type == virtual_object || handle.type == actor_list || handle.type == person_list || handle.type == object_list) {
+        if (handle.type == virtual_object || handle.type == actor_list || handle.type == person_list || handle.type == object_list || handle.type == fire_object ||
+            handle.type == fire_object_list) {
             throw HostError(std::string(what) + " is not an object on the map");
         }
         return entity_of(handle);
@@ -576,20 +587,65 @@ struct Session::State {
         const std::int32_t type = *read.task_type;
         return type != 0 && type != 25 && type != 26 && type != 27 && std::ranges::any_of(vehicle_types, [&](const auto& named) { return named.second == type; });
     }
+    // A fire object as a script value, sharing its handle with every earlier value naming it.
+    Value fire_value(const FireRef& ref) {
+        const auto key = std::tuple(static_cast<std::uint64_t>(ref.entity), ref.index, ref.loose);
+        auto found = fire_ref_index.find(key);
+        if (found == fire_ref_index.end()) {
+            if (fire_refs.size() == fire_refs_per_world) throw HostError("more than " + std::to_string(fire_refs_per_world) + " fire objects named by scripts in one world");
+            found = fire_ref_index.emplace(key, static_cast<std::uint32_t>(fire_refs.size())).first;
+            fire_refs.push_back(ref);
+        }
+        return script::Object{fire_object, Handle{fire_object, found->second, part_generation()}};
+    }
+    // The fire object a FireObject names. The runtime has checked that a non-null one is alive.
+    const FireRef& fire_ref_at(const Handle& handle, std::string_view what) const {
+        if (handle.type == 0) throw HostError(std::string(what) + " is null");
+        if (handle.type != fire_object) throw HostError(std::string(what) + " is not a fire object");
+        return fire_refs.at(handle.index);
+    }
+    // The index of an object's fire object named so, compared without case: the first of its
+    // prototype's fire children of that name (chosen without evidence, probe 35).
+    std::optional<std::uint32_t> fire_child_named(Entity entity, std::string_view name) {
+        const Fire* fire = world.registry.try_get<Fire>(entity);
+        if (!fire) return std::nullopt;
+        const std::vector<content::FireChild>& children = prototype_of(world.registry.get<Identity>(entity).prototype).fires;
+        for (std::size_t i = 0; i < children.size() && i < fire->objects.size(); ++i) {
+            if (lower(children[i].name) == lower(name)) return static_cast<std::uint32_t>(i);
+        }
+        return std::nullopt;
+    }
+    // The map's own fire objects of a name, compared without case, in the map's order.
+    std::vector<std::uint32_t> loose_named(std::string_view name) const {
+        std::vector<std::uint32_t> found;
+        for (std::size_t i = 0; i < world.loose_fires.size(); ++i) {
+            if (lower(world.loose_fires[i].first) == lower(name)) found.push_back(static_cast<std::uint32_t>(i));
+        }
+        return found;
+    }
     // The persons a PersonList holds; a null list is empty.
     const std::vector<Handle>& persons_in(const HostCall& call) const {
         static const std::vector<Handle> none;
         const Handle handle = std::get<script::Object>(call.self).handle;
         return handle.type == 0 ? none : person_lists.at(handle.index);
     }
-    // The areas an ActorList holds: the virtual objects of its name, in the map's order.
-    std::vector<std::uint32_t> listed(const HostCall& call) const {
+    // What an ActorList holds: the virtual objects of its name, in the map's order, then the map's
+    // own fire objects of the name, in its order (missions 18 and d03 reach theirs so).
+    std::pair<std::vector<std::uint32_t>, std::vector<std::uint32_t>> listed(const HostCall& call) const {
         const std::string& name = actor_lists.at(std::get<script::Object>(call.self).handle.index);
         std::vector<std::uint32_t> areas;
         for (std::uint32_t i = 0; world.navigation && i < world.navigation->areas.size(); ++i) {
             if (lower(world.navigation->areas[i].name) == name) areas.push_back(i);
         }
-        return areas;
+        return {std::move(areas), loose_named(name)};
+    }
+    // An ActorList of a name, shared with the lists made of it before.
+    Value actor_list_of(std::string_view text) {
+        const std::string name = lower(text);
+        auto found = std::ranges::find(actor_lists, name);
+        if (found == actor_lists.end()) found = actor_lists.insert(actor_lists.end(), name);
+        const auto index = static_cast<std::uint32_t>(found - actor_lists.begin());
+        return script::Object{actor_list, Handle{actor_list, index, part_generation()}};
     }
     Entity self(const HostCall& call) const { return object_at(std::get<script::Object>(call.self).handle, "the object"); }
     Command& command(const HostCall& call) { return commands.at(std::get<script::Object>(call.self).handle.index); }
@@ -1443,6 +1499,9 @@ void Session::State::unload_world() {
     std::vector<std::string>().swap(actor_lists);
     std::vector<std::vector<Handle>>().swap(person_lists);
     std::vector<std::vector<Handle>>().swap(object_lists);
+    std::vector<FireRef>().swap(fire_refs);
+    fire_ref_index.clear();
+    std::vector<std::string>().swap(fire_lists);
     std::vector<UnitFile>().swap(units);
     kinds.clear();
     std::vector<Call>().swap(calls);
@@ -1473,6 +1532,10 @@ void Session::State::register_host() {
     actor_list = host.add_class("ActorList");
     // A vehicle's passengers or transports as GetPassengers and GetTransports return them.
     person_list = host.add_class("PersonList");
+    // A fire object, an object's fire child or one the map places alone. Scripts call Actor's
+    // IsValid and GetPosition on it as well as its own functions.
+    fire_object = host.add_class("FireObject", "Actor");
+    fire_object_list = host.add_class("FireObjectList");
     // Enumerations scripts declare variables and fields of: PushActionMove's door, and the
     // vehicle type Install keeps.
     host.add_enum("TargetPoint");
@@ -1536,6 +1599,7 @@ void Session::State::register_host() {
     // A person's kind, which scripts keep in variables of this type.
     host.add_enum("PersonType");
     for (std::size_t i = 0; i < std::size(person_types); ++i) host.add_constant(person_types[i].second, static_cast<std::int32_t>(i));
+    for (std::size_t i = 0; i < std::size(injure_reasons); ++i) host.add_constant(injure_reasons[i], static_cast<std::int32_t>(i));
     // GetObjectType's values, this host's own: scripts compare them only by name.
     enumeration(host, {"TYPE_OBJECT", "TYPE_HOUSE", "TYPE_OPEN_HOUSE", "TYPE_VEHICLE", "TYPE_PERSON"}, 1);
 
@@ -1546,6 +1610,8 @@ void Session::State::register_host() {
         if (handle.type == actor_list) return handle.index < actor_lists.size() && handle.generation == part_generation();
         if (handle.type == person_list) return handle.index < person_lists.size() && handle.generation == part_generation();
         if (handle.type == object_list) return handle.index < object_lists.size() && handle.generation == part_generation();
+        if (handle.type == fire_object) return handle.index < fire_refs.size() && handle.generation == part_generation() && fire_alive(world, fire_refs[handle.index]);
+        if (handle.type == fire_object_list) return handle.index < fire_lists.size() && handle.generation == part_generation();
         const Entity entity = entity_of(handle);
         return alive(world, entity) && type_of(kind(entity)) == handle.type;
     };
@@ -1730,19 +1796,21 @@ void Session::State::register_host() {
     // The virtual objects of a name, compared without case, in the map's order. Scripts fetch
     // gates, water areas and spawn markers this way; whether the original also lists objects,
     // paths or triggers of the name is not known (probe 22).
-    add("ActorList Game::GetActors(const char*)", [this](HostCall& call) -> Value {
-        const std::string name = lower(call.text(0));
-        auto found = std::ranges::find(actor_lists, name);
-        if (found == actor_lists.end()) found = actor_lists.insert(actor_lists.end(), name);
-        const auto index = static_cast<std::uint32_t>(found - actor_lists.begin());
-        return script::Object{actor_list, Handle{actor_list, index, part_generation()}};
+    add("ActorList Game::GetActors(const char*)", [this](HostCall& call) -> Value { return actor_list_of(call.text(0)); });
+    // Constructed from a name, as 33 Data calls do, the list GetActors gives.
+    add("ActorList(const char*)", [this](HostCall& call) -> Value { return actor_list_of(call.text(0)); });
+    add("int ActorList::GetNumActors()", [this](HostCall& call) -> Value {
+        const auto [areas, fires] = listed(call);
+        return static_cast<std::int32_t>(areas.size() + fires.size());
     });
-    add("int ActorList::GetNumActors()", [this](HostCall& call) -> Value { return static_cast<std::int32_t>(listed(call).size()); });
     add("Actor* ActorList::GetActor(int)", [this](HostCall& call) -> Value {
-        const std::vector<std::uint32_t> areas = listed(call);
+        const auto [areas, fires] = listed(call);
         const std::int32_t i = call.integer(0);
-        if (i < 0 || static_cast<std::size_t>(i) >= areas.size()) throw HostError("actor " + std::to_string(i) + " of a list of " + std::to_string(areas.size()));
-        return script::Object{actor, Handle{virtual_object, areas[static_cast<std::size_t>(i)], part_generation()}};
+        const std::size_t count = areas.size() + fires.size();
+        if (i < 0 || static_cast<std::size_t>(i) >= count) throw HostError("actor " + std::to_string(i) + " of a list of " + std::to_string(count));
+        const auto at = static_cast<std::size_t>(i);
+        if (at < areas.size()) return script::Object{actor, Handle{virtual_object, areas[at], part_generation()}};
+        return script::Object{actor, std::get<script::Object>(fire_value({Entity{}, fires[at - areas.size()], true})).handle};
     });
 
     // Decides how a unit reaches the target of a move. This world has no houses to enter or
@@ -1784,8 +1852,11 @@ void Session::State::register_host() {
     add("int Actor::GetID()", [this](HostCall& call) -> Value {
         return static_cast<std::int32_t>(world.registry.get<Identity>(placed_at(std::get<script::Object>(call.self).handle, "the object")).map_id);
     });
+    // A fire object stands where fire_place puts it: d03 asks it of the reactor's.
     add("Vector Actor::GetPosition()", [this](HostCall& call) -> Value {
-        return make_vector(call, world.registry.get<Position>(placed_at(std::get<script::Object>(call.self).handle, "the object")).value);
+        const Handle handle = std::get<script::Object>(call.self).handle;
+        if (handle.type == fire_object) return make_vector(call, fire_place(world, fire_ref_at(handle, "the fire object")));
+        return make_vector(call, world.registry.get<Position>(placed_at(handle, "the object")).value);
     });
     add("int GameObject::GetObjectType()", [this](HostCall& call) -> Value {
         // TYPE_OBJECT, TYPE_HOUSE, TYPE_OPEN_HOUSE, TYPE_VEHICLE and TYPE_PERSON, in the order of Kind.
@@ -2256,6 +2327,225 @@ void Session::State::register_host() {
     // 0 for an object fire has not harmed, this host's own value, then OBS_HALFBURNED and
     // OBS_FULLBURNED (burnt_state).
     add("int GameObject::GetBurningStatus()", [this](HostCall& call) -> Value { return burnt_state(world, self(call)); });
+    // Whether a fire object of an Inhouse Fire burns, or one of another: Data's Extinguish and Cool
+    // ask it for a person in a turntable ladder's basket.
+    add("bool GameObject::IsBurningInside()", [this](HostCall& call) -> Value { return burns_inside(world, self(call), true); });
+    add("bool GameObject::IsBurningOutside()", [this](HostCall& call) -> Value { return burns_inside(world, self(call), false); });
+
+    // Fire objects (fire_alive and the functions after it). By index, an object's fire object in
+    // its prototype's order, past its last failing; by name, as fire_child_named finds it, or a
+    // null FireObject, which missions 7 and 9 test with IsValid.
+    add("FireObject GameObject::GetFireChild(int)", [this](HostCall& call) -> Value {
+        const Entity entity = self(call);
+        const Fire* fire = world.registry.try_get<Fire>(entity);
+        const std::int32_t i = call.integer(0);
+        const std::size_t count = fire ? fire->objects.size() : 0;
+        if (i < 0 || static_cast<std::size_t>(i) >= count) throw HostError(label(world, entity) + " has no fire child " + std::to_string(i) + ": it has " + std::to_string(count));
+        return fire_value({entity, static_cast<std::uint32_t>(i), false});
+    });
+    add("FireObject GameObject::GetFireChild(const char*)", [this](HostCall& call) -> Value {
+        const Entity entity = self(call);
+        const std::optional<std::uint32_t> found = fire_child_named(entity, call.text(0));
+        if (!found) return script::Object{fire_object, {}};
+        return fire_value({entity, *found, false});
+    });
+    // Sets the fire child of that name burning, as Burn sets each (mission 18's plane). An object
+    // without one of that name fails the call.
+    add("void GameObject::SetFireObjectBurning(const char*)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+        const std::optional<std::uint32_t> found = fire_child_named(entity, call.text(0));
+        if (!found) throw HostError(label(world, entity) + " has no fire child named '" + std::string(call.text(0)) + "'");
+        light(world, {entity, *found, false}, "SetFireObjectBurning");
+        return {};
+    });
+    add("FireObject()", [this](HostCall&) -> Value { return script::Object{fire_object, {}}; });
+    // From an actor that is a fire object, the same; from any other, a null FireObject, as the
+    // other wrappers are (probe 7).
+    add("FireObject(Actor*)", [this](HostCall& call) -> Value {
+        const Handle handle = call.handle(0);
+        return script::Object{fire_object, handle.type == fire_object ? handle : Handle{}};
+    });
+    add("bool FireObject::IsBurning()", [this](HostCall& call) -> Value { return fire_at(world, fire_ref_at(std::get<script::Object>(call.self).handle, "the fire object")).burning; });
+    add("void FireObject::Burn()", [this](HostCall& call) -> Value {
+        light(world, fire_ref_at(std::get<script::Object>(call.self).handle, "the fire object"), "Burn");
+        return {};
+    });
+    add("void FireObject::SetActive(bool)", [this](HostCall& call) -> Value {
+        set_fire_active(world, fire_ref_at(std::get<script::Object>(call.self).handle, "the fire object"), call.boolean(0));
+        return {};
+    });
+    add("void FireObject::SetTemperature(float)", [this](HostCall& call) -> Value {
+        const FireRef ref = fire_ref_at(std::get<script::Object>(call.self).handle, "the fire object");
+        const double temperature = call.real(0);
+        if (!(temperature >= 0) || temperature > 1e9) throw HostError("a temperature of " + number(temperature));
+        set_fire_temperature(world, ref, static_cast<float>(temperature));
+        return {};
+    });
+    // A fire object without a material reaches no temperature: 0 (chosen without evidence, probe
+    // 35). Mission 9 asks it of every fire child of its bank.
+    add("float FireObject::GetMaxMaterialTemperature()", [this](HostCall& call) -> Value {
+        const FireObject& fire = fire_at(world, fire_ref_at(std::get<script::Object>(call.self).handle, "the fire object"));
+        return fire.material < 0 ? 0.0f : world.materials[static_cast<std::size_t>(fire.material)].max_temperature;
+    });
+    add("void FireObject::Restart()", [this](HostCall& call) -> Value {
+        restart_fire(world, fire_ref_at(std::get<script::Object>(call.self).handle, "the fire object"));
+        return {};
+    });
+    // The map's own fire objects of a name, compared without case, in the map's order (mission 4
+    // finds its oil so). A null list is empty.
+    add("FireObjectList(const char*)", [this](HostCall& call) -> Value {
+        const std::string name = lower(call.text(0));
+        auto found = std::ranges::find(fire_lists, name);
+        if (found == fire_lists.end()) found = fire_lists.insert(fire_lists.end(), name);
+        const auto index = static_cast<std::uint32_t>(found - fire_lists.begin());
+        return script::Object{fire_object_list, Handle{fire_object_list, index, part_generation()}};
+    });
+    const auto fire_list_of = [this](const HostCall& call) {
+        const Handle handle = std::get<script::Object>(call.self).handle;
+        return handle.type == 0 ? std::vector<std::uint32_t>{} : loose_named(fire_lists.at(handle.index));
+    };
+    add("int FireObjectList::GetNumFireObjects()", [fire_list_of](HostCall& call) -> Value { return static_cast<std::int32_t>(fire_list_of(call).size()); });
+    add("FireObject* FireObjectList::GetFireObject(int)", [this, fire_list_of](HostCall& call) -> Value {
+        const std::vector<std::uint32_t> fires = fire_list_of(call);
+        const std::int32_t i = call.integer(0);
+        if (i < 0 || static_cast<std::size_t>(i) >= fires.size()) throw HostError("fire object " + std::to_string(i) + " of a list of " + std::to_string(fires.size()));
+        return fire_value({Entity{}, fires[static_cast<std::size_t>(i)], true});
+    });
+
+    // The editor manual's mission conditions about fire (section 19): houses and objects burning
+    // now, those fully burnt (OBS_FULLBURNED), and vehicles destroyed, which it calls exploded.
+    // Houses are houses and open houses; objects are the other placed objects, not persons or
+    // vehicles. Names compare without case. The manual's other counters, of persons, are not
+    // implemented and fail the call (chosen without evidence, probe 35).
+    add("int Mission::GetCounter(const char*)", [this](HostCall& call) -> Value {
+        const std::string name = lower(call.text(0));
+        const auto house = [](Kind of) { return of == Kind::house || of == Kind::open_house; };
+        std::int32_t count = 0;
+        for (const Entity entity : world.spawned) {
+            const Kind of = kind(entity);
+            if (name == "burning houses") count += house(of) && burns(world, entity);
+            else if (name == "burnt houses") count += house(of) && burnt_state(world, entity) == 2;
+            else if (name == "burning objects") count += of == Kind::object && burns(world, entity);
+            else if (name == "burnt objects") count += of == Kind::object && burnt_state(world, entity) == 2;
+            else if (name == "burnt vehicles") count += of == Kind::vehicle && world.registry.all_of<Cabin>(entity) && world.registry.get<Cabin>(entity).destroyed;
+            else throw HostError("the counter '" + std::string(call.text(0)) + "' is not implemented: only those of burning and burnt houses, objects and vehicles are");
+        }
+        return count;
+    });
+    // How many objects of a list burn now; one deleted since the list was made does not.
+    add("int GameObjectList::GetNumBurningObjects()", [this](HostCall& call) -> Value {
+        const Handle handle = std::get<script::Object>(call.self).handle;
+        std::int32_t count = 0;
+        if (handle.type == 0) return count;
+        for (const Handle& member : object_lists.at(handle.index)) count += host.alive(member) && burns(world, entity_of(member));
+        return count;
+    });
+    // Whether an object that burns stands, by its origin, where a virtual object of that name
+    // applies (covers), or a fire object of the map's own burns there (chosen without evidence,
+    // probe 35). BH and South Central call it; on a map without virtual objects nothing is in one.
+    add("bool Game::IsBurningObjectInVirtualObject(const char*)", [this](HostCall& call) -> Value {
+        const std::string name = lower(call.text(0));
+        if (!world.navigation) return false;
+        const auto in_area = [&](Vec3 point) {
+            return std::ranges::any_of(world.navigation->areas, [&](const Area& area) { return lower(area.name) == name && covers(area, point); });
+        };
+        for (const Entity entity : world.spawned) {
+            if (burns(world, entity) && in_area(world.registry.get<Position>(entity).value)) return true;
+        }
+        return std::ranges::any_of(world.loose_fires, [&](const auto& loose) { return loose.second.burning && in_area(loose.second.offset); });
+    });
+
+    // Explosions, destruction and energy. Explode acts at once (explode); Destroy, Damage and
+    // SetEnergy are a vehicle's (set_energy): mission 8 damages a vehicle by a third of its maximum
+    // energy and then asks IsDestroyed, so a vehicle without energy is destroyed.
+    add("void GameObject::Explode()", [this](HostCall& call) -> Value {
+        explode(world, placed_at(std::get<script::Object>(call.self).handle, "the object"), "Explode");
+        return {};
+    });
+    add("void Vehicle::Destroy()", [this](HostCall& call) -> Value {
+        destroy_vehicle(world, vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle"), "Destroy");
+        return {};
+    });
+    add("void Vehicle::Damage(float)", [this](HostCall& call) -> Value {
+        const Entity entity = vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle");
+        const double damage = call.real(0);
+        if (!(damage >= 0) || damage > 1e9) throw HostError("damage of " + number(damage));
+        const Cabin& cabin = world.registry.get<Cabin>(entity);
+        if (cabin.destroyed) {
+            note(world, "damage " + label(world, entity) + " by " + number(damage) + ": it is destroyed already");
+            return {};
+        }
+        const double left = static_cast<double>(cabin.energy) - damage;
+        set_energy(world, entity, left > 0 ? static_cast<float>(left) : 0.0f, "Damage " + number(damage));
+        return {};
+    });
+    add("void Vehicle::SetEnergy(float)", [this](HostCall& call) -> Value {
+        const Entity entity = vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle");
+        const double energy = call.real(0);
+        const float maximum = world.registry.get<Cabin>(entity).max_energy;
+        if (!(energy >= 0) || energy > maximum) throw HostError("an energy of " + number(energy) + " for " + label(world, entity) + ", whose maximum is " + number(maximum));
+        set_energy(world, entity, static_cast<float>(energy), "SetEnergy");
+        return {};
+    });
+
+    // Injury at run time (injure, hurt, kill). INJUREREASON_ values are this host's own, and only
+    // name the reason in the trace. Injure's bool, which missions 1, 9 and 20 pass, is printed;
+    // its meaning is unknown. With an amount, as mission 17 passes 250 (its comment reads a
+    // quarter of the maximum life), what the amount does is not established, so it fails.
+    const auto reason_of = [](std::int32_t value) -> std::string {
+        if (value < 0 || value >= static_cast<std::int32_t>(std::size(injure_reasons))) throw HostError("injury reason " + std::to_string(value) + " is not an INJUREREASON_* constant");
+        return injure_reasons[value];
+    };
+    const auto person_of_self = [this](const HostCall& call) {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the person");
+        if (!world.registry.all_of<Traits>(entity)) throw HostError(label(world, entity) + " is not a person");
+        return entity;
+    };
+    add("void Person::Injure(int)", [this, reason_of, person_of_self](HostCall& call) -> Value {
+        injure(world, person_of_self(call), "Injure " + reason_of(call.integer(0)));
+        return {};
+    });
+    add("void Person::Injure(int, bool)", [this, reason_of, person_of_self](HostCall& call) -> Value {
+        injure(world, person_of_self(call), "Injure " + reason_of(call.integer(0)) + (call.boolean(1) ? ", true" : ", false"));
+        return {};
+    });
+    add("void Person::Injure(int, float)", [reason_of](HostCall& call) -> Value {
+        reason_of(call.integer(0));
+        throw HostError("Injure with an amount, " + number(call.real(1)) + ", is not implemented: what the amount does is not established");
+    });
+    // mission 8 hurts persons by a third of their maximum health and then asks IsInjured.
+    add("void Person::Hurt(int, float)", [this, reason_of, person_of_self](HostCall& call) -> Value {
+        const Entity entity = person_of_self(call);
+        const std::string reason = reason_of(call.integer(0));
+        const double amount = call.real(1);
+        if (!(amount >= 0) || amount > 1e9) throw HostError("hurting by " + number(amount));
+        hurt(world, entity, static_cast<float>(amount), "Hurt " + reason);
+        return {};
+    });
+    add("void Person::Kill()", [this, person_of_self](HostCall& call) -> Value {
+        kill(world, person_of_self(call), "Kill");
+        return {};
+    });
+    add("void Person::Kill(int)", [this, reason_of, person_of_self](HostCall& call) -> Value {
+        kill(world, person_of_self(call), "Kill " + reason_of(call.integer(0)));
+        return {};
+    });
+    // Kept per reason; fire's is read by the fire step (World's Traits).
+    add("void Person::SetResistance(int, float)", [this, reason_of, person_of_self](HostCall& call) -> Value {
+        const Entity entity = person_of_self(call);
+        const std::int32_t reason = call.integer(0);
+        const std::string name = reason_of(reason);
+        const double value = call.real(1);
+        if (!(value >= 0) || value > 1e12) throw HostError("a resistance of " + number(value));
+        touch(world, entity);
+        changed(world);
+        Traits& traits = world.registry.get<Traits>(entity);
+        traits.resistance[static_cast<std::size_t>(reason)] = static_cast<float>(value);
+        traits.resistance_set = static_cast<std::uint8_t>(traits.resistance_set | (1u << reason));
+        world.fire_idle = false;
+        note(world, "resistance of " + label(world, entity) + " to " + name + " set to " + number(value));
+        return {};
+    });
     // A vehicle's energy and its maximum as the map stores them, 0 once heat destroyed it.
     add("bool Vehicle::IsDestroyed()", [this](HostCall& call) -> Value { return world.registry.get<Cabin>(vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle")).destroyed; });
     add("float Vehicle::GetEnergy()", [this](HostCall& call) -> Value { return world.registry.get<Cabin>(vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle")).energy; });
@@ -2681,7 +2971,7 @@ void Session::State::tick() {
     world.fires.total += fire_cost;
     world.fires.worst = std::max(world.fires.worst, fire_cost);
     for (const FireEvent& event : events) {
-        constexpr const char* callbacks[]{"OnStartBurning", "OnStopBurning", "OnExplode"};
+        constexpr const char* callbacks[]{"OnStartBurning", "OnStopBurning", "OnExplode", "OnObjectFullburned"};
         tell(callbacks[static_cast<int>(event.what)], event.entity);
     }
     check_triggers(world, [this](const std::string& trigger, Entity entity) { entered(trigger, entity); });
@@ -2864,6 +3154,12 @@ std::string Session::State::target(const Handle& handle) const {
     if (handle.type == mission_script) return "mission " + std::to_string(handle.index);
     if (handle.type == virtual_object) return "area " + std::to_string(handle.index);
     if (handle.type == actor_list) return "actor list '" + actor_lists[handle.index] + "'";
+    if (handle.type == fire_object_list) return "fire object list '" + fire_lists[handle.index] + "'";
+    if (handle.type == fire_object) {
+        const FireRef& ref = fire_refs[handle.index];
+        if (ref.loose) return "map fire object " + std::to_string(ref.index);
+        return "fire object " + std::to_string(ref.index) + " of spawn " + std::to_string(world.registry.get<Identity>(ref.entity).spawn);
+    }
     if (handle.type == person_list || handle.type == object_list) {
         std::string list = handle.type == person_list ? "person list [" : "object list [";
         for (const Handle& member : (handle.type == person_list ? person_lists : object_lists)[handle.index]) list += (list.ends_with("[") ? "" : " ") + target(member);
@@ -2916,6 +3212,11 @@ std::string Session::capture() const {
         if (registry.all_of<Selectable>(entity)) out += " selectable";
         if (const auto* traits = registry.try_get<Traits>(entity); traits && traits->role >= 0) out += " role " + std::to_string(traits->role);
         if (const auto* traits = registry.try_get<Traits>(entity); traits && traits->tool != Tool::none) out += " tool " + std::to_string(static_cast<int>(traits->tool));
+        if (const auto* traits = registry.try_get<Traits>(entity)) {
+            for (std::size_t i = 0; i < traits->resistance.size(); ++i) {
+                if (traits->resistance_set & (1u << i)) out += " resistance " + std::to_string(i) + " " + bits(traits->resistance[i]);
+            }
+        }
         if (const auto* flags = registry.try_get<Flags>(entity)) out += " flags " + std::string(hex(flags->bits));
         if (const auto* faces = registry.try_get<Faces>(entity)) out += " facing " + bits(faces->value[0]) + " " + bits(faces->value[1]);
         if (const auto* inside = registry.try_get<Inside>(entity)) out += " inside " + spawn_of(inside->vehicle) + (inside->transport ? " transport" : " passenger");

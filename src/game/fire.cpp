@@ -31,12 +31,33 @@ std::string seconds_of(std::int64_t ms) {
     return text;
 }
 
-// Where a fire object of an entity stands: the entity's position and the offset turned at load.
+// Where a fire object of an entity stands: the entity's position and the offset turned at load,
+// turned again about z by as much as the entity has turned since, if it has a facing that differs
+// from the one its fire objects were placed at. Facings are unit vectors, so the turn's cosine
+// and sine are their dot and cross products.
 Vec3 place_of(const World& world, Entity entity, const FireObject& fire) {
     const Vec3 at = world.registry.get<Position>(entity).value;
+    std::array<double, 3> offset{fire.offset[0], fire.offset[1], fire.offset[2]};
+    const Faces* faces = world.registry.try_get<Faces>(entity);
+    const Facing placed = world.registry.get<Fire>(entity).facing;
+    if (faces && faces->value != placed) {
+        const double c1 = placed[0], s1 = placed[1], c2 = faces->value[0], s2 = faces->value[1];
+        const double cc = c2 * c1;
+        const double ss = s2 * s1;
+        const double cosine = cc + ss;
+        const double sc = s2 * c1;
+        const double cs = c2 * s1;
+        const double sine = sc - cs;
+        const double xc = offset[0] * cosine;
+        const double ys = offset[1] * sine;
+        const double xs = offset[0] * sine;
+        const double yc = offset[1] * cosine;
+        offset[0] = xc - ys;
+        offset[1] = xs + yc;
+    }
     Vec3 out{};
     for (std::size_t i = 0; i < 3; ++i) {
-        const double sum = static_cast<double>(at[i]) + static_cast<double>(fire.offset[i]);
+        const double sum = static_cast<double>(at[i]) + offset[i];
         out[i] = static_cast<float>(sum);
     }
     return out;
@@ -182,7 +203,37 @@ void blaze(World& world, FireObject& fire, double water, std::int64_t step_ms, c
     note(world, "burn out " + who(fire) + " after " + seconds_of(fire.burnt_ms) + " s");
 }
 
-bool can_burn(const FireObject& fire) { return fire.material >= 0 && !fire.out; }
+bool can_burn(const FireObject& fire) { return fire.material >= 0 && !fire.out && fire.active; }
+
+// A fire object a script changes, kept for the undo of its callback first.
+FireObject& editable(World& world, const FireRef& ref) {
+    changed(world);
+    world.fire_idle = false;
+    if (ref.loose) {
+        touch_loose_fires(world);
+        return world.loose_fires[ref.index].second;
+    }
+    touch(world, ref.entity);
+    return world.registry.get<Fire>(ref.entity).objects[ref.index];
+}
+
+Who who_of(const World& world, const FireRef& ref) {
+    return ref.loose ? Who{world, Entity{}, &world.loose_fires[ref.index].first} : Who{world, ref.entity, nullptr};
+}
+
+// A fire object in a trace, also one without a material.
+std::string named(const World& world, const FireRef& ref) {
+    const FireObject& fire = fire_at(world, ref);
+    if (fire.material >= 0) return who_of(world, ref)(fire);
+    if (ref.loose) return "fire object " + std::to_string(fire.id) + " '" + world.loose_fires[ref.index].first + "' (no material)";
+    return label(world, ref.entity) + " fire " + std::to_string(fire.id) + " (no material)";
+}
+
+void put_out(World& world, FireObject& fire) {
+    fire.burning = false;
+    fire.temperature = 0;
+    fire.energy = 0;
+}
 }
 
 std::int32_t material_index(const World& world, std::string_view name) {
@@ -198,6 +249,7 @@ Fire make_fire(const World& world, const std::vector<content::FireChild>& childr
         object.material = material_index(world, child.material);
         object.inner = child.inner_radius;
         object.outer = child.outer_radius;
+        object.inhouse = child.inhouse;
         // Rows applied to columns, as the renderer places a model.
         for (std::size_t row = 0; row < 3; ++row) {
             double sum = 0;
@@ -209,6 +261,7 @@ Fire make_fire(const World& world, const std::vector<content::FireChild>& childr
         }
         fire.objects.push_back(object);
     }
+    fire.facing = facing_of(rotation);
     return fire;
 }
 
@@ -275,6 +328,179 @@ std::int32_t burnt_state(const World& world, Entity entity) {
 std::size_t active_fires(const World& world, Entity entity) {
     const Fire* fire = world.registry.try_get<Fire>(entity);
     return fire ? static_cast<std::size_t>(std::ranges::count_if(fire->objects, can_burn)) : 0;
+}
+
+bool burns_inside(const World& world, Entity entity, bool inside) {
+    const Fire* fire = world.registry.try_get<Fire>(entity);
+    return fire && std::ranges::any_of(fire->objects, [&](const FireObject& object) { return object.burning && object.inhouse == inside; });
+}
+
+bool fire_alive(const World& world, const FireRef& ref) {
+    if (ref.loose) return ref.index < world.loose_fires.size();
+    if (!alive(world, ref.entity)) return false;
+    const Fire* fire = world.registry.try_get<Fire>(ref.entity);
+    return fire && ref.index < fire->objects.size();
+}
+
+const FireObject& fire_at(const World& world, const FireRef& ref) {
+    if (ref.loose) return world.loose_fires[ref.index].second;
+    return world.registry.get<Fire>(ref.entity).objects[ref.index];
+}
+
+Vec3 fire_place(const World& world, const FireRef& ref) {
+    if (ref.loose) return world.loose_fires[ref.index].second.offset;
+    return place_of(world, ref.entity, fire_at(world, ref));
+}
+
+void touch_loose_fires(World& world) {
+    if (world.journal && !world.journal->loose_fires) world.journal->loose_fires = world.loose_fires;
+}
+
+bool light(World& world, const FireRef& ref, std::string_view how) {
+    const FireObject& fire = fire_at(world, ref);
+    std::string why;
+    if (fire.material < 0) why = "it has no material";
+    else if (!fire.active) why = "it is switched off";
+    else if (fire.out) why = "it has burnt out";
+    else if (fire.burning) why = "it burns already";
+    if (!why.empty()) {
+        note(world, std::string(how) + " " + named(world, ref) + ": " + why);
+        return false;
+    }
+    FireObject& lit = editable(world, ref);
+    lit.burning = true;
+    lit.temperature = 0;
+    note(world, "ignite " + who_of(world, ref)(lit) + ": " + std::string(how));
+    return true;
+}
+
+void set_fire_active(World& world, const FireRef& ref, bool active) {
+    FireObject& fire = editable(world, ref);
+    const std::string name = named(world, ref);
+    if (fire.active == active) {
+        note(world, "switch " + name + (active ? " on: it is on" : " off: it is off"));
+        return;
+    }
+    fire.active = active;
+    if (active) {
+        note(world, "switch " + name + " on");
+        return;
+    }
+    const bool was_burning = fire.burning;
+    put_out(world, fire);
+    note(world, "switch " + name + " off" + (was_burning ? ", which puts it out after " + seconds_of(fire.burnt_ms) + " s burning" : ""));
+}
+
+void set_fire_temperature(World& world, const FireRef& ref, float temperature) {
+    const FireObject& fire = fire_at(world, ref);
+    if (!fire.burning) {
+        note(world, "temperature of " + named(world, ref) + " not set to " + amount(temperature) + ": it does not burn");
+        return;
+    }
+    const float maximum = world.materials[static_cast<std::size_t>(fire.material)].max_temperature;
+    FireObject& set = editable(world, ref);
+    set.temperature = temperature < maximum ? temperature : maximum;
+    note(world, "temperature of " + who_of(world, ref)(set) + " set to " + amount(set.temperature) + (temperature > maximum ? ", its material's maximum" : ""));
+}
+
+void restart_fire(World& world, const FireRef& ref) {
+    FireObject& fire = editable(world, ref);
+    put_out(world, fire);
+    fire.out = false;
+    fire.burnt_ms = 0;
+    note(world, "restart " + named(world, ref));
+}
+
+void destroy_vehicle(World& world, Entity vehicle, std::string_view why) {
+    if (world.registry.get<Cabin>(vehicle).destroyed) {
+        note(world, "destroy " + label(world, vehicle) + " (" + std::string(why) + "): it is destroyed already");
+        return;
+    }
+    touch(world, vehicle);
+    changed(world);
+    Cabin& cabin = world.registry.get<Cabin>(vehicle);
+    cabin.destroyed = true;
+    cabin.energy = 0;
+    if (Heat* heat = world.registry.try_get<Heat>(vehicle)) heat->energy = 0;
+    note(world, "destroy " + label(world, vehicle) + ": " + std::string(why));
+}
+
+void set_energy(World& world, Entity vehicle, float energy, std::string_view why) {
+    touch(world, vehicle);
+    changed(world);
+    Cabin& cabin = world.registry.get<Cabin>(vehicle);
+    const float before = cabin.energy;
+    cabin.energy = energy < cabin.max_energy ? energy : cabin.max_energy;
+    if (cabin.energy < 0) cabin.energy = 0;
+    note(world, "energy of " + label(world, vehicle) + " " + amount(before) + " to " + amount(cabin.energy) + " (" + std::string(why) + ")" +
+                    (cabin.destroyed ? ": it is destroyed and stays so" : ""));
+    if (cabin.energy <= 0 && !cabin.destroyed) destroy_vehicle(world, vehicle, "no energy is left");
+}
+
+void explode(World& world, Entity entity, std::string_view how) {
+    note(world, "explode " + label(world, entity) + " (" + std::string(how) + "): the blast is not simulated");
+    if (world.registry.get<Identity>(entity).kind == Kind::vehicle && world.registry.all_of<Cabin>(entity)) {
+        destroy_vehicle(world, entity, "it exploded");
+        return;
+    }
+    const Fire* fire = world.registry.try_get<Fire>(entity);
+    bool any = false;
+    for (std::size_t i = 0; fire && i < fire->objects.size(); ++i) {
+        const FireObject& object = fire->objects[i];
+        if (!can_burn(object) || !world.materials[static_cast<std::size_t>(object.material)].explode) continue;
+        FireObject& blown = editable(world, {entity, static_cast<std::uint32_t>(i), false});
+        put_out(world, blown);
+        blown.out = true;
+        note(world, "explode " + Who{world, entity, nullptr}(blown) + ": it is out");
+        any = true;
+        fire = world.registry.try_get<Fire>(entity);
+    }
+    if (!any) note(world, "explode " + label(world, entity) + ": nothing of it explodes");
+}
+
+void injure(World& world, Entity person, std::string_view why) {
+    const Traits& traits = world.registry.get<Traits>(person);
+    if (traits.dead || traits.injured) {
+        note(world, "injure " + label(world, person) + " (" + std::string(why) + "): it is " + (traits.dead ? "dead" : "injured") + " already");
+        return;
+    }
+    touch(world, person);
+    changed(world);
+    Traits& hurt_now = world.registry.get<Traits>(person);
+    hurt_now.injured = true;
+    hurt_now.health = 0;
+    if (hurt_now.drain <= 0) hurt_now.drain = world.fire_drain;
+    note(world, "injure " + label(world, person) + " (" + std::string(why) + "), losing " + amount(hurt_now.drain) + " life a second");
+}
+
+void hurt(World& world, Entity person, float health, std::string_view why) {
+    const Traits& traits = world.registry.get<Traits>(person);
+    if (traits.dead || traits.injured) {
+        note(world, "hurt " + label(world, person) + " by " + amount(health) + " (" + std::string(why) + "): it is " + (traits.dead ? "dead" : "injured") + " already");
+        return;
+    }
+    touch(world, person);
+    changed(world);
+    Traits& hurt_now = world.registry.get<Traits>(person);
+    const double left = static_cast<double>(hurt_now.health) - health;
+    hurt_now.health = left > 0 ? static_cast<float>(left) : 0.0f;
+    note(world, "hurt " + label(world, person) + " by " + amount(health) + " (" + std::string(why) + "): health " + amount(hurt_now.health));
+    if (hurt_now.health <= 0) injure(world, person, "no health is left");
+}
+
+void kill(World& world, Entity person, std::string_view why) {
+    if (world.registry.get<Traits>(person).dead) {
+        note(world, "kill " + label(world, person) + " (" + std::string(why) + "): it is dead already");
+        return;
+    }
+    touch(world, person);
+    changed(world);
+    Traits& traits = world.registry.get<Traits>(person);
+    traits.dead = true;
+    traits.injured = true;
+    traits.life = 0;
+    traits.health = 0;
+    note(world, "die " + label(world, person) + " (" + std::string(why) + ")");
 }
 
 Vec3 fire_point(const World& world, Entity target, bool flame, Vec3 near) {
@@ -454,6 +680,9 @@ std::vector<FireEvent> fire_step(World& world) {
                 fire->reported = now;
                 events.push_back({entity, now ? FireEvent::What::starts : FireEvent::What::stops});
             }
+            const bool full = burnt_state(world, entity) == 2;
+            if (full && !fire->fullburned) events.push_back({entity, FireEvent::What::fullburned});
+            fire->fullburned = full;
         }
         Heat* heat = world.registry.try_get<Heat>(entity);
         if (!heat || field.sources.empty() || world.registry.all_of<Inside>(entity)) {
@@ -468,14 +697,17 @@ std::vector<FireEvent> fire_step(World& world) {
             continue;
         }
         const content::Material& material = world.materials[static_cast<std::size_t>(heat->material)];
-        const auto [received, beyond] = feel(field, world.registry.get<Position>(entity).value, material.resistance, nullptr);
-        if (Traits* traits = world.registry.try_get<Traits>(entity)) {
+        Traits* traits = world.registry.try_get<Traits>(entity);
+        double resistance = material.resistance;
+        if (traits && (traits->resistance_set & (1u << injure_fire)) && traits->resistance[injure_fire] > resistance) resistance = traits->resistance[injure_fire];
+        const auto [received, beyond] = feel(field, world.registry.get<Position>(entity).value, resistance, nullptr);
+        if (traits) {
             if (beyond <= 0 || traits->dead) continue;
             if (!traits->injured) {
                 traits->injured = true;
                 traits->health = 0;
                 if (traits->drain <= 0) traits->drain = world.fire_drain;
-                note(world, "injure " + label(world, entity) + " by fire, " + amount(beyond) + " a second beyond its resistance " + amount(material.resistance));
+                note(world, "injure " + label(world, entity) + " by fire, " + amount(beyond) + " a second beyond its resistance " + amount(resistance));
             }
             const double lost = beyond * dt;
             const double life = static_cast<double>(traits->life) - lost;
@@ -499,11 +731,7 @@ std::vector<FireEvent> fire_step(World& world) {
         heat->energy = energy > 0 ? static_cast<float>(energy) : 0.0f;
         active = active || heat->energy > 0;
         if (heat->energy < material.combustion) continue;
-        cabin->destroyed = true;
-        cabin->energy = 0;
-        heat->energy = 0;
-        note(world, "destroy " + label(world, entity) + ": its material " + material.name + " reached combustion " + amount(material.combustion) +
-                        (material.explode ? "; the explosion is not simulated" : ""));
+        destroy_vehicle(world, entity, "its material " + material.name + " reached combustion " + amount(material.combustion) + (material.explode ? "; the explosion is not simulated" : ""));
         if (material.explode) events.push_back({entity, FireEvent::What::explodes});
     }
     for (auto& [name, object] : world.loose_fires) {

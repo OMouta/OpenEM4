@@ -1831,6 +1831,7 @@ std::size_t rollback(World& world) {
         world.terrains = std::move(*journal.terrains);
         ++world.topology;
     }
+    if (journal.loose_fires) world.loose_fires = std::move(*journal.loose_fires);
     return journal.changes;
 }
 }

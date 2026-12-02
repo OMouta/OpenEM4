@@ -5547,12 +5547,15 @@ constexpr std::string_view fire_materials = R"(<Materials>
 </Materials>
 )";
 
-// A fire child as these tests write one: ID, place in the model, inner and outer radius, material.
+// A fire child as these tests write one: ID, place in the model, inner and outer radius, material,
+// name and whether it is an Inhouse Fire.
 struct TestFire {
     std::int32_t id;
     std::array<float, 3> at;
     float inner, outer;
     std::string material;
+    std::string name = "FireObject";
+    bool inhouse = false;
 };
 
 // A prototype file with fire children under Children, integer attributes and a Material on its
@@ -5596,14 +5599,14 @@ std::string fire_file(std::string_view logical, const std::vector<TestFire>& fir
             open("FireChild", 0);
             u32(10);
             integer("ID", fire.id);
-            string("Name", "FireObject");
+            string("Name", fire.name);
             real("PosX", fire.at[0]);
             real("PosY", fire.at[1]);
             real("PosZ", fire.at[2]);
             real("InnerRadius", fire.inner);
             real("OuterRadius", fire.outer);
             string("Material", fire.material);
-            integer("Inhouse", 0);
+            integer("Inhouse", fire.inhouse ? 1 : 0);
             integer("Unlink", 0);
         }
         u32(0);
@@ -6024,6 +6027,376 @@ TEST_CASE("A fire the map sets burning burns from the start unheard by the missi
     const std::size_t dry = capture.find("  fire 7 energy ");
     REQUIRE(dry != std::string::npos);
     CHECK(capture.substr(dry, capture.find('\n', dry) - dry) == "  fire 7 energy 44778000 temperature 00000000 burnt 0");
+}
+
+namespace {
+// Written for these tests: what scripts do to single fire objects, the map's own among them, and
+// to vehicles and persons, and a mission that hears of objects fully burnt.
+constexpr std::string_view fire_object_orders = R"(
+bool gValid;
+bool gNamed;
+int gOil;
+int gActors;
+bool gOilBurning;
+float gX;
+float gY;
+float gMax;
+int gBurningHouses;
+int gBurningObjects;
+int gBurntHouses;
+int gBurntObjects;
+int gBurntVehicles;
+int gListBurning;
+bool gInside;
+bool gOutside;
+bool gDestroyed;
+bool gInjured;
+bool gDead;
+object SwitchOff : CommandScript
+{
+	SwitchOff() { SetValidTargets(ACTOR_OBJECT | ACTOR_HOUSE); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		GameObject o(Target);
+		FireObject f = o.GetFireChild("burning");
+		f.SetActive(false);
+		gNamed = f.IsValid();
+		gValid = o.GetFireChild("nothing").IsValid();
+	}
+};
+object SwitchOn : CommandScript { SwitchOn() { SetValidTargets(ACTOR_OBJECT); } void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject o(Target); o.GetFireChild("Burning").SetActive(true); } };
+object LightSecond : CommandScript
+{
+	LightSecond() { SetValidTargets(ACTOR_OBJECT); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		GameObject o(Target);
+		FireObject f = o.GetFireChild(1);
+		f.Burn();
+		gMax = f.GetMaxMaterialTemperature();
+		f.SetTemperature(f.GetMaxMaterialTemperature());
+	}
+};
+object RestartFirst : CommandScript { RestartFirst() { SetValidTargets(ACTOR_OBJECT); } void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject o(Target); FireObject f = o.GetFireChild(0); f.Restart(); } };
+object LightOil : CommandScript
+{
+	LightOil() { SetValidTargets(ACTOR_FLOOR | ACTOR_OBJECT); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		FireObjectList l("Oil");
+		gOil = l.GetNumFireObjects();
+		FireObject f = *l.GetFireObject(0);
+		f.Burn();
+		f.SetTemperature(5000.f);
+	}
+};
+object FindOil : CommandScript
+{
+	FindOil() { SetValidTargets(ACTOR_FLOOR | ACTOR_OBJECT); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		ActorList a("OIL");
+		gActors = a.GetNumActors();
+		FireObject f(a.GetActor(0));
+		gOilBurning = f.IsBurning();
+		Vector p = f.GetPosition();
+		gX = p.x;
+		gY = p.y;
+	}
+};
+object SwitchBadly : CommandScript
+{
+	SwitchBadly() { SetValidTargets(ACTOR_OBJECT); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		GameObject o(Target);
+		o.GetFireChild(0).SetActive(false);
+		o.GetFireChild(1).Restart();
+		FireObjectList l("oil");
+		FireObject f = *l.GetFireObject(0);
+		f.SetTemperature(10.f);
+		f.Restart();
+		Caller->PushActionFly(ACTION_APPEND);
+	}
+};
+object LightInside : CommandScript { LightInside() { SetValidTargets(ACTOR_HOUSE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject o(Target); o.SetFireObjectBurning("Inside"); } };
+object LightNothing : CommandScript { LightNothing() { SetValidTargets(ACTOR_HOUSE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject o(Target); o.SetFireObjectBurning("Cellar"); } };
+object AskWhere : CommandScript { AskWhere() { SetValidTargets(ACTOR_HOUSE | ACTOR_OBJECT); } void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject o(Target); gInside = o.IsBurningInside(); gOutside = o.IsBurningOutside(); } };
+object Count : CommandScript
+{
+	Count() { SetValidTargets(ACTOR_FLOOR | ACTOR_OBJECT | ACTOR_HOUSE | ACTOR_VEHICLE); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		gBurningHouses = Mission::GetCounter("Burning Houses");
+		gBurningObjects = Mission::GetCounter("Burning Objects");
+		gBurntHouses = Mission::GetCounter("Burnt Houses");
+		gBurntObjects = Mission::GetCounter("Burnt Objects");
+		gBurntVehicles = Mission::GetCounter("Burnt Vehicles");
+		GameObjectList l = Game::GetSelectedGameObjects();
+		gListBurning = l.GetNumBurningObjects();
+	}
+};
+object CountInjured : CommandScript { CountInjured() { SetValidTargets(ACTOR_FLOOR | ACTOR_OBJECT); } void PushActions(GameObject *Caller, Actor *Target, int childID) { gBurntHouses = Mission::GetCounter("Injured Persons"); } };
+object InArea : CommandScript { InArea() { SetValidTargets(ACTOR_FLOOR | ACTOR_HOUSE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { gInside = Game::IsBurningObjectInVirtualObject("yard"); gOutside = Game::IsBurningObjectInVirtualObject("Elsewhere"); } };
+object Wreck : CommandScript { Wreck() { SetValidTargets(ACTOR_VEHICLE | ACTOR_OBJECT); } void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject o(Target); o.Explode(); } };
+object Smash : CommandScript { Smash() { SetValidTargets(ACTOR_VEHICLE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Vehicle v(Target); v.Destroy(); gDestroyed = v.IsDestroyed(); } };
+object Dent : CommandScript { Dent() { SetValidTargets(ACTOR_VEHICLE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Vehicle v(Target); v.Damage(v.GetMaxEnergy() * 0.34f); gDestroyed = v.IsDestroyed(); } };
+object Drain : CommandScript { Drain() { SetValidTargets(ACTOR_VEHICLE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Vehicle v(Target); v.SetEnergy(v.GetEnergy()); v.SetEnergy(0.f); gDestroyed = v.IsDestroyed(); } };
+object Overfill : CommandScript { Overfill() { SetValidTargets(ACTOR_VEHICLE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Vehicle v(Target); v.SetEnergy(v.GetMaxEnergy() + 1.f); } };
+object Shoot : CommandScript { Shoot() { SetValidTargets(ACTOR_PERSON); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Person p(Target); p.Injure(INJUREREASON_SHOT); gInjured = p.IsInjured(); } };
+object Fall : CommandScript { Fall() { SetValidTargets(ACTOR_PERSON); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Person p(Target); p.Injure(INJUREREASON_ENERGY, false); } };
+object Crush : CommandScript { Crush() { SetValidTargets(ACTOR_PERSON); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Person p(Target); p.Injure(INJUREREASON_ENERGY, 250.0f); } };
+object Bruise : CommandScript { Bruise() { SetValidTargets(ACTOR_PERSON); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Person p(Target); p.Hurt(INJUREREASON_ENERGY, p.GetMaxHealth() * 0.34f); gInjured = p.IsInjured(); } };
+object Slay : CommandScript { Slay() { SetValidTargets(ACTOR_PERSON); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Person p(Target); p.Kill(); gDead = p.IsDead(); } };
+object Shield : CommandScript { Shield() { SetValidTargets(ACTOR_PERSON); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Person p(Target); p.SetResistance(INJUREREASON_FIRE, 300.f); } };
+object FaceNorth : CommandScript { FaceNorth() { SetValidTargets(ACTOR_VEHICLE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Vector at = Caller->GetPosition(); Caller->PushActionTurnTo(ACTION_NEWLIST, Vector(at.x, at.y + 500.f, at.z)); } };
+object FindTank : CommandScript
+{
+	FindTank() { SetValidTargets(ACTOR_VEHICLE); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		GameObject o(Target);
+		Vector p = o.GetFireChild("tank").GetPosition();
+		gX = p.x;
+		gY = p.y;
+	}
+};
+)";
+
+constexpr std::string_view fullburn_mission = R"(
+int gFull;
+object FireLog : MissionScript
+{
+	FireLog() {}
+	bool OnStartBurning(GameObject *Obj) { return true; }
+	bool OnStopBurning(GameObject *Obj) { return true; }
+	void OnObjectFullburned(GameObject *Obj) { gFull = Obj->GetID(); }
+};
+)";
+
+// The fire materials, Blast besides, which explodes, and the prototypes these tests place: a pipe
+// of two fire objects named as mission 12's are, a hut with an Inhouse Fire and one outside, and a
+// van whose fire object stands 100 ahead of it.
+void prepare_fire_objects(const Root& root) {
+    prepare_fire(root);
+    root.write("Game/Command/fireobjects.script", fire_object_orders);
+    root.write("Game/Mission/firelog.script", fullburn_mission);
+    std::string materials(fire_materials);
+    materials.insert(materials.find("</Materials>"),
+                     "<material name=\"Blast\" combustion=\"50.00\" maxtemp=\"900.00\" burntime=\"1.00\" chargetime=\"1.00\" cooling=\"0.00\" heatres=\"0.00\" force=\"300.00\" "
+                     "forceradius=\"200.00\" explode=\"1\" />\n");
+    put(root, "Specs/materials.xml", materials);
+    put(root, "Prototypes/pipe.e4p", fire_file("mod:Prototypes/pipe.e4p", {{21, {-100, 0, 0}, 10, 50, "Straw", "Exploding"}, {22, {100, 0, 0}, 10, 50, "Straw", "Burning"}}));
+    put(root, "Prototypes/bomb.e4p", fire_file("mod:Prototypes/bomb.e4p", {{23, {0, 0, 0}, 10, 50, "Blast", "Charge"}, {24, {0, 0, 0}, 10, 50, "Straw", "Wick"}}));
+    put(root, "Prototypes/hut.e4p", fire_file("mod:Prototypes/hut.e4p", {{31, {0, 0, 0}, 10, 50, "Straw", "Inside", true}, {32, {0, 100, 0}, 10, 50, "Dry", "Roof"}}));
+    put(root, "Prototypes/van.e4p", fire_file("mod:Prototypes/van.e4p", {{41, {100, 0, 0}, 10, 50, "Straw", "Tank"}}, {{"TaskType", 7}}, "Tank"));
+}
+
+// A map fire object as the map places one alone.
+content::E4mFireObject loose_fire(std::uint32_t id, std::string name, std::array<float, 3> at) {
+    return content::E4mFireObject{id, std::move(name), at, "Straw", 10, 50};
+}
+}
+
+// None of these rules is observed in the original (probe 35); the tests pin what world.hpp states.
+// Straw burns 40 s from its ignition; a fire object switched off neither burns nor counts as
+// active, one restarted can burn again, and the map's own fire objects are reached by name.
+TEST_CASE("Scripts reach an object's fire objects by index and by name and the map's by name, switch them off and on, set their temperature and restart them, and a failed callback undoes each") {
+    const Root root("openem4-game-fire-objects");
+    prepare_fire_objects(root);
+    content::E4mMap map = fire_yard({{2, "pipe", "pipe", 0}, {2, "far", "slate", 3000}});
+    map.fire_objects.push_back(loose_fire(901, "oil", {0, 1000, -782}));
+    game::Session session({root.path}, map, "yard");
+    session.load_commands();
+    session.load_mission("mod:Scripts/Game/Mission/firelog.script");
+    const game::World& world = session.world();
+    issue_now(session, "SwitchOff", "pipe", "pipe");
+    std::string capture = session.capture();
+    CHECK(global(capture, "gNamed") == "gNamed = true");
+    CHECK(global(capture, "gValid") == "gValid = false");
+    CHECK(with_word(world.trace, "0.000 switch #801 'pipe' fire 22 (Straw) off").size() == 1);
+    CHECK(capture.find("  fire 22 energy 00000000 temperature 00000000 burnt 0 off\n") != std::string::npos);
+    session.issue("Kindle", "pipe", "pipe", 1000);
+    session.issue("Ask", "pipe", "pipe", 1000);
+    session.issue("LightSecond", "pipe", "pipe", 2000);
+    session.issue("SwitchOn", "pipe", "pipe", 3000);
+    session.issue("LightSecond", "pipe", "pipe", 3000);
+    session.issue("LightOil", "far", "far", 4000);
+    session.issue("FindOil", "far", "far", 5000);
+    session.run_until(5000);
+    REQUIRE_FALSE(session.failed());
+    capture = session.capture();
+    CHECK(global(capture, "gActive") == "gActive = int 1");
+    CHECK(global(capture, "gMax") == "gMax = float 43960000");
+    CHECK(global(capture, "gOil") == "gOil = int 1");
+    CHECK(global(capture, "gActors") == "gActors = int 1");
+    CHECK(global(capture, "gOilBurning") == "gOilBurning = true");
+    CHECK(global(capture, "gX") == "gX = float 00000000");
+    CHECK(global(capture, "gY") == "gY = float 447a0000");
+    CHECK(with_word(world.trace, "2.000 Burn #801 'pipe' fire 22 (Straw): it is switched off").size() == 1);
+    CHECK(with_word(world.trace, "2.000 temperature of #801 'pipe' fire 22 (Straw) not set to 300.00: it does not burn").size() == 1);
+    CHECK(with_word(world.trace, "3.000 temperature of #801 'pipe' fire 22 (Straw) set to 300.00").size() == 1);
+    CHECK(with_word(world.trace, "4.000 temperature of fire object 901 'oil' (Straw) set to 300.00, its material's maximum").size() == 1);
+    session.issue("RestartFirst", "pipe", "pipe", 50000);
+    session.issue("Ask", "pipe", "pipe", 50000);
+    session.run_until(50000);
+    // Both burnt out, the pipe is fully burnt and the mission hears of it once; restarted, its first
+    // fire object can burn again and the pipe is half burnt.
+    CHECK(fire_lines(world) == std::vector<std::string>{
+              "1.000 ignite #801 'pipe' fire 21 (Straw): Burn",
+              "3.000 ignite #801 'pipe' fire 22 (Straw): Burn",
+              "4.000 ignite fire object 901 'oil' (Straw): Burn",
+              "41.000 burn out #801 'pipe' fire 21 (Straw) after 40.000 s",
+              "43.000 burn out #801 'pipe' fire 22 (Straw) after 40.000 s",
+              "44.000 burn out fire object 901 'oil' (Straw) after 40.000 s",
+          });
+    CHECK(with_word(world.trace, "43.000 enter FireLog::OnObjectFullburned(#801 'pipe') [load 3]").size() == 1);
+    CHECK(with_word(world.trace, "enter FireLog::OnObjectFullburned").size() == 1);
+    capture = session.capture();
+    CHECK(global(capture, "gFull") == "gFull = int 801");
+    CHECK(global(capture, "gStatus") == "gStatus = int 1");
+    CHECK(global(capture, "gActive") == "gActive = int 1");
+    CHECK(capture.find("  fire 21 energy") == std::string::npos);
+    session.issue("Kindle", "pipe", "pipe", 51000);
+    session.run_until(52000);
+    CHECK(with_word(world.trace, "51.000 ignite #801 'pipe' fire 21 (Straw): Burn").size() == 1);
+    const std::string before = session.capture();
+    const std::size_t lines = world.trace.size();
+    issue_now(session, "SwitchBadly", "pipe", "pipe");
+    CHECK(with_word(lines_from(world, lines), "switch #801 'pipe' fire 21 (Straw) off, which puts it out after 1.000 s burning").size() == 1);
+    CHECK(with_word(lines_from(world, lines), "restart fire object 901 'oil' (Straw)").size() == 1);
+    CHECK(with_word(lines_from(world, lines), "rollback ").size() == 1);
+    CHECK(game::compare_captures(before, session.capture()) == "");
+}
+
+TEST_CASE("Counters count burning and burnt houses, objects and vehicles; a list counts its burning objects; a house tells its fire inside from its fire outside") {
+    const Root root("openem4-game-fire-counters");
+    prepare_fire_objects(root);
+    content::E4mMap map = fire_yard({{4, "hut", "hut", 0}, {2, "pipe", "pipe", 1000}, {8, "van", "van", 3000}, {2, "far", "slate", 6000}});
+    content::E4mVirtualObject yard{};
+    yard.name = "Yard";
+    yard.terrain = "Freely accessible";
+    yard.height = 512;
+    yard.points = {{-200, -200, -782}, {200, -200, -782}, {200, 200, -782}, {-200, 200, -782}};
+    yard.closed = true;
+    map.virtual_objects.push_back(yard);
+    game::Session session({root.path}, map, "yard");
+    session.load_commands();
+    const game::World& world = session.world();
+    session.select({"van"}, 0);
+    session.issue("LightInside", "hut", "hut", 1000);
+    session.issue("AskWhere", "hut", "hut", 1000);
+    session.issue("Count", "far", "far", 1000);
+    session.issue("InArea", "far", "far", 1000);
+    session.run_until(1000);
+    REQUIRE_FALSE(session.failed());
+    std::string capture = session.capture();
+    CHECK(global(capture, "gInside") == "gInside = true");
+    CHECK(global(capture, "gOutside") == "gOutside = false");
+    CHECK(global(capture, "gBurningHouses") == "gBurningHouses = int 1");
+    CHECK(global(capture, "gBurningObjects") == "gBurningObjects = int 0");
+    CHECK(global(capture, "gListBurning") == "gListBurning = int 0");
+    session.issue("Kindle", "pipe", "pipe", 2000);
+    session.issue("Kindle", "van", "van", 2000);
+    session.issue("Wreck", "van", "van", 2000);
+    session.issue("AskWhere", "hut", "pipe", 2000);
+    session.issue("Count", "far", "far", 2000);
+    session.run_until(2000);
+    capture = session.capture();
+    CHECK(global(capture, "gInside") == "gInside = false");
+    CHECK(global(capture, "gOutside") == "gOutside = true");
+    CHECK(global(capture, "gBurningObjects") == "gBurningObjects = int 1");
+    CHECK(global(capture, "gBurntVehicles") == "gBurntVehicles = int 1");
+    CHECK(global(capture, "gListBurning") == "gListBurning = int 1");
+    CHECK(global(capture, "gBurntObjects") == "gBurntObjects = int 0");
+    // Straw burns 40 s; the hut's roof, dry wood 100 from its inside fire, does not catch.
+    session.issue("Count", "far", "far", 45000);
+    session.issue("InArea", "far", "far", 45000);
+    session.run_until(45000);
+    capture = session.capture();
+    CHECK(global(capture, "gBurntObjects") == "gBurntObjects = int 1");
+    CHECK(global(capture, "gBurntHouses") == "gBurntHouses = int 0");
+    CHECK(global(capture, "gBurningHouses") == "gBurningHouses = int 0");
+    CHECK(global(capture, "gInside") == "gInside = false");
+    const std::size_t lines = world.trace.size();
+    issue_now(session, "CountInjured", "far", "far");
+    CHECK(with_word(lines_from(world, lines), "the counter 'Injured Persons' is not implemented").size() == 1);
+    issue_now(session, "LightNothing", "hut", "hut");
+    CHECK(with_word(lines_from(world, lines), "#801 'hut' has no fire child named 'Cellar'").size() == 1);
+}
+
+TEST_CASE("Explode, Destroy, Damage and SetEnergy destroy vehicles, Explode sets off what explodes in an object, and Injure, Hurt and Kill harm persons; a fire resistance a script sets spares a person") {
+    const Root root("openem4-game-fire-harm");
+    prepare_fire_objects(root);
+    game::Session session({root.path},
+                          fire_yard({{8, "one", "tanker", 0}, {8, "two", "tanker", 1000}, {8, "three", "tanker", 2000}, {8, "four", "tanker", 3000}, {2, "bomb", "bomb", 4000},
+                                     {16, "shot", "bystander", 5000}, {16, "bruised", "bystander", 6000}, {16, "slain", "bystander", 7000}, {16, "fallen", "bystander", 8000},
+                                     {2, "brazier", "brazier", 9000}, {16, "shielded", "bystander", 9050, 60}, {16, "bare", "bystander", 9050, -60}}),
+                          "yard");
+    session.load_commands();
+    const game::World& world = session.world();
+    for (const std::int64_t at : {1000, 2000, 3000}) session.issue("Dent", "one", "one", at);
+    session.issue("Drain", "two", "two", 1000);
+    session.issue("Smash", "three", "three", 1000);
+    session.issue("Wreck", "four", "four", 1000);
+    session.issue("Wreck", "bomb", "bomb", 1000);
+    session.issue("Shoot", "shot", "shot", 1000);
+    session.issue("Fall", "fallen", "fallen", 1000);
+    for (const std::int64_t at : {1000, 2000, 3000}) session.issue("Bruise", "bruised", "bruised", at);
+    session.issue("Slay", "slain", "slain", 1000);
+    session.issue("Shield", "shielded", "shielded", 500);
+    session.issue("Kindle", "brazier", "brazier", 1000);
+    session.run_until(3000);
+    REQUIRE_FALSE(session.failed());
+    const auto has = [&](std::string_view line) { return with_word(world.trace, line).size() == 1; };
+    CHECK(has("1.000 energy of #801 'one' 5000.00 to 3300.00 (Damage 1700.000)"));
+    CHECK(has("3.000 energy of #801 'one' -100.00 to 0.00 (Damage 1700.000)") == false);
+    CHECK(has("3.000 destroy #801 'one': no energy is left"));
+    CHECK(has("1.000 destroy #802 'two': no energy is left"));
+    CHECK(has("1.000 destroy #803 'three': Destroy"));
+    CHECK(has("1.000 explode #804 'four' (Explode): the blast is not simulated"));
+    CHECK(has("1.000 destroy #804 'four': it exploded"));
+    CHECK(has("1.000 explode #805 'bomb' fire 23 (Blast): it is out"));
+    CHECK(has("1.000 injure #806 'shot' (Injure INJUREREASON_SHOT), losing 2.00 life a second"));
+    CHECK(has("1.000 injure #809 'fallen' (Injure INJUREREASON_ENERGY, false), losing 2.00 life a second"));
+    CHECK(has("2.000 hurt #807 'bruised' by 340.00 (Hurt INJUREREASON_ENERGY): health 320.00"));
+    CHECK(has("3.000 injure #807 'bruised' (no health is left), losing 2.00 life a second"));
+    CHECK(has("1.000 die #808 'slain' (Kill)"));
+    CHECK(has("0.500 resistance of #811 'shielded' to INJUREREASON_FIRE set to 300.000"));
+    // The brazier's 200 beside both is beyond Skin's resistance of 150 but not the 300 given.
+    CHECK(has("1.100 injure #812 'bare' by fire, 50.00 a second beyond its resistance 150.00"));
+    CHECK(with_word(world.trace, "'shielded' by fire").empty());
+    const std::string capture = session.capture();
+    CHECK(capture.find("'shielded' 'mod:Prototypes/bystander.e4p' at 460d6800 42700000 c4438000 role 1 resistance 1 43960000 commands") != std::string::npos);
+    CHECK(capture.find("  fire 23 energy 00000000 temperature 00000000 burnt 0 out\n") != std::string::npos);
+    CHECK(global(capture, "gDead") == "gDead = true");
+    CHECK(global(capture, "gInjured") == "gInjured = true");
+    std::size_t lines = world.trace.size();
+    issue_now(session, "Crush", "fallen", "fallen");
+    CHECK(with_word(lines_from(world, lines), "Injure with an amount, 250.000, is not implemented").size() == 1);
+    lines = world.trace.size();
+    issue_now(session, "Overfill", "two", "two");
+    CHECK(with_word(lines_from(world, lines), "an energy of 5001.000 for #802 'two', whose maximum is 5000.000").size() == 1);
+}
+
+// A vehicle on a map without a collision world faces nowhere until it turns; turned to face y, its
+// fire object 100 ahead of it in x stands 100 ahead of it in y.
+TEST_CASE("A vehicle's fire objects turn with it") {
+    const Root root("openem4-game-fire-turn");
+    prepare_fire_objects(root);
+    game::Session session({root.path}, fire_yard({{8, "van", "van", 500, 200}}), "yard");
+    session.load_commands();
+    issue_now(session, "FindTank", "van", "van");
+    std::string capture = session.capture();
+    CHECK(global(capture, "gX") == "gX = float 44160000");
+    CHECK(global(capture, "gY") == "gY = float 43480000");
+    session.issue("FaceNorth", "van", "van", 1000);
+    session.issue("FindTank", "van", "van", 1050);
+    session.run_until(1050);
+    REQUIRE_FALSE(session.failed());
+    capture = session.capture();
+    CHECK(global(capture, "gX") == "gX = float 43fa0000");
+    CHECK(global(capture, "gY") == "gY = float 43960000");
 }
 
 // Needs a lawful installation, as above. Mission 01's heap set alight, and a called RW's
