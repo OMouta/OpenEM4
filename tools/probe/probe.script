@@ -1,0 +1,1591 @@
+// OpenEM4 probe mission. It runs by itself on mission 1's map and writes lines that start
+// with "PRB " to the game's logfile.txt. tools/probe/install.ps1 puts it into a mod.
+//
+// One step runs per firing of the "probe" timer, twice a second, so that a step the engine
+// rejects costs only itself. Steps that may end the script are last.
+
+const char PR_FF[]     = "mod:Prototypes/Persons/Fire Department/firefighternorm.e4p";
+const char PR_CIV[]    = "mod:Prototypes/Persons/Civil/civilman01.e4p";
+const char PR_DOC[]    = "mod:Prototypes/Persons/Ambulance/doctor_m.e4p";
+const char PR_PARA[]   = "mod:Prototypes/Persons/Ambulance/paramedic.e4p";
+const char PR_POL[]    = "mod:Prototypes/Persons/Police/policeman_m.e4p";
+const char PR_RTW[]    = "mod:Prototypes/Vehicles/Ambulance/rtw.e4p";
+const char PR_CAR[]    = "mod:Prototypes/Vehicles/Civil - Cars/civilcar01_silver.e4p";
+const char PR_PILE[]   = "mod:Prototypes/Objects/Construction/woodenslatpile01m01.e4p";
+const char PR_BARREL[] = "mod:Prototypes/Objects/Construction/container02_m01.e4p";
+const char STR_ABC[]   = "abc";
+
+// The ground of mission 1's streets. The main street runs along y -286 with a lane 119 to
+// either side, and has no traffic west of x 300.
+const float GZ = -781.f;
+const float LANE_E = -405.f;
+const float LANE_W = -167.f;
+
+object ProbeMission : MissionScript
+{
+	int mT0;
+	int mTick;
+	int mUpd;
+	int mGms;
+	int mActLog;
+	int mCollLog;
+	int mTi;
+	int mTr;
+	int mMcc;
+	int mTrA;
+	int mTrB;
+	int mTrN;
+	bool mDone;
+	bool mExplodeAnswer;
+	bool mOnP;
+	bool mOnQ;
+	bool mOnV;
+	bool mOnV5;
+	bool mOnT;
+	bool mOnU;
+	bool mOnL;
+	bool mOnF;
+	bool mOnX;
+
+	GameObject mBarrel;
+	GameObject mHeap;
+	GameObject mHint;
+
+	Person mP1;
+	Person mP2;
+	Person mP3;
+	Person mQ[5];
+	Person mT1;
+	Person mD1;
+	Person mF1;
+	Person mO1;
+	Person mPA;
+	Person mC1;
+	Person mC2;
+	Person mC3;
+	Person mC4;
+	Person mCF;
+	Person mFX;
+	Person mFC;
+	Vehicle mV1;
+	Vehicle mV2;
+	Vehicle mV4;
+	Vehicle mV5;
+	Vehicle mK1;
+	Vehicle mK2;
+	GameObject mSB;
+	GameObject mR1;
+	GameObject mR2;
+	GameObject mR2W;
+	GameObject mR3;
+
+	ProbeMission()
+	{
+		mT0 = 0;
+		mTick = 0;
+		mUpd = 0;
+		mGms = 0;
+		mActLog = 0;
+		mCollLog = 0;
+		mTi = 0;
+		mTr = 0;
+		mMcc = 0;
+		mTrA = 0;
+		mTrB = 0;
+		mTrN = 0;
+		mDone = false;
+		mExplodeAnswer = true;
+		mOnP = false;
+		mOnQ = false;
+		mOnV = false;
+		mOnV5 = false;
+		mOnT = false;
+		mOnU = false;
+		mOnL = false;
+		mOnF = false;
+		mOnX = false;
+	}
+
+	~ProbeMission()
+	{
+	}
+
+	int PbNow()
+	{
+		return System::GetTickCount() - mT0;
+	}
+
+	// ---- samples -------------------------------------------------------------------------
+
+	void SampP(const char *Tag, Person *Obj)
+	{
+		if (!Obj->IsValid())
+			return;
+		Vector p = Obj->GetPosition();
+		System::Log("PRB S %d %s %d %d %d %d", PbNow(), Tag, (int)(p.x * 10.f), (int)(p.y * 10.f), (int)(p.z * 10.f), Obj->GetNumActions());
+	}
+
+	void SampV(const char *Tag, Vehicle *Obj)
+	{
+		if (!Obj->IsValid())
+			return;
+		Vector p = Obj->GetPosition();
+		float r[9];
+		Obj->GetRotation(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8]);
+		System::Log("PRB S %d %s %d %d %d %d", PbNow(), Tag, (int)(p.x * 10.f), (int)(p.y * 10.f), (int)(p.z * 10.f), Obj->GetNumActions());
+		System::Log("PRB R %d %s %d %d %d %d", PbNow(), Tag, (int)(r[0] * 1000.f), (int)(r[1] * 1000.f), (int)(r[3] * 1000.f), (int)(r[4] * 1000.f));
+	}
+
+	// Each of these runs from its own timer, so that one the engine rejects leaves the others.
+
+	void PbSamplePersons()
+	{
+		if (mOnP)
+		{
+			SampP("P1", &mP1);
+			SampP("P2", &mP2);
+		}
+		if (mOnQ)
+		{
+			SampP("Q0", &mQ[0]);
+			SampP("Q1", &mQ[1]);
+			SampP("Q2", &mQ[2]);
+			SampP("Q3", &mQ[3]);
+			SampP("Q4", &mQ[4]);
+		}
+		if (mOnV5)
+		{
+			SampP("P3", &mP3);
+		}
+		if (mOnT)
+		{
+			SampP("T1", &mT1);
+		}
+		if (mOnX)
+		{
+			SampP("D1", &mD1);
+			SampP("F1", &mF1);
+			SampP("O1", &mO1);
+			SampP("C4", &mC4);
+			SampP("FX", &mFX);
+		}
+	}
+
+	void PbSampleVehicles()
+	{
+		if (mOnV)
+		{
+			SampV("V1", &mV1);
+		}
+		if (mOnV5)
+		{
+			SampV("V5", &mV5);
+		}
+	}
+
+	void PbSlowFire()
+	{
+		if (!mOnF)
+			return;
+		System::Log("PRB F %d map barrel %d heap %d hint %d burning %d", PbNow(), mBarrel.IsBurning(), mHeap.IsBurning(), mHint.IsBurning(), Mission::GetCounter("Burning Objects"));
+		if (!mSB.IsValid() || !mR1.IsValid() || !mR2.IsValid() || !mR2W.IsValid() || !mR3.IsValid())
+			return;
+		System::Log("PRB F %d src %d %d r1 %d %d r2 %d %d", PbNow(), mSB.IsBurning(), mSB.GetNumActiveFireChilds(), mR1.IsBurning(), mR1.GetNumActiveFireChilds(), mR2.IsBurning(), mR2.GetNumActiveFireChilds());
+		System::Log("PRB F %d r2w %d %d r3 %d %d", PbNow(), mR2W.IsBurning(), mR2W.GetNumActiveFireChilds(), mR3.IsBurning(), mR3.GetNumActiveFireChilds());
+		if (!mCF.IsValid())
+			return;
+		System::Log("PRB F %d cf life %d health %d inj %d dead %d", PbNow(), (int)(mCF.GetLife() * 10.f), (int)(mCF.GetHealth() * 10.f), mCF.IsInjured(), mCF.IsDead());
+	}
+
+	void PbSlowLife()
+	{
+		if (!mOnL)
+			return;
+		if (!mC1.IsValid() || !mC2.IsValid() || !mC3.IsValid() || !mC4.IsValid())
+			return;
+		System::Log("PRB L %d c1 life %d health %d inj %d dead %d heal %d", PbNow(), (int)(mC1.GetLife() * 10.f), (int)(mC1.GetHealth() * 10.f), mC1.IsInjured(), mC1.IsDead(), mC1.IsHealing());
+		System::Log("PRB L %d c2 life %d health %d inj %d dead %d", PbNow(), (int)(mC2.GetLife() * 10.f), (int)(mC2.GetHealth() * 10.f), mC2.IsInjured(), mC2.IsDead());
+		System::Log("PRB L %d c3 life %d health %d inj %d dead %d", PbNow(), (int)(mC3.GetLife() * 10.f), (int)(mC3.GetHealth() * 10.f), mC3.IsInjured(), mC3.IsDead());
+		if (!mO1.IsValid())
+			return;
+		System::Log("PRB L %d c4 arrested %d linked %d state %d o1 arr %d", PbNow(), mC4.IsArrested(), mC4.IsLinkedWithPerson(), mC4.GetState(), mO1.GetArrestedID());
+	}
+
+	void PbSlowUnits()
+	{
+		if (!mOnU)
+			return;
+		if (!mV1.IsValid() || !mD1.IsValid() || !mF1.IsValid() || !mO1.IsValid())
+			return;
+		System::Log("PRB U %d car %d %d %d", PbNow(), mD1.GetEnteredCarID(), mF1.GetEnteredCarID(), mO1.GetEnteredCarID());
+		System::Log("PRB U %d pass %d free %d trans %d", PbNow(), mV1.GetNumPassengers(), mV1.GetFreePassengers(), mV1.GetFreeTransports());
+	}
+
+	// ---- constants and the map -----------------------------------------------------------
+
+	void StepConstA()
+	{
+		System::Log("PRB CONST ACTION %d %d %d %d %d", ACTION_NEWLIST, ACTION_APPEND, ACTION_INSERT, ACTION_INSERTAFTERFIRST, ACTION_REPLACEFIRST);
+		System::Log("PRB CONST RESULT %d %d", ACTION_CONTINUE, ACTION_SKIP);
+		System::Log("PRB CONST ACTOR %d %d %d %d %d %d", ACTOR_FLOOR, ACTOR_HOUSE, ACTOR_OBJECT, ACTOR_OPEN_HOUSE, ACTOR_PATH, ACTOR_PERSON);
+		System::Log("PRB CONST ACTOR2 %d %d %d", ACTOR_SPAWNPOINT, ACTOR_VEHICLE, ACTOR_VIRTUAL);
+		System::Log("PRB CONST TYPE %d %d %d %d %d", TYPE_HOUSE, TYPE_OBJECT, TYPE_OPEN_HOUSE, TYPE_PERSON, TYPE_VEHICLE);
+		System::Log("PRB CONST ROLE %d %d %d %d %d", ROLE_ANIMAL, ROLE_CIVILIAN, ROLE_DROWNING, ROLE_GANGSTER, ROLE_SQUAD);
+		System::Log("PRB CONST MCC %d %d %d", MCC_HALT_CONTINUE, MCC_HALT_DONE, MCC_IGNORE_CONTINUE);
+		System::Log("PRB CONST MISSION %d %d %d PATH %d %d", MISSION_RUNNING, MISSION_SUCCEEDED, MISSION_FAILED, PATH_DEFAULT, PATH_STOP);
+		System::Log("PRB CONST TARGET %d %d %d %d %d %d", TARGET_ANY, TARGET_PASSENGERDOOR, TARGET_REARDOOR, TARGET_EQUIPMENTDOOR, TARGET_TOUCHPERSON, TARGET_TREATMENT);
+		System::Log("PRB CONST TARGET2 %d %d %d %d %d %d", TARGET_EXTINGUISH, TARGET_FOLLOW, TARGET_USE, TARGET_ENGINE, TARGET_LOADUP, TARGET_UNLOAD);
+	}
+
+	void StepConstB()
+	{
+		System::Log("PRB CONST EQUIP %d %d %d %d %d %d", EQUIP_NONE, EQUIP_FIRE_EXTINGUISHER, EQUIP_FIREHOSE, EQUIP_SHEARS, EQUIP_CHAINSAW, EQUIP_FIREAXE);
+		System::Log("PRB CONST EQUIP2 %d %d %d %d %d %d", EQUIP_JUMPPAD, EQUIP_PISTOL, EQUIP_RIFLE, EQUIP_EMERGENCY_CASE, EQUIP_FLASHGRENADE, EQUIP_ROADBLOCK);
+		System::Log("PRB CONST INJ %d %d %d %d", INJUREREASON_UNKNOWN, INJUREREASON_FIRE, INJUREREASON_SHOT, INJUREREASON_ENERGY);
+		System::Log("PRB CONST INJ2 %d %d %d %d", INJUREREASON_DROWN, INJUREREASON_CONTAM_ATOM, INJUREREASON_CONTAM_BIO, INJUREREASON_CONTAM_CHEM);
+		System::Log("PRB CONST PT %d %d %d %d %d %d", PT_NOSQUAD, PT_DOCTOR, PT_PARAMEDIC, PT_FIREFIGHTER_NORMAL, PT_FIREFIGHTER_MASK, PT_FIREFIGHTER_ABC);
+		System::Log("PRB CONST PT2 %d %d %d %d %d %d", PT_POLICEMEN, PT_ENGINEER, PT_PSYCHOLOGIST, PT_SCOUT, PT_SHARPSHOOTER, PT_SHOOTER);
+		System::Log("PRB CONST OF %d %d %d %d %d %d", OF_ACCESSIBLE, OF_BLOCKED, OF_CARRYABLE_BY_BULLDOZER, OF_COOLABLE, OF_CUTABLE, OF_FLOTSAM);
+		System::Log("PRB CONST OF2 %d %d %d %d %d %d", OF_HAS_CHAINSAW, OF_HAS_FIREAXE, OF_HAS_FIRE_EXTINGUISHER, OF_HAS_FLASHGRENADE, OF_HAS_HOSE, OF_HAS_JUMPPAD);
+		System::Log("PRB CONST OF3 %d %d %d %d %d", OF_HAS_ROADBLOCK, OF_HAS_SHEARS, OF_HIDDEN, OF_PERSON_ENCLOSED, OF_PULLABLE);
+		System::Log("PRB CONST OF4 %d %d %d %d %d", OF_RECOVERABLE, OF_SHOOTABLE, OF_TRANSPORTABLE, OF_USABLE, OF_USABLE_WITH_MEGAPHONE);
+		System::Log("PRB CONST VT %d %d %d %d %d", VT_NOSQUAD, VT_AMBULANCE_RTW, VT_FIREFIGHTERS_RW, VT_POLICE_STW, VT_ALL_SQUAD_VEHICLES);
+		System::Log("PRB CONST OBS %d %d STATE %d", OBS_HALFBURNED, OBS_FULLBURNED, PERSONSTATE_NORMAL);
+	}
+
+	void LogNamed(const char *Name)
+	{
+		GameObjectList l = Game::GetGameObjects(Name);
+		int n = l.GetNumObjects();
+		System::Log("PRB INV %s count %d", Name, n);
+		for (int i = 0; i < n; i++)
+		{
+			GameObject *o = l.GetObject(i);
+			Vector p = o->GetPosition();
+			System::Log("PRB INV %s %d id %d pos %d %d %d", Name, i, o->GetID(), (int)(p.x * 10.f), (int)(p.y * 10.f), (int)(p.z * 10.f));
+		}
+	}
+
+	void StepInv1()
+	{
+		LogNamed("Barrel");
+		LogNamed("Heap");
+		LogNamed("Plank");
+		LogNamed("Debris");
+		LogNamed("HintBurner");
+		LogNamed("hydrant01");
+		LogNamed("HYDRANT01");
+		LogNamed("worker01");
+		LogNamed("Injured");
+		LogNamed("injured");
+	}
+
+	void LogActors(const char *Name)
+	{
+		ActorList l = Game::GetActors(Name);
+		int n = l.GetNumActors();
+		System::Log("PRB ACT %s count %d", Name, n);
+		for (int i = 0; i < n; i++)
+		{
+			System::Log("PRB ACT %s %d id %d type %d", Name, i, l.GetActor(i)->GetID(), l.GetActor(i)->GetType());
+		}
+	}
+
+	void StepInv2()
+	{
+		GameObjectList all = Game::GetGameObjects();
+		System::Log("PRB INV all %d", all.GetNumObjects());
+		GameObjectList pre = Game::GetGameObjectsWithPrefix("hydrant");
+		System::Log("PRB INV prefix hydrant %d", pre.GetNumObjects());
+		GameObjectList un1 = Game::GetGameObjects("Unnamed");
+		GameObjectList un2 = Game::GetGameObjects("unnamed");
+		System::Log("PRB INV Unnamed %d unnamed %d", un1.GetNumObjects(), un2.GetNumObjects());
+		PersonList w("worker01");
+		System::Log("PRB INV personlist worker01 %d", w.GetNumPersons());
+		LogActors("target_church");
+		LogActors("TARGET_CHURCH");
+		LogActors("move_plank");
+		LogActors("traffic_1_1");
+		LogActors("run_worker01");
+		LogActors("hydrant01");
+	}
+
+	void StepInv3()
+	{
+		int hour;
+		int minute;
+		int second;
+		Game::GetTime(hour, minute, second);
+		System::Log("PRB INV time %d %d %d", hour, minute, second);
+		System::Log("PRB INV money %d", Mission::GetMoneyLeft());
+		System::Log("PRB INV counters injured %d burning %d houses %d dead %d", Mission::GetCounter("Injured Persons"), Mission::GetCounter("Burning Objects"), Mission::GetCounter("Burning Houses"), Mission::GetCounter("Dead Civils"));
+		System::Log("PRB INV squad in church %d", Game::IsSquadInTrigger("target_church"));
+	}
+
+	// ---- timers --------------------------------------------------------------------------
+
+	void StepTimers()
+	{
+		System::Log("PRB TIMER start %d", PbNow());
+		Mission::StartSingleTimer("tb", 1.0f);
+		Mission::StartSingleTimer("ta", 1.0f);
+		Mission::StartSingleTimer("td", 0.01f);
+		Mission::StartSingleTimer("tr", 0.5f);
+		Mission::StartIntervalTimer("ti", 0.2f);
+		System::Log("PRB TIMER started ta %d ti %d none %d", Mission::TimerIsStarted("ta"), Mission::TimerIsStarted("ti"), Mission::TimerIsStarted("tnone"));
+	}
+
+	// ---- the language --------------------------------------------------------------------
+
+	void LangScope()
+	{
+		int outer = 1;
+		if (outer == 1)
+		{
+			int inner = 7;
+			int outer = 2;
+		}
+		System::Log("PRB LANG scope inner %d outer %d", inner, outer);
+	}
+
+	void LangRedecl()
+	{
+		int a = 1;
+		int a = 5;
+		System::Log("PRB LANG redecl %d", a);
+	}
+
+	void LangUninit()
+	{
+		int u;
+		float f;
+		bool b;
+		System::Log("PRB LANG uninit %d %d %d", u, (int)(f * 1000.f), b);
+	}
+
+	void LangStr(const char *Name)
+	{
+		int r = 0;
+		switch(Name)
+		{
+			case "abc":
+				r = 1;
+				break;
+			case "ABC":
+				r = 2;
+				break;
+			default:
+				r = 3;
+		}
+		int e = 0;
+		if (Name == "abc")
+			e = 1;
+		int c = 0;
+		if (Name == STR_ABC)
+			c = 1;
+		System::Log("PRB LANG str %s switch %d eq %d eqconst %d cmp %d", Name, r, e, c, StrCompare(Name, "ABC"));
+	}
+
+	void LangStrB()
+	{
+		char buf[16];
+		snprintf(buf, 16, "%s", "abc");
+		LangStr(buf);
+		System::Log("PRB LANG strcompare %d %d %d", StrCompare("abc", "abc"), StrCompare("abc", "abd"), StrCompare("abd", "abc"));
+	}
+
+	bool NoRetBool()
+	{
+	}
+
+	int NoRetInt()
+	{
+	}
+
+	void LangNoRet()
+	{
+		System::Log("PRB LANG noret %d %d", NoRetBool(), NoRetInt());
+	}
+
+	void LangNum()
+	{
+		int i = 7 / 2;
+		float f = 7 / 2;
+		float g = 7.f / 2;
+		int k = (int)3.99f;
+		int n = (int)(-3.99f);
+		int m = -7 % 3;
+		System::Log("PRB LANG num %d %d %d %d %d %d", i, (int)(f * 1000.f), (int)(g * 1000.f), k, n, m);
+	}
+
+	void VecAdd()
+	{
+		Vector a = Vector(1.f, 2.f, 3.f);
+		Vector b = Vector(10.f, 20.f, 30.f);
+		Vector c = a + b;
+		System::Log("PRB VEC add %d %d %d", (int)(c.x * 1000.f), (int)(c.y * 1000.f), (int)(c.z * 1000.f));
+	}
+
+	void VecSub()
+	{
+		Vector a = Vector(1.f, 2.f, 3.f);
+		Vector b = Vector(10.f, 20.f, 30.f);
+		Vector c = a - b;
+		System::Log("PRB VEC sub %d %d %d", (int)(c.x * 1000.f), (int)(c.y * 1000.f), (int)(c.z * 1000.f));
+	}
+
+	void VecMulF()
+	{
+		Vector a = Vector(1.f, 2.f, 3.f);
+		Vector c = a * 2.5f;
+		System::Log("PRB VEC mulf %d %d %d", (int)(c.x * 1000.f), (int)(c.y * 1000.f), (int)(c.z * 1000.f));
+	}
+
+	void VecMulV()
+	{
+		Vector a = Vector(1.f, 2.f, 3.f);
+		Vector b = Vector(10.f, 20.f, 30.f);
+		float d = a * b;
+		System::Log("PRB VEC mulv %d", (int)(d * 1000.f));
+	}
+
+	void VecDiv()
+	{
+		Vector a = Vector(1.f, 2.f, 3.f);
+		Vector c = a / 2.f;
+		System::Log("PRB VEC div %d %d %d", (int)(c.x * 1000.f), (int)(c.y * 1000.f), (int)(c.z * 1000.f));
+	}
+
+	void VecNeg()
+	{
+		Vector a = Vector(1.f, 2.f, 3.f);
+		Vector c = -a;
+		System::Log("PRB VEC neg %d %d %d", (int)(c.x * 1000.f), (int)(c.y * 1000.f), (int)(c.z * 1000.f));
+	}
+
+	void VecAddAssign()
+	{
+		Vector a = Vector(1.f, 2.f, 3.f);
+		Vector b = Vector(10.f, 20.f, 30.f);
+		a += b;
+		System::Log("PRB VEC addassign %d %d %d", (int)(a.x * 1000.f), (int)(a.y * 1000.f), (int)(a.z * 1000.f));
+	}
+
+	void VecEq()
+	{
+		Vector a = Vector(1.f, 2.f, 3.f);
+		Vector b = Vector(1.f, 2.f, 3.f);
+		int e = 0;
+		if (a == b)
+			e = 1;
+		System::Log("PRB VEC eq %d", e);
+	}
+
+	void VecLen()
+	{
+		Vector a = Vector(3.f, 4.f, 12.f);
+		Vector n = a.GetNormal();
+		System::Log("PRB VEC len %d dist %d", (int)(a.GetLen() * 1000.f), (int)(Math::dist(0.f, 0.f, 3.f, 4.f) * 1000.f));
+		System::Log("PRB VEC normal %d %d %d", (int)(n.x * 1000.f), (int)(n.y * 1000.f), (int)(n.z * 1000.f));
+	}
+
+	// ---- persons on the street: zone x -2400 to -1700 ------------------------------------
+
+	void StepCreateP()
+	{
+		mP1 = Game::CreatePerson(PR_FF, "probe_p1");
+		Vector p = mP1.GetPosition();
+		System::Log("PRB CREATE p1 valid %d id %d type %d role %d", mP1.IsValid(), mP1.GetID(), mP1.GetType(), mP1.GetRole());
+		System::Log("PRB CREATE p1 pos %d %d %d", (int)(p.x * 10.f), (int)(p.y * 10.f), (int)(p.z * 10.f));
+		System::Log("PRB CREATE p1 MoveTo %d moveto %d n %d", mP1.HasCommand("MoveTo"), mP1.HasCommand("moveto"), mP1.GetNumActions());
+		mP2 = Game::CreatePerson(PR_CIV, "probe_p2");
+		System::Log("PRB CREATE p2 valid %d id %d type %d role %d", mP2.IsValid(), mP2.GetID(), mP2.GetType(), mP2.GetRole());
+		mP1.SetPosition(Vector(-2400.f, -160.f, GZ));
+		mP2.SetPosition(Vector(-2400.f, -200.f, GZ));
+		p = mP1.GetPosition();
+		System::Log("PRB CREATE p1 set pos %d %d %d", (int)(p.x * 10.f), (int)(p.y * 10.f), (int)(p.z * 10.f));
+		LogNamed("probe_p1");
+		LogNamed("PROBE_P1");
+		mOnP = true;
+	}
+
+	void StepMoveP()
+	{
+		if (!mP1.IsValid() || !mP2.IsValid())
+		{
+			System::Log("PRB SKIP StepMoveP");
+			return;
+		}
+		mP1.PushActionMove(ACTION_NEWLIST, Vector(-1800.f, -160.f, GZ));
+		System::Log("PRB MOVE p1 n %d move %d find %d", mP1.GetNumActions(), mP1.IsCurrentAction("EActionMove"), mP1.IsCurrentAction("EActionFindPath"));
+		mP2.PushActionMove(ACTION_NEWLIST, Vector(-1800.f, -200.f, GZ));
+	}
+
+	void StepBackP()
+	{
+		if (!mP1.IsValid())
+		{
+			System::Log("PRB SKIP StepBackP");
+			return;
+		}
+		mP1.PushActionMove(ACTION_NEWLIST, Vector(-2400.f, -160.f, GZ));
+		System::Log("PRB MOVE p1 back n %d", mP1.GetNumActions());
+	}
+
+	void StepInterruptP()
+	{
+		if (!mP1.IsValid())
+		{
+			System::Log("PRB SKIP StepInterruptP");
+			return;
+		}
+		System::Log("PRB MOVE p1 interrupt before n %d", mP1.GetNumActions());
+		mP1.PushActionMove(ACTION_NEWLIST, Vector(-2100.f, -320.f, GZ));
+		System::Log("PRB MOVE p1 interrupt after n %d", mP1.GetNumActions());
+	}
+
+	void StepCmdA()
+	{
+		if (!mP2.IsValid())
+		{
+			System::Log("PRB SKIP StepCmdA");
+			return;
+		}
+		System::Log("PRB CMD before assign ProbeCase %d", mP2.HasCommand("ProbeCase"));
+		mP2.AssignCommand("ProbeCase");
+		mP2.AssignCommand("ProbeA");
+		System::Log("PRB CMD has ProbeCase %d probecase %d PROBECASE %d", mP2.HasCommand("ProbeCase"), mP2.HasCommand("probecase"), mP2.HasCommand("PROBECASE"));
+		System::Log("PRB CMD before exec n %d", mP2.GetNumActions());
+		Game::ExecuteCommand("ProbeA", &mP2, &mP2);
+		System::Log("PRB CMD after exec n %d", mP2.GetNumActions());
+	}
+
+	void StepCmdB()
+	{
+		if (!mP2.IsValid())
+		{
+			System::Log("PRB SKIP StepCmdB");
+			return;
+		}
+		System::Log("PRB CMD before push n %d", mP2.GetNumActions());
+		mP2.PushActionExecuteCommand(ACTION_APPEND, "ProbeCase", &mP2, 7, false);
+		System::Log("PRB CMD after push n %d", mP2.GetNumActions());
+	}
+
+	void StepRemoveP2()
+	{
+		if (!mP2.IsValid())
+		{
+			System::Log("PRB SKIP StepRemoveP2");
+			return;
+		}
+		int id = mP2.GetID();
+		mOnP = false;
+		Game::RemoveGameObject(&mP2);
+		System::Log("PRB HANDLE removed %d", id);
+		Person fresh = Game::CreatePerson(PR_CIV, "probe_fresh");
+		System::Log("PRB HANDLE fresh id %d", fresh.GetID());
+		Game::RemoveGameObject(&fresh);
+	}
+
+	void StepCreateQ()
+	{
+		for (int i = 0; i < 5; i++)
+		{
+			mQ[i] = Game::CreatePerson(PR_FF, "probe_q");
+			mQ[i].SetPosition(Vector(-2400.f, -160.f - 40.f * i, GZ));
+		}
+		System::Log("PRB CREATE q ids %d %d %d %d %d", mQ[0].GetID(), mQ[1].GetID(), mQ[2].GetID(), mQ[3].GetID(), mQ[4].GetID());
+		mP1.SetPosition(Vector(-2500.f, -160.f, GZ));
+		mOnQ = true;
+	}
+
+	void StepMoveQ()
+	{
+		if (!mQ[0].IsValid() || !mQ[1].IsValid() || !mQ[2].IsValid() || !mQ[3].IsValid() || !mQ[4].IsValid())
+		{
+			System::Log("PRB SKIP StepMoveQ");
+			return;
+		}
+		for (int i = 0; i < 5; i++)
+		{
+			mQ[i].PushActionMove(ACTION_NEWLIST, Vector(-1700.f, -160.f - 40.f * i, GZ));
+			mQ[i].PushActionWait(ACTION_APPEND, 2.0f);
+			mQ[i].PushActionWait(ACTION_APPEND, 3.0f);
+		}
+		System::Log("PRB INS pushed n %d %d %d %d %d", mQ[0].GetNumActions(), mQ[1].GetNumActions(), mQ[2].GetNumActions(), mQ[3].GetNumActions(), mQ[4].GetNumActions());
+	}
+
+	void StepInsertQ()
+	{
+		if (!mQ[0].IsValid() || !mQ[1].IsValid() || !mQ[2].IsValid() || !mQ[3].IsValid() || !mQ[4].IsValid())
+		{
+			System::Log("PRB SKIP StepInsertQ");
+			return;
+		}
+		System::Log("PRB INS before n %d %d %d %d %d", mQ[0].GetNumActions(), mQ[1].GetNumActions(), mQ[2].GetNumActions(), mQ[3].GetNumActions(), mQ[4].GetNumActions());
+		mQ[0].PushActionWait(ACTION_NEWLIST, 1.5f);
+		mQ[1].PushActionWait(ACTION_APPEND, 1.5f);
+		mQ[2].PushActionWait(ACTION_INSERT, 1.5f);
+		mQ[3].PushActionWait(ACTION_INSERTAFTERFIRST, 1.5f);
+		mQ[4].PushActionWait(ACTION_REPLACEFIRST, 1.5f);
+		System::Log("PRB INS after n %d %d %d %d %d", mQ[0].GetNumActions(), mQ[1].GetNumActions(), mQ[2].GetNumActions(), mQ[3].GetNumActions(), mQ[4].GetNumActions());
+		System::Log("PRB INS moving %d %d %d %d %d", mQ[0].IsCurrentAction("EActionMove"), mQ[1].IsCurrentAction("EActionMove"), mQ[2].IsCurrentAction("EActionMove"), mQ[3].IsCurrentAction("EActionMove"), mQ[4].IsCurrentAction("EActionMove"));
+		System::Log("PRB INS waiting %d %d %d %d %d", mQ[0].IsCurrentAction("EActionWait"), mQ[1].IsCurrentAction("EActionWait"), mQ[2].IsCurrentAction("EActionWait"), mQ[3].IsCurrentAction("EActionWait"), mQ[4].IsCurrentAction("EActionWait"));
+	}
+
+	// Q0 and Q1 walk at each other on one line, Q3 walks through where Q2 stands, and Q4
+	// crosses the line of Q0 and Q1. All of it lies between the two lanes, clear of V1.
+	void StepCollideSet()
+	{
+		if (!mQ[0].IsValid() || !mQ[1].IsValid() || !mQ[2].IsValid() || !mQ[3].IsValid() || !mQ[4].IsValid())
+		{
+			System::Log("PRB SKIP StepCollideSet");
+			return;
+		}
+		System::Log("PRB COLL set mcc %d", mMcc);
+		mQ[0].SetPosition(Vector(-2400.f, -250.f, GZ));
+		mQ[1].SetPosition(Vector(-1800.f, -250.f, GZ));
+		mQ[2].SetPosition(Vector(-2100.f, -310.f, GZ));
+		mQ[3].SetPosition(Vector(-2400.f, -310.f, GZ));
+		mQ[4].SetPosition(Vector(-2250.f, -340.f, GZ));
+	}
+
+	void StepCollideGo()
+	{
+		if (!mQ[0].IsValid() || !mQ[1].IsValid() || !mQ[2].IsValid() || !mQ[3].IsValid() || !mQ[4].IsValid())
+		{
+			System::Log("PRB SKIP StepCollideGo");
+			return;
+		}
+		mQ[0].PushActionMove(ACTION_NEWLIST, Vector(-1800.f, -250.f, GZ));
+		mQ[1].PushActionMove(ACTION_NEWLIST, Vector(-2400.f, -250.f, GZ));
+		mQ[3].PushActionMove(ACTION_NEWLIST, Vector(-1800.f, -310.f, GZ));
+		mQ[4].PushActionMove(ACTION_NEWLIST, Vector(-2250.f, -230.f, GZ));
+	}
+
+	// A house stands at x -3500 to -2900, y 150 to 450, and the map ends near x -8000.
+	void StepUnreachable()
+	{
+		if (!mQ[2].IsValid() || !mQ[4].IsValid())
+		{
+			System::Log("PRB SKIP StepUnreachable");
+			return;
+		}
+		mQ[2].PushActionMove(ACTION_NEWLIST, Vector(-3300.f, 350.f, GZ));
+		System::Log("PRB UNREACH house n %d", mQ[2].GetNumActions());
+		mQ[4].PushActionMove(ACTION_NEWLIST, Vector(-15000.f, -300.f, GZ));
+		System::Log("PRB UNREACH far n %d", mQ[4].GetNumActions());
+	}
+
+	void StepUnreachableLog()
+	{
+		if (!mQ[2].IsValid() || !mQ[4].IsValid())
+		{
+			System::Log("PRB SKIP StepUnreachableLog");
+			return;
+		}
+		System::Log("PRB UNREACH later house n %d move %d far n %d move %d", mQ[2].GetNumActions(), mQ[2].IsCurrentAction("EActionMove"), mQ[4].GetNumActions(), mQ[4].IsCurrentAction("EActionMove"));
+	}
+
+	void StepHeadOnSet(int Mcc)
+	{
+		if (!mQ[0].IsValid() || !mQ[1].IsValid())
+		{
+			System::Log("PRB SKIP StepHeadOnSet");
+			return;
+		}
+		mMcc = Mcc;
+		System::Log("PRB COLL headon set mcc %d", mMcc);
+		mQ[0].PushActionWait(ACTION_NEWLIST, 0.1f);
+		mQ[1].PushActionWait(ACTION_NEWLIST, 0.1f);
+		mQ[0].SetPosition(Vector(-2400.f, -290.f, GZ));
+		mQ[1].SetPosition(Vector(-1800.f, -290.f, GZ));
+	}
+
+	void StepHeadOnGo()
+	{
+		if (!mQ[0].IsValid() || !mQ[1].IsValid())
+		{
+			System::Log("PRB SKIP StepHeadOnGo");
+			return;
+		}
+		mQ[0].PushActionMove(ACTION_NEWLIST, Vector(-1800.f, -290.f, GZ));
+		mQ[1].PushActionMove(ACTION_NEWLIST, Vector(-2400.f, -290.f, GZ));
+	}
+
+	// ---- vehicles on the street ----------------------------------------------------------
+
+	void StepCreateV()
+	{
+		mV1 = Game::CreateVehicle(PR_RTW, "probe_v1");
+		Vector p = mV1.GetPosition();
+		System::Log("PRB CREATE v1 valid %d id %d type %d vt %d", mV1.IsValid(), mV1.GetID(), mV1.GetType(), mV1.GetVehicleType());
+		System::Log("PRB CREATE v1 pos %d %d %d", (int)(p.x * 10.f), (int)(p.y * 10.f), (int)(p.z * 10.f));
+		System::Log("PRB CREATE v1 energy %d max %d civil %d", (int)(mV1.GetEnergy() * 10.f), (int)(mV1.GetMaxEnergy() * 10.f), mV1.IsCivilCar());
+		mV1.SetPosition(Vector(-4600.f, LANE_E, GZ));
+		mV2 = Game::CreateVehicle(PR_CAR, "probe_v2");
+		mV2.SetPosition(Vector(-3200.f, LANE_E, GZ));
+		System::Log("PRB CREATE v2 id %d civil %d", mV2.GetID(), mV2.IsCivilCar());
+		mOnV = true;
+	}
+
+	void StepMoveV(float X, float Y)
+	{
+		if (!mV1.IsValid())
+		{
+			System::Log("PRB SKIP StepMoveV");
+			return;
+		}
+		mV1.PushActionMove(ACTION_NEWLIST, Vector(X, Y, GZ));
+		System::Log("PRB MOVE v1 to %d %d n %d", (int)X, (int)Y, mV1.GetNumActions());
+	}
+
+	void StepRemoveV2()
+	{
+		if (!mV1.IsValid() || !mV2.IsValid())
+		{
+			System::Log("PRB SKIP StepRemoveV2");
+			return;
+		}
+		Game::RemoveGameObject(&mV2);
+		System::Log("PRB HANDLE v2 removed v1 n %d", mV1.GetNumActions());
+	}
+
+	// ---- triggers ------------------------------------------------------------------------
+	// target_church reports vehicles and covers the main street from x -1617 to about -600.
+	// move_plank reports persons and lies north of it around (-740, 1100).
+
+	void StepTrigOff()
+	{
+		if (!mV1.IsValid())
+		{
+			System::Log("PRB SKIP StepTrigOff");
+			return;
+		}
+		Game::DeactivateTrigger("target_church");
+		mV1.PushActionWait(ACTION_NEWLIST, 0.1f);
+		mV1.SetPosition(Vector(-2000.f, LANE_E, GZ));
+		System::Log("PRB TRIG church off, v1 set west of it");
+	}
+
+	void StepTrigOn()
+	{
+		Game::ActivateTrigger("target_church");
+		System::Log("PRB TRIG church on with v1 inside");
+	}
+
+	void StepTrigTeleport()
+	{
+		if (!mV1.IsValid())
+		{
+			System::Log("PRB SKIP StepTrigTeleport");
+			return;
+		}
+		mV1.PushActionWait(ACTION_NEWLIST, 0.1f);
+		mV1.SetPosition(Vector(-1100.f, LANE_E, GZ));
+		System::Log("PRB TRIG v1 set inside at -1100");
+	}
+
+	void StepTrigCreate()
+	{
+		mV4 = Game::CreateVehicle(PR_CAR, "probe_v4");
+		mV4.SetPosition(Vector(-800.f, LANE_W, GZ));
+		System::Log("PRB TRIG v4 %d made and set inside", mV4.GetID());
+		mT1 = Game::CreatePerson(PR_FF, "probe_t1");
+		mT1.SetPosition(Vector(-1750.f, -240.f, GZ));
+		mT1.PushActionMove(ACTION_NEWLIST, Vector(-1450.f, -240.f, GZ));
+		System::Log("PRB TRIG t1 %d walks into church", mT1.GetID());
+		mOnT = true;
+	}
+
+	void StepTrigPlankSet()
+	{
+		if (!mT1.IsValid())
+		{
+			System::Log("PRB SKIP StepTrigPlankSet");
+			return;
+		}
+		System::Log("PRB TRIG squad in church %d", Game::IsSquadInTrigger("target_church"));
+		mT1.PushActionWait(ACTION_NEWLIST, 0.1f);
+		mT1.SetPosition(Vector(-1400.f, 1000.f, GZ));
+		System::Log("PRB TRIG t1 set at -1400 1000");
+	}
+
+	void StepTrigPlankIn()
+	{
+		if (!mT1.IsValid())
+		{
+			System::Log("PRB SKIP StepTrigPlankIn");
+			return;
+		}
+		mT1.PushActionMove(ACTION_NEWLIST, Vector(-800.f, 1050.f, GZ));
+		System::Log("PRB TRIG t1 walks into plank n %d", mT1.GetNumActions());
+	}
+
+	void StepTrigPlankOut()
+	{
+		if (!mT1.IsValid())
+		{
+			System::Log("PRB SKIP StepTrigPlankOut");
+			return;
+		}
+		mT1.PushActionMove(ACTION_NEWLIST, Vector(-1400.f, 1000.f, GZ));
+		System::Log("PRB TRIG t1 walks out of plank n %d", mT1.GetNumActions());
+	}
+
+	void StepTrigPlankTeleport()
+	{
+		if (!mT1.IsValid())
+		{
+			System::Log("PRB SKIP StepTrigPlankTeleport");
+			return;
+		}
+		mT1.PushActionWait(ACTION_NEWLIST, 0.1f);
+		mT1.SetPosition(Vector(-800.f, 1050.f, GZ));
+		System::Log("PRB TRIG t1 set inside plank");
+	}
+
+	// ---- units: V1 stands at (-1100, LANE_E) ---------------------------------------------
+
+	void StepUnitsCreate()
+	{
+		mD1 = Game::CreatePerson(PR_DOC, "probe_d1");
+		mF1 = Game::CreatePerson(PR_FF, "probe_f1");
+		mO1 = Game::CreatePerson(PR_POL, "probe_o1");
+		mPA = Game::CreatePerson(PR_PARA, "probe_pa");
+		mD1.SetPosition(Vector(-1250.f, -230.f, GZ));
+		mF1.SetPosition(Vector(-1150.f, -230.f, GZ));
+		mO1.SetPosition(Vector(-1050.f, -230.f, GZ));
+		mPA.SetPosition(Vector(-950.f, -230.f, GZ));
+		System::Log("PRB UNIT ids d1 %d f1 %d o1 %d pa %d", mD1.GetID(), mF1.GetID(), mO1.GetID(), mPA.GetID());
+		System::Log("PRB UNIT pt d1 %d f1 %d o1 %d pa %d", mD1.GetPersonType(), mF1.GetPersonType(), mO1.GetPersonType(), mPA.GetPersonType());
+		System::Log("PRB UNIT team d1 %d pa %d equip f1 %d o1 %d", mD1.IsParamedicTeam(), mPA.IsParamedicTeam(), mF1.GetEquipment(), mO1.GetEquipment());
+		mOnU = true;
+		mOnX = true;
+	}
+
+	void StepUnitsDoors()
+	{
+		if (!mV1.IsValid() || !mD1.IsValid())
+		{
+			System::Log("PRB SKIP StepUnitsDoors");
+			return;
+		}
+		Vector v = mV1.GetPosition();
+		Vector a = mV1.GetTargetPoint(&mD1, TARGET_PASSENGERDOOR);
+		Vector b = mV1.GetTargetPoint(&mD1, TARGET_REARDOOR);
+		Vector c = mV1.GetTargetPoint(&mD1, TARGET_EQUIPMENTDOOR);
+		Vector d = mV1.GetTargetPoint(&mD1, TARGET_ANY);
+		System::Log("PRB DOOR v1 %d %d", (int)(v.x * 10.f), (int)(v.y * 10.f));
+		System::Log("PRB DOOR passenger %d %d rear %d %d", (int)(a.x * 10.f), (int)(a.y * 10.f), (int)(b.x * 10.f), (int)(b.y * 10.f));
+		System::Log("PRB DOOR equipment %d %d any %d %d", (int)(c.x * 10.f), (int)(c.y * 10.f), (int)(d.x * 10.f), (int)(d.y * 10.f));
+	}
+
+	void StepUnitsEnter()
+	{
+		if (!mV1.IsValid() || !mD1.IsValid() || !mF1.IsValid() || !mO1.IsValid())
+		{
+			System::Log("PRB SKIP StepUnitsEnter");
+			return;
+		}
+		mD1.PushActionMove(ACTION_NEWLIST, &mV1, TARGET_PASSENGERDOOR);
+		mD1.PushActionEnterCar(ACTION_APPEND, &mV1);
+		mF1.PushActionMove(ACTION_NEWLIST, &mV1, TARGET_PASSENGERDOOR);
+		mF1.PushActionEnterCar(ACTION_APPEND, &mV1);
+		mO1.PushActionMove(ACTION_NEWLIST, &mV1, TARGET_PASSENGERDOOR);
+		mO1.PushActionEnterCar(ACTION_APPEND, &mV1);
+		System::Log("PRB UNIT enter pushed n %d %d %d", mD1.GetNumActions(), mF1.GetNumActions(), mO1.GetNumActions());
+	}
+
+	void StepUnitsAdd()
+	{
+		if (!mV1.IsValid() || !mPA.IsValid())
+		{
+			System::Log("PRB SKIP StepUnitsAdd");
+			return;
+		}
+		System::Log("PRB UNIT add before pass %d free %d", mV1.GetNumPassengers(), mV1.GetFreePassengers());
+		mV1.AddPassenger(&mPA);
+		System::Log("PRB UNIT add after pass %d free %d pa car %d", mV1.GetNumPassengers(), mV1.GetFreePassengers(), mPA.GetEnteredCarID());
+	}
+
+	void StepUnitsLeave()
+	{
+		if (!mV1.IsValid())
+		{
+			System::Log("PRB SKIP StepUnitsLeave");
+			return;
+		}
+		PersonList l = mV1.GetPassengers();
+		int n = l.GetNumPersons();
+		System::Log("PRB UNIT leave passengers %d", n);
+		for (int i = 0; i < n; i++)
+		{
+			System::Log("PRB UNIT leave %d id %d", i, l.GetPerson(i)->GetID());
+			l.GetPerson(i)->PushActionLeaveCar(ACTION_NEWLIST, &mV1);
+		}
+	}
+
+	void TypeOf(const char *Proto)
+	{
+		Person p = Game::CreatePerson(Proto, "probe_type");
+		System::Log("PRB TYPE %s pt %d team %d role %d", Proto, p.GetPersonType(), p.IsParamedicTeam(), p.GetRole());
+		Game::RemoveGameObject(&p);
+	}
+
+	void StepTypes1()
+	{
+		TypeOf("mod:Prototypes/Persons/Fire Department/firefighternorm.e4p");
+		TypeOf("mod:Prototypes/Persons/Fire Department/firefightermask.e4p");
+		TypeOf("mod:Prototypes/Persons/Fire Department/firefighterabc.e4p");
+		TypeOf("mod:Prototypes/Persons/Fire Department/diver.e4p");
+		TypeOf("mod:Prototypes/Persons/Fire Department/firefighternorm_upgrade.e4p");
+		TypeOf("mod:Prototypes/Persons/Ambulance/doctor_m.e4p");
+		TypeOf("mod:Prototypes/Persons/Ambulance/doctor_f.e4p");
+	}
+
+	void StepTypes2()
+	{
+		TypeOf("mod:Prototypes/Persons/Ambulance/paramedic.e4p");
+		TypeOf("mod:Prototypes/Persons/Ambulance/paramedic_single.e4p");
+		TypeOf("mod:Prototypes/Persons/Ambulance/leaderrescuedog.e4p");
+		TypeOf("mod:Prototypes/Persons/Ambulance/rescuedog.e4p");
+		TypeOf("mod:Prototypes/Persons/TEC/engineer.e4p");
+		TypeOf("mod:Prototypes/Persons/Civil/civilman01.e4p");
+	}
+
+	void StepTypes3()
+	{
+		TypeOf("mod:Prototypes/Persons/Police/policeman_m.e4p");
+		TypeOf("mod:Prototypes/Persons/Police/policeman_f.e4p");
+		TypeOf("mod:Prototypes/Persons/Police/profiler.e4p");
+		TypeOf("mod:Prototypes/Persons/Police/scout.e4p");
+		TypeOf("mod:Prototypes/Persons/Police/sharpshooter.e4p");
+		TypeOf("mod:Prototypes/Persons/Police/shooter.e4p");
+	}
+
+	// ---- injury, treatment, arrest -------------------------------------------------------
+
+	void StepInjuryCreate()
+	{
+		mC1 = Game::CreatePerson(PR_CIV, "probe_c1");
+		mC2 = Game::CreatePerson(PR_CIV, "probe_c2");
+		mC3 = Game::CreatePerson(PR_CIV, "probe_c3");
+		mC4 = Game::CreatePerson(PR_CIV, "probe_c4");
+		mC1.SetPosition(Vector(-1500.f, -200.f, GZ));
+		mC2.SetPosition(Vector(-1430.f, -200.f, GZ));
+		mC3.SetPosition(Vector(-1360.f, -200.f, GZ));
+		mC4.SetPosition(Vector(-1000.f, -300.f, GZ));
+		System::Log("PRB INJ ids %d %d %d %d", mC1.GetID(), mC2.GetID(), mC3.GetID(), mC4.GetID());
+		System::Log("PRB INJ c1 maxlife %d maxhealth %d", (int)(mC1.GetMaxLife() * 10.f), (int)(mC1.GetMaxHealth() * 10.f));
+		mOnL = true;
+	}
+
+	void StepInjure()
+	{
+		if (!mC1.IsValid())
+		{
+			System::Log("PRB SKIP StepInjure");
+			return;
+		}
+		mC1.Injure(INJUREREASON_SHOT);
+		System::Log("PRB INJ c1 injured at once life %d health %d inj %d", (int)(mC1.GetLife() * 10.f), (int)(mC1.GetHealth() * 10.f), mC1.IsInjured());
+	}
+
+	void StepHeal()
+	{
+		if (!mD1.IsValid() || !mC1.IsValid())
+		{
+			System::Log("PRB SKIP StepHeal");
+			return;
+		}
+		mD1.PushActionMove(ACTION_NEWLIST, &mC1, TARGET_TREATMENT);
+		mD1.PushActionHeal(ACTION_APPEND, &mC1);
+		System::Log("PRB INJ d1 heal pushed n %d", mD1.GetNumActions());
+	}
+
+	void StepHurt()
+	{
+		if (!mC2.IsValid())
+		{
+			System::Log("PRB SKIP StepHurt");
+			return;
+		}
+		mC2.Hurt(INJUREREASON_ENERGY, 0.34f * mC2.GetMaxHealth());
+		System::Log("PRB INJ c2 hurt life %d health %d inj %d dead %d", (int)(mC2.GetLife() * 10.f), (int)(mC2.GetHealth() * 10.f), mC2.IsInjured(), mC2.IsDead());
+	}
+
+	void StepKill()
+	{
+		if (!mC3.IsValid())
+		{
+			System::Log("PRB SKIP StepKill");
+			return;
+		}
+		mC3.Kill();
+		System::Log("PRB INJ c3 killed life %d health %d inj %d dead %d", (int)(mC3.GetLife() * 10.f), (int)(mC3.GetHealth() * 10.f), mC3.IsInjured(), mC3.IsDead());
+		System::Log("PRB INJ counters injured %d dead %d", Mission::GetCounter("Injured Persons"), Mission::GetCounter("Dead Civils"));
+	}
+
+	void StepArrest()
+	{
+		if (!mO1.IsValid() || !mC4.IsValid())
+		{
+			System::Log("PRB SKIP StepArrest");
+			return;
+		}
+		mO1.PushActionMove(ACTION_NEWLIST, &mC4, TARGET_TOUCHPERSON);
+		mO1.PushActionArrest(ACTION_APPEND, &mC4, false);
+		System::Log("PRB ARREST pushed n %d", mO1.GetNumActions());
+	}
+
+	void StepArrestWalk()
+	{
+		if (!mO1.IsValid() || !mC4.IsValid())
+		{
+			System::Log("PRB SKIP StepArrestWalk");
+			return;
+		}
+		mO1.PushActionMove(ACTION_NEWLIST, Vector(-700.f, -230.f, GZ));
+		System::Log("PRB ARREST walk arrested %d id %d", mC4.IsArrested(), mO1.GetArrestedID());
+	}
+
+	// ---- vehicle energy: two cars at the west end of the street ------------------
+
+	void StepEnergyCreate()
+	{
+		mK1 = Game::CreateVehicle(PR_CAR, "probe_k1");
+		mK1.SetPosition(Vector(-4750.f, -286.f, GZ));
+		mK2 = Game::CreateVehicle(PR_CAR, "probe_k2");
+		mK2.SetPosition(Vector(-4950.f, -286.f, GZ));
+		System::Log("PRB ENERGY k1 %d energy %d max %d", mK1.GetID(), (int)(mK1.GetEnergy() * 10.f), (int)(mK1.GetMaxEnergy() * 10.f));
+	}
+
+	void StepDamage()
+	{
+		if (!mK1.IsValid())
+		{
+			System::Log("PRB SKIP StepDamage");
+			return;
+		}
+		mK1.Damage(0.34f * mK1.GetMaxEnergy());
+		System::Log("PRB ENERGY k1 damaged energy %d destroyed %d burning %d", (int)(mK1.GetEnergy() * 10.f), mK1.IsDestroyed(), mK1.IsBurning());
+	}
+
+	void StepExplode()
+	{
+		if (!mK2.IsValid())
+		{
+			System::Log("PRB SKIP StepExplode");
+			return;
+		}
+		System::Log("PRB ENERGY k2 %d explode", mK2.GetID());
+		mK2.Explode();
+		System::Log("PRB ENERGY k2 at once energy %d destroyed %d burning %d", (int)(mK2.GetEnergy() * 10.f), mK2.IsDestroyed(), mK2.IsBurning());
+	}
+
+	void StepEnergyLog()
+	{
+		if (!mK1.IsValid() || !mK2.IsValid())
+		{
+			System::Log("PRB SKIP StepEnergyLog");
+			return;
+		}
+		System::Log("PRB ENERGY k1 energy %d destroyed %d burning %d", (int)(mK1.GetEnergy() * 10.f), mK1.IsDestroyed(), mK1.IsBurning());
+		System::Log("PRB ENERGY k2 energy %d destroyed %d burning %d", (int)(mK2.GetEnergy() * 10.f), mK2.IsDestroyed(), mK2.IsBurning());
+	}
+
+	// ---- fire: a burning barrel at (-300, -286) with wood piles 120, 240 and 400 away ----
+
+	void StepFireCreate()
+	{
+		mSB = Game::CreateObject(PR_BARREL, "probe_src");
+		mR1 = Game::CreateObject(PR_PILE, "probe_r1");
+		mR2 = Game::CreateObject(PR_PILE, "probe_r2");
+		mR2W = Game::CreateObject(PR_PILE, "probe_r2w");
+		mR3 = Game::CreateObject(PR_PILE, "probe_r3");
+		mSB.SetPosition(Vector(-300.f, -286.f, GZ));
+		mR1.SetPosition(Vector(-180.f, -286.f, GZ));
+		mR2.SetPosition(Vector(-60.f, -286.f, GZ));
+		mR2W.SetPosition(Vector(-540.f, -286.f, GZ));
+		mR3.SetPosition(Vector(100.f, -286.f, GZ));
+		mCF = Game::CreatePerson(PR_CIV, "probe_cf");
+		mCF.SetPosition(Vector(-300.f, -186.f, GZ));
+		System::Log("PRB FIRE ids src %d r1 %d r2 %d r2w %d r3 %d", mSB.GetID(), mR1.GetID(), mR2.GetID(), mR2W.GetID(), mR3.GetID());
+		System::Log("PRB FIRE childs src %d pile %d cf %d", mSB.GetNumFireChilds(), mR1.GetNumFireChilds(), mCF.GetID());
+		mOnF = true;
+	}
+
+	void StepFireBurn()
+	{
+		if (!mSB.IsValid())
+		{
+			System::Log("PRB SKIP StepFireBurn");
+			return;
+		}
+		mSB.Burn();
+		System::Log("PRB FIRE src burn at once %d active %d", mSB.IsBurning(), mSB.GetNumActiveFireChilds());
+	}
+
+	// A firefighter cools the pile 240 west of the barrel; the pile 240 east is left alone.
+	void StepFireCool()
+	{
+		if (!mR2W.IsValid())
+		{
+			System::Log("PRB SKIP StepFireCool");
+			return;
+		}
+		mFC = Game::CreatePerson(PR_FF, "probe_fc");
+		mFC.SetPosition(Vector(-640.f, -180.f, GZ));
+		mFC.SetEquipment(EQUIP_FIRE_EXTINGUISHER);
+		System::Log("PRB FIRE fc %d equip %d", mFC.GetID(), mFC.GetEquipment());
+		mFC.PushActionMove(ACTION_NEWLIST, &mR2W, TARGET_EXTINGUISH);
+		mFC.PushActionCool(ACTION_APPEND, &mR2W);
+		System::Log("PRB FIRE fc cool pushed n %d", mFC.GetNumActions());
+	}
+
+	void StepFireExtinguish()
+	{
+		if (!mSB.IsValid() || !mR1.IsValid())
+		{
+			System::Log("PRB SKIP StepFireExtinguish");
+			return;
+		}
+		mFX = Game::CreatePerson(PR_FF, "probe_fx");
+		mFX.SetPosition(Vector(-300.f, -480.f, GZ));
+		mFX.SetEquipment(EQUIP_FIRE_EXTINGUISHER);
+		System::Log("PRB FIRE fx %d equip %d", mFX.GetID(), mFX.GetEquipment());
+		if (mSB.IsBurning())
+		{
+			mFX.PushActionMove(ACTION_NEWLIST, &mSB, TARGET_EXTINGUISH);
+			mFX.PushActionExtinguish(ACTION_APPEND, &mSB, 25.0f);
+			System::Log("PRB FIRE fx on src n %d", mFX.GetNumActions());
+		}
+		else
+		{
+			mFX.PushActionMove(ACTION_NEWLIST, &mR1, TARGET_EXTINGUISH);
+			mFX.PushActionExtinguish(ACTION_APPEND, &mR1, 25.0f);
+			System::Log("PRB FIRE fx on r1 n %d", mFX.GetNumActions());
+		}
+	}
+
+	// ---- game speed 2: the first walk and the first drive again --------------------------
+
+	void StepSpeedSet()
+	{
+		mP3 = Game::CreatePerson(PR_FF, "probe_p3");
+		mP3.SetPosition(Vector(-2400.f, -160.f, GZ));
+		mV5 = Game::CreateVehicle(PR_RTW, "probe_v5");
+		mV5.SetPosition(Vector(-4300.f, LANE_E, GZ));
+		System::Log("PRB SPEED ids p3 %d v5 %d", mP3.GetID(), mV5.GetID());
+		mOnV5 = true;
+		mOnQ = false;
+		mOnT = false;
+		mOnX = false;
+		mOnV = false;
+	}
+
+	void StepSpeedGo()
+	{
+		if (!mP3.IsValid() || !mV5.IsValid())
+		{
+			System::Log("PRB SKIP StepSpeedGo");
+			return;
+		}
+		Game::SetGameSpeed(2.0f);
+		System::Log("PRB SPEED 2 at %d", PbNow());
+		mP3.PushActionMove(ACTION_NEWLIST, Vector(-1800.f, -160.f, GZ));
+		mV5.PushActionMove(ACTION_NEWLIST, Vector(-3400.f, LANE_E, GZ));
+		mTi = 0;
+		Mission::StartSingleTimer("tb", 1.0f);
+		Mission::StartSingleTimer("ta", 1.0f);
+		Mission::StartIntervalTimer("ti", 0.2f);
+	}
+
+	void StepSpeedEnd()
+	{
+		Game::SetGameSpeed(1.0f);
+		System::Log("PRB SPEED 1 at %d", PbNow());
+	}
+
+	// ---- tests that may end the game, last ------------------------------------------------
+	// A script error opens a dialog in the original and abandons the function it is in. Each test
+	// from tick 352 on uses something no installed script does, so each has its own tick and is
+	// named in the log before it runs. `2.5f * a` on a Vector was one of them; the game closed
+	// after it on the first run, so it is gone.
+
+	void RiskHandle()
+	{
+		System::Log("PRB HANDLE removed handle valid %d", mP2.IsValid());
+	}
+
+	void LangErr(int Take)
+	{
+		System::Log("PRB ERR undeclared before %d", Take);
+		if (Take == 1)
+			ProbeUndeclaredFunction();
+		System::Log("PRB ERR undeclared after %d", Take);
+	}
+
+	// ---- the schedule: one step per half second ------------------------------------------
+
+	void PbStep(int N)
+	{
+		switch(N)
+		{
+			case 2: StepConstA(); break;
+			case 3: StepConstB(); break;
+			case 4: StepInv1(); break;
+			case 5: StepInv2(); break;
+			case 6: StepInv3(); break;
+			case 7: StepTimers(); break;
+			case 8: LangScope(); break;
+			case 9: LangRedecl(); break;
+			case 10: LangUninit(); break;
+			case 11: LangStr("abc"); break;
+			case 12: LangStrB(); break;
+			case 13: LangNoRet(); break;
+			case 14: LangNum(); break;
+			case 15: VecAdd(); break;
+			case 16: VecSub(); break;
+			case 17: VecMulF(); break;
+			case 18: VecLen(); break;
+
+			case 25: StepCreateP(); break;
+			case 26: StepMoveP(); break;
+			case 27: StepCreateV(); break;
+			case 28: StepMoveV(-3700.f, LANE_E); break;
+			case 29: StepFireCreate(); break;
+			case 30: StepFireBurn(); break;
+			case 31: StepFireCool(); break;
+
+			// The first walk, then P1 turned back and given another order on the way.
+			case 46: StepBackP(); break;
+			case 50: StepInterruptP(); break;
+			// V1 toward the car parked in its lane, which is then removed.
+			case 52: StepMoveV(-2900.f, LANE_E); break;
+			case 54: StepCmdA(); break;
+			case 58: StepCmdB(); break;
+			case 64: StepRemoveV2(); break;
+			case 66: StepRemoveP2(); break;
+			case 68: StepCreateQ(); break;
+			case 70: StepMoveQ(); break;
+			case 74: StepInsertQ(); break;
+			// V1 round the corner into the street that runs north from x -2680.
+			case 76: StepMoveV(-2614.f, 1500.f); break;
+
+			case 104: StepCollideSet(); break;
+			case 105: StepCollideGo(); break;
+			// V1 back down and east into the church trigger, to stand inside it.
+			case 106: StepMoveV(-1000.f, LANE_E); break;
+			case 122: StepUnreachable(); break;
+			case 124: StepHeadOnSet(1); break;
+			case 125: StepHeadOnGo(); break;
+			case 130: StepUnreachableLog(); break;
+			case 140: StepHeadOnSet(2); break;
+			case 141: StepHeadOnGo(); break;
+
+			// V1 ordered to a point behind it, out of the trigger again.
+			case 156: StepMoveV(-2000.f, LANE_E); break;
+			case 172: StepTrigOff(); break;
+			case 173: StepMoveV(-1300.f, LANE_E); break;
+			case 182: StepTrigOn(); break;
+			case 184: StepTrigTeleport(); break;
+			case 186: StepTrigCreate(); break;
+			case 194: StepTrigPlankSet(); break;
+			case 195: StepTrigPlankIn(); break;
+			case 214: StepTrigPlankOut(); break;
+			case 232: StepTrigPlankTeleport(); break;
+
+			case 196: StepUnitsCreate(); break;
+			case 197: StepUnitsDoors(); break;
+			case 198: StepUnitsEnter(); break;
+			case 216: StepUnitsAdd(); break;
+			case 218: StepUnitsLeave(); break;
+			case 228: StepTypes1(); break;
+			case 229: StepTypes2(); break;
+			case 230: StepTypes3(); break;
+
+			case 234: StepInjuryCreate(); break;
+			case 236: StepInjure(); break;
+			case 240: StepHeal(); break;
+			case 242: StepHurt(); break;
+			case 244: StepHurt(); break;
+			case 246: StepHurt(); break;
+			case 248: StepKill(); break;
+			case 250: StepArrest(); break;
+			case 268: StepArrestWalk(); break;
+
+			case 252: StepEnergyCreate(); break;
+			case 254: StepDamage(); break;
+			case 256: StepDamage(); break;
+			case 258: StepDamage(); break;
+			case 260: StepDamage(); break;
+			case 262: StepExplode(); break;
+			case 264: StepEnergyLog(); break;
+			case 278: StepEnergyLog(); break;
+
+			case 280: StepFireExtinguish(); break;
+
+			case 318: StepSpeedSet(); break;
+			case 319: StepSpeedGo(); break;
+			case 348: StepSpeedEnd(); break;
+
+			case 350: System::Log("PRB MEASURED %d", PbNow()); break;
+			case 352: System::Log("PRB RISK handle"); RiskHandle(); break;
+			case 353: System::Log("PRB RISK div"); VecDiv(); break;
+			case 354: System::Log("PRB RISK neg"); VecNeg(); break;
+			case 355: System::Log("PRB RISK addassign"); VecAddAssign(); break;
+			case 356: System::Log("PRB RISK eq"); VecEq(); break;
+			case 357: System::Log("PRB RISK mulv"); VecMulV(); break;
+			case 358: System::Log("PRB RISK undeclared"); LangErr(0); break;
+			case 359: LangErr(1); break;
+			case 360:
+				System::Log("PRB DONE %d", PbNow());
+				mDone = true;
+				break;
+		}
+	}
+
+	// ---- what the engine calls -----------------------------------------------------------
+
+	void Start()
+	{
+		mT0 = System::GetTickCount();
+		System::Log("PRB START version 1 tick %d", mT0);
+
+		GameObjectList bl = Game::GetGameObjects("Barrel");
+		if (bl.GetNumObjects() > 0)
+			mBarrel = *bl.GetObject(0);
+		GameObjectList hl = Game::GetGameObjects("Heap");
+		if (hl.GetNumObjects() > 0)
+			mHeap = *hl.GetObject(0);
+		GameObjectList tl = Game::GetGameObjects("HintBurner");
+		if (tl.GetNumObjects() > 0)
+			mHint = *tl.GetObject(0);
+
+		Mission::StartIntervalTimer("probe", 0.5f);
+		Mission::StartIntervalTimer("samp", 0.05f);
+		Mission::StartIntervalTimer("sampv", 0.05f);
+		Mission::StartIntervalTimer("slowf", 0.5f);
+		Mission::StartIntervalTimer("slowl", 0.5f);
+		Mission::StartIntervalTimer("slowu", 0.5f);
+		System::Log("PRB START done");
+	}
+
+	void Update()
+	{
+		mUpd = mUpd + 1;
+	}
+
+	void OnTimer(const char *Timer, float Time)
+	{
+		switch(Timer)
+		{
+			case "samp":
+			{
+				PbSamplePersons();
+			}
+			break;
+			case "sampv":
+			{
+				PbSampleVehicles();
+			}
+			break;
+			case "slowf":
+			{
+				PbSlowFire();
+			}
+			break;
+			case "slowl":
+			{
+				PbSlowLife();
+			}
+			break;
+			case "slowu":
+			{
+				PbSlowUnits();
+			}
+			break;
+			case "probe":
+			{
+				mTick = mTick + 1;
+				System::Log("PRB K %d tick %d upd %d gms %d time %d", PbNow(), mTick, mUpd, mGms, (int)(Time * 1000.f));
+				PbStep(mTick);
+			}
+			break;
+			case "ta":
+			{
+				System::Log("PRB TIMER ta %d time %d", PbNow(), (int)(Time * 1000.f));
+			}
+			break;
+			case "tb":
+			{
+				System::Log("PRB TIMER tb %d time %d", PbNow(), (int)(Time * 1000.f));
+			}
+			break;
+			case "td":
+			{
+				System::Log("PRB TIMER td %d time %d", PbNow(), (int)(Time * 1000.f));
+			}
+			break;
+			case "tr":
+			{
+				mTr = mTr + 1;
+				System::Log("PRB TIMER tr %d firing %d", PbNow(), mTr);
+				if (mTr == 1)
+					Mission::StartSingleTimer("tr", 0.5f);
+			}
+			break;
+			case "ti":
+			{
+				mTi = mTi + 1;
+				System::Log("PRB TIMER ti %d firing %d time %d", PbNow(), mTi, (int)(Time * 1000.f));
+				if (mTi == 10)
+				{
+					Mission::StopTimer("ti");
+					System::Log("PRB TIMER ti stopped in itself, started %d", Mission::TimerIsStarted("ti"));
+				}
+			}
+			break;
+		}
+	}
+
+	// The engine reports an object inside a trigger on every frame. The map has two persons lying
+	// in move_plank from the start; they are logged on every 41st report after the first second.
+	void OnTrigger(const char *Trigger, Actor *Collider)
+	{
+		int id = Collider->GetID();
+		if (PbNow() < 1000)
+		{
+			if (mTrA == 0)
+				mTrA = id;
+			else if (mTrA != id && mTrB == 0)
+				mTrB = id;
+		}
+		else if (id == mTrA || id == mTrB)
+		{
+			mTrN = mTrN + 1;
+			if (mTrN % 41 != 0)
+				return;
+		}
+		Vector p = Collider->GetPosition();
+		System::Log("PRB TRIGGER %d %s id %d type %d pos %d %d", PbNow(), Trigger, Collider->GetID(), Collider->GetType(), (int)(p.x * 10.f), (int)(p.y * 10.f));
+	}
+
+	ActionCallbackResult OnPreAction(const char *Action, ActionCallback *Data)
+	{
+		if (mActLog < 6000)
+		{
+			mActLog = mActLog + 1;
+			System::Log("PRB PRE %d %s owner %d p %d %d %d", PbNow(), Action, Data->Owner->GetID(), Data->Parameters[0].iValue, Data->Parameters[1].iValue, Data->Parameters[2].iValue);
+		}
+		return ACTION_CONTINUE;
+	}
+
+	ActionCallbackResult OnPostAction(const char *Action, ActionCallback *Data)
+	{
+		if (mActLog < 6000)
+		{
+			mActLog = mActLog + 1;
+			System::Log("PRB POST %d %s owner %d p %d %d %d", PbNow(), Action, Data->Owner->GetID(), Data->Parameters[0].iValue, Data->Parameters[1].iValue, Data->Parameters[2].iValue);
+		}
+		return ACTION_CONTINUE;
+	}
+
+	ActionCallbackResult OnAbortAction(const char *Action, ActionCallback *Data)
+	{
+		if (mActLog < 6000)
+		{
+			mActLog = mActLog + 1;
+			System::Log("PRB ABORT %d %s owner %d p %d %d %d", PbNow(), Action, Data->Owner->GetID(), Data->Parameters[0].iValue, Data->Parameters[1].iValue, Data->Parameters[2].iValue);
+		}
+		return ACTION_CONTINUE;
+	}
+
+	bool OnCheckCommand(const char *Cmd, GameObject *Caller, Actor *Target)
+	{
+		System::Log("PRB ONCHECKCOMMAND %d %s caller %d", PbNow(), Cmd, Caller->GetID());
+		return true;
+	}
+
+	bool OnPreCommand(const char *Cmd, GameObject *Caller, Actor *Target)
+	{
+		System::Log("PRB ONPRECOMMAND %d %s caller %d", PbNow(), Cmd, Caller->GetID());
+		return true;
+	}
+
+	void OnPostCommand(const char *Cmd, GameObject *Caller, Actor *Target)
+	{
+		System::Log("PRB ONPOSTCOMMAND %d %s caller %d", PbNow(), Cmd, Caller->GetID());
+	}
+
+	MoveCollCheck OnCheckMoveCollision(GameObject *Collider1, Actor *Collider2)
+	{
+		if (!Collider1 || !Collider2)
+			return MCC_HALT_CONTINUE;
+		if (mCollLog < 3000)
+		{
+			mCollLog = mCollLog + 1;
+			Vector a = Collider1->GetPosition();
+			Vector b = Collider2->GetPosition();
+			System::Log("PRB MCC %d a %d %d %d b %d %d %d", PbNow(), Collider1->GetID(), (int)(a.x * 10.f), (int)(a.y * 10.f), Collider2->GetID(), (int)(b.x * 10.f), (int)(b.y * 10.f));
+		}
+		if (Collider1->HasName("probe_q"))
+		{
+			if (mMcc == 1)
+				return MCC_IGNORE_CONTINUE;
+			if (mMcc == 2)
+				return MCC_HALT_DONE;
+		}
+		return MCC_HALT_CONTINUE;
+	}
+
+	bool OnStartBurning(GameObject *Obj)
+	{
+		Vector p = Obj->GetPosition();
+		System::Log("PRB STARTBURN %d id %d %s pos %d %d", PbNow(), Obj->GetID(), Obj->GetName(), (int)(p.x * 10.f), (int)(p.y * 10.f));
+		return true;
+	}
+
+	bool OnStopBurning(GameObject *Obj)
+	{
+		System::Log("PRB STOPBURN %d id %d %s status %d", PbNow(), Obj->GetID(), Obj->GetName(), Obj->GetBurningStatus());
+		return true;
+	}
+
+	bool OnExplode(GameObject *Obj)
+	{
+		System::Log("PRB EXPLODE %d id %d %s answer %d", PbNow(), Obj->GetID(), Obj->GetName(), mExplodeAnswer);
+		return mExplodeAnswer;
+	}
+
+	void OnObjectFullburned(GameObject *Obj)
+	{
+		System::Log("PRB FULLBURNED %d id %d %s", PbNow(), Obj->GetID(), Obj->GetName());
+	}
+
+	void OnPersonInjured(Person *Injured)
+	{
+		System::Log("PRB PERSONINJURED %d id %d life %d", PbNow(), Injured->GetID(), (int)(Injured->GetLife() * 10.f));
+	}
+
+	void OnPersonKilled(Person *Killed)
+	{
+		System::Log("PRB PERSONKILLED %d id %d", PbNow(), Killed->GetID());
+	}
+
+	MissionState GetMissionState()
+	{
+		mGms = mGms + 1;
+		if (mDone)
+			return MISSION_SUCCEEDED;
+		return MISSION_RUNNING;
+	}
+
+	const char *GetFailReason()
+	{
+		return "UNKNOWN";
+	}
+};

@@ -40,6 +40,23 @@ Requires a lawful working reference. Begin before optimizing the replacement.
 
 Partial evidence: [Windows reference machine, scenario definitions and first mission capture](OpenEM4-Windows-Baseline.md). Mission 01 loaded and memory sampling succeeded. Three further runs recorded foreground frame intervals and two warm-cache mission loads. One run timed the same dispatch at game speeds 1 and 2. Run-to-run spread, a cold launch, exact two-speed outcomes and long-session stability remain open. The Mac is identified: an M5 MacBook Air, `Mac17,3`, with 10 CPU cores (macOS reports 4 Super and 6 Efficiency), an 8-core GPU, 16 GB of unified memory and a built-in 2560×1664 display, on macOS 26.7.3 (25G342). Access to an older Apple Silicon machine and to a Windows integrated GPU is not recorded, so the first box stays open.
 
+Probe run: [inventory section 8, first probe run](OpenEM4-Script-Inventory.md#first-probe-run). On 2 December 2026 the mod that `tools/probe/install.ps1` writes ran a mission that drives itself on m01 for 210 s on the reference executable, and logged 37,907 lines. It answers parts of probes 2, 5 to 12, 14 to 17, 22, 23, 25, 27, 30, 33, 34 and 37 and Probe A. It ran once, without tracing, so no box is ticked for it.
+
+The run contradicts these choices recorded under T06 to T08. The code has not changed yet.
+
+- T06: a function that ends without `return` fails. The original gives 0 and logs nothing.
+- T06: `switch` and `==` on strings compare text. A `char[]` filled by `snprintf` did not match a literal of the same text.
+- T06: `IsValid` on a stale handle fails the call. The original gives false.
+- T06: timers due together fire in start order. They fired in the order of their names.
+- T06: `ACTION_REPLACEFIRST` aborts the running move. The move got `OnPostAction`, and the replacing action no `OnPreAction`.
+- T07: a command a script issues runs after the issuing callback. `Game::ExecuteCommand` ran `PushActions` inside the call, and only `PushActions`.
+- T07 and T08: a created object, person or vehicle stands at the origin. It stands at (-65500, 65500, -65500).
+- T07: a trigger tests an object's origin and reports its entry. `OnTrigger` runs on every tick the object is inside, a person is reported from about 32 units outside the outline and an RTW from about 100, and a trigger of the Vehicles kind did not report a person.
+- T08: `GetActors` returns only virtual objects. It also returned triggers, a path and an object.
+- T08: an arrest takes 3 s. It took 190 ms.
+
+It agrees with the 50 ms tick and game speed as more ticks, `OnTimer`'s period argument, function scope and zero-initialized locals, the other four insertion modes, names compared without case, 1,000 as maximum life and health, a vehicle turning at once to face its way, and nothing reporting that an object left a trigger.
+
 - [ ] Record actual Windows CPU, GPU, memory, OS, driver, executable hash, enabled tweaks, profile, game speed, display mode and physical resolution. Identify the M5 Air configuration and access to an older Apple Silicon machine and a Windows integrated GPU.
 - [x] Define repeatable reference scenarios: dispatch and return, patient treatment and transport, interrupted movement, a spreading fire, a freeplay incident and a mod reload. Record start conditions, player actions, visible outcomes and timing precision. Use ordinary play or editor-authored cases.
 - [ ] Measure original Windows frame intervals, time to playable state, process memory and long-session stability. Separate cold import, warm application cache and OS cache state. Repeat runs to estimate variance. Mark unavailable internal counters as missing.

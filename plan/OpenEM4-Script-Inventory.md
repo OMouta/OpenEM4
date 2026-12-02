@@ -357,7 +357,7 @@ Classes, distinct functions and calls per root. A type's constructor counts as o
 - Engine types in declarations: `GameObject` (5,870, as a pointer in 4,830), `Actor` (3,086), `Vehicle` (2,803), `Person` (2,742), `Vector` (2,154), `GameObjectList` (1,489), `ActorList` (1,014), `PersonList` (463), `VehicleList` (334), `Path` (156), `PathList` (127), `OpenHouse` (86), `ActionCallback` and `ActionCallbackResult` (81 each), `ScriptSerializer` (70), `MissionState` (36), `Mission::MissionScoring` (34), `PathFinishedAction` (30), `FireObject` (25), `MoveResult` (20), `TargetPoint` (15), `MoveCollCheck` (12), and 14 more used 10 times or fewer. Builtins: `char` 9,021 (nearly all `const char[]` names), `int` 8,084, `bool` 4,110, `float` 2,304, `void` 2,190, `double` 69.
 - Fields read on engine structures: `MoveResult::Mode`, `Target`, `Intermediate1`, `Intermediate2`, `EnterHouse`, `LeaveHouse`, `UnInstall`, `BasketDown`; `ActionCallback::Owner` and `Parameters[n]` with `.iValue`, `.fValue`, `.bValue` and `.pValue`; `Mission::MissionScoring::Efficiency`, `ThingsResult` and `PersonResult` (section 3, callbacks). `Vector` has public `x`, `y`, `z` and arithmetic operators. Counted on Data's syntax trees, scripts apply three: 24 differences of two vectors, as in `(a->GetPosition() - b.GetPosition()).GetLen()`, 4 sums of two, and 9 products of a vector and a number, the vector first, such as a direction's `GetNormal()` times a force. They are in 13 missions and the `UploadVehicle` command. No Data script divides, negates, compares or compound-assigns a vector, multiplies two, or puts the number first. The mod roots were not counted here. OpenEM4's world registers the three forms, component by component in float.
 
-**Probe A. Vector operators.** A probe mission's timer logs, each in its own callback so that one the engine lacks fails alone, the components of `a + b`, `a - b`, `a * 2.5f`, `2.5f * a`, `a * b`, `a / 2.f`, `-a` and `a` after `a += b`, the value of `a == b`, and `a * 0.1f` for components that round differently in float and in double. Decides which operators the engine's `Vector` has, whether `*` of two vectors is a dot product or a product per component, and in which precision it computes.
+**Probe A. Vector operators.** A probe mission's timer logs, each in its own callback so that one the engine lacks fails alone, the components of `a + b`, `a - b`, `a * 2.5f`, `2.5f * a`, `a * b`, `a / 2.f`, `-a` and `a` after `a += b`, the value of `a == b`, and `a * 0.1f` for components that round differently in float and in double. Decides which operators the engine's `Vector` has, whether `*` of two vectors is a dot product or a product per component, and in which precision it computes. The [first probe run](#first-probe-run) answers all but the precision: only `+`, `-` and `Vector * float` exist.
 - Appendix B lists all 301 engine constants. The largest families: `ACTION_*` (7 names, 9,716 uses), `ACTOR_*` (9, 4,127), `VT_*` vehicle types (36, 1,701), `RESTRICT_*` (25), `EQUIP_*` (19), `OF_*` object flags (22), `TARGET_*` (29), `ROLE_*`, `BEHAVIOUR_*` (25), `CGROUP_*` (16), `INJUREREASON_*`, `TYPE_*`, `MISSION_*`, `PT_*` person types, `NULL`.
 - Appendix C is the full catalogue: every function with per-root counts, the argument types seen and how the result is used.
 
@@ -523,6 +523,142 @@ Each probe is a small authored script in a test mod, run on the hashed executabl
 37. **Fire objects, explosions and harm from scripts.** A probe mod with a prototype of two fire children named `Burning` and `burning` at one place and one named `Exploding` of an explode material, a vehicle prototype with a fire child 100 units ahead of its origin, and a map with two fire objects named `oil` and a virtual object of that name. A mission timer logs every 50 ms each fire object's `IsBurning`, `GetPosition` and, through `GetFireChild`, `IsValid`, and the mission logs `OnStartBurning`, `OnStopBurning`, `OnExplode` and `OnObjectFullburned` with `System::GetTickCount`. Then: `GetFireChild("BURNING")`, `GetFireChild("none")` and `GetFireChild(5)` on it, logging `IsValid` and calling `SetActive(false)` on the missing one; `SetActive(false)` on a burning fire object and on a cold one beside a fire, then `SetActive(true)`, logging `GetNumActiveFireChilds`; `SetTemperature` above the maximum and on one that does not burn, then `GetMaxMaterialTemperature` on a fire child of material `none`; `Restart` on a fully burnt one and `Burn`; `ActorList("oil")` and `FireObjectList("oil")` with their counts; `Mission::GetCounter` for each of the editor manual's 40 names, with a house burning, one fully burnt, a burning car, an exploded one, injured and dead civilians, squad members and gangsters, before and after a coroner removes a dead person; `Explode` on a car and on the prototype above, with `OnExplode` returning false and then true, logging `IsDestroyed` and `GetEnergy` at once and 50 ms later; `Damage` by a third of `GetMaxEnergy` four times, `SetEnergy(0)` and `SetEnergy` above the maximum; `Injure` with a reason, with each bool, and with 250.0f, `Hurt` by a third of `GetMaxHealth` three times and `Kill`, logging `GetLife`, `GetHealth`, `IsInjured` and `IsDead`; `SetResistance(INJUREREASON_FIRE, v)` below and above a person's material resistance beside a fire; and the vehicle driven through a right-angle turn while its fire child burns, logging the fire child's position. Decides how fire children are named and found, what switching off, setting a temperature and restarting do, which lists hold a map's fire objects, what each counter counts, whether `Explode` asks `OnExplode` and what an explosion leaves, how energy and health fall and what `Injure`'s arguments mean, how a script's fire resistance combines with a material's, when `OnObjectFullburned` comes, and whether fire children turn with their vehicle (T08 item 4, script calls).
 
 38. **Objects, positions and units from scripts.** In the editor, save one person with each item of the traits dialog's `Equipment` droplist and compare the saved u32s; that names the six bits T08 did not establish and confirms 0x40 as the pistol and 0x80 as the rifle. In the game, with a mission timer logging every 50 ms: `GetGameObjects` with a name in another case, with a prefix, and with `ACTOR_PERSON` and with `TYPE_PERSON`, logging each list's count and members' IDs; a car and a person hidden with `Hide`, then driven into a trigger, clicked and selected, logging `OnTrigger` and `IsSelected`; `SetRotation` with nine values and from another object, then `GetRotation`; `SetPosition` 500 units up and `UpdatePlacement`, logging `GetPosition`; `FindFreePosition` for a person and a car beside a wall, a parked car and a standing person, with radii of 10, 100 and 1,000, logging the result and the point; `SetObjectsSelectable(false)` with a unit selected, then a click on another and a script's `Select`; `PushActionPutInBase` on a vehicle with a passenger and on a person, logging `OnMissionLeft` and the time; `PushActionPickUp` by a firefighter on a dead animal and by the fire boat on a drowning person, then `PushActionDrop` and `PushActionUnloadPerson`, logging `IsCarryingAnything`, `IsCarryingObjects` and the positions. Decides the equipment bits, what the lists hold, what hiding does, how rotation and placement work, where a free position lies, what turning selection off does, when and how a unit put in base leaves, and how picking up and dropping work (T08 item 3, unit host calls).
+
+### First probe run
+
+2 December 2026, on the [Windows reference machine](OpenEM4-Windows-Baseline.md), English Steam Deluxe, `Em4.exe` SHA-256 `58be708110c4ff07f59833a040726e4a9f6cb2b804f8e14040b06cde1893b536`. The mod `OpenEM4 Probe`, which `tools/probe/install.ps1` writes, is Data's campaign with mission 1's script replaced by `tools/probe/probe.script`, and `probecmd.script` in `Scripts/Game/Command`. A new campaign was started and left without input for 210 s. The mission creates its own persons, vehicles and objects on `m01.e4m` and orders them about from a 0.5 s interval timer, one step per firing, as `PbStep` lists. Results are the `PRB` lines of the game's `logfile.txt`. The run's copy is `tools/probe/run2.log`, kept local. EngineProbe tracing was off.
+
+Run once in full. An earlier run gave the same lines for its first 9 s and then closed (see Errors). Times are `System::GetTickCount`, which steps by about 16 ms. A `bool` logged with `%d` carries junk above its low byte, so read the low byte.
+
+**Tick and game speed (probe 8).** `Update` and `GetMissionState` each ran 10 times per firing of the 0.5 s timer, 3,600 times in 360 firings. A tick is 50 ms. After `Game::SetGameSpeed(2.0f)` the firings came 250 ms apart, still with 10 calls each, and a person still walked 10 units a tick. Speed 2 is twice as many ticks.
+
+**Timers (probe 8).**
+
+- `OnTimer`'s second argument is the timer's period, for periods of 0.5, 0.2, 1.0 and 0.01 s.
+- A single timer of 0.01 s fired on the next tick.
+- Timers due on one tick fired in the order of their names, not of their starts. `tb` was started before `ta` and `ta` fired first, at both game speeds. The four due together fired as `ta`, `tb`, `ti`, `tr`.
+- A single timer started again inside its own callback fired one period later.
+- `StopTimer` inside an interval timer's own callback stopped it, and `TimerIsStarted` then gave false. It gives false for a name never started.
+- Pause was not tested.
+
+**Locals, strings and returns (probes 5, 6, 11).**
+
+- An `int outer = 2` in an inner block replaced the outer `outer`, which read 2 after the block. The block's own local was readable after it. `int a = 1; int a = 5;` gave 5. An uninitialized `int`, `float` and `bool` read 0.
+- A literal passed as `const char*` matched `case "abc"`, `== "abc"` and a `const char[]` constant. The same text in a `char[16]` filled by `snprintf`, passed the same way, matched none of the three, though `%s` printed it as `abc`. The names the engine passes to `OnTimer` matched their `case` labels. Why the built string fails is not established.
+- A `bool` and an `int` function without `return` gave 0 and logged no error.
+- `7 / 2` is 3, `7.f / 2` 3.5, `(int)(-3.99f)` -3 and `-7 % 3` -1.
+
+**Errors (probe 11).** A call the engine cannot resolve fails when its statement runs, not when the file loads. The log gets `Error: ...`, the file with `LINE:` and `!!!Error recovered!!!`. The rest of that function does not run: the line the probe logs after its call of an undeclared function never appeared. Timers, callbacks and the mission went on, and the mission ended through `MISSION_SUCCEEDED`. The first of six errors opened a dialog that held the game for 35 s until Ignore was clicked. The other five opened none. On the earlier run the game closed after its first error, `2.5f * a` on a `Vector`. What closed it is not known. Syntax errors, division by zero and what happens to actions pushed before an error were not tested.
+
+**Vector (Probe A).** `a + b`, `a - b`, `a * 2.5f`, `GetLen` and `GetNormal` work. `2.5f * a`, `a / 2.f`, `a += b`, `a == b` and `a * b` are errors of the form `operator/ not defined for Vector`, and `-a` fails as `Can't call Vector::Vector(NULL)`. No installed script uses any of the six. The precision test was not run.
+
+**Names and lookups (probes 2, 22, 38).**
+
+- `Game::GetGameObjects(name)`, `Game::GetActors(name)` and `HasCommand` ignore case. After `AssignCommand("ProbeCase")`, `HasCommand` holds for `ProbeCase`, `probecase` and `PROBECASE`, and `Game::ExecuteCommand("probecase", ...)` runs `ProbeCase`.
+- A name two objects share returns both (`Debris`).
+- `GetGameObjects()` gave 985 objects on m01, and `GetGameObjects("Unnamed")` 962 of them. `GetGameObjectsWithPrefix("hydrant")` gave 4.
+- `GetActors` returns more than virtual objects. `target_church` and `move_plank` gave a trigger, whose `GetType` is 2048, a value no `ACTOR_*` constant the scripts use holds. `traffic_1_1` gave a virtual object (64), `run_worker01` a path (256) and `hydrant01` an object (2).
+- `GetType` returns the `ACTOR_*` value, 16 for a person and 8 for a vehicle, not the `TYPE_*` one.
+- On m01 at load, `Mission::GetMoneyLeft` is 7,500, the campaign's budget for the mission, and `Game::GetTime` 16:38:07. The counters `Injured Persons` and `Burning Objects` are 2 and 1.
+
+**Constants (Appendix B).** As logged with `%d`:
+
+- `ACTION_*`: APPEND 0, INSERT 1, INSERTAFTERFIRST 2, NEWLIST 4, REPLACEFIRST 5. CONTINUE 0, SKIP 1.
+- `ACTOR_*`: FLOOR 1, OBJECT 2, HOUSE 4, VEHICLE 8, PERSON 16, VIRTUAL 64, PATH 256, OPEN_HOUSE 8192, SPAWNPOINT 16384.
+- `TYPE_*`: OBJECT 1, PERSON 2, HOUSE 3, VEHICLE 4, OPEN_HOUSE 5.
+- `ROLE_*`: CIVILIAN 1, SQUAD 2, GANGSTER 3, DROWNING 4, ANIMAL 5.
+- `MCC_*`: HALT_CONTINUE 0, IGNORE_CONTINUE 1, HALT_DONE 2.
+- `MISSION_*`: RUNNING 0, SUCCEEDED 1, FAILED 2. `PATH_DEFAULT` 0, `PATH_STOP` 3. `PERSONSTATE_NORMAL` 0. `OBS_HALFBURNED` 2, `OBS_FULLBURNED` 4.
+- `TARGET_*`: ANY 0, EQUIPMENTDOOR 1, PASSENGERDOOR 3, REARDOOR 4, ENGINE 6, EXTINGUISH 7, LOADUP 14, TREATMENT 17, UNLOAD 18, FOLLOW 22, TOUCHPERSON 30, USE 31.
+- `EQUIP_*`: NONE 0, FIRE_EXTINGUISHER 1, SHEARS 2, CHAINSAW 4, JUMPPAD 8, ROADBLOCK 16, FLASHGRENADE 32, PISTOL 64, RIFLE 128, FIREHOSE 256, FIREAXE 512, EMERGENCY_CASE 1024.
+- `INJUREREASON_*`: UNKNOWN 0, FIRE 1, SHOT 2, ENERGY 3, DROWN 4, CONTAM_ATOM 5, CONTAM_CHEM 6, CONTAM_BIO 7.
+- `PT_*`: NOSQUAD 0, ENGINEER 2, FIREFIGHTER_NORMAL 3, FIREFIGHTER_MASK 4, FIREFIGHTER_ABC 5, SHOOTER 7, SHARPSHOOTER 8, PSYCHOLOGIST 9, SCOUT 10, POLICEMEN 11, DOCTOR 12, PARAMEDIC 13.
+- `OF_*`: PERSON_ENCLOSED 0x1, USABLE 0x4, TRANSPORTABLE 0x10, PULLABLE 0x20, ACCESSIBLE 0x40, COOLABLE 0x80, SHOOTABLE 0x100, CUTABLE 0x200, USABLE_WITH_MEGAPHONE 0x400, RECOVERABLE 0x800, FLOTSAM 0x1000, HIDDEN 0x2000, CARRYABLE_BY_BULLDOZER 0x8000, HAS_FIRE_EXTINGUISHER 0x10000, HAS_SHEARS 0x20000, HAS_CHAINSAW 0x40000, HAS_HOSE 0x80000, HAS_JUMPPAD 0x100000, HAS_ROADBLOCK 0x200000, HAS_FLASHGRENADE 0x400000, HAS_FIREAXE 0x800000, BLOCKED 0x80000000.
+- `VT_*`: NOSQUAD 0, FIREFIGHTERS_RW 7, POLICE_STW 17, AMBULANCE_RTW 24, ALL_SQUAD_VEHICLES 500.
+
+`EQUIP_PISTOL` and `EQUIP_RIFLE` agree with the 0x40 and 0x80 T08 took from the maps. That a map stores the other equipment and the flags in these same bits is likely and not shown.
+
+**Created objects (probes 7, 15).**
+
+- `Game::CreatePerson` and `CreateVehicle` return a valid wrapper standing at (-65500, 65500, -65500).
+- A new ID is above every ID in use. Five persons made in one callback got 103573, 103575, 103577, 103579 and 103581. The map's spawn points take IDs in between as the mission runs.
+- A removed person's ID was not given to the next person created.
+- A created firefighter holds `MoveTo`. `GetRole` is 2 for the squad prototypes and 1 for the civilian.
+- A created RTW has energy and maximum energy 5,000 and `GetVehicleType` 24. It has no seats: `GetFreePassengers` and `GetFreeTransports` are 0.
+- `SetPosition` moves a person or vehicle at once, and `GetPosition` reads the new place in the same callback.
+- The barrel made with `Game::CreateObject` did not move on `SetPosition`. `OnStartBurning` a tick later and a firefighter's route to it 127 s later both gave the creation point. Whether the four wood piles moved is not known.
+- `IsValid` on the wrapper of a person removed 143 s before gave false and logged no error. `GetID` on such a wrapper, a wrapper of the other class and a kept pointer were not tested.
+
+**Moves (probes 10, 12, 23, 25).**
+
+- A `PushActionMove` to a point reaches the action callbacks as `EActionFindPath`: `OnPreAction` on the next tick, `OnPostAction` at arrival. `Parameters[0..2].iValue` are the bits of the target's x, y and z as floats. Straight after the push `GetNumActions` is 1 and `IsCurrentAction("EActionFindPath")` true.
+- Other actions put an ID in `Parameters[0].iValue`: the vehicle for `EActionEnterCar`, the person for `EActionTreatPerson`, `EActionArrestPerson` and `EActionLinkPerson`, the object for `EActionCool`. `EActionExecuteCommand` gives 0, the childID and the target's ID. `EActionWait` gives zeros.
+- A firefighter and a policeman walk 10 units a tick, 200 a second. A civilian and a doctor walk 5. A firefighter given an extinguisher by `SetEquipment` and a policeman leading an arrested person walk 5. Persons move at full speed from the first tick to the last.
+- The RTW gains about 1.85 units a tick each tick up to 37.1 units a tick, 742 a second, after 20 ticks. It stops on its target without slowing. Ordered to a point 1,000 units behind it in its lane, it reversed all the way at 18.55 units a tick.
+- A vehicle's heading follows its direction of travel within two ticks. It turned back in 0.6 s.
+- A wait of 1.5 s ran 1,500 ms from `OnPreAction` to `OnPostAction`. One tick passes between an action's `OnPostAction` and the next one's `OnPreAction`.
+- `ACTION_NEWLIST` on a running move calls `OnAbortAction` inside the push. The person goes on from where it stands.
+- A person sent to a point another person stands on gets a new target 53 units away, (-1837.5, -212.5) for (-1800, -250), and `OnPostAction` gives the new point. Of two persons sent to each other's places, the second ended its move on the next tick without moving in two cases of three.
+- Persons walk round standing persons. The RTW drove round a car parked in its lane, 1,040 units for 800. Neither called `OnCheckMoveCollision`.
+- Sent from the main street's east lane to a point on the side street, the RTW left the lane at once and cut the corner over the ground. Its target (-2614, 1500) became (-2592, 1648), which `OnPostAction` gave. The samples are the `S` and `R` lines for `V1` from 38.2 s.
+- A person sent to (-3300, 350), inside a house, walked to (-3298, 167) and its move ended through `OnPostAction` with the target unchanged. A person sent to x -15,000, far past the last object of the map, walked there.
+- The vehicle's position read through the `Actor*` of `OnTrigger` lies 16.5 units behind and 2 to the left of `Vehicle::GetPosition` for the RTW, 12.5 and 2 for the civil car. For a person the two agree.
+
+**Insertion modes (probe 14).** Five firefighters each had a running move and waits of 2 and 3 s pending when a 1.5 s wait was pushed.
+
+| Mode | `GetNumActions` | What happened |
+|---|---|---|
+| `NEWLIST` | 3 to 1 | `OnAbortAction` for the move inside the push. The wait ran, then nothing. |
+| `APPEND` | 3 to 4 | The move finished, then the waits of 2, 3 and 1.5 s. |
+| `INSERT` | 3 to 4 | The wait became the current action at once, with no callback for the move. When it ended the move got a new `OnPreAction` and finished, then the waits of 2 and 3 s. |
+| `INSERTAFTERFIRST` | 3 to 4 | The move finished, then the waits of 1.5, 2 and 3 s. |
+| `REPLACEFIRST` | 3 to 3 | `OnPostAction` for the move inside the push, not `OnAbortAction`. The wait ran with no `OnPreAction` of its own, then the waits of 2 and 3 s. |
+
+**Commands scripts issue (probes 9, 16).**
+
+- `Game::ExecuteCommand` runs the command's `PushActions` inside the call, with childID 0. A command issued from that `PushActions` also ran inside its call. Its `ACTION_NEWLIST` removed the move the outer command had pushed, and the outer command's `ACTION_APPEND` then followed it.
+- `CheckPossible` and `CheckTarget` did not run, nor the mission's `OnCheckCommand`, `OnPreCommand` and `OnPostCommand`.
+- `PushActionExecuteCommand` queues an `EActionExecuteCommand`. Its `OnPreAction` came on the next tick, `PushActions` ran inside the action with the childID given, and `OnPostAction` followed in the same tick. An `ACTION_NEWLIST` pushed from there left the running `EActionExecuteCommand` in the list.
+- Commands from clicks, and the order of their callbacks, were not tested.
+
+**Triggers (probe 17).**
+
+- `OnTrigger` runs on every tick an object is inside, not once on entry: 1,710 calls for a vehicle standing inside for 80 s.
+- Nothing reports leaving. The calls stop.
+- `target_church`, whose map record has the Vehicles kind only, never reported a firefighter who walked 170 units into it. `Game::IsSquadInTrigger` was true while he and the RTW stood inside.
+- `move_plank`, with the Persons kind, reported a walking firefighter from 31 to 33 units outside its outline, and not at 38. The origin is not the point tested.
+- The RTW was reported with its origin 83 units short of the edge and not at 120 on the way in, forwards. Reversing out it was still reported at 95 and not at 113.
+- `OnTrigger` runs before the tick's movement. It reports a position on the tick after the object reached it.
+- A vehicle created and set inside, a vehicle or person set inside by `SetPosition`, and a vehicle already inside when `Game::ActivateTrigger` ran were each reported from the next tick. While `Game::DeactivateTrigger` held, a vehicle driving in was not reported.
+
+**Collision callback (probe 27).** `OnCheckMoveCollision` ran 109 times, for the map's own walkers meeting each other or a standing probe person, and about every 2 s for a traffic car waiting at the virtual object `traffic_1_1` or at the actor with ID 4788, which is then the second argument. It never ran with a probe person or vehicle as the mover, so the test of the three return values did not happen.
+
+**Units (probe 30).**
+
+- `GetPersonType` by prototype: `firefighternorm` and `firefighternorm_upgrade` 3, `firefightermask` 4, `firefighterabc` 5, `diver` 6, `shooter` 7, `sharpshooter` 8, `profiler` 9, `scout` 10, `policeman_m` and `policeman_f` 11, `doctor_m` and `doctor_f` 12, `paramedic` 13, `leaderrescuedog` 14, `engineer` 2, `paramedic_single` and `rescuedog` 1, `civilman01` 0. `IsParamedicTeam` is true for `paramedic` alone.
+- With the RTW at (-1100, -405) facing +x, `GetTargetPoint` gave (-1061.0, -504.0) for `TARGET_PASSENGERDOOR` and for `TARGET_EQUIPMENTDOOR`, (-1296.4, -384.3) for `TARGET_REARDOOR` and (-1207.5, -357.6) for `TARGET_ANY`.
+- Three persons sent to the passenger door stopped at the door point and 53 and 92 units beside it. Each `EActionEnterCar` got `OnPreAction` and `OnAbortAction` on the same tick and nobody entered. `AddPassenger` left `GetNumPassengers` at 0 and the person's `GetEnteredCarID` at -1. The created RTW has no seats, which is the likely reason. Getting in and out stays open.
+
+**Injury and arrest (probes 33, 34).**
+
+- A civilian's `GetMaxLife` and `GetMaxHealth` are 1,000.
+- `Injure` calls `OnPersonInjured` inside the call and leaves health 0, life 1,000 and `IsInjured` true.
+- `Hurt(INJUREREASON_ENERGY, 340)` took 340 health a call. At 0 the person was injured, with `OnPersonInjured` inside the call.
+- An injured person's life falls 2 a second.
+- `Kill` calls `OnPersonInjured` inside the call and leaves life -30. `IsDead` was false straight after and true half a second later, and `OnPersonKilled` came 2 ticks after the call.
+- A doctor's `PushActionHeal` reached the callbacks as `EActionTreatPerson`. `IsHealing` was true from its start. Life went on falling for 3.5 s, then rose 8 a second to 999.9 and stayed. `IsInjured` stayed true and the action had not ended 80 s later.
+- `PushActionArrest` gave `OnPreAction` for `EActionArrestPerson`, 3 ticks later `OnPreAction` and `OnPostAction` for `EActionLinkPerson`, and on the next tick `OnPreAction` and `OnPostAction` for `EActionArrestPerson`, 190 ms in all. Then `IsArrested` was true, `GetArrestedID` gave the person and `IsLinkedWithPerson` false. The arrested person followed the policeman's walk about 35 units from him.
+
+**Vehicle energy and explosions (probe 37).**
+
+- A civil car has energy and maximum energy 5,000. `Damage(1700)` took 1,700 a call and stopped at 0.
+- At 0 `IsBurning` was true and `IsDestroyed` false, with no `OnStartBurning`. 16.5 s later came `OnExplode`, then `OnStartBurning` 0.5 s after it, a second `OnExplode` 125 ms after that, and `OnStopBurning` with `GetBurningStatus` 4 after 1.4 s of burning.
+- `Explode` calls `OnExplode` inside the call and leaves energy 0 and `IsDestroyed` true. The same `OnStartBurning`, second `OnExplode` and `OnStopBurning` followed.
+- `OnObjectFullburned` was never called. `OnExplode` returned true each time, so what false does is not known.
+
+**Fire (probes 35, 36).** The scene did not form, since the source stayed at the creation point (see Created objects). Nothing spread in 195 s. What the run does show: `Burn` calls `OnStartBurning` inside the call and adds 1 to `Burning Objects`; `GetNumActiveFireChilds` is 1 on an object that does not burn; and `OnStartBurning` runs once during load, 1.7 s before `Start`, with an object whose `GetID` is 0 and whose name is empty.
+
+**Not reached by this run.** Probes 1, 3, 4, 13, 18 to 21, 24, 26, 28, 29, 31 and 32, Probes B and C, and everything listed as not tested above: pause, clicks and selection, save and load, the editor comparisons, hoses, towing, carrying, and called units with their seats and budgets.
 
 ## 9. Headless scenarios and host coverage
 

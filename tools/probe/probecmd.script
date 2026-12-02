@@ -1,0 +1,64 @@
+// Commands of the OpenEM4 probe. The probe mission assigns them to a person it creates and
+// issues them itself; they log which of their callbacks run and when.
+
+object ProbeCase : CommandScript
+{
+	ProbeCase()
+	{
+		System::Log("PRB C ProbeCase constructed");
+		SetValidTargets(ACTOR_FLOOR | ACTOR_PERSON | ACTOR_VEHICLE | ACTOR_OBJECT);
+	}
+
+	bool CheckPossible(GameObject *Caller)
+	{
+		System::Log("PRB C ProbeCase CheckPossible caller %d", Caller->GetID());
+		return true;
+	}
+
+	bool CheckTarget(GameObject *Caller, Actor *Target, int childID)
+	{
+		System::Log("PRB C ProbeCase CheckTarget caller %d child %d", Caller->GetID(), childID);
+		return true;
+	}
+
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		System::Log("PRB C ProbeCase PushActions caller %d child %d n %d", Caller->GetID(), childID, Caller->GetNumActions());
+		Caller->PushActionWait(ACTION_NEWLIST, 1.0f);
+		System::Log("PRB C ProbeCase PushActions end n %d", Caller->GetNumActions());
+	}
+};
+
+object ProbeA : CommandScript
+{
+	ProbeA()
+	{
+		System::Log("PRB C ProbeA constructed");
+		SetValidTargets(ACTOR_FLOOR | ACTOR_PERSON | ACTOR_VEHICLE | ACTOR_OBJECT);
+	}
+
+	bool CheckPossible(GameObject *Caller)
+	{
+		System::Log("PRB C ProbeA CheckPossible caller %d", Caller->GetID());
+		return true;
+	}
+
+	bool CheckTarget(GameObject *Caller, Actor *Target, int childID)
+	{
+		System::Log("PRB C ProbeA CheckTarget caller %d child %d", Caller->GetID(), childID);
+		return true;
+	}
+
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		System::Log("PRB C ProbeA PushActions caller %d n %d", Caller->GetID(), Caller->GetNumActions());
+		Vector p = Caller->GetPosition();
+		p.x += 150.f;
+		Caller->PushActionMove(ACTION_NEWLIST, p);
+		System::Log("PRB C ProbeA before inner n %d", Caller->GetNumActions());
+		Game::ExecuteCommand("probecase", Caller, Caller);
+		System::Log("PRB C ProbeA after inner n %d", Caller->GetNumActions());
+		Caller->PushActionWait(ACTION_APPEND, 0.5f);
+		System::Log("PRB C ProbeA end n %d", Caller->GetNumActions());
+	}
+};
