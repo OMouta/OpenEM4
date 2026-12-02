@@ -2203,7 +2203,9 @@ TEST_CASE("The tick boundary after an object with a route job running is deleted
     root.write("Game/Command/orders.script", orders);
     root.write("Game/Command/rules.script", rules);
     HeldRoute gate{.held = 600};
-    jobs::Scheduler scheduler(2);
+    // Room for one queued job: asking for i's route waits until a worker has taken h's, so h's is
+    // running, not still queued and cancelled, when Take deletes h in the same tick.
+    jobs::Scheduler scheduler(2, 1);
     game::Session session({root.path}, field({{507, "h", 0, 600}, {508, "i", 0, 700}, {509, "j", 0, 800}}), "field", &scheduler);
     session.world().router = [&](const game::RouteQuery& query) { return gate.route(query); };
     session.load_commands();
