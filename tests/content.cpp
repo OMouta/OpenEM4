@@ -36,6 +36,7 @@
 #include <map>
 #include <numbers>
 #include <optional>
+#include <random>
 #include <ranges>
 #include <set>
 #include <span>
@@ -238,7 +239,14 @@ Bytes dds_header(std::uint32_t width, std::uint32_t height, std::string_view fou
 }
 
 struct TemporaryRoot {
-    std::filesystem::path path = std::filesystem::temp_directory_path() / "openem4-content-test";
+    // Each test process has its own, so that test runs from several checkouts at once do not
+    // remove each other's files.
+    std::filesystem::path path = std::filesystem::temp_directory_path() / ("openem4-content-test-" + std::to_string(process_tag()));
+
+    static std::uint32_t process_tag() {
+        static const std::uint32_t tag = std::random_device{}();
+        return tag;
+    }
 
     TemporaryRoot() {
         std::filesystem::remove_all(path);
