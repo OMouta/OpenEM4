@@ -117,8 +117,9 @@ std::pair<double, double> feel(const Field& field, Vec3 point, double resistance
 }
 
 // The reach of a person's water, or 0 for a person holding no extinguisher and no hose joined to
-// a hydrant.
+// a hydrant; a vehicle's cannon reaches World::cannon_reach unless the vehicle is destroyed.
 float reach_of(const World& world, Entity person) {
+    if (const Cabin* cabin = world.registry.try_get<Cabin>(person)) return cabin->destroyed ? 0 : world.cannon_reach;
     const Traits* traits = world.registry.try_get<Traits>(person);
     if (!traits) return 0;
     if (traits->tool == Tool::extinguisher) return world.extinguisher_reach;
@@ -127,8 +128,13 @@ float reach_of(const World& world, Entity person) {
 }
 
 // The water a cool action puts on its object a second: what the person's tool extinguishes with
-// in Data's Extinguish, 12.5 for the extinguisher and 20 for the hose (chosen, probe 35).
-float cool_water(const World& world, Entity person) { return world.registry.get<Traits>(person).tool == Tool::extinguisher ? 12.5f : 20.0f; }
+// in Data's Extinguish, 12.5 for the extinguisher and 20 for the hose; a vehicle's what Data's
+// Extinguish gives its type, 25 for the TLF and LPF, 30 for the fire boat and 70 for others
+// (chosen, probe 35).
+float cool_water(const World& world, Entity person) {
+    if (const Cabin* cabin = world.registry.try_get<Cabin>(person)) return cannon_water(cabin->type);
+    return world.registry.get<Traits>(person).tool == Tool::extinguisher ? 12.5f : 20.0f;
+}
 
 // Names a fire object in the trace, built only when a line is written.
 struct Who {
@@ -541,6 +547,23 @@ Vec3 fire_point(const World& world, Entity target, bool flame, Vec3 near) {
     return {static_cast<float>(x), static_cast<float>(y), at[2]};
 }
 
+float cannon_water(std::int32_t type) {
+    switch (type) {
+    case 8:
+    case 11: return 25;
+    case 10: return 30;
+    default: return 70;
+    }
+}
+
+bool within_cannon(const World& world, Entity vehicle, Entity target) {
+    const Vec3 at = world.registry.get<Position>(vehicle).value;
+    const double reach2 = static_cast<double>(world.cannon_reach) * world.cannon_reach;
+    const Fire* fire = world.registry.try_get<Fire>(target);
+    if (!fire || fire->objects.empty()) return distance2(world.registry.get<Position>(target).value, at) <= reach2;
+    return std::ranges::any_of(fire->objects, [&](const FireObject& object) { return object.material >= 0 && distance2(place_of(world, target, object), at) <= reach2; });
+}
+
 bool hydrant(const World& world, Entity entity) {
     const Identity& identity = world.registry.get<Identity>(entity);
     return identity.kind == Kind::object && lower(identity.prototype).find("hydrant") != std::string::npos;
@@ -578,6 +601,7 @@ std::string spray_refusal(const World& world, Entity person, const Action& actio
     if (!alive(world, action.object)) return "its object " + action.object_label + " was deleted";
     const float reach = reach_of(world, person);
     if (reach <= 0) {
+        if (world.registry.all_of<Cabin>(person)) return who + " is destroyed";
         const Traits* traits = world.registry.try_get<Traits>(person);
         if (traits && traits->tool == Tool::hose) return who + "'s hose is joined to no hydrant";
         return who + " holds no extinguisher or hose";

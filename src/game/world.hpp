@@ -523,9 +523,9 @@ struct World {
     // step, and no script, load or spray has touched fire since. Such a step is skipped.
     bool fire_idle = true;
     std::uint32_t next_hose = 1;
-    // How far, in map units in x and y, an extinguisher's and a hose's water reaches. No file
-    // gives a reach (chosen without evidence, probe 35).
-    float extinguisher_reach = 400, hose_reach = 600;
+    // How far, in map units in x and y, an extinguisher's and a hose's water reaches, and a
+    // vehicle's cannon's. No file gives a reach (chosen without evidence, probe 35).
+    float extinguisher_reach = 400, hose_reach = 600, cannon_reach = 1000;
     // The life a person that fire injures loses a second once injured, the traits dialog's default
     // injury life drain, for one the map gives none (chosen, probe 35).
     float fire_drain = 2;
@@ -818,14 +818,20 @@ void kill(World& world, Entity person, std::string_view why);
 // but no farther than three quarters of the hose's reach. A target without fire objects: its
 // origin (chosen without evidence, probe 35).
 Vec3 fire_point(const World& world, Entity target, bool flame, Vec3 near);
+// The water a vehicle's cannon puts out a second by its type, as Data's Extinguish gives it: 25
+// for the TLF and LPF, 30 for the fire boat, 70 for any other.
+float cannon_water(std::int32_t type);
+// Whether a vehicle's cannon reaches a target: a fire object of it with a material, or without
+// any its origin, lies within World::cannon_reach in x and y (Vehicle::CheckExtinguishDistance).
+bool within_cannon(const World& world, Entity vehicle, Entity target);
 // A hydrant is an object whose prototype's path names one: nothing in the 4,511 placed hydrants
 // or their prototypes marks them otherwise (chosen without evidence, probe 35).
 bool hydrant(const World& world, Entity entity);
 // Joins a person holding a hose to a hydrant, or takes it off, both traced.
 void connect_hose(World& world, Entity person, Entity hydrant, std::string_view how);
 void disconnect_hose(World& world, Entity entity, std::string_view why);
-// Why a person cannot spray an object now, or nothing (spray states the rules); and whether its
-// spraying is done this tick.
+// Why a person or a vehicle's cannon cannot spray an object now, or nothing (spray states the
+// rules); and whether its spraying is done this tick.
 std::string spray_refusal(const World& world, Entity person, const Action& action);
 bool spray_done(World& world, Entity person, const Action& action);
 

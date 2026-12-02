@@ -2684,11 +2684,11 @@ void Session::State::register_host() {
         self(call);
         return false;
     });
-    // A person sprays its object with water a second (spray_refusal states when it starts and
-    // ends); a vehicle's cannon is not implemented.
+    // A person, or a vehicle with its cannon, sprays its object with water a second (spray_refusal
+    // states when it starts and ends). Data's TLF, LPF and fire boat hold Extinguish.
     add("void GameObject::PushActionExtinguish(int, Actor*, float)", [this](HostCall& call) -> Value {
         const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the caller");
-        if (kind(entity) != Kind::person) throw HostError("extinguishing with " + label(world, entity) + "'s cannon is not implemented, only a person's extinguisher or hose");
+        if (kind(entity) != Kind::person && kind(entity) != Kind::vehicle) throw HostError(label(world, entity) + " is neither a person nor a vehicle");
         const Entity target = placed_at(call.handle(1), "the target");
         const double energy = call.real(2);
         if (!(energy >= 0) || energy > 1e6) throw HostError("extinguishing with " + number(energy) + " a second");
@@ -2697,10 +2697,16 @@ void Session::State::register_host() {
     });
     add("void GameObject::PushActionCool(int, Actor*)", [this](HostCall& call) -> Value {
         const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the caller");
-        if (kind(entity) != Kind::person) throw HostError("cooling with " + label(world, entity) + "'s cannon is not implemented, only a person's extinguisher or hose");
+        if (kind(entity) != Kind::person && kind(entity) != Kind::vehicle) throw HostError(label(world, entity) + " is neither a person nor a vehicle");
         const Entity target = placed_at(call.handle(1), "the target");
         push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::cool, .object = target, .object_label = label(world, target)});
         return {};
+    });
+    // Whether the vehicle's cannon reaches the target from where it stands (within_cannon); Data's
+    // Extinguish and Cool move the vehicle to TARGET_EXTINGUISH first when it does not.
+    add("bool Vehicle::CheckExtinguishDistance(GameObject*)", [this](HostCall& call) -> Value {
+        const Entity entity = vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle");
+        return within_cannon(world, entity, placed_at(call.handle(0), "the target"));
     });
     // Turns to face a point, as Extinguish turns a person to the flame.
     add("void GameObject::PushActionTurnTo(int, Vector)", [this](HostCall& call) -> Value {

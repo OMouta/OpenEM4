@@ -6845,6 +6845,56 @@ TEST_CASE("Triggers report the movers their kinds select, between their heights,
     CHECK(global(session.capture(), "gEntered") == "gEntered = int 10");
 }
 
+namespace {
+// A pumper's cannon as Data's Extinguish and Cool use it.
+constexpr std::string_view cannon_orders = R"(
+bool gReach;
+object CannonSpray : CommandScript
+{
+	CannonSpray() { SetValidTargets(ACTOR_OBJECT); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Vehicle v(Caller);
+		GameObject o(Target);
+		gReach = v.CheckExtinguishDistance(o);
+		if (!gReach)
+		{
+			Caller->PushActionMove(ACTION_NEWLIST, Target, TARGET_EXTINGUISH);
+			Caller->PushActionExtinguish(ACTION_APPEND, Target, 25.f);
+		}
+		else
+			Caller->PushActionExtinguish(ACTION_NEWLIST, Target, 25.f);
+	}
+};
+object CannonCool : CommandScript { CannonCool() { SetValidTargets(ACTOR_OBJECT); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionCool(ACTION_NEWLIST, Target); } };
+)";
+}
+
+// A pumper 3,000 units from the brazier is out of its cannon's reach of the straw, drives to the
+// spraying point and puts the straw out; another, beside the dry wood, cools it so that it never
+// catches (chosen reach and water, probe 35).
+TEST_CASE("A vehicle's cannon puts out a fire from within its reach, driving there first, and cools what it would light") {
+    const Root root("openem4-game-cannon");
+    prepare_units(root);
+    root.write("Game/Command/cannon.script", cannon_orders);
+    put(root, "Prototypes/pumper.e4p", fire_file("mod:Prototypes/pumper.e4p", {}, {{"TaskType", 8}}));
+    content::E4mMap map = fire_yard({{2, "brazier", "brazier", 0}, {2, "straw", "straw", 150}, {2, "dry", "dry", -150}, {8, "pumper", "pumper", 3000}, {8, "cooler", "pumper", -400}});
+    game::Session session({root.path}, map, "yard");
+    session.load_commands();
+    const game::World& world = session.world();
+    session.issue("Kindle", "brazier", "brazier", 1000);
+    session.issue("CannonCool", "cooler", "dry", 1000);
+    session.issue("CannonSpray", "pumper", "straw", 5000);
+    session.run_until(60000);
+    REQUIRE_FALSE(session.failed());
+    CHECK(global(session.capture(), "gReach") == "gReach = false");
+    const std::vector<std::string> lines = fire_lines(world);
+    CHECK(std::ranges::find(lines, "4.400 ignite #802 'straw' fire 7 (Straw): heat") != lines.end());
+    CHECK(std::ranges::count_if(lines, [](const std::string& line) { return line.find("extinguish #802 'straw' fire 7 (Straw) by water") != std::string::npos; }) >= 1);
+    CHECK(std::ranges::none_of(lines, [](const std::string& line) { return line.find("'dry'") != std::string::npos; }));
+    CHECK(with_word(world.trace, "start #805 'cooler' action 1 cool #803 'dry'").size() == 1);
+}
+
 // Needs a lawful installation, as above. Mission 01's heap set alight, and a called RW's
 // firefighter putting it out through Data's commands, with the extinguisher and with a hose joined
 // to a hydrant.
