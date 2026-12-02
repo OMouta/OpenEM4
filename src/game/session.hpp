@@ -111,6 +111,9 @@ public:
     // Cancels an object's orders at the boundary: every action in its queue is removed, a started
     // one aborted where the object stands.
     void cancel(std::string_view object, std::optional<std::int64_t> at_ms = {});
+    // Sets an object burning at the boundary, in the commands' turn, as the scripts' Burn would:
+    // every fire object of it that can burn ignites. For starting fires on installed maps.
+    void burn(std::string_view object, std::optional<std::int64_t> at_ms = {});
     // Cancels a call at the boundary: before it is made it is dropped, charging nothing; while its
     // unit travels its charge is refunded; once the unit is on the map it is refused, traced.
     // Throws std::invalid_argument for a number no call has.

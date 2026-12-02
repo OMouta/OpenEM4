@@ -1,5 +1,6 @@
 #pragma once
 #include "content/e4m.hpp"
+#include "content/fire.hpp"
 #include "content/terrain_rules.hpp"
 #include "game/collision.hpp"
 #include "game/navigation.hpp"
@@ -85,8 +86,11 @@ using Registry = entt::basic_registry<Entity>;
 
 // Which of a vehicle's doors a person makes for: the scripts' TargetPoint values TARGET_ANY,
 // TARGET_PASSENGERDOOR, TARGET_REARDOOR and TARGET_EQUIPMENTDOOR (door_point says which door); or
-// beside a person, where TARGET_TREATMENT, TARGET_TOUCHPERSON and TARGET_FOLLOW put the mover.
-enum class DoorKind : std::uint8_t { any, passenger, rear, equipment, beside };
+// beside a person or object, where TARGET_TREATMENT, TARGET_TOUCHPERSON, TARGET_FOLLOW and a
+// hydrant's TARGET_FREE_CONNECTOR and TARGET_FIREHOSE_HOOKUP put the mover; or where a person
+// stands to spray a burning object (TARGET_EXTINGUISH_PERSON, TARGET_EXTINGUISH and
+// TARGET_ENGINE_EXTINGUISH) and the flame it sprays at (TARGET_FLAME_EFFECT, TARGET_ENGINE).
+enum class DoorKind : std::uint8_t { any, passenger, rear, equipment, beside, extinguish, flame };
 
 // What a person holds that a vehicle or object gives: the eight items an object's flags say it
 // holds, bits 16 to 23 in this order, as the unit files' equipment lists match them (T08 item 3
@@ -111,8 +115,10 @@ struct Action {
     // face an object; equip takes a tool from a vehicle or object, unequip puts the tool away;
     // lift picks up a person and load puts the person held into a vehicle. heal treats a person
     // until its life is whole; arrest takes World::arrest_ms, then the officer leads the person;
-    // use runs the time its command gives, then the tool takes effect.
-    enum class Type : std::uint8_t { move, wait, execute, delete_owner, enter, leave, turn, equip, unequip, heal, lift, load, arrest, use };
+    // use runs the time its command gives, then the tool takes effect. extinguish and cool spray
+    // the person's water on an object's fire objects at each tick's fire step (spray states when
+    // they end).
+    enum class Type : std::uint8_t { move, wait, execute, delete_owner, enter, leave, turn, equip, unequip, heal, lift, load, arrest, use, extinguish, cool };
     std::uint32_t id = 0;  // In push order, from 1.
     Type type = Type::wait;
     Vec3 target{};                 // A move's destination.
@@ -128,6 +134,11 @@ struct Action {
     std::optional<DoorKind> door;
     // What an equip takes.
     Tool tool = Tool::none;
+    // The water an extinguish or cool action puts on its object a second: PushActionExtinguish's
+    // energy, or for a cool the energy the person's tool extinguishes with.
+    float energy = 0;
+    // A turn toward target, a point, rather than toward object (PushActionTurnTo with a Vector).
+    bool to_point = false;
     // A move in a straight line whatever the map has, as a called vehicle drives in from its entry.
     bool straight = false;
     // A return to base: a move to the vehicle's exit point, found when it starts, after which the
@@ -197,6 +208,11 @@ struct Cabin {
     std::int32_t type = 0;
     std::shared_ptr<const std::vector<Door>> doors;
     std::vector<Entity> passengers, transports;
+    // The traits dialog's energy and its maximum, as the map stores them: 5,000 and 5,000 on all
+    // but three placed vehicles, which a created vehicle takes (chosen, probe 35). Heat does not
+    // lower it; a vehicle that heat destroys has 0 (chosen without evidence, probe 35).
+    float energy = 5000, max_energy = 5000;
+    bool destroyed = false;
 };
 // A person inside a vehicle, as a passenger or a transport: not on the map, standing where the
 // vehicle stands, in no trigger, met by no mover, following no path.
@@ -249,6 +265,40 @@ struct Enclosing {
 // The bit of the map's object flags that is OF_PERSON_ENCLOSED (T08 item 3 (c)).
 inline constexpr std::uint32_t enclosed_flag = 0x1;
 
+// A point that burns: a prototype's fire child placed with its object, or a fire object the map
+// places alone (World::loose_fires). fire_step states the rules; T08 item 4 in plan/TASKS.md gives
+// the evidence for each.
+struct FireObject {
+    std::int32_t id = 0;         // The fire child's ID, or the map record's.
+    std::int32_t material = -1;  // Into World::materials; -1 for none, which never burns.
+    // From the object's position, turned as the map placed it; a loose fire's own position.
+    Vec3 offset{};
+    float inner = 0, outer = 0;  // The radius of its hottest core and the one its heat reaches.
+    float energy = 0;            // Heat received and kept, toward the material's combustion.
+    float temperature = 0;       // While it burns: rising to the material's maximum.
+    std::int64_t burnt_ms = 0;   // How long it has burnt, toward the material's burn time.
+    bool burning = false;
+    bool out = false;  // Burnt out or exploded: it does not burn again.
+};
+// An object's fire objects, in its prototype's order, and whether it burned at the last fire step,
+// which the mission's OnStartBurning and OnStopBurning hear of.
+struct Fire {
+    std::vector<FireObject> objects;
+    bool reported = false;
+};
+// What a person or vehicle feels of heat at its origin, by its prototype's Material: a person is
+// hurt by heat beyond the material's resistance, a vehicle gathers energy toward its combustion.
+struct Heat {
+    std::int32_t material = -1;
+    float energy = 0;
+};
+// A hose joining a person to a hydrant: both hold it, with the same number, which GetFirehoseID
+// gives both (Data's RemoveFirehose compares them).
+struct Hose {
+    std::uint32_t id = 0;
+    Entity other{};
+};
+
 // A person or vehicle following the path the map gives it, while its action queue is empty.
 struct PathFollow {
     std::uint32_t path = 0;  // Into Navigation::paths.
@@ -285,6 +335,9 @@ struct Saved {
     std::optional<Flags> flags;
     std::optional<Holding> holding;
     std::optional<Held> held;
+    std::optional<Fire> fire;
+    std::optional<Heat> heat;
+    std::optional<Hose> hose;
 };
 
 // What a script callback changed, so that a callback that fails can be undone. Spawn, action and
@@ -313,6 +366,14 @@ struct RouteCounts {
 struct TickCosts {
     std::uint64_t ticks = 0;
     std::chrono::nanoseconds physics_total{}, physics_worst{}, rest_total{}, rest_worst{};
+};
+
+// What fire steps cost, for measuring only: steps that ran, steps skipped as idle, and the most
+// fire objects burning at once.
+struct FireCosts {
+    std::uint64_t steps = 0, idle = 0;
+    std::chrono::nanoseconds total{}, worst{};
+    std::size_t most_burning = 0;
 };
 
 // The world of one loaded map. One World serves every load of a session: unloading empties it
@@ -382,8 +443,24 @@ struct World {
     std::int64_t arrest_ms = 3000;
     // Whether triggers test a mover's shape rather than its origin (in_trigger). Kept across loads.
     bool trigger_shapes = false;
+    // The materials of the roots' Specs/materials.xml, and their indices by lower-case name.
+    std::vector<content::Material> materials;
+    std::map<std::string, std::int32_t> material_names;
+    // The map's own fire objects, in its order, with their names; they burn after every object's.
+    std::vector<std::pair<std::string, FireObject>> loose_fires;
+    // Whether the next fire step can change nothing: nothing burned or held heat at the last
+    // step, and no script, load or spray has touched fire since. Such a step is skipped.
+    bool fire_idle = true;
+    std::uint32_t next_hose = 1;
+    // How far, in map units in x and y, an extinguisher's and a hose's water reaches. No file
+    // gives a reach (chosen without evidence, probe 35).
+    float extinguisher_reach = 400, hose_reach = 600;
+    // The life a person that fire injures loses a second once injured, the traits dialog's default
+    // injury life drain, for one the map gives none (chosen, probe 35).
+    float fire_drain = 2;
     RouteCounts routes;
     TickCosts ticks;
+    FireCosts fires;
     std::vector<Timer> timers;
     std::uint32_t next_action = 1;
     std::uint64_t next_timer = 1;
@@ -484,9 +561,10 @@ void advance(World& world);
 // the model's centre line; the one nearest near if given, else the first in the prototype's order.
 // Without a door of the kind, any door; without any door, door_clearance beyond the vehicles'
 // walking radius left of the vehicle's origin (all chosen without evidence, probe 30). Beside a
-// person, whatever the kind: door_clearance from it toward near, or along x without near, as the
-// scripts' TARGET_TREATMENT, TARGET_TOUCHPERSON and TARGET_FOLLOW name (chosen without evidence,
-// probe 33).
+// person or another object that is no vehicle, whatever the kind: door_clearance from it toward
+// near, or along x without near, as the scripts' TARGET_TREATMENT, TARGET_TOUCHPERSON and
+// TARGET_FOLLOW name and a hydrant's TARGET_FREE_CONNECTOR (chosen without evidence, probes 33 and
+// 35). To spray an object or at its flame, whatever its kind: fire_point.
 Vec3 door_point(const World& world, Entity vehicle, DoorKind kind, std::optional<Vec3> near = {});
 // Whether someone treats a person now: a heal of it has started.
 bool treated(const World& world, Entity person);
@@ -577,6 +655,73 @@ void set_trigger_shapes(World& world, bool shapes);
 // waits for the next check.
 void check_triggers(World& world, const std::function<void(const std::string& trigger, Entity entity)>& entered);
 
+// Fire, in fire.cpp.
+//
+// An object burns while any of its fire objects burns. A fire object without a material never
+// burns, nor one burnt out. ignite sets one burning at temperature 0, traced with how; burn
+// ignites every one of an object that can (the scripts' Burn) and returns whether any did;
+// stop_burning puts out every burning one at once, keeping the time it burnt (StopBurning).
+std::int32_t material_index(const World& world, std::string_view name);
+Fire make_fire(const World& world, const std::vector<content::FireChild>& children, const std::array<float, 9>& rotation);
+void ignite(World& world, Entity entity, std::size_t index, std::string_view how);
+bool burn(World& world, Entity entity, std::string_view how);
+void stop_burning(World& world, Entity entity, std::string_view how);
+bool burns(const World& world, Entity entity);
+// How burnt an object is: 2 when every fire object that has a material is out, 1 when one has
+// burnt half its material's burn time, else 0 (chosen without evidence, probe 35).
+std::int32_t burnt_state(const World& world, Entity entity);
+// Fire objects that can still burn: with a material and not out (GetNumActiveFireChilds).
+std::size_t active_fires(const World& world, Entity entity);
+// Where a person stands to spray an object, or the flame it sprays at: the burning fire object
+// of the target nearest near, else its nearest fire object; standing toward near, half way between
+// that fire object's inner and outer radius, so that a fire at its maximum is half as hot there,
+// but no farther than three quarters of the hose's reach. A target without fire objects: its
+// origin (chosen without evidence, probe 35).
+Vec3 fire_point(const World& world, Entity target, bool flame, Vec3 near);
+// A hydrant is an object whose prototype's path names one: nothing in the 4,511 placed hydrants
+// or their prototypes marks them otherwise (chosen without evidence, probe 35).
+bool hydrant(const World& world, Entity entity);
+// Joins a person holding a hose to a hydrant, or takes it off, both traced.
+void connect_hose(World& world, Entity person, Entity hydrant, std::string_view how);
+void disconnect_hose(World& world, Entity entity, std::string_view why);
+// Why a person cannot spray an object now, or nothing (spray states the rules); and whether its
+// spraying is done this tick.
+std::string spray_refusal(const World& world, Entity person, const Action& action);
+bool spray_done(World& world, Entity person, const Action& action);
+
+// What a fire step reports for the mission: an object that starts or stops burning, or a vehicle
+// whose material explodes.
+struct FireEvent {
+    enum class What : std::uint8_t { starts, stops, explodes };
+    Entity entity{};
+    What what = What::starts;
+};
+// One fire step, at the fixed tick (session.cpp states where it sits in the boundary). Every rule
+// is chosen without evidence where the T08 notes say so (probe 35):
+//
+// - Heat. A burning fire object radiates its temperature in x and y: all of it within its inner
+//   radius, falling in a straight line to nothing at its outer radius. A fire object, person or
+//   vehicle feels each burning fire object but itself whose heat where it stands reaches its
+//   material's resistance, and receives their sum a second. The sources are taken as they stood
+//   before the step, so the order of updates changes no heat.
+// - Not burning. A fire object that receives heat gathers it as energy; one that receives none
+//   loses its material's cooling a second, down to 0; one sprayed with water receives nothing and
+//   loses its cooling and the water a second. At its material's combustion it ignites, at
+//   temperature 0, or with an explode material it explodes, traced, the blast not simulated, and
+//   is out.
+// - Burning. Its temperature rises by its material's maximum over its charge time a second, to the
+//   maximum, unless water reaches it, which lowers it by the water a second; at 0 it is put out
+//   and keeps no energy. Each second it burns counts toward its material's burn time, after which
+//   it is out.
+// - Persons. One that feels heat is injured by fire, if it was not, with fire_drain unless the
+//   map gave it a drain, and loses the heat beyond its material's resistance from its life a
+//   second, from each fire it feels; at no life it is dead. A person in a vehicle feels nothing.
+// - Vehicles. One gathers and loses energy as a fire object does; at its material's combustion it
+//   is destroyed, its energy 0, traced, an explosion not simulated.
+// - Order. Entities in spawn order, each one's fire objects in its prototype's order, then the
+//   map's loose fires; traces and events follow it.
+std::vector<FireEvent> fire_step(World& world);
+
 // Starting a timer under a name that is running replaces it.
 void start_timer(World& world, std::string_view name, float seconds, bool repeat);
 void stop_timer(World& world, std::string_view name);
@@ -585,6 +730,11 @@ void stop_timer(World& world, std::string_view name);
 // one is removed. Timers started while others fire wait for the next step, so a callback that
 // restarts its own timer cannot hold time still.
 std::optional<Timer> fire_timer(World& world, std::uint64_t started_before);
+
+// Inside a callback, keeps an entity's components as they were before the callback first changed
+// it, and counts a change; outside one, does nothing.
+void touch(World& world, Entity entity);
+void changed(World& world);
 
 // A callback's changes: begin records, commit keeps them and frees the slots of the entities it
 // deleted, rollback restores the world as it was at begin and returns how many changes it undid:

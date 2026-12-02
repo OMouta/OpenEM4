@@ -51,12 +51,13 @@ std::int32_t actor_flag(Kind kind) { return std::int32_t{1} << static_cast<int>(
 enum MoveMode : std::int32_t { MOVE_ABORT, MOVE_HOUSE_TO_HOUSE, MOVE_HOUSE_TO_POSITION, MOVE_INTO_HOUSE, MOVE_TO_POSITION };
 
 // Callbacks the engine evidently calls on a mission by name (inventory section 3). The world
-// calls the constructor, Start, OnTimer, OnTrigger, OnSquadVehicleArrived, OnSquadArrived and
-// OnMissionLeft; a trace lists the others a mission defines.
+// calls the constructor, Start, OnTimer, OnTrigger, OnSquadVehicleArrived, OnSquadArrived,
+// OnMissionLeft, OnStartBurning, OnStopBurning and OnExplode; a trace lists the others a mission
+// defines.
 constexpr std::string_view mission_callbacks[]{
     "GetMissionState", "GetFailReason", "GetFailComment", "GetSuccessComment", "SerializeTo", "SerializeFrom", "OnPreAction", "OnPostAction",
     "OnAbortAction", "OnPathFinished", "OnCameraTransitionFinished",
-    "Update", "OnStartBurning", "OnStopBurning", "OnExplode", "OnPostCommand", "OnCheckCommand", "OnPreCommand", "OnPhysicsEvent",
+    "Update", "OnPostCommand", "OnCheckCommand", "OnPreCommand", "OnPhysicsEvent",
     "OnCheckMoveCollision", "GetRating", "OnHit", "OnCollision", "OnPersonInjured", "OnPersonKilled", "OnHalt", "OnRedirectVehicle",
     "OnActionTag", "OnCountDownEnded", "OnJumpToEntryPoint", "OnLoadSavegame", "OnUnitSelected", "OnVehicleBrowserOpened",
     "OnVehicleBrowserClicked", "OnHeliHasReachedFollowTarget", "OnDummyRifleShoot", "OnCheckSendToTarget", "OnObjectFullburned",
@@ -149,10 +150,17 @@ bool beside_person(std::int32_t point) {
     return point == target_value("TARGET_TREATMENT") || point == target_value("TARGET_TOUCHPERSON") || point == target_value("TARGET_FOLLOW");
 }
 
-// The point a target point names on a target of a kind: a vehicle's door, or beside a person.
+// The point a target point names on a target of a kind: where a person sprays a burning object or
+// the flame it sprays at, a vehicle's door, beside a person, or beside a hydrant where a hose is
+// joined to it (door_point places each).
 std::optional<DoorKind> point_on(Kind kind, std::int32_t point) {
+    if (kind == Kind::object || kind == Kind::house || kind == Kind::open_house || kind == Kind::vehicle) {
+        if (point == target_value("TARGET_EXTINGUISH_PERSON") || point == target_value("TARGET_EXTINGUISH") || point == target_value("TARGET_ENGINE_EXTINGUISH")) return DoorKind::extinguish;
+        if (point == target_value("TARGET_FLAME_EFFECT") || point == target_value("TARGET_ENGINE")) return DoorKind::flame;
+    }
     if (kind == Kind::vehicle) return door_of(point);
     if (kind == Kind::person && beside_person(point)) return DoorKind::beside;
+    if (kind == Kind::object && (point == target_value("TARGET_FREE_CONNECTOR") || point == target_value("TARGET_FIREHOSE_HOOKUP"))) return DoorKind::beside;
     return std::nullopt;
 }
 
@@ -196,12 +204,14 @@ constexpr std::pair<std::string_view, std::string_view> person_types[]{
 // The scripts' OF_ names, each with the bit of the map's object flags it is where T08 item 3 (c)
 // established it, else 0: OF_BLOCKED on 19 of the 20 persons a debris object blocks,
 // OF_PERSON_ENCLOSED on 579 of the 652 vehicles that name an enclosed person, OF_CUTABLE on
-// trees, bushes and hedges, and the eight OF_HAS_ bits from the unit files' equipment lists.
+// trees, bushes and hedges, and the eight OF_HAS_ bits from the unit files' equipment lists; and
+// OF_COOLABLE, which T08 item 4 found on 95% to all of the objects of each kind that can burn and
+// on 3% of the others.
 constexpr std::pair<std::string_view, std::uint32_t> object_flags[]{
     {"OF_ACCESSIBLE", 0},
     {"OF_BLOCKED", blocked_flag},
     {"OF_CARRYABLE_BY_BULLDOZER", 0},
-    {"OF_COOLABLE", 0},
+    {"OF_COOLABLE", 0x80},
     {"OF_CUTABLE", 0x200},
     {"OF_FLOTSAM", 0},
     {"OF_HAS_CHAINSAW", holds(Tool::chainsaw)},
@@ -256,7 +266,7 @@ Tool tool_of(std::int32_t value) {
 
 // The engine's action names, which IsCurrentAction takes, for the actions this world has, in the
 // order of Action::Type. Execute and delete owner end as they start; no script names them.
-constexpr std::string_view action_names[]{"EActionMove", "EActionWait", "", "", "EActionEnterCar", "EActionLeaveCar", "EActionTurnTo", "EActionGetEquipment", "EActionRemoveEquipment", "EActionTreatPerson", "EActionLiftPerson", "EActionPutInCar", "EActionArrest", "EActionUseEquipment"};
+constexpr std::string_view action_names[]{"EActionMove", "EActionWait", "", "", "EActionEnterCar", "EActionLeaveCar", "EActionTurnTo", "EActionGetEquipment", "EActionRemoveEquipment", "EActionTreatPerson", "EActionLiftPerson", "EActionPutInCar", "EActionArrest", "EActionUseEquipment", "EActionExtinguish", "EActionCool"};
 
 // Lists of persons a script holds, as GetPassengers returns them, are kept per world and shared
 // when equal; a world that makes more distinct ones than this fails the call loudly.
@@ -285,6 +295,12 @@ std::string bits(double value) {
     return text;
 }
 std::string bits(Vec3 point) { return bits(point[0]) + " " + bits(point[1]) + " " + bits(point[2]); }
+
+// A fire object's state as the capture writes it, once anything differs from a cold one.
+void write_fire(std::string& out, const std::string& lead, const FireObject& fire) {
+    if (fire.energy == 0 && fire.temperature == 0 && fire.burnt_ms == 0 && !fire.burning && !fire.out) return;
+    out += lead + " energy " + bits(fire.energy) + " temperature " + bits(fire.temperature) + " burnt " + std::to_string(fire.burnt_ms) + (fire.burning ? " burning" : fire.out ? " out" : "") + "\n";
+}
 std::string hex(std::uint32_t value) {
     char text[16];
     std::snprintf(text, sizeof text, "%08x", static_cast<unsigned>(value));
@@ -337,9 +353,12 @@ struct Session::State {
         std::shared_ptr<const std::vector<Door>> doors;
         std::optional<content::MoverClass> mover;
         std::vector<content::RouterBox> boxes, physics;
-        // Why it gives no commands, no class, no router boxes, or no physics boxes.
-        std::string error, class_error, box_error, physics_error;
-        bool told_commands = false, told_class = false, told_boxes = false, told_physics = false;
+        // Its fire children, and the Material a person or vehicle feels heat by.
+        std::vector<content::FireChild> fires;
+        std::string material;
+        // Why it gives no commands, no class, no router boxes, no physics boxes, or no fire.
+        std::string error, class_error, box_error, physics_error, fire_error;
+        bool told_commands = false, told_class = false, told_boxes = false, told_physics = false, told_fire = false;
         std::optional<std::uint32_t> shape;  // Its body's shape in the world's collision world.
     };
     std::map<std::string, Prototype> prototypes;  // By logical path.
@@ -375,8 +394,8 @@ struct Session::State {
         std::uint32_t call = 0;
         bool arrives = false;
         // The player sending the caller home, cancelling its orders, or cancelling a call by its
-        // number.
-        bool homes = false, clears = false;
+        // number; or the harness setting the caller burning, as the scripts' Burn does.
+        bool homes = false, clears = false, burns = false;
         std::uint32_t cancels = 0;
         // A caller or target that no object was named when the order was given, as a called unit
         // that has not arrived: looked up when it runs.
@@ -702,8 +721,16 @@ struct Session::State {
                 } catch (const content::Error& error) {
                     read.physics_error = error.what();
                 }
+                try {
+                    read.fires = content::fire_children(file);
+                } catch (const content::Error& error) {
+                    read.fire_error = error.what();
+                }
+                if (const content::E4pValue* material = file.root.attribute("Material"); material && std::holds_alternative<std::string>(*material)) {
+                    read.material = std::get<std::string>(*material);
+                }
             } catch (const content::Error& error) {
-                read.error = read.class_error = read.box_error = read.physics_error = error.what();
+                read.error = read.class_error = read.box_error = read.physics_error = read.fire_error = error.what();
             }
         }
         return found->second;
@@ -773,6 +800,46 @@ struct Session::State {
         Cabin cabin{read.passengers, read.transports, false, gate_kind(read), read.task_type.value_or(0), read.doors, {}, {}};
         if (const auto spec = spec_seats.find(lower(logical)); spec != spec_seats.end()) std::tie(cabin.passenger_seats, cabin.transport_seats) = spec->second;
         return cabin;
+    }
+
+    // The materials of the first root that holds Specs/materials.xml: Data's, BH's or MT's (LA Mod
+    // and South Central ship none). A map loads without it, and then nothing burns.
+    void read_materials() {
+        std::filesystem::path file;
+        try {
+            file = content::find_logical(roots, "mod:Specs/materials.xml");
+        } catch (const content::Error&) {
+            return;
+        }
+        try {
+            world.materials = content::read_materials(content::read_file(file));
+        } catch (const content::Error& error) {
+            note(world, std::string("materials not read: ") + error.what());
+            return;
+        }
+        for (std::size_t i = 0; i < world.materials.size(); ++i) world.material_names.emplace(lower(world.materials[i].name), static_cast<std::int32_t>(i));
+    }
+
+    // An object's fire objects, its prototype's fire children placed at rotation, and the heat a
+    // person or vehicle feels by its prototype's Material. A fire child naming a material no file
+    // defines never burns; that is told once a prototype.
+    void give_fire(Entity entity, Kind kind, const std::string& logical, const std::array<float, 9>& rotation) {
+        Prototype& read = prototype_of(logical);
+        if (!read.told_fire && !read.fire_error.empty() && read.error.empty()) note(world, "prototype " + logical + " gives no fire: " + read.fire_error);
+        if (!read.fires.empty()) {
+            Fire fire = make_fire(world, read.fires, rotation);
+            for (std::size_t i = 0; !read.told_fire && i < fire.objects.size(); ++i) {
+                const std::string& material = read.fires[i].material;
+                if (fire.objects[i].material < 0 && !material.empty() && lower(material) != "none") {
+                    note(world, "prototype " + logical + ": fire child " + std::to_string(read.fires[i].id) + " names material '" + material + "', which no materials file defines");
+                }
+            }
+            world.registry.emplace<Fire>(entity, std::move(fire));
+        }
+        read.told_fire = true;
+        if ((kind == Kind::person || kind == Kind::vehicle) && !read.material.empty()) {
+            if (const std::int32_t material = material_index(world, read.material); material >= 0) world.registry.emplace<Heat>(entity, Heat{material, 0});
+        }
     }
 
     // The boxes a prototype's router collisions name, none if it cannot be read.
@@ -921,6 +988,7 @@ struct Session::State {
         if (kind == Kind::vehicle) world.registry.emplace<Cabin>(entity, cabin_of(prototype));
         if (kind == Kind::person) world.registry.emplace<Traits>(entity, traits_of(prototype, nullptr));
         if (const std::uint32_t bits = prototype_of(prototype).flags; bits != 0) world.registry.emplace<Flags>(entity, bits);
+        give_fire(entity, kind, prototype, rotation);
         if (squad(prototype, kind)) world.registry.emplace<Selectable>(entity);
         if (world.collision) {
             if (const std::optional<std::uint32_t> shape = shape_for(prototype, kind)) embody(world, entity, *shape, rotation);
@@ -1169,6 +1237,7 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
     roots = std::move(search);
     heights = {map.height_columns, map.height_rows, map.heights};
     read_vehicle_spec();
+    read_materials();
 
     // An object's commands are the map's list, or its prototype's when the map's is empty. In the
     // 12 placed objects of the base maps that have a list, the list replaces the prototype's;
@@ -1181,9 +1250,14 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
         const Kind kind = kind_of(placed.type);
         ++counts[static_cast<int>(kind)];
         const Entity entity = spawn(world, Identity{.kind = kind, .map_id = placed.id, .name = placed.name, .prototype = placed.prototype, .mover = {}}, placed.position, std::move(commands));
-        if (kind == Kind::vehicle) world.registry.emplace<Cabin>(entity, cabin_of(placed.prototype));
+        if (kind == Kind::vehicle) {
+            Cabin& cabin = world.registry.emplace<Cabin>(entity, cabin_of(placed.prototype));
+            cabin.energy = placed.energy;
+            cabin.max_energy = placed.max_energy;
+        }
         if (kind == Kind::person) world.registry.emplace<Traits>(entity, traits_of(placed.prototype, &placed));
         if (placed.flags != 0) world.registry.emplace<Flags>(entity, placed.flags);
+        give_fire(entity, kind, placed.prototype, placed.rotation);
         if ((kind == Kind::person || kind == Kind::vehicle) && squad(placed.prototype, kind)) world.registry.emplace<Selectable>(entity);
         placed_all.emplace_back(entity, &placed);
         if (kind == Kind::person || kind == Kind::vehicle) movers.emplace_back(entity, &placed);
@@ -1198,6 +1272,42 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
         std::erase_if(named, [&](Entity other) { return kind(other) != Kind::person; });
         if (named.size() == 1) world.registry.emplace<Enclosing>(entity, named[0]);
         else note(world, label(world, entity) + " encloses no one: " + std::to_string(named.size()) + " persons are named '" + placed->enclosed + "'");
+    }
+    // Fire objects the map sets burning burn from the start, at temperature 0, and the mission is
+    // not told they start (chosen without evidence, probe 35). The map's own fire objects follow
+    // every object's; none is set burning in the files (T08 item 4).
+    std::size_t fire_objects = 0, objects_with_fire = 0, set_burning = 0;
+    for (const auto& [entity, placed] : placed_all) {
+        Fire* fire = world.registry.try_get<Fire>(entity);
+        if (fire) {
+            fire_objects += fire->objects.size();
+            ++objects_with_fire;
+        }
+        for (const std::int32_t id : placed->burning) {
+            const auto found = fire ? std::ranges::find(fire->objects, id, &FireObject::id) : std::vector<FireObject>::iterator{};
+            if (!fire || found == fire->objects.end()) {
+                note(world, "the map sets fire child " + std::to_string(id) + " of " + label(world, entity) + " burning, which its prototype lacks");
+            } else if (found->material < 0) {
+                note(world, "the map sets fire child " + std::to_string(id) + " of " + label(world, entity) + " burning, which has no material");
+            } else {
+                ignite(world, entity, static_cast<std::size_t>(found - fire->objects.begin()), "the map");
+                fire->reported = true;
+                ++set_burning;
+            }
+        }
+    }
+    for (const content::E4mFireObject& loose : map.fire_objects) {
+        FireObject fire;
+        fire.id = static_cast<std::int32_t>(loose.id);
+        fire.material = material_index(world, loose.material);
+        fire.offset = loose.position;
+        fire.inner = loose.inner_radius;
+        fire.outer = loose.outer_radius;
+        world.loose_fires.emplace_back(loose.name, fire);
+    }
+    if (fire_objects > 0 || !world.loose_fires.empty()) {
+        note(world, "fire: " + std::to_string(world.materials.size()) + " materials; " + std::to_string(fire_objects) + " fire objects on " + std::to_string(objects_with_fire) + " objects, " +
+                        std::to_string(set_burning) + " burning; " + std::to_string(world.loose_fires.size()) + " fire objects of the map");
     }
     for (std::size_t i = 0; i < roots.size(); ++i) note(world, "root " + std::to_string(i) + " " + root_label(roots[i]));
     note(world, "step " + number(static_cast<double>(world.step_ms) / 1000) + " s, persons move " + number(world.person_speed) + " units/s, vehicles " +
@@ -1378,6 +1488,9 @@ void Session::State::register_host() {
 
     host.add_constant("NULL", 0);
     host.add_constant("PERSONSTATE_NORMAL", 0);
+    // GetBurningStatus's values, this host's own: scripts compare them only by name.
+    host.add_constant("OBS_HALFBURNED", 1);
+    host.add_constant("OBS_FULLBURNED", 2);
     enumeration(host, {"ACTION_NEWLIST", "ACTION_APPEND", "ACTION_INSERT", "ACTION_INSERTAFTERFIRST", "ACTION_REPLACEFIRST"}, 0);
     for (std::size_t i = 0; i < std::size(actor_names); ++i) host.add_constant(actor_names[i], std::int32_t{1} << i);
     enumeration(host, {"MOVE_ABORT", "MOVE_HOUSE_TO_HOUSE", "MOVE_HOUSE_TO_POSITION", "MOVE_INTO_HOUSE", "MOVE_TO_POSITION"}, 0);
@@ -1486,10 +1599,11 @@ void Session::State::register_host() {
     });
 
     add("int Actor::GetType()", [this](HostCall& call) -> Value { return actor_flag(kind(self(call))); });
-    // This world attaches no hoses, so no object has one. Scripts test the ID with > 0.
+    // The number of the hose joining a person to a hydrant, which both give, else 0. Scripts test it
+    // with > 0 and compare a person's with its hydrant's.
     add("int GameObject::GetFirehoseID()", [this](HostCall& call) -> Value {
-        self(call);
-        return 0;
+        const Hose* hose = world.registry.try_get<Hose>(self(call));
+        return static_cast<std::int32_t>(hose ? hose->id : 0);
     });
     // Command names compare without case: base scripts name 10 commands in another case, such as
     // putincar (inventory section 3, probe 2).
@@ -1671,7 +1785,8 @@ void Session::State::register_host() {
     });
     // The first action in the queue, started or pushed in this callback, by the engine's name for
     // it, compared without case as one script writes EActionloadup (chosen without evidence,
-    // probe 10). No action of this world has the name of one it does not have, such as EActionCool.
+    // probe 10). No action of this world has the name of one it does not have, such as
+    // EActionCannonExtinguish.
     add("bool GameObject::IsCurrentAction(const char*)", [this](HostCall& call) -> Value {
         const auto* actions = world.registry.try_get<Actions>(self(call));
         if (!actions) return false;
@@ -1726,11 +1841,10 @@ void Session::State::register_host() {
     });
 
     // Questions both installed EnterCar scripts ask of every person or vehicle, about systems
-    // this world does not have yet. Each answers what this world holds: nothing here pulls,
-    // contaminates, damages or destroys, or switches a light, and a headless world has no
-    // keyboard. The map's per-object contamination, energy and light switches are not read; a
-    // vehicle's energy is the editor's default, 1000. The part of T08 item 3 or 4 that adds each
-    // system replaces its answer here.
+    // this world does not have yet. Each answers what this world holds: nothing here pulls or
+    // contaminates, or switches a light, and a headless world has no keyboard. The map's
+    // per-object contamination and light switches are not read. The part that adds each system
+    // replaces its answer here; T08 item 4 replaced IsDestroyed and the energy.
     add("bool Person::IsContaminated()", [this](HostCall& call) -> Value {
         self(call);
         return false;
@@ -1751,18 +1865,6 @@ void Session::State::register_host() {
     add("bool Vehicle::IsLightOn()", [this](HostCall& call) -> Value {
         self(call);
         return false;
-    });
-    add("bool Vehicle::IsDestroyed()", [this](HostCall& call) -> Value {
-        self(call);
-        return false;
-    });
-    add("float Vehicle::GetEnergy()", [this](HostCall& call) -> Value {
-        self(call);
-        return 1000.0f;
-    });
-    add("float Vehicle::GetMaxEnergy()", [this](HostCall& call) -> Value {
-        self(call);
-        return 1000.0f;
     });
     for (const char* key : {"bool Input::PriorityKeyPressed()", "bool Input::LShiftPressed()", "bool Input::RShiftPressed()"}) {
         add(key, [](HostCall&) -> Value { return false; });
@@ -2089,21 +2191,24 @@ void Session::State::register_host() {
         return false;
     });
     // Rescue from a wreck. Using the shears on a vehicle runs the time the command gives, then
-    // frees the person it encloses (World's use); other tools and targets are not implemented.
+    // frees the person it encloses; using a hose on a hydrant joins it to the hydrant, or takes it
+    // off the one it is joined to (World's use). Other tools and targets are not implemented.
     add("bool Vehicle::HasEnclosedPerson()", [this](HostCall& call) -> Value { return encloses(world, vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle")); });
     add("void GameObject::PushActionUseEquipment(int, Actor*, int, float)", [this](HostCall& call) -> Value {
         const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the person");
         const Traits* traits = world.registry.try_get<Traits>(entity);
         if (!traits) throw HostError(label(world, entity) + " is not a person");
         const Entity target = placed_at(call.handle(1), "the target");
-        if (traits->tool != Tool::shears || kind(target) != Kind::vehicle) {
-            throw HostError("using " + std::string(tool_names[static_cast<int>(traits->tool)]) + " on " + label(world, target) + " is not implemented, only the shears on a vehicle");
+        const bool shears = traits->tool == Tool::shears && kind(target) == Kind::vehicle;
+        const bool hose = traits->tool == Tool::hose && hydrant(world, target);
+        if (!shears && !hose) {
+            throw HostError("using " + std::string(tool_names[static_cast<int>(traits->tool)]) + " on " + label(world, target) + " is not implemented, only the shears on a vehicle and a hose on a hydrant");
         }
         const double seconds = call.real(3);
         if (!(seconds >= 0) || seconds > 1e6) throw HostError("using equipment for " + number(seconds) + " s");
         push(world, entity, insertion(call.integer(0)),
              Action{.type = Action::Type::use, .remaining_ms = static_cast<std::int64_t>(std::llround(seconds * 1000)), .object = target, .object_label = label(world, target),
-                    .child = call.integer(2), .tool = Tool::shears});
+                    .child = call.integer(2), .tool = traits->tool});
         return {};
     });
     // Data's UseShears asks it of the wreck. Water bodies are not simulated (T08 item 4), so no
@@ -2112,6 +2217,88 @@ void Session::State::register_host() {
         self(call);
         return false;
     });
+    // Fire (World's fire_step).
+    add("bool GameObject::IsBurning()", [this](HostCall& call) -> Value { return burns(world, self(call)); });
+    // Sets every fire object of the object that can burn burning, at temperature 0, as missions
+    // follow it with SetTemperature to the maximum (T08 item 4); an object with none that can is
+    // traced and left as it is.
+    add("void GameObject::Burn()", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+        if (!game::burn(world, entity, "Burn")) note(world, "Burn " + label(world, entity) + ": nothing of it can burn");
+        return {};
+    });
+    add("void GameObject::StopBurning()", [this](HostCall& call) -> Value {
+        stop_burning(world, placed_at(std::get<script::Object>(call.self).handle, "the object"), "StopBurning");
+        return {};
+    });
+    add("int GameObject::GetNumFireChilds()", [this](HostCall& call) -> Value {
+        const Fire* fire = world.registry.try_get<Fire>(self(call));
+        return static_cast<std::int32_t>(fire ? fire->objects.size() : 0);
+    });
+    add("int GameObject::GetNumActiveFireChilds()", [this](HostCall& call) -> Value { return static_cast<std::int32_t>(active_fires(world, self(call))); });
+    // 0 for an object fire has not harmed, this host's own value, then OBS_HALFBURNED and
+    // OBS_FULLBURNED (burnt_state).
+    add("int GameObject::GetBurningStatus()", [this](HostCall& call) -> Value { return burnt_state(world, self(call)); });
+    // A vehicle's energy and its maximum as the map stores them, 0 once heat destroyed it.
+    add("bool Vehicle::IsDestroyed()", [this](HostCall& call) -> Value { return world.registry.get<Cabin>(vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle")).destroyed; });
+    add("float Vehicle::GetEnergy()", [this](HostCall& call) -> Value { return world.registry.get<Cabin>(vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle")).energy; });
+    add("float Vehicle::GetMaxEnergy()", [this](HostCall& call) -> Value { return world.registry.get<Cabin>(vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle")).max_energy; });
+    add("bool GameObject::IsHydrant()", [this](HostCall& call) -> Value { return hydrant(world, self(call)); });
+    add("bool GameObject::IsHydrantInUse()", [this](HostCall& call) -> Value {
+        const Entity entity = self(call);
+        return hydrant(world, entity) && world.registry.all_of<Hose>(entity);
+    });
+    // The hydrant a person's hose is joined to, or a null GameObject.
+    add("GameObject GameObject::GetHydrant()", [this](HostCall& call) -> Value {
+        const Hose* hose = world.registry.try_get<Hose>(self(call));
+        if (!hose || kind(self(call)) != Kind::person) return script::Object{game_object, {}};
+        return script::Object{game_object, handle_of(hose->other).handle};
+    });
+    // Data's Extinguish and Cool ask both of every person: this world has no open houses holding
+    // objects and no turntable ladder baskets, so no object is in a house and no one can use a
+    // basket's cannon. The parts that add them replace these answers.
+    add("int GameObject::GetParentHouseID()", [this](HostCall& call) -> Value {
+        self(call);
+        return std::int32_t{-1};
+    });
+    add("bool Person::CanUseDLKCannon()", [this](HostCall& call) -> Value {
+        self(call);
+        return false;
+    });
+    // A person sprays its object with water a second (spray_refusal states when it starts and
+    // ends); a vehicle's cannon is not implemented.
+    add("void GameObject::PushActionExtinguish(int, Actor*, float)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the caller");
+        if (kind(entity) != Kind::person) throw HostError("extinguishing with " + label(world, entity) + "'s cannon is not implemented, only a person's extinguisher or hose");
+        const Entity target = placed_at(call.handle(1), "the target");
+        const double energy = call.real(2);
+        if (!(energy >= 0) || energy > 1e6) throw HostError("extinguishing with " + number(energy) + " a second");
+        push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::extinguish, .object = target, .object_label = label(world, target), .energy = static_cast<float>(energy)});
+        return {};
+    });
+    add("void GameObject::PushActionCool(int, Actor*)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the caller");
+        if (kind(entity) != Kind::person) throw HostError("cooling with " + label(world, entity) + "'s cannon is not implemented, only a person's extinguisher or hose");
+        const Entity target = placed_at(call.handle(1), "the target");
+        push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::cool, .object = target, .object_label = label(world, target)});
+        return {};
+    });
+    // Turns to face a point, as Extinguish turns a person to the flame.
+    add("void GameObject::PushActionTurnTo(int, Vector)", [this](HostCall& call) -> Value {
+        const Entity entity = self(call);
+        if (kind(entity) != Kind::person && kind(entity) != Kind::vehicle) throw HostError(label(world, entity) + " cannot turn");
+        push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::turn, .target = point_of(call.arguments[1]), .to_point = true});
+        return {};
+    });
+    // A move, the hose trailing behind: no hose has a length here (chosen without evidence, probe
+    // 35). Data's RemoveFirehose walks back to the hydrant with it.
+    add("void GameObject::PushActionMoveWithHose(int, Vector)", [this](HostCall& call) -> Value {
+        const Entity entity = self(call);
+        if (kind(entity) != Kind::person) throw HostError(label(world, entity) + " is not a person");
+        push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::move, .target = point_of(call.arguments[1])});
+        return {};
+    });
+
     // This world has no houses to enter, so no one is in one: entering houses is a later part's.
     add("int Person::GetEnteredHouseID()", [this](HostCall& call) -> Value {
         self(call);
@@ -2290,7 +2477,7 @@ void Session::State::run(const Order& order) {
     // An order without a named object goes to each object selected when it runs, in the order
     // selected, as the player's click on the selection would.
     if (order.to_selection) {
-        const std::string what = !order.command.empty() ? order.command : order.homes ? "home" : order.clears ? "to cancel" : "to move";
+        const std::string what = !order.command.empty() ? order.command : order.homes ? "home" : order.clears ? "to cancel" : order.burns ? "to burn" : "to move";
         if (world.selection.empty()) note(world, "order " + what + " to the selection: nothing is selected");
         for (const Entity entity : std::vector<Entity>(world.selection)) {
             if (!alive(world, entity)) continue;
@@ -2327,6 +2514,11 @@ void Session::State::run(const Order& order) {
     if (order.clears) {
         note(world, "cancel the orders of " + label(world, order.caller));
         clear_actions(world, order.caller);
+        return;
+    }
+    if (order.burns) {
+        note(world, "burn " + label(world, order.caller) + " by the harness");
+        if (!game::burn(world, order.caller, "the harness")) note(world, "burn " + label(world, order.caller) + ": nothing of it can burn");
         return;
     }
     if (order.command.empty()) {
@@ -2398,6 +2590,12 @@ void Session::State::run(const Order& order) {
 //      starts, and moves from the next boundary on.
 //      Vehicles that reached their exit on a return to base then leave the map, in the order
 //      they reached it, each with the mission's OnMissionLeft for it and its occupants.
+//   1b. Fire steps once (fire_step): heat from the fires burning after the last step, water from
+//      the sprays running after this tick's actions, persons and vehicles where they now stand.
+//      Then the mission hears, in the step's order, of each object that started or stopped
+//      burning and each vehicle whose material exploded. After the actions, so that it sees
+//      where movers went and which sprays still run; before triggers, timers and commands, so
+//      that scripts at this boundary read this tick's fire (chosen without evidence, probe 35).
 //   2. Triggers report the persons and vehicles that have come inside since the last check
 //      (check_triggers), each to the mission's OnTrigger as it is found.
 //   3. Timers due by t fire, earliest due first, then in start order. A timer started while
@@ -2460,6 +2658,15 @@ void Session::State::tick() {
     // A route job running in serial mode, on this thread, may have asked for an unload.
     checkpoint();
     leave();
+    const auto fire_start = std::chrono::steady_clock::now();
+    const std::vector<FireEvent> events = fire_step(world);
+    const std::chrono::nanoseconds fire_cost = std::chrono::steady_clock::now() - fire_start;
+    world.fires.total += fire_cost;
+    world.fires.worst = std::max(world.fires.worst, fire_cost);
+    for (const FireEvent& event : events) {
+        constexpr const char* callbacks[]{"OnStartBurning", "OnStopBurning", "OnExplode"};
+        tell(callbacks[static_cast<int>(event.what)], event.entity);
+    }
     check_triggers(world, [this](const std::string& trigger, Entity entity) { entered(trigger, entity); });
     const std::uint64_t started_before = world.next_timer;
     while (const std::optional<Timer> timer = fire_timer(world, started_before)) fire(*timer);
@@ -2552,6 +2759,13 @@ void Session::send_home(std::string_view object, std::optional<std::int64_t> at_
     State& state = *state_;
     State::Order order = state.order_to(object, boundary(state.world, at_ms));
     order.homes = true;
+    state.queue(std::move(order));
+}
+
+void Session::burn(std::string_view object, std::optional<std::int64_t> at_ms) {
+    State& state = *state_;
+    State::Order order = state.order_to(object, boundary(state.world, at_ms));
+    order.burns = true;
     state.queue(std::move(order));
 }
 
@@ -2690,8 +2904,10 @@ std::string Session::capture() const {
         if (const auto* inside = registry.try_get<Inside>(entity)) out += " inside " + spawn_of(inside->vehicle) + (inside->transport ? " transport" : " passenger");
         if (const auto* holding = registry.try_get<Holding>(entity)) out += (holding->arrested ? " leads " : " carries ") + spawn_of(holding->person);
         if (const auto* enclosing = registry.try_get<Enclosing>(entity)) out += " encloses " + spawn_of(enclosing->person);
+        if (const auto* hose = registry.try_get<Hose>(entity)) out += " hose " + std::to_string(hose->id) + " to " + spawn_of(hose->other);
         const auto* cabin = registry.try_get<Cabin>(entity);
         if (cabin && cabin->set) out += " seats " + std::to_string(cabin->passenger_seats) + " " + std::to_string(cabin->transport_seats);
+        if (cabin && (cabin->destroyed || cabin->energy != cabin->max_energy)) out += " energy " + bits(cabin->energy) + " max " + bits(cabin->max_energy) + (cabin->destroyed ? " destroyed" : "");
         if (const auto* commands = registry.try_get<Commands>(entity)) {
             out += " commands";
             for (const std::string& name : commands->names) out += " '" + name + "'";
@@ -2703,6 +2919,10 @@ std::string Session::capture() const {
             out += "  condition injured " + std::to_string(traits->injured) + " dead " + std::to_string(traits->dead) + " classified " + std::to_string(traits->classified) + " arrested " + std::to_string(traits->arrested) +
                    " life " + bits(traits->life) + " health " + bits(traits->health) + " drain " + bits(traits->drain) + " gain " + bits(traits->gain) + "\n";
         }
+        if (const auto* fire = registry.try_get<Fire>(entity)) {
+            for (const FireObject& object : fire->objects) write_fire(out, "  fire " + std::to_string(object.id), object);
+        }
+        if (const auto* heat = registry.try_get<Heat>(entity); heat && heat->energy != 0) out += "  heat energy " + bits(heat->energy) + "\n";
         if (cabin && (!cabin->passengers.empty() || !cabin->transports.empty())) {
             out += "  occupants passengers";
             for (const Entity occupant : cabin->passengers) out += " " + spawn_of(occupant);
@@ -2735,7 +2955,7 @@ std::string Session::capture() const {
                 case Action::Type::delete_owner: out += " delete owner"; break;
                 case Action::Type::enter: out += " enter " + spawn_of(action.object); break;
                 case Action::Type::leave: out += " leave by " + spawn_of(action.object); break;
-                case Action::Type::turn: out += " turn toward " + spawn_of(action.object); break;
+                case Action::Type::turn: out += action.to_point ? " turn to " + bits(action.target) : " turn toward " + spawn_of(action.object); break;
                 case Action::Type::equip: out += " equip " + std::to_string(static_cast<int>(action.tool)) + " from " + spawn_of(action.object); break;
                 case Action::Type::unequip: out += " unequip"; break;
                 case Action::Type::heal: out += " heal " + spawn_of(action.object); break;
@@ -2743,6 +2963,8 @@ std::string Session::capture() const {
                 case Action::Type::load: out += " load into " + spawn_of(action.object); break;
                 case Action::Type::arrest: out += " arrest " + spawn_of(action.object) + (action.flag ? " fight true" : " fight false") + " " + std::to_string(action.remaining_ms); break;
                 case Action::Type::use: out += " use " + std::to_string(static_cast<int>(action.tool)) + " on " + spawn_of(action.object) + " " + std::to_string(action.remaining_ms); break;
+                case Action::Type::extinguish: out += " extinguish " + spawn_of(action.object) + " energy " + bits(action.energy); break;
+                case Action::Type::cool: out += " cool " + spawn_of(action.object); break;
                 }
                 if (action.started) out += " started " + std::to_string(action.started_ms) + " from " + bits(action.from);
                 if (action.route && !action.route->via.empty()) {
@@ -2760,6 +2982,7 @@ std::string Session::capture() const {
                    (terrain < 0 ? std::string("none") : "'" + world.navigation->rules[static_cast<std::size_t>(terrain)].name + "'") + "\n";
         }
     }
+    for (const auto& [name, fire] : world.loose_fires) write_fire(out, "fire object " + std::to_string(fire.id) + " '" + name + "'", fire);
     for (std::size_t i = 0; i < world.triggers.size(); ++i) {
         out += "trigger " + std::to_string(i) + " '" + world.triggers[i].name + "' inside";
         for (const Entity entity : world.triggers[i].inside) out += " " + spawn_of(entity);
@@ -2790,8 +3013,8 @@ std::string Session::capture() const {
         // A caller or target not yet looked up is written by its name.
         const std::string caller = order.to_selection ? std::string("selection") : !order.caller_name.empty() ? "'" + order.caller_name + "'" : spawn_of(order.caller);
         const std::string target = !order.target_name.empty() ? "'" + order.target_name + "'" : spawn_of(order.target);
-        if (order.homes || order.clears) {
-            out += "pending " + std::to_string(order.due_ms) + (order.homes ? " home " : " cancel ") + caller + "\n";
+        if (order.homes || order.clears || order.burns) {
+            out += "pending " + std::to_string(order.due_ms) + (order.homes ? " home " : order.burns ? " burn " : " cancel ") + caller + "\n";
             continue;
         }
         out += "pending " + std::to_string(order.due_ms) + " '" + order.command + "' caller " + caller;
@@ -2887,7 +3110,8 @@ std::string compare_line(std::string_view a, std::string_view b) {
         while (!word.empty() && (word.front() == '{' || word.front() == '[')) word.remove_prefix(1);
         if (word == "at" || word == "to" || word == "from" || word == "via") floats = 3;
         else if (word == "speeds" || word == "facing") floats = 2;
-        else if (word == "float" || word == "double" || word == "life" || word == "health" || word == "drain" || word == "gain") floats = 1;
+        else if (word == "float" || word == "double" || word == "life" || word == "health" || word == "drain" || word == "gain" || word == "energy" || word == "max" ||
+                 word == "temperature") floats = 1;
     }
     return {};
 }

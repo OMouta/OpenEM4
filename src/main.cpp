@@ -59,7 +59,7 @@ constexpr const char* usage =
     "  openem4 --run <map> --root <dir> [--root <dir>...] [--mission <logical>]\n"
     "          [--issue <seconds> <command> <object> (<x> <y> | <target>)]... [--move <seconds> <object> <x> <y>]...\n"
     "          [--select <seconds> (<object>[,<object>...] | none)]... [--call <seconds> <unit> <x> <y>]...\n"
-    "          [--home <seconds> <object>]... [--cancel <seconds> (<call> | <object>)]...\n"
+    "          [--home <seconds> <object>]... [--cancel <seconds> (<call> | <object>)]... [--burn <seconds> <object>]...\n"
     "          --for <seconds> [--frames <per second> | --frames irregular] [--speed <n>] [--workers <n>]\n"
     "          [--triggers origin|shape] [--digest]\n"
     "      Run scripts headless on a map such as mod:Maps/m01.e4m: load every command script and\n"
@@ -70,10 +70,11 @@ constexpr const char* usage =
     "      --call time, call the unit of that ID in the unit files to (x, y), as the vehicle\n"
     "      browser's SEND TO would; calls are numbered from 1. At each --home time, send the vehicle\n"
     "      back to base. At each --cancel time, cancel the call of that number, or the object's\n"
-    "      orders. --issue, --move, --home and --cancel to the object 'selection' go to each object\n"
-    "      selected then. Print the trace after the given simulated time, then the host functions\n"
-    "      run, the route jobs with their cost and, on a map with navigation, the collision world's\n"
-    "      bodies and the time ticks spend in it. Exit 1 if a callback failed.\n"
+    "      orders. At each --burn time, set the object burning as the scripts' Burn does. --issue,\n"
+    "      --move, --home and --cancel to the object 'selection' go to each object selected then.\n"
+    "      Print the trace after the given simulated time, then the host functions run, the route\n"
+    "      jobs with their cost, the fire steps' cost and, on a map with navigation, the collision\n"
+    "      world's bodies and the time ticks spend in it. Exit 1 if a callback failed.\n"
     "      --frames drives the ticks from frames of real time at a steady rate, or at intervals of\n"
     "      0.1 to 120 ms with a 1.5 s stall every 40 frames, at game speed --speed (1 by default).\n"
     "      Without it, ticks run back to back. --workers runs route jobs on n threads, or with 0 on\n"
@@ -166,7 +167,7 @@ int run_scenario(const std::vector<std::string_view>& args) {
         std::vector<std::string> chosen;  // A --select's objects.
         bool selects = false;
         bool calls = false;  // A --call, whose object is the unit.
-        bool homes = false, cancels = false;
+        bool homes = false, cancels = false, burns = false;
     };
     std::vector<std::filesystem::path> roots;
     std::string mission;
@@ -209,6 +210,10 @@ int run_scenario(const std::vector<std::string_view>& args) {
             Order order{std::atof(value().c_str()), {}, value(), 0, 0, {}, {}, false, true};
             order.x = static_cast<float>(std::atof(value().c_str()));
             order.y = static_cast<float>(std::atof(value().c_str()));
+            orders.push_back(order);
+        } else if (args[i] == "--burn") {
+            Order order{std::atof(value().c_str()), {}, value(), 0, 0};
+            order.burns = true;
             orders.push_back(order);
         } else if (args[i] == "--home" || args[i] == "--cancel") {
             const bool home = args[i] == "--home";
@@ -253,7 +258,8 @@ int run_scenario(const std::vector<std::string_view>& args) {
     for (const Order& order : orders) {
         // A --cancel of a whole number cancels that call; of a name, that object's orders.
         const bool call_number = !order.object.empty() && std::ranges::all_of(order.object, [](char c) { return c >= '0' && c <= '9'; });
-        if (order.cancels && call_number) session.cancel_call(static_cast<std::uint32_t>(std::atol(order.object.c_str())), ms(order.at));
+        if (order.burns) session.burn(order.object, ms(order.at));
+        else if (order.cancels && call_number) session.cancel_call(static_cast<std::uint32_t>(std::atol(order.object.c_str())), ms(order.at));
         else if (order.cancels) session.cancel(order.object, ms(order.at));
         else if (order.homes) session.send_home(order.object, ms(order.at));
         else if (order.calls) session.call(order.object, order.x, order.y, ms(order.at));
@@ -277,6 +283,12 @@ int run_scenario(const std::vector<std::string_view>& args) {
                     static_cast<unsigned long long>(routes.asked), static_cast<unsigned long long>(routes.discarded), static_cast<unsigned long long>(routes.straight),
                     static_cast<unsigned long long>(routes.by_street), static_cast<unsigned long long>(routes.over_ground), static_cast<unsigned long long>(routes.failed), mean,
                     ms(routes.street_worst), ground_mean, ms(routes.ground_worst));
+    }
+    if (const game::FireCosts& fires = session.world().fires; fires.steps > 0) {
+        const auto ms = [](std::chrono::nanoseconds time) { return std::chrono::duration<double, std::milli>(time).count(); };
+        const double ticks = static_cast<double>(fires.steps + fires.idle);
+        std::printf("fire: %llu steps run, %llu idle, at most %zu fire objects burning; a tick's fire step mean %.4f ms, worst %.3f ms\n",
+                    static_cast<unsigned long long>(fires.steps), static_cast<unsigned long long>(fires.idle), fires.most_burning, ms(fires.total) / ticks, ms(fires.worst));
     }
     if (const game::World& world = session.world(); world.collision && world.ticks.ticks > 0) {
         const auto ms = [](std::chrono::nanoseconds time) { return std::chrono::duration<double, std::milli>(time).count(); };

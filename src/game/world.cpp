@@ -16,6 +16,7 @@ std::string seconds(std::int64_t ms) {
     std::snprintf(text, sizeof text, "%lld.%03lld", static_cast<long long>(ms / 1000), static_cast<long long>(ms % 1000));
     return text;
 }
+}
 
 void touch(World& world, Entity entity) {
     if (!world.journal || world.journal->entities.contains(entity)) return;
@@ -29,6 +30,9 @@ void touch(World& world, Entity entity) {
     if (const auto* flags = registry.try_get<Flags>(entity)) saved.flags = *flags;
     if (const auto* holding = registry.try_get<Holding>(entity)) saved.holding = *holding;
     if (const auto* held = registry.try_get<Held>(entity)) saved.held = *held;
+    if (const auto* fire = registry.try_get<Fire>(entity)) saved.fire = *fire;
+    if (const auto* heat = registry.try_get<Heat>(entity)) saved.heat = *heat;
+    if (const auto* hose = registry.try_get<Hose>(entity)) saved.hose = *hose;
     world.journal->entities.emplace(entity, std::move(saved));
 }
 
@@ -36,6 +40,7 @@ void changed(World& world) {
     if (world.journal) ++world.journal->changes;
 }
 
+namespace {
 // Keeps a list of entities in spawn order.
 void insert_in_order(const Registry& registry, std::vector<Entity>& list, Entity entity) {
     const std::uint64_t spawn = registry.get<Identity>(entity).spawn;
@@ -55,7 +60,7 @@ void unindex(World& world, Entity entity) {
     if (named->second.empty()) world.names.erase(named);
 }
 
-constexpr const char* door_names[]{"any door", "passenger door", "rear door", "equipment door", "beside"};
+constexpr const char* door_names[]{"any door", "passenger door", "rear door", "equipment door", "beside", "to spray", "at the flame"};
 
 std::string describe(const Action& action) {
     switch (action.type) {
@@ -69,7 +74,7 @@ std::string describe(const Action& action) {
         return "execute " + action.command + " on " + action.object_label + " child " + std::to_string(action.child) + (action.flag ? " flag true" : " flag false");
     case Action::Type::enter: return "enter " + action.object_label;
     case Action::Type::leave: return "leave by " + action.object_label;
-    case Action::Type::turn: return "turn to " + action.object_label;
+    case Action::Type::turn: return action.to_point ? "turn to " + text(action.target) : "turn to " + action.object_label;
     case Action::Type::equip: return "equip " + std::string(tool_names[static_cast<int>(action.tool)]) + " from " + action.object_label;
     case Action::Type::unequip: return "unequip";
     case Action::Type::heal: return "treat " + action.object_label;
@@ -77,12 +82,18 @@ std::string describe(const Action& action) {
     case Action::Type::load: return "put in " + action.object_label;
     case Action::Type::arrest: return "arrest " + action.object_label + (action.flag ? " fight true" : " fight false");
     case Action::Type::use: return "use " + std::string(tool_names[static_cast<int>(action.tool)]) + " on " + action.object_label + " for " + seconds(action.remaining_ms) + " s";
+    case Action::Type::extinguish: {
+        char energy[32];
+        std::snprintf(energy, sizeof energy, "%.2f", action.energy);
+        return "extinguish " + action.object_label + " with " + energy + " a second";
+    }
+    case Action::Type::cool: return "cool " + action.object_label;
     case Action::Type::delete_owner: break;
     }
     return "delete owner";
 }
 
-constexpr const char* type_names[]{"move", "wait", "execute", "delete owner", "enter", "leave", "turn", "equip", "unequip", "heal", "lift", "load", "arrest", "use"};
+constexpr const char* type_names[]{"move", "wait", "execute", "delete owner", "enter", "leave", "turn", "equip", "unequip", "heal", "lift", "load", "arrest", "use", "extinguish", "cool"};
 
 std::string queue(const std::deque<Action>& actions) {
     std::string text = "[";
@@ -594,6 +605,12 @@ void clear(World& world) {
     world.navigation.reset();
     world.terrains.reset();
     world.routes = {};
+    std::vector<content::Material>().swap(world.materials);
+    world.material_names.clear();
+    std::vector<std::pair<std::string, FireObject>>().swap(world.loose_fires);
+    world.fire_idle = true;
+    world.next_hose = 1;
+    world.fires = {};
     ++world.generation;
 }
 
@@ -640,6 +657,7 @@ void remove_object(World& world, Entity entity) {
         if (Traits* traits = world.registry.try_get<Traits>(person)) traits->arrested = false;
     }
     if (const Held* held = world.registry.try_get<Held>(entity)) release(world, held->by, "it was deleted");
+    if (world.registry.all_of<Hose>(entity)) disconnect_hose(world, entity, "it was deleted");
     if (const Cabin* cabin = world.registry.try_get<Cabin>(entity)) {
         // A copy, as each delete takes its occupant off the lists.
         std::vector<Entity> occupants = cabin->passengers;
@@ -724,7 +742,8 @@ void push(World& world, Entity entity, Insert mode, Action action) {
 }
 
 Vec3 door_point(const World& world, Entity vehicle, DoorKind kind, std::optional<Vec3> near) {
-    if (world.registry.get<Identity>(vehicle).kind == Kind::person) {
+    if (kind == DoorKind::extinguish || kind == DoorKind::flame) return fire_point(world, vehicle, kind == DoorKind::flame, near.value_or(world.registry.get<Position>(vehicle).value));
+    if (world.registry.get<Identity>(vehicle).kind != Kind::vehicle) {
         const Vec3 at = world.registry.get<Position>(vehicle).value;
         std::array<double, 3> way{1, 0, 0};
         if (near) {
@@ -1038,17 +1057,17 @@ void load(World& world, Entity holder, const Action& action) {
 // Turns an object to face another, at once (chosen without evidence, probe 30). An object that
 // had no facing has one from now on.
 void turn(World& world, Entity entity, const Action& action) {
-    if (!alive(world, action.object)) {
+    if (!action.to_point && !alive(world, action.object)) {
         note(world, "turn " + label(world, entity) + ": its target " + action.object_label + " was deleted");
         return;
     }
-    const Vec3 at = world.registry.get<Position>(entity).value, to = world.registry.get<Position>(action.object).value;
+    const Vec3 at = world.registry.get<Position>(entity).value, to = action.to_point ? action.target : world.registry.get<Position>(action.object).value;
     const std::array<double, 3> way{static_cast<double>(to[0]) - at[0], static_cast<double>(to[1]) - at[1], 0};
     Faces& faces = world.registry.get_or_emplace<Faces>(entity);
     if (const std::optional<Facing> along = facing_along(way)) faces.value = *along;
-    char text[64];
-    std::snprintf(text, sizeof text, "(%.3f, %.3f)", faces.value[0], faces.value[1]);
-    note(world, "turn " + label(world, entity) + " to face " + label(world, action.object) + ": " + text);
+    char facing[64];
+    std::snprintf(facing, sizeof facing, "(%.3f, %.3f)", faces.value[0], faces.value[1]);
+    note(world, "turn " + label(world, entity) + " to face " + (action.to_point ? text(to) : label(world, action.object)) + ": " + facing);
     if (world.collision) carry(world, entity);
 }
 
@@ -1183,6 +1202,20 @@ std::string use_refusal(const World& world, Entity person, const Action& action)
     const std::string who = label(world, person);
     if (!alive(world, action.object)) return "its target " + action.object_label + " was deleted";
     if (world.registry.get<Traits>(person).tool != action.tool) return who + " holds no " + tool_names[static_cast<int>(action.tool)];
+    // A hose is joined to a hydrant, or taken off the one it is joined to, from within enter_reach
+    // of the hydrant (chosen without evidence, probe 35).
+    if (action.tool == Tool::hose) {
+        const Hose* hose = world.registry.try_get<Hose>(person);
+        const Hose* used = world.registry.try_get<Hose>(action.object);
+        if (hose && hose->other != action.object) return who + "'s hose is joined to " + label(world, hose->other);
+        if (!hose && used) return label(world, action.object) + " is in use";
+        if (!within_reach(world, person, world.registry.get<Position>(action.object).value)) {
+            char reach[32];
+            std::snprintf(reach, sizeof reach, "%.0f", world.enter_reach);
+            return who + " stands farther than " + reach + " from " + label(world, action.object);
+        }
+        return {};
+    }
     const Vec3 door = door_point(world, action.object, DoorKind::passenger, world.registry.get<Position>(person).value);
     if (!within_reach(world, person, door)) {
         char reach[32];
@@ -1197,6 +1230,11 @@ std::string use_refusal(const World& world, Entity person, const Action& action)
 void complete_use(World& world, Entity person, const Action& action) {
     if (const std::string refused = use_refusal(world, person, action); !refused.empty()) {
         note(world, "use " + action.object_label + " by " + label(world, person) + " failed: " + refused);
+        return;
+    }
+    if (action.tool == Tool::hose) {
+        if (world.registry.all_of<Hose>(person)) disconnect_hose(world, person, "taken off by action " + std::to_string(action.id));
+        else connect_hose(world, person, action.object, "action " + std::to_string(action.id));
         return;
     }
     if (!encloses(world, action.object)) {
@@ -1250,6 +1288,8 @@ void release(World& world, Entity holder, std::string_view why) {
 void set_tool(World& world, Entity person, Tool tool, std::string_view how) {
     touch(world, person);
     changed(world);
+    // A hose put away comes off its hydrant.
+    if (tool != Tool::hose && world.registry.all_of<Hose>(person)) disconnect_hose(world, person, "it put the hose away");
     Tool& held = world.registry.get<Traits>(person).tool;
     const std::string was = tool_names[static_cast<int>(held)];
     held = tool;
@@ -1312,6 +1352,16 @@ void settle(World& world) {
             if (action.type == Action::Type::use) {
                 if (const std::string refused = use_refusal(world, entity, action); refused.empty()) break;
                 else note(world, "use " + action.object_label + " by " + label(world, entity) + " refused: " + refused);
+                end();
+                continue;
+            }
+            if (action.type == Action::Type::extinguish || action.type == Action::Type::cool) {
+                if (const std::string refused = spray_refusal(world, entity, action); refused.empty()) {
+                    world.fire_idle = false;
+                    break;
+                } else {
+                    note(world, std::string(type_names[static_cast<int>(action.type)]) + " " + action.object_label + " by " + label(world, entity) + " refused: " + refused);
+                }
                 end();
                 continue;
             }
@@ -1439,6 +1489,8 @@ void progress(World& world, Entity entity, bool& tried) {
         }
     } else if (action.type == Action::Type::heal) {
         done = treat(world, entity, action);
+    } else if (action.type == Action::Type::extinguish || action.type == Action::Type::cool) {
+        done = spray_done(world, entity, action);
     } else {
         done = world.now_ms - action.started_ms >= action.remaining_ms;
     }
@@ -1750,6 +1802,12 @@ std::size_t rollback(World& world) {
         else registry.remove<Holding>(entity);
         if (saved.held) registry.emplace_or_replace<Held>(entity, *saved.held);
         else registry.remove<Held>(entity);
+        if (saved.fire) registry.emplace_or_replace<Fire>(entity, std::move(*saved.fire));
+        else registry.remove<Fire>(entity);
+        if (saved.heat) registry.emplace_or_replace<Heat>(entity, *saved.heat);
+        else registry.remove<Heat>(entity);
+        if (saved.hose) registry.emplace_or_replace<Hose>(entity, *saved.hose);
+        else registry.remove<Hose>(entity);
         // A body goes back with its object, as SetPosition or getting out moved it.
         if (world.collision && registry.all_of<Body>(entity)) carry(world, entity);
     }
