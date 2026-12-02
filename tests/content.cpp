@@ -924,6 +924,21 @@ TEST_CASE("A logical name lists every candidate in search order and selects the 
             REQUIRE_THROWS_WITH(content::trace_logical(roots, logical), ContainsSubstring("leaves the content root"));
         }
     }
+    SECTION("an absolute path after the prefix is looked for below each root") {
+        // The parts of a path from this machine name a file inside the root, never the file itself.
+        const std::string absolute = (base / "Maps/base_only.eft").generic_string();
+        const content::Lookup lookup = content::trace_logical(roots, "mod:" + absolute);
+        REQUIRE(lookup.selected.empty());
+        for (const content::Candidate& candidate : lookup.candidates) {
+            REQUIRE(std::mismatch(candidate.root.begin(), candidate.root.end(), candidate.file.begin(), candidate.file.end()).first == candidate.root.end());
+            REQUIRE(candidate.file != base / "Maps/base_only.eft");
+        }
+    }
+    SECTION("prefixes are matched as the content writes them, in lower case") {
+        for (const char* logical : {"MOD:Maps/shared.eft", "Mod:Maps/shared.eft", "BASE:Maps/shared.eft", " mod:Maps/shared.eft"}) {
+            REQUIRE_THROWS_WITH(content::trace_logical(roots, logical), ContainsSubstring("has no supported prefix"));
+        }
+    }
     SECTION("a name that is not UTF-8 is rejected on every system") {
         // Windows would throw its own exception turning it into UTF-16; macOS would look for the bytes.
         for (const char* logical : {"mod:Maps/L\xF6sch.eft", "mod:Maps/\xC0\xAE\xC0\xAE/shared.eft", "mod:Maps/\xED\xA0\x80.eft", "mod:Maps/\xF4\x90\x80\x80.eft"}) {
@@ -941,6 +956,48 @@ TEST_CASE("A logical name lists every candidate in search order and selects the 
         } else {
             REQUIRE_THAT(message, ContainsSubstring("'" + long_name + "' cannot be looked up"));
         }
+    }
+}
+
+TEST_CASE("Names that differ only in case are left to the file system, which decides how they meet") {
+    const TemporaryRoot root;
+    const std::filesystem::path mod = root.path / "mod", base = root.path / "base";
+    const std::array roots{mod, base};
+    const auto text_of = [](const std::filesystem::path& file) {
+        const std::vector<std::byte> data = content::read_file(file);
+        return std::string(reinterpret_cast<const char*>(data.data()), data.size());
+    };
+    root.write("mod/Maps/Mixed.eft", bytes_of("first"));
+    root.write("mod/Maps/MIXED.eft", bytes_of("second"));
+    root.write("mod/Maps/Shared.eft", bytes_of("mod"));
+    root.write("base/Maps/shared.eft", bytes_of("base"));
+    const auto entries = static_cast<std::size_t>(std::ranges::distance(std::filesystem::directory_iterator(mod / "Maps"), std::filesystem::directory_iterator()));
+    // The resolver does no case folding of its own: a candidate keeps the case the name gave.
+    REQUIRE(content::trace_logical(roots, "mod:maps/MIXED.EFT").candidates.at(0).file == mod / "maps/MIXED.EFT");
+    if (std::filesystem::exists(mod / "maps/mixed.eft")) {
+        // The default volumes of Windows and macOS: the second write replaced the first file's
+        // bytes, every spelling selects that one file, and the first root's file wins whatever
+        // its case.
+        REQUIRE(entries == 2);
+        for (const char* logical : {"mod:Maps/Mixed.eft", "mod:Maps/MIXED.eft", "mod:maps/mixed.eft", "base:Maps/MIXED.eft"}) {
+            if (std::string_view(logical).starts_with("base:")) {
+                REQUIRE(content::trace_logical(roots, logical).selected.empty());
+                continue;
+            }
+            REQUIRE(text_of(content::find_logical(roots, logical)) == "second");
+        }
+        REQUIRE(text_of(content::find_logical(roots, "mod:Maps/shared.eft")) == "mod");
+        REQUIRE(text_of(content::find_logical(roots, "mod:MAPS/SHARED.EFT")) == "mod");
+    } else {
+        // A case-sensitive volume: each spelling selects its own file, another finds none, and a
+        // mod's file that differs from Data's in case no longer hides it.
+        REQUIRE(entries == 3);
+        REQUIRE(text_of(content::find_logical(roots, "mod:Maps/Mixed.eft")) == "first");
+        REQUIRE(text_of(content::find_logical(roots, "mod:Maps/MIXED.eft")) == "second");
+        REQUIRE(content::trace_logical(roots, "mod:maps/mixed.eft").selected.empty());
+        REQUIRE(text_of(content::find_logical(roots, "mod:Maps/shared.eft")) == "base");
+        REQUIRE(text_of(content::find_logical(roots, "mod:Maps/Shared.eft")) == "mod");
+        REQUIRE(content::trace_logical(roots, "mod:MAPS/SHARED.EFT").selected.empty());
     }
 }
 
@@ -1053,6 +1110,7 @@ TEST_CASE("A file reached through a link must stay inside its content root") {
     if (!error) std::filesystem::create_symlink(mod / "Maps/inside.eft", mod / "Links/inside.eft", error);
     if (!error) std::filesystem::create_symlink(outside / "Models/Props/crate_skin.dds", mod / "Models/Props/crate_skin.dds", error);
     if (!error) std::filesystem::create_directory_symlink(mod, root.path / "mod_link", error);
+    if (!error) std::filesystem::create_directory_symlink(mod / "Maps", mod / "Links/Inner", error);
     if (!error) std::filesystem::create_symlink(mod / "Links/loop_b.eft", mod / "Links/loop_a.eft", error);
     if (!error) std::filesystem::create_symlink(mod / "Links/loop_a.eft", mod / "Links/loop_b.eft", error);
     if (error) SKIP("cannot create symbolic links here: " << error.message());
@@ -1066,8 +1124,11 @@ TEST_CASE("A file reached through a link must stay inside its content root") {
         const std::array two{mod, root.path / "base"};
         REQUIRE_THROWS_WITH(content::find_logical(two, "mod:Maps/secret.eft"), ContainsSubstring("links outside root 0"));
     }
-    SECTION("a link that stays inside the root is followed") {
+    SECTION("a file or directory link that stays inside the root is followed") {
         REQUIRE(content::find_logical(roots, "mod:Links/inside.eft") == mod / "Links/inside.eft");
+        REQUIRE(content::find_logical(roots, "mod:Links/Inner/inside.eft") == mod / "Links/Inner/inside.eft");
+        // A link to a directory is not a file.
+        REQUIRE(content::trace_logical(roots, "mod:Links/Inner").selected.empty());
     }
     SECTION("links that loop are a content error naming the file, not a missing file") {
         for (const char* logical : {"mod:Links/loop_a.eft", "mod:Links/loop_b.eft/inner.eft"}) {
