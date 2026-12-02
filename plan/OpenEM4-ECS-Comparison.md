@@ -1,6 +1,6 @@
 # Flecs and EnTT for the entity store
 
-T07 item 1. Spec section 7 leaves the entity store to Flecs or EnTT and requires stable script handles, an iteration order that storage changes do not disturb, and a deleted entity's handle that stays invalid after its slot is reused. This compares the two on a workload shaped like this game's, on Windows x64. macOS ARM64 numbers are still to come from hosted CI. The selection is the project owner's to confirm.
+T07 item 1. Spec section 7 leaves the entity store to Flecs or EnTT and requires stable script handles, an iteration order that storage changes do not disturb, and a deleted entity's handle that stays invalid after its slot is reused. This compares the two on a workload shaped like this game's, on Windows x64. Two sections near the end give macOS ARM64 numbers, from the hosted runner and from an M5 MacBook Air. The selection is the project owner's to confirm.
 
 Recommendation: EnTT 4.0.0 with a 64-bit identifier. Reasons and what would change them are at the end.
 
@@ -18,7 +18,7 @@ Both are fetched by commit archive in `CMakeLists.txt`. When this was measured n
 
 ## Workload
 
-`bench/ecs.hpp` holds the workload and `bench/ecs_flecs.cpp` and `bench/ecs_entt.cpp` the two stores. One integer generator (splitmix64) makes every choice and a move ends by time alone, so both stores perform the same operations, and the order hashes should come out the same on macOS.
+`bench/ecs.hpp` holds the workload and `bench/ecs_flecs.cpp` and `bench/ecs_entt.cpp` the two stores. One integer generator (splitmix64) makes every choice and a move ends by time alone, so both stores perform the same operations, and the order hashes come out the same on macOS.
 
 Sizes and shares come from the installed maps, read with `content::read_e4m`:
 
@@ -179,7 +179,7 @@ The script-visible `GetID` and `Game::GetActor(int)` (52 Data call sites) name o
 
 `tests/ecs.cpp` pins each library's order across a delete, a re-spawn into the same slot, a component change and a sort, and shows that replaying the operations gives the same order. Neither keeps spawn order after storage changes, so where scripts see an order the host supplies it from the spawn sequence. Both are deterministic: the benchmark's callback-order and spawn-order hashes matched across repetitions and across two processes, and the spawn-order hash matched between the libraries.
 
-Spawn-order hashes on Windows, for comparison with macOS: ctest's tier (1,000 entities, 100 ticks) `eeaf4a09afe2473e`; 200 ticks at 1,000, 6,000 and 50,000 `6ce0d85bb5589c5f`, `92c1d25736fc1e56` and `46c3494e302fe4d7`.
+Spawn-order hashes on Windows, for comparison with macOS: ctest's tier (1,000 entities, 100 ticks) `eeaf4a09afe2473e`; 200 ticks at 1,000, 6,000 and 50,000 `6ce0d85bb5589c5f`, `92c1d25736fc1e56` and `46c3494e302fe4d7`. The M5 Air gives the same four, and the hosted macOS runner the first.
 
 ## Maintenance
 
@@ -188,7 +188,7 @@ Release history from the GitHub release pages:
 - Flecs made 13 releases from 4.0.0 (July 2024) to 4.2.0 (4 November 2026). All but 4.1.4 list breaking changes, 48 listed in all, patch releases included: 4.1.6 stopped iterating query groups in order by default. 4.1.0 made `get` return references. 4.2.0 lists 13, among them the removal of `defer_begin` and `defer_end`, which the first draft of the tests used, and the move of cached queries and query plans into addons. The `order_by` problem above is still on the master branch of 30 November 2026.
 - EnTT made four releases in the same period: 3.14 (October 2024), 3.15 (March 2025), 3.16 (November 2025) and 4.0.0 (July 2026). Their breaking changes to the entity module number 8, 2, 3 and 1; 3.15 and 3.16 mostly deprecate, and 4.0.0 removes what was deprecated. 4.0.0 requires C++20 and drops its own copies of standard utilities.
 
-Both build here with MSVC 19.50 under C++23, and with Apple Clang 17.0.0 on the hosted macOS ARM64 runner. Upstream, Flecs's CI builds on macOS and on Windows with MSVC and clang-cl; EnTT's tests the 64-bit identifier on Windows, macOS and Linux with C++20 and C++23.
+Both build here with MSVC 19.50 under C++23, with Apple Clang 17.0.0 on the hosted macOS ARM64 runner and with Apple Clang 21.0.0 on the M5 Air. Upstream, Flecs's CI builds on macOS and on Windows with MSVC and clang-cl; EnTT's tests the 64-bit identifier on Windows, macOS and Linux with C++20 and C++23.
 
 What the engine would use. From Flecs: entities, components, cached queries, stages, perhaps `order_by`. Not its systems, pipeline or timers, since T07 item 3 writes its own scheduler; not its names; not reflection or JSON unless saves use them. From EnTT: the registry, storages, views and sorting, perhaps snapshots. Not meta, signals, processes or resources.
 
@@ -212,7 +212,7 @@ Against it: about 1.7 s more compile time per file that includes the registry, m
 What would change the answer:
 
 - Profiles from T11 showing passes over large subsets dominating the tick. Flecs's tables are faster there. EnTT's groups, which store chosen components in the same order, were not measured and would come first.
-- Numbers from Apple hardware, as opposed to the hosted runner, that reverse the per-object ratios.
+- Numbers from Apple hardware, as opposed to the hosted runner, that reverse the per-object ratios. The M5 Air's, below, do not.
 - A scheduler design that needs many workers queueing structural changes, which Flecs's stages provide.
 - A need for engine-wide reflection, where Flecs's addons would do work the host would otherwise write.
 
@@ -235,9 +235,89 @@ What would change the answer:
 
 EnTT leads on every per-object operation, by 1.4 to 3.0 times, as on Windows. Flecs leads on the whole tick by 1.6 times. The runner is a shared virtual machine and three repetitions is a small sample, so these show the direction and not the size of the difference.
 
+## macOS ARM64, M5 MacBook Air
+
+At `185d83f` on 2 December 2026: a MacBook Air `Mac17,3` with an Apple M5 (10 cores, 16 GB) on macOS 26.7.3, Apple Clang 21.0.0 (clang-2100.4.1.1), the `native` preset's Release build. `openem4_ecs` ran six times, each with 200 ticks and 9 repetitions at the three sizes. Every check passed in every run. The callback-order and spawn-order hashes were the same in all six, and the spawn-order hashes are the Windows ones above.
+
+The Air was on battery in Low Power Mode. At 1,000 and 6,000 entities the first run's medians were about half those of the other five; at 50,000 most stayed within 10%. The tables give the lowest and highest median of the six runs, and the range of the ratio taken run by run.
+
+1,000 entities:
+
+| Operation | Per | Flecs | EnTT | Flecs / EnTT |
+|---|---|---:|---:|---:|
+| spawn_map | entity, ns | 259 to 529 | 97 to 198 | 2.59 to 2.79 |
+| dispatch | call, ns | 24 to 51 | 15 to 26 | 1.61 to 2.11 |
+| start_move | call, ns | 139 to 260 | 53 to 75 | 2.48 to 4.30 |
+| spawn_delete | pair, ns | 535 to 1,142 | 502 to 790 | 1.07 to 1.88 |
+| tick_moving | tick, µs | 0.37 to 0.56 | 0.21 to 0.37 | 1.50 to 1.72 |
+| tick_timers | tick, µs | 0.59 to 1.24 | 0.62 to 1.13 | 0.94 to 1.19 |
+| tick_all | tick, µs | 1.29 to 2.63 | 2.81 to 5.09 | 0.46 to 0.54 |
+| callbacks | tick, µs | 0.88 to 1.73 | 1.01 to 1.45 | 0.87 to 1.25 |
+| name_lookup | call, ns | 223 to 429 | 152 to 273 | 1.47 to 1.69 |
+| ordered_all | tick, µs | 27.8 to 60.8 | 13.0 to 23.5 | 2.13 to 2.68 |
+
+6,000 entities:
+
+| Operation | Per | Flecs | EnTT | Flecs / EnTT |
+|---|---|---:|---:|---:|
+| spawn_map | entity, ns | 187 to 472 | 76 to 187 | 2.45 to 2.89 |
+| dispatch | call, ns | 21 to 52 | 11 to 27 | 1.92 to 2.05 |
+| start_move | call, ns | 120 to 294 | 49 to 92 | 2.45 to 3.42 |
+| spawn_delete | pair, ns | 664 to 1,512 | 674 to 1,316 | 0.98 to 1.17 |
+| tick_moving | tick, µs | 0.91 to 2.01 | 0.93 to 2.12 | 0.92 to 0.98 |
+| tick_timers | tick, µs | 3.67 to 9.10 | 3.46 to 8.59 | 1.04 to 1.15 |
+| tick_all | tick, µs | 6.02 to 14.3 | 14.0 to 31.7 | 0.43 to 0.45 |
+| callbacks | tick, µs | 1.85 to 4.47 | 2.68 to 6.09 | 0.69 to 0.81 |
+| name_lookup | call, ns | 163 to 401 | 84 to 218 | 1.84 to 2.04 |
+| ordered_all | tick, µs | 170 to 407 | 79 to 187 | 2.16 to 2.28 |
+
+50,000 entities:
+
+| Operation | Per | Flecs | EnTT | Flecs / EnTT |
+|---|---|---:|---:|---:|
+| spawn_map | entity, ns | 424 to 466 | 186 to 193 | 2.24 to 2.46 |
+| dispatch | call, ns | 75 to 85 | 40 to 47 | 1.81 to 1.93 |
+| start_move | call, ns | 434 to 484 | 116 to 137 | 3.49 to 3.78 |
+| spawn_delete | pair, ns | 1,534 to 1,748 | 1,564 to 1,766 | 0.94 to 1.04 |
+| tick_moving | tick, µs | 16.5 to 18.5 | 25.7 to 28.1 | 0.63 to 0.69 |
+| tick_timers | tick, µs | 96 to 103 | 89 to 95 | 1.06 to 1.10 |
+| tick_all | tick, µs | 121 to 129 | 277 to 286 | 0.43 to 0.45 |
+| callbacks | tick, µs | 43.2 to 47.5 | 80.5 to 97.6 | 0.48 to 0.54 |
+| name_lookup | call, ns | 644 to 741 | 323 to 379 | 1.93 to 2.04 |
+| ordered_all | tick, µs | 4,038 to 4,207 | 2,677 to 2,738 | 1.50 to 1.54 |
+
+Summed per tick at the workload's rates:
+
+| Entities | Flecs without ordered pass | EnTT without ordered pass | Flecs with it | EnTT with it |
+|---:|---:|---:|---:|---:|
+| 1,000 | 7 to 14 µs | 8 to 13 µs | 35 to 75 µs | 21 to 36 µs |
+| 6,000 | 31 to 75 µs | 31 to 72 µs | 201 to 481 µs | 110 to 259 µs |
+| 50,000 | 0.84 to 0.93 ms | 0.77 to 0.85 ms | 4.9 to 5.1 ms | 3.5 to 3.6 ms |
+
+EnTT leads spawning from the map, dispatch, starting a move and name lookup at every size, by 1.5 to 4.3 times, and the pass in spawn order by 1.5 to 2.7. Flecs leads `tick_all` by about 2 times at every size, where on Windows EnTT led it at 6,000, and it leads the moving and callback passes at 50,000 by 1.4 to 2.1. The two are level on a tick without the ordered pass at 1,000 and 6,000 entities. No per-object ratio reverses.
+
+Memory, bytes per entity, from a fresh process per library and size. Component values alone take 116 bytes per entity here. Resident growth counts 16 KiB pages.
+
+| Entities | Empty store, Flecs | Empty store, EnTT | Store, Flecs | Store, EnTT | After play per live entity, Flecs | After play, EnTT | Resident, Flecs | Resident, EnTT |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1,000 | 261,562 | 192 | 313 | 489 | 449 | 580 | 1,458 | 786 |
+| 6,000 | 261,562 | 192 | 206 | 280 | 326 | 320 | 429 | 366 |
+| 50,000 | 261,562 | 192 | 189 | 247 | 320 | 282 | 231 | 291 |
+
+Compile time and size with Apple Clang and the benchmark's flags, as the median of 5 compiles in each of two sessions:
+
+| | Flecs | EnTT |
+|---|---|---|
+| Library build | `flecs.c`: 7.5 to 7.7 s, once | none |
+| Including the header in a small file, beyond `<string>` and `<vector>` (0.35 s) | 0.06 s | 0.22 to 0.23 s |
+| The workload's store file | 2.4 s | 4.3 to 4.4 s |
+| Executable size added to the driver alone (60,408 bytes) | 686,928 bytes | 168,704 bytes |
+
+EnTT's cost per including file is 0.22 s here against 1.6 to 1.8 s with MSVC.
+
 ## Still open
 
-- macOS ARM64 beyond the hosted 1,000-entity tier above: the 6,000 and 50,000 tiers, memory in a clean process, and a physical Apple Silicon machine. Compile time and size were measured only with MSVC.
+- The M5 Air's times were taken on battery in Low Power Mode. A run on mains power would give its best times; the ratios held across six runs.
 - The selection, to be confirmed by the project owner.
 - Not measured: EnTT groups, either library's bulk creation, and ordering only the subset a pass visits.
 - The `order_by` problem has not been reported upstream.
