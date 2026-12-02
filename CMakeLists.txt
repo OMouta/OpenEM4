@@ -11,6 +11,22 @@ else()
   message(FATAL_ERROR "Use an x64 MSVC developer prompt or a native Apple Silicon toolchain.")
 endif()
 
+# The sanitize preset sets this to address,undefined. Every target is built with the sanitizers,
+# the fetched libraries too, so that what libc++ and the sanitizer runtimes check agrees across the
+# program. MSVC has only AddressSanitizer.
+set(OPENEM4_SANITIZERS "" CACHE STRING "Sanitizers for every target, as -fsanitize takes them, such as address,undefined")
+if(OPENEM4_SANITIZERS)
+  if(MSVC)
+    if(NOT OPENEM4_SANITIZERS STREQUAL "address")
+      message(FATAL_ERROR "MSVC has only the address sanitizer.")
+    endif()
+    add_compile_options(/fsanitize=address /Zi)
+  else()
+    add_compile_options(-fsanitize=${OPENEM4_SANITIZERS} -fno-omit-frame-pointer -g)
+    add_link_options(-fsanitize=${OPENEM4_SANITIZERS})
+  endif()
+endif()
+
 include(FetchContent)
 set(SDL_SHARED OFF)
 set(SDL_STATIC ON)
@@ -125,6 +141,11 @@ target_compile_definitions(recast PUBLIC DT_VIRTUAL_QUERYFILTER DT_POLYREF64)
 if(NOT MSVC)
   target_compile_options(recast PRIVATE -ffp-contract=off)
 endif()
+# With 64-bit polygon references a dtLink needs 8-byte alignment, and Detour lays out tile data in
+# steps of 4 bytes. The undefined behaviour sanitizer reports each access; Detour is left as it is.
+if(OPENEM4_SANITIZERS MATCHES "undefined")
+  target_compile_options(recast PRIVATE -fno-sanitize=alignment)
+endif()
 configure_file("${recast_dir}/License.txt" "${output_dir}/licenses/Recast Navigation.txt" COPYONLY)
 configure_file("${joltphysics_SOURCE_DIR}/LICENSE" "${output_dir}/licenses/Jolt Physics.txt" COPYONLY)
 
@@ -135,7 +156,13 @@ target_link_libraries(openem4_tests PRIVATE Catch2::Catch2WithMain openem4_conte
 target_include_directories(openem4_tests PRIVATE src)
 target_compile_definitions(openem4_tests PRIVATE OPENEM4_SHADER_FORMAT="${shader_format}")
 add_dependencies(openem4_tests openem4)
-add_test(NAME openem4_tests COMMAND openem4_tests)
+# AddressSanitizer gives stack frames redzones, so the script runtime's bound on its native stack
+# cannot hold in that build. The normal build checks it.
+if(OPENEM4_SANITIZERS MATCHES "address")
+  add_test(NAME openem4_tests COMMAND openem4_tests "~Deep nesting stops at a fixed depth inside a bounded native stack")
+else()
+  add_test(NAME openem4_tests COMMAND openem4_tests)
+endif()
 set_tests_properties(openem4_tests PROPERTIES WORKING_DIRECTORY "${output_dir}")
 
 # The T07 entity-store benchmark. The test runs its smallest tier, failing on a check, never on a time.
