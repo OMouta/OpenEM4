@@ -5,6 +5,7 @@
 #include "model_view.hpp"
 #include "overlay.hpp"
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -286,6 +287,7 @@ void view_scene(const ViewerOptions& options) {
     }
 
     scene::OrbitCamera camera = framed(view, options);
+    scene::ScrollSource scroll;
     bool moved = false;  // Until the camera is moved, it frames what has arrived.
     float viewport_height = 800;
     const Uint64 shown = SDL_GetTicksNS();
@@ -301,8 +303,19 @@ void view_scene(const ViewerOptions& options) {
                 const float scale = SDL_GetWindowPixelDensity(gpu.window);
                 camera.pan(event.motion.xrel * scale, event.motion.yrel * scale, viewport_height);
                 moved = true;
-            } else if (event.type == SDL_EVENT_MOUSE_WHEEL) {
-                camera.zoom(event.wheel.y > 0 ? 0.9f : 1.1f);
+            } else if (event.type == SDL_EVENT_MOUSE_WHEEL && scroll.from_trackpad(event.wheel.x, event.wheel.y, event.wheel.timestamp)) {
+                // The ground follows the fingers as it follows a drag, and with Alt held the view
+                // orbits as a left drag's does. A unit of scroll is ten points on macOS, and its
+                // x runs against a drag's.
+                const float pixels = 10 * SDL_GetWindowPixelDensity(gpu.window);
+                if (SDL_GetModState() & SDL_KMOD_ALT) camera.orbit(event.wheel.x * 4, event.wheel.y * 4);
+                else camera.pan(-event.wheel.x * pixels, event.wheel.y * pixels, viewport_height);
+                moved = true;
+            } else if (event.type == SDL_EVENT_MOUSE_WHEEL && event.wheel.y != 0) {
+                camera.zoom(std::pow(0.9f, event.wheel.y));
+                moved = true;
+            } else if (event.type == SDL_EVENT_PINCH_UPDATE && event.pinch.scale > 0) {
+                camera.zoom(1 / event.pinch.scale);
                 moved = true;
             }
         },
