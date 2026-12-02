@@ -183,6 +183,40 @@ TEST_CASE("A command's callbacks run in order and its move reaches the clicked p
     }
 }
 
+// Data's scripts subtract and add positions and scale a direction, a Vector times a number
+// (inventory section 4).
+TEST_CASE("Scripts subtract, add and scale vectors with the session's Vector operators") {
+    const Root root("openem4-game-vectors");
+    root.write("Game/Command/vectors.script", R"(
+object Stride : CommandScript
+{
+	Stride() { SetValidTargets(ACTOR_FLOOR); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Vector from = Caller->GetPosition();
+		Vector step = Vector(300, 400, -782) - from;
+		Caller->PushActionMove(ACTION_NEWLIST, from + step * 0.5f, false);
+	}
+};
+object Halve : CommandScript { Halve() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Vector v = Vector(2, 4, 6) / 2; } };
+)");
+    game::Session session({root.path}, yard(), "yard");
+    session.load_commands();
+    issue_now(session, "Stride", "walker", 0, 0);
+    session.run_until(5000);
+    REQUIRE_FALSE(session.failed());
+    REQUIRE(session.world().trace.back().ends_with(" finish #101 'walker' action 1 move at (150.00, 200.00, -782.00)"));
+    CHECK(session.executed().at("Vector operator-(Vector, Vector)") == 1);
+    CHECK(session.executed().at("Vector operator+(Vector, Vector)") == 1);
+    CHECK(session.executed().at("Vector operator*(Vector, float)") == 1);
+
+    // No installed script divides a Vector, so the session has no operator for it.
+    const std::size_t before = session.world().trace.size();
+    issue_now(session, "Halve", "walker", 0, 0);
+    const std::vector<std::string> lines = lines_from(session.world(), before, false);
+    CHECK(std::ranges::count_if(lines, [](const std::string& line) { return line.ends_with(": operator '/' on (Vector, int) is not registered"); }) == 1);
+}
+
 // What each insertion mode does to a queue holding a started move and two waits not started.
 // None of this is observed in the original yet (inventory section 8, probe 14).
 TEST_CASE("Each insertion mode changes a queue with a running move as its name says") {

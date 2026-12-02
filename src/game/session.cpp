@@ -1597,6 +1597,22 @@ void Session::State::register_host() {
     add("Vector(float, float, float)", [this](HostCall& call) -> Value {
         return make_vector(call, {static_cast<float>(call.real(0)), static_cast<float>(call.real(1)), static_cast<float>(call.real(2))});
     });
+    // The operators Data's scripts apply to vectors: a difference of positions, a sum, and a
+    // vector times a number, always in that order (inventory section 4). Component by component
+    // in float, one IEEE operation each. Which others the engine's Vector has is probe A.
+    add("Vector operator+(Vector, Vector)", [this](HostCall& call) -> Value {
+        const Vec3 a = point_of(call.arguments[0]), b = point_of(call.arguments[1]);
+        return make_vector(call, {a[0] + b[0], a[1] + b[1], a[2] + b[2]});
+    });
+    add("Vector operator-(Vector, Vector)", [this](HostCall& call) -> Value {
+        const Vec3 a = point_of(call.arguments[0]), b = point_of(call.arguments[1]);
+        return make_vector(call, {a[0] - b[0], a[1] - b[1], a[2] - b[2]});
+    });
+    add("Vector operator*(Vector, float)", [this](HostCall& call) -> Value {
+        const Vec3 a = point_of(call.arguments[0]);
+        const auto k = static_cast<float>(call.real(1));
+        return make_vector(call, {a[0] * k, a[1] * k, a[2] * k});
+    });
 
     add("int Actor::GetType()", [this](HostCall& call) -> Value { return actor_flag(kind(self(call))); });
     // The number of the hose joining a person to a hydrant, which both give, else 0. Scripts test it
