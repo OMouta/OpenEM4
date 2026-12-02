@@ -210,7 +210,11 @@ public:
     //   "static int Vehicle::Count()"                 a function of a registered type
     //   "Vehicle(GameObject*)"  "~CommandScript()"    a constructor and a destructor
     //   "int snprintf(char*, int, const char*, ...)"  a function, here taking more arguments
-    // Several functions may share a name if their parameters differ.
+    //   "Vector operator-(Vector, Vector)"            an operator on a registered struct
+    // Several functions may share a name if their parameters differ. An operator takes one or two
+    // parameters, one of them a registered struct: + - * / % == != < > <= >= & | with two, - with
+    // one, and += -= *= /= %= &= |= with the struct it changes first, by reference. An operator
+    // a script applies to a host struct runs the host's operator of that name; there is no other.
     void add(std::string_view signature, Native native);
     // Whether a handle still names a live object. Without it every non-null handle is stale.
     std::function<bool(const Handle&)> alive;

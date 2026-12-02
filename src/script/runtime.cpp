@@ -1011,6 +1011,7 @@ struct Runtime::State {
         case UnaryOp::logical_not: return !truth(eval(*operation.operand), where);
         case UnaryOp::negate: {
             const Value v = eval(*operation.operand);
+            if (is_host_record(v)) return host_negate(v, where);
             if (!is_arithmetic(v)) fail(Fault::script, where, [&] { return std::string() + "a " + spell_value(v) + " cannot be negated"; });
             if (const auto* x = std::get_if<double>(&v)) return -*x;
             if (const auto* x = std::get_if<float>(&v)) return -*x;
@@ -1038,6 +1039,10 @@ struct Runtime::State {
     OPENEM4_NOINLINE Value assignment(const Assign& operation, Location where) {
         const Place place = place_of(*operation.target);
         Value v = eval(*operation.value);
+        if (operation.op != AssignOp::assign && is_host_record(place.get())) {
+            host_compound(operation.op, place, v, where);
+            return place.get();
+        }
         if (operation.op != AssignOp::assign) {
             constexpr BinaryOp ops[]{BinaryOp::add, BinaryOp::add, BinaryOp::subtract, BinaryOp::multiply, BinaryOp::divide, BinaryOp::remainder, BinaryOp::bit_and, BinaryOp::bit_or};
             v = arithmetic(ops[static_cast<int>(operation.op)], place.get(), v, where);
@@ -1051,6 +1056,7 @@ struct Runtime::State {
         if (operation.op == BinaryOp::logical_or) return truth(eval(*operation.left), where) || truth(eval(*operation.right), where);
         const Value left = eval(*operation.left);
         const Value right = eval(*operation.right);
+        if (is_host_record(left) || is_host_record(right)) return host_binary(operation.op, left, right, where);
         if (operation.op == BinaryOp::equal) return equal(left, right, where);
         if (operation.op == BinaryOp::not_equal) return !equal(left, right, where);
         return arithmetic(operation.op, left, right, where);
@@ -1083,8 +1089,47 @@ struct Runtime::State {
         fail(Fault::script, where, [&] { return std::string() + "a " + spell_value(left) + " cannot be compared with a " + spell_value(right); });
     }
 
-    // Vector has arithmetic operators in the engine (inventory section 4). No host registers
-    // operators yet, so an operator on a struct is reported as not implemented.
+    static bool is_host_record(const Value& v) {
+        const auto* x = std::get_if<Record>(&v);
+        return x && x->store->layout->host != 0;
+    }
+
+    // An operator on a host struct, such as Vector's - (inventory section 4), is the host's
+    // operator function of that name. The runtime gives a struct no operator of its own.
+    // The operands are made here, not in the recursive evaluator's frames.
+    OPENEM4_NOINLINE Value host_operator(std::string_view symbol, std::vector<Operand>& operands, Location where) {
+        const std::string name = "operator" + std::string(symbol);
+        const std::vector<NativeEntry>* entries = host.function("", name);
+        if (!entries) fail(Fault::unregistered, where, [&] { return "operator '" + std::string(symbol) + "' on " + spell_operands(operands) + " is not registered"; });
+        return invoke_native(*entries, name, {}, operands, where);
+    }
+
+    OPENEM4_NOINLINE Value host_binary(BinaryOp op, const Value& left, const Value& right, Location where) {
+        constexpr const char* symbols[]{"||", "&&", "|", "&", "==", "!=", "<", ">", "<=", ">=", "+", "-", "*", "/", "%"};
+        std::vector<Operand> operands;
+        operands.push_back({left, {}});
+        operands.push_back({right, {}});
+        return host_operator(symbols[static_cast<int>(op)], operands, where);
+    }
+
+    OPENEM4_NOINLINE Value host_negate(const Value& v, Location where) {
+        std::vector<Operand> operands;
+        operands.push_back({v, {}});
+        return host_operator("-", operands, where);
+    }
+
+    // C++ runs the struct's own operator+= and the like, which changes it through its reference.
+    OPENEM4_NOINLINE void host_compound(AssignOp op, const Place& place, const Value& v, Location where) {
+        constexpr const char* symbols[]{"=", "+=", "-=", "*=", "/=", "%=", "&=", "|="};
+        if (constant_target(place)) fail(Fault::script, where, "cannot assign to a constant");
+        std::vector<Operand> operands;
+        operands.push_back({{}, place});
+        operands.push_back({v, {}});
+        host_operator(symbols[static_cast<int>(op)], operands, where);
+    }
+
+    // A script struct has no operators: the dialect declares none (inventory section 2). A host
+    // struct's are dispatched before this is reached, except in a switch, which takes none.
     OPENEM4_NOINLINE void refuse_operator(const Value& left, const Value& right, Location where) {
         const Value& record = std::holds_alternative<Record>(left) ? left : right;
         if (!std::holds_alternative<Record>(record)) return;

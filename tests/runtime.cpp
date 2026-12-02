@@ -2,6 +2,7 @@
 #include "script/runtime.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -109,6 +110,43 @@ struct TestHost {
             auto& fields = std::get<script::Record>(made).store->slots;
             for (std::size_t i = 0; i < 3; ++i) fields[i] = static_cast<float>(call.real(i));
             return made;
+        });
+        // Component by component, as the inventory's scripts use Vector's operators.
+        const auto components = [](const Value& v) {
+            const auto& fields = std::get<script::Record>(v).store->slots;
+            return std::array<float, 3>{std::get<float>(fields[0]), std::get<float>(fields[1]), std::get<float>(fields[2])};
+        };
+        const auto made = [this](HostCall& call, std::array<float, 3> xyz) {
+            Value result = call.record(vector);
+            auto& fields = std::get<script::Record>(result).store->slots;
+            for (std::size_t i = 0; i < 3; ++i) fields[i] = xyz[i];
+            return result;
+        };
+        host.add("Vector operator+(Vector, Vector)", [=](HostCall& call) -> Value {
+            const auto a = components(call.arguments[0]), b = components(call.arguments[1]);
+            return made(call, {a[0] + b[0], a[1] + b[1], a[2] + b[2]});
+        });
+        host.add("Vector operator-(Vector, Vector)", [=](HostCall& call) -> Value {
+            const auto a = components(call.arguments[0]), b = components(call.arguments[1]);
+            return made(call, {a[0] - b[0], a[1] - b[1], a[2] - b[2]});
+        });
+        host.add("Vector operator-(Vector)", [=](HostCall& call) -> Value {
+            const auto a = components(call.arguments[0]);
+            return made(call, {-a[0], -a[1], -a[2]});
+        });
+        host.add("Vector operator*(Vector, float)", [=](HostCall& call) -> Value {
+            const auto a = components(call.arguments[0]);
+            const auto k = static_cast<float>(call.real(1));
+            return made(call, {a[0] * k, a[1] * k, a[2] * k});
+        });
+        host.add("bool operator==(Vector, Vector)", [=](HostCall& call) -> Value { return components(call.arguments[0]) == components(call.arguments[1]); });
+        host.add("void operator+=(Vector&, Vector)", [=](HostCall& call) -> Value {
+            const auto b = components(call.arguments[1]);
+            const auto* target = std::get_if<script::Pointer>(&call.arguments[0]);
+            const Value current = target->store.lock()->slots[target->index];
+            const auto a = components(current);
+            call.store(0, made(call, {a[0] + b[0], a[1] + b[1], a[2] + b[2]}));
+            return {};
         });
         host.add("float Vector::Length()", [](HostCall& call) -> Value {
             const auto& fields = std::get<script::Record>(call.self).store->slots;
@@ -229,6 +267,13 @@ TEST_CASE("Host declarations are checked when they are registered") {
     CHECK(refused([&] { host.add("Vector(float)", {}); }) == "host signature 'Vector(float)': 'Vector' is not a registered class or struct");
     CHECK(refused([&] { host.add_struct("struct Box { float size[n]; };"); }) == "field 'size' in 'Box' needs a positive number as its size");
     CHECK(refused([&] { host.add_constant("NULL", 0); host.add_constant("NULL", 0); }) == "constant 'NULL' is already registered");
+    host.add_struct("struct Vector { float x; float y; float z; };");
+    CHECK(refused([&] { host.add("Vector operator-(Vector, Vector)", {}); }) == "registered");
+    CHECK(refused([&] { host.add("int operator+(int, int)", {}); }) == "host signature 'int operator+(int, int)':1:13: 'operator+' needs a registered struct as a parameter");
+    CHECK(refused([&] { host.add("bool operator!(Vector)", {}); }) == "host signature 'bool operator!(Vector)':1:14: expected an operator the dialect has after 'operator'");
+    CHECK(refused([&] { host.add("Vector operator*(Vector)", {}); }) == "host signature 'Vector operator*(Vector)':1:16: 'operator*' takes two parameters");
+    CHECK(refused([&] { host.add("void operator+=(Vector, Vector)", {}); }) == "host signature 'void operator+=(Vector, Vector)':1:14: 'operator+=' takes the struct it changes first, by reference");
+    CHECK(refused([&] { host.add("void f(char c = 'x')", {}); }) == "host signature 'void f(char c = 'x')':1:17: character literals are not supported");
 }
 
 TEST_CASE("Arithmetic and conversions follow C++, with overflow and float-to-int results defined") {
@@ -581,7 +626,8 @@ TEST_CASE("Constructs the runtime does not implement fail as unsupported") {
 object Helper : CommandScript { };
 void Delete(GameObject* obj) { delete obj; }
 void Poke() { char name[4]; name[0] = 0; }
-float Add() { Vector a(1, 2, 3); Vector b = a + a; return b.x; }
+struct Entry { int id; };
+int Add() { Entry a; Entry b = a + a; return b.id; }
 void Reinterpret(GameObject* obj) { int* p = reinterpret_cast<int*>(obj); }
 void Local() { Helper copy; }
 )");
@@ -593,7 +639,7 @@ void Local() { Helper copy; }
     const std::vector<Case> cases{
         {"Delete", "delete is not supported"},
         {"Poke", "writing one character of a string is not supported"},
-        {"Add", "operators on 'Vector' are not supported"},
+        {"Add", "operators on 'Entry' are not supported"},
         {"Reinterpret", "reinterpret_cast<int*> of a GameObject* is not supported"},
         {"Local", "an instance of 'Helper' other than the one its file makes is not supported"},
     };
@@ -604,6 +650,46 @@ void Local() { Helper copy; }
         CHECK(error.fault == Fault::unsupported);
         CHECK(error.message == expected.message);
     }
+}
+
+TEST_CASE("An operator on a host struct runs the host's operator function of that name") {
+    Fixture fixture;
+    fixture.load(R"(
+float Sum() { Vector a(1, 2, 3); Vector b(4, 6, 8); Vector c = a + b; return c.x * 100 + c.y * 10 + c.z; }
+float Difference() { Vector d = Vector(4, 6, 8) - Vector(1, 2, 3); return d.x * 100 + d.y * 10 + d.z; }
+float Scaled() { Vector a(1, 2, 3); Vector s = a * 2; return s.z; }
+float Chained() { Vector a(1, 2, 3); return (a * 0.5f * 4.f - a).y; }
+float Negated() { Vector a(1, 2, 3); Vector n = -a; return n.y; }
+bool Same() { Vector a(1, 2, 3); return a == Vector(1, 2, 3) && !(a == Vector(1, 2, 4)); }
+float Accumulate() { Vector a(1, 2, 3); a += Vector(1, 1, 1); a += a; return a.z; }
+float Kept() { Vector a(1, 2, 3); Vector b = a; Vector c = a - b; return a.x + b.y + c.z; }
+float Divided() { Vector a(1, 2, 3); Vector b = a / 2; return b.x; }
+float Squared() { Vector a(1, 2, 3); Vector b = a * a; return b.x; }
+float Fixed() { const Vector a(1, 2, 3); a += a; return a.x; }
+bool Less() { Vector a(1, 2, 3); return a < a; }
+)");
+    CHECK(std::get<float>(fixture.call("Sum")) == 591.f);
+    CHECK(std::get<float>(fixture.call("Difference")) == 345.f);
+    CHECK(std::get<float>(fixture.call("Scaled")) == 6.f);
+    CHECK(std::get<float>(fixture.call("Chained")) == 2.f);
+    CHECK(std::get<float>(fixture.call("Negated")) == -2.f);
+    CHECK(std::get<bool>(fixture.call("Same")));
+    CHECK(std::get<float>(fixture.call("Accumulate")) == 8.f);
+    CHECK(std::get<float>(fixture.call("Kept")) == 3.f);
+
+    const script::RuntimeError divided = failure([&] { fixture.call("Divided"); });
+    CHECK(divided.fault == Fault::unregistered);
+    CHECK(divided.where == script::Location{10, 51});
+    CHECK(divided.message == "operator '/' on (Vector, int) is not registered");
+    const script::RuntimeError squared = failure([&] { fixture.call("Squared"); });
+    CHECK(squared.fault == Fault::arguments);
+    CHECK(squared.message == "'operator*' takes (Vector, float), not (Vector, Vector)");
+    const script::RuntimeError fixed = failure([&] { fixture.call("Fixed"); });
+    CHECK(fixed.fault == Fault::script);
+    CHECK(fixed.message == "cannot assign to a constant");
+    const script::RuntimeError less = failure([&] { fixture.call("Less"); });
+    CHECK(less.fault == Fault::unregistered);
+    CHECK(less.message == "operator '<' on (Vector, Vector) is not registered");
 }
 
 TEST_CASE("A function whose body did not parse fails when called, and the rest of its file runs") {

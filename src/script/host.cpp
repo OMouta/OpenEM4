@@ -42,12 +42,16 @@ public:
             parameters(result.entry);
         } else {
             result.entry.result = shape();
-            result.name = expect_identifier();
-            if (accept(script::Kind::scope)) {
-                result.scope = std::move(result.name);
+            if (at_operator()) {
+                operator_name(result);
+            } else {
                 result.name = expect_identifier();
+                if (accept(script::Kind::scope)) {
+                    result.scope = std::move(result.name);
+                    result.name = expect_identifier();
+                }
+                parameters(result.entry);
             }
-            parameters(result.entry);
         }
         if (!at(script::Kind::end)) fail("unexpected '" + std::string(peek().text) + "'");
         return result;
@@ -71,6 +75,34 @@ private:
         return std::string(tokens_[at_++].text);
     }
     bool at_ellipsis() const { return at(script::Kind::unsupported) && peek().text == "..."; }
+    bool at_operator() const { return at(script::Kind::unsupported) && peek().text == "operator"; }
+
+    // "operator-" and the like: a free function whose operands include a registered struct.
+    void operator_name(Result& result) {
+        ++at_;
+        const Token& symbol = peek();
+        constexpr script::Kind binary[]{script::Kind::plus,   script::Kind::minus,     script::Kind::star,          script::Kind::slash,
+                                        script::Kind::percent, script::Kind::equal,    script::Kind::not_equal,     script::Kind::less,
+                                        script::Kind::greater, script::Kind::less_equal, script::Kind::greater_equal, script::Kind::amp,
+                                        script::Kind::pipe};
+        constexpr script::Kind compound[]{script::Kind::plus_assign, script::Kind::minus_assign,   script::Kind::star_assign, script::Kind::slash_assign,
+                                          script::Kind::percent_assign, script::Kind::amp_assign, script::Kind::pipe_assign};
+        const bool is_binary = std::ranges::find(binary, symbol.kind) != std::end(binary);
+        const bool is_compound = std::ranges::find(compound, symbol.kind) != std::end(compound);
+        if (!is_binary && !is_compound) fail("expected an operator the dialect has after 'operator'");
+        ++at_;
+        result.name = "operator" + std::string(symbol.text);
+        parameters(result.entry);
+        const std::vector<Shape>& operands = result.entry.parameters;
+        const bool counted = operands.size() == 2 || (operands.size() == 1 && symbol.kind == script::Kind::minus);
+        if (!counted || result.entry.variadic) fail(symbol.where, "'" + result.name + "' takes " + (symbol.kind == script::Kind::minus ? "one or two" : "two") + " parameters");
+        if (std::ranges::none_of(operands, [](const Shape& operand) { return operand.of == Of::record; })) {
+            fail(symbol.where, "'" + result.name + "' needs a registered struct as a parameter");
+        }
+        if (is_compound && !(operands[0].of == Of::record && operands[0].reference && !operands[0].constant)) {
+            fail(symbol.where, "'" + result.name + "' takes the struct it changes first, by reference");
+        }
+    }
 
     Shape shape() {
         Type type;
