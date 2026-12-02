@@ -92,7 +92,7 @@ Maps and terrain, same build. The readers take content roots in a caller-chosen 
 | Water bodies (32) | 274 | Effect names such as `Liquid4` and `River2` are shaders in Data's shader.vsf. Mission 20 activates `s2_liquid`. | name, outline, effect |
 | Virtual objects (64) | 5,262 | Every terrain name is in Specs/terrain.xml. Mission 11 collects obstacles on `area roof`. | name, outline, terrain, height |
 | Paths (256) | 1,516 | 79 of the 322 names in m01 to m20 appear in their scripts, for example `PathList("run_worker01")`. Speed has a median of 7 (quartiles 6 and 8) on paths vehicles follow and 2.0 (1.9 and 2.0) on those persons follow; the manual gives 6 to 9 and 1.7 to 2.0. | name, points, mode, lane offsets, speed, delete at end |
-| Fire objects (128) | 66 | All 64 base materials are in Specs/materials.xml and all 69 effect names are files in Emitters. | name, position, material |
+| Fire objects (128) | 66 | All 64 base materials are in Specs/materials.xml and all 69 effect names are files in Emitters. | name, position, material; since T08 item 4 the inner and outer radius |
 | Two lists | 0 | Empty in every map. | rejected unless empty |
 | Triggers (2048) | 414 | 60 of the 70 names in m01 to m20 appear in their scripts, for example `target_church` in mission 1's `OnTrigger`. Before the outline each holds a height, the kinds of object that enter it and a name of objects that do, which the reader skips (T08). | name, outline |
 | Streets (4096) | 1,287 | Montana names its 38 after roads; paths that civilian vehicles follow run along them. See T08. | name, points, lane offsets, water |
@@ -1036,7 +1036,7 @@ What this decided:
 - Moving attachments: not implemented. Nothing in the files attaches one placed object to another, and the actions that do belong to the next item.
 - Trigger entry: the origin test is kept; the shape test is added beside it to measure the difference.
 - Script calls: none. No runnable scenario reaches a collision or physics call; registering `UnfreezePhysics` alone would not let mission 01's `Start` run.
-- Rigid bodies: not simulated. The first content that would need them is mission 01's collapse at 21 s, which also needs `Start` to run, `OnCollision`, `ApplyForce`, `IsBurning`, `Burn` and `Person::Injure`.
+- Rigid bodies: not simulated. The first content that would need them is mission 01's collapse at 21 s, which also needs `Start` to run, `OnCollision`, `ApplyForce`, `IsBurning`, `Burn` and `Person::Injure`. Item 4 registers `IsBurning` and `Burn`.
 
 What Jolt does now (`src/game/collision.*`, no Jolt type in the header):
 
@@ -1134,7 +1134,7 @@ Tests, authored maps only:
 Not done:
 
 - The comparison with the original, which the checkbox needs: probes 17 and 27 to 29.
-- Rigid bodies. Mission 01's collapse needs its `Start` to run and then `UnfreezePhysics`, falling bodies with the prototypes' masses, `OnCollision`, `ApplyForce`, `IsBurning`, `Burn` and `Person::Injure`. Its debris' prototypes have `Enabled` 0, so the switch that lets them fall is the map's or the script's (probe 28).
+- Rigid bodies. Mission 01's collapse needs its `Start` to run and then `UnfreezePhysics`, falling bodies with the prototypes' masses, `OnCollision`, `ApplyForce`, `IsBurning`, `Burn` and `Person::Injure`. Item 4 registers `IsBurning` and `Burn`. Its debris' prototypes have `Enabled` 0, so the switch that lets them fall is the map's or the script's (probe 28).
 - `OnCheckMoveCollision` is not called and the `MCC_*` constants are not registered, so no mission can let a mover through or end its move. None of the runnable scenarios' missions defines it.
 - Movable objects are not in the contact rule: of the enabled prototypes, mission 01 places 44 objects, LA freeplay 96 and South Central 198. The walkable meshes route round them; movers on lanes and paths go through them, as through any object.
 - Trigger heights and kinds are read past, not used.
@@ -1191,7 +1191,7 @@ The object model:
 
 - `Person p(Caller)`, `Vehicle v(Target)` and `GameObject g(Target)` from any actor give a wrapper of the same object when it is of that class (any person or vehicle or other placed object for `GameObject`), and a null wrapper otherwise: a `Person` of a vehicle, a `GameObject` of the floor or of a virtual object. A wrapper from its own class or a base copies the handle in the runtime, as before, and a C cast to a class the object is not of fails the callback (`a Person is not a Vehicle`).
 - Accessors: `IsValid` (false only for a null wrapper; a handle to a deleted object fails before the host sees it, as T06 chose), `GetID` (the map ID), `GetPosition`, `GetObjectType` (`TYPE_*`), `GetPrototypeFileName`, `GetRole` (the prototype's `Role`, `ROLE_*` as the inventory read them), `GetVehicleType` (the prototype's `TaskType`, which the `VT_*` constants equal), `HasAnimation` (a name the prototype's animations element lists), `HasObjectPath(NULL)` (follows a path), `IsCurrentAction` (the first action's engine name: `EActionMove`, `EActionWait`, `EActionEnterCar`, `EActionLeaveCar`, `EActionTurnTo`), `AssignCommand` and `RemoveCommand` (traced, undone with a failed callback), `StrCompare` (strcmp's sign). `GetID` and `GetPosition` of the floor fail.
-- Questions about systems the world does not have, which both installed `EnterCar` scripts ask of every entry and `MoveTo` and `EmptyCar` of every vehicle, answer what the world holds: `IsCarryingPerson`, `IsLinkedWithPerson`, `IsPulling` and `IsContaminated` false, `GetEquipment` `EQUIP_NONE`, `IsDestroyed`, `IsLightOn` and `IsBlueLightEnabled` false, `GetEnergy` and `GetMaxEnergy` 1000 (the editor's default), `Input::PriorityKeyPressed`, `LShiftPressed` and `RShiftPressed` false. The map's per-object equipment, contamination, energy and light switches are not read. Part (c) replaces the first five when it adds carrying, arrest, towing, equipment and contamination; item 4 `IsDestroyed` and the energy; T09's input and lights the rest.
+- Questions about systems the world does not have, which both installed `EnterCar` scripts ask of every entry and `MoveTo` and `EmptyCar` of every vehicle, answer what the world holds: `IsCarryingPerson`, `IsLinkedWithPerson`, `IsPulling` and `IsContaminated` false, `GetEquipment` `EQUIP_NONE`, `IsDestroyed`, `IsLightOn` and `IsBlueLightEnabled` false, `GetEnergy` and `GetMaxEnergy` 1000 (the editor's default), `Input::PriorityKeyPressed`, `LShiftPressed` and `RShiftPressed` false. The map's per-object equipment, contamination, energy and light switches are not read. Corrected in item 4: the maps hold an energy of 5,000, which `GetEnergy` and `GetMaxEnergy` now answer. Part (c) replaces the first five when it adds carrying, arrest, towing, equipment and contamination; item 4 `IsDestroyed` and the energy; T09's input and lights the rest.
 - Types and constants: `PersonList`; the enumerations `TargetPoint` and `VehicleType`, so that `PutInCar`, `MD03PutInCar` and `Install` construct and every command object of the five roots does; `VT_*` (34 names, `VT_GANGSTER_GETAWAY` and `VT_ALL_SQUAD_VEHICLES` left out), `ROLE_*`, `TYPE_*` and the 29 `TARGET_*` names.
 
 Seats, doors and occupants:
@@ -1593,7 +1593,7 @@ What remains of T08 item 3:
 - Firefighters carrying with `PickUp` and `Drop`, `UnloadPerson`, houses (`EnterHouse`, `OpenHouse` functions), towing, dogs, the crane and the other uses of equipment; LA's scripted medical and police commands (`LAHeal`, `VcmdToHospital`, `VcmdToPoliceStation`) and LA's `GoHome`, which need `IsCollidingWithVirtualObject` and lights; gangsters that flee or fight; injuring anyone at run time.
 - macOS: the hosted run has to build these commits and pass.
 
-What T08 item 4, fire, finds in place: persons have health and life, an injured flag, a drain that kills and treatment that stops it, and `IsWoundedSquad` reading health below 1000, so damage from fire can lower health, injure (with `INJUREREASON_FIRE`) and drain life through the same `Traits`; objects carry the map's flags, where `OF_COOLABLE` and the burning and destroyed states have no established bit yet and `IsFlagSet` fails for them; the four tools of the fire service, extinguisher, hose, axe and chain saw, are held and given by flag, but only the shears' use is implemented, so extinguishing needs `PushActionUseEquipment` for the extinguisher and hose; `IsDestroyed`, `GetEnergy` and `GetMaxEnergy` still answer whole vehicles; `IsInsideWater` answers false; the person record's `INJUREREASON_` value is read but the constants' values are this host's own.
+What T08 item 4, fire, finds in place: persons have health and life, an injured flag, a drain that kills and treatment that stops it, and `IsWoundedSquad` reading health below 1000, so damage from fire can lower health, injure (with `INJUREREASON_FIRE`) and drain life through the same `Traits`; objects carry the map's flags, where `OF_COOLABLE` and the burning and destroyed states have no established bit yet and `IsFlagSet` fails for them (corrected in item 4: `OF_COOLABLE` is 0x80, and the scripts name no flag for burning or destroyed); the four tools of the fire service, extinguisher, hose, axe and chain saw, are held and given by flag, but only the shears' use is implemented, so extinguishing needs `PushActionUseEquipment` for the extinguisher and hose; `IsDestroyed`, `GetEnergy` and `GetMaxEnergy` still answer whole vehicles; `IsInsideWater` answers false; the person record's `INJUREREASON_` value is read but the constants' values are this host's own.
 
 The T08 checkbox stays open.
 
@@ -1646,6 +1646,177 @@ Fires the installed content starts:
 - By freeplay events, which the engine generates from `Specs/freeplayparameters.xml`: random fire, cigarette, arsonist (burns a house), gas explosion, short circuit (burns a house half the time), lightning strike, a civil car that explodes after 90 s on average, forest fire. This world has no freeplay generator (T09).
 
 What this decides: a fire object is a prototype's fire child or a map's fire object, with its material and two radii; an object burns while any of its fire children burns; persons and vehicles receive heat at their origin by their prototype's material; the map's 1 1 entries start fires at load; `OF_COOLABLE` is 0x80; vehicles' energy comes from the map; the extinguisher and the hose, with hydrants, are the water the reference scenario needs.
+
+**Item 4, Windows: materials, heat, cooling, damage and water.** `content::read_materials` and `content::fire_children` (`src/content/fire.*`) read the materials and a prototype's fire children; `read_e4m` returns the fire children the map sets burning, a vehicle's energy and its maximum, and a map fire object's two radii. Over the installed content nothing is rejected. `src/game/fire.cpp` holds the fire step; components and declarations are in `world.hpp`, the host calls in `session.cpp`. `ctest --preset native` passes; with both game variables set, 200 of 201 cases pass and the symbolic-link case skips.
+
+The model, once a tick (`fire_step` states it in full):
+
+- What burns. Each object whose prototype has fire children holds one fire object per child: its ID, its material (an index into the materials, none for `none` or a name no file defines), its offset from the object turned as the map placed it, its radii, and its state: energy gathered, temperature, milliseconds burnt, burning, out. An object burns while any of its fire objects does. The map's own fire objects are fire objects at their own place, after every object's. Persons and vehicles whose prototype names a material feel heat at their origin.
+- Heat. A burning fire object gives its temperature a second: all of it within its inner radius, falling in a straight line to nothing at its outer radius, measured in x and y. Each fire object, person and vehicle sums the fires it feels, each counted only where its heat reaches the receiver's resistance; a fire object does not feel itself. Sources are taken as they stood before the step, so the update order changes no heat.
+- Gathering and cooling. A fire object that does not burn adds what it receives to its energy; receiving nothing, it loses its material's cooling a second, down to 0; sprayed with water it receives nothing and loses its cooling and the water a second. At its material's combustion it ignites at temperature 0; with an explode material it explodes instead, traced (`explode ... the blast, force 2000.00 over 500.00, is not simulated`), and is out.
+- Burning. The temperature rises by the material's maximum over its charge time a second, to the maximum (at once for a charge time of 0), unless water reaches it, which lowers it by the water a second; at 0 it is put out with no energy, keeping the time it burnt. After the material's burn time it is out for good: `GetBurningStatus` gives `OBS_FULLBURNED` once every fire object with a material is out and `OBS_HALFBURNED` once one has burnt half its time.
+- Persons. A person feeling heat beyond its material's resistance is injured by fire if it was not (health 0, the map's drain or the traits dialog's 2 a second), and loses from its life a second the heat beyond its resistance from each fire it feels; at no life it is dead. Treatment, lifting and the rest of item 3 apply as to any injured person. A person in a vehicle feels nothing.
+- Vehicles. A vehicle gathers and loses energy by its material as a fire object does; at its combustion it is destroyed, its energy 0, `IsDestroyed` true, traced, the explosion not simulated. Its energy is otherwise the map's, 5,000 on all but three placed vehicles, and a created vehicle's 5,000; heat does not lower it.
+- Load and order. Fire objects the map sets burning ignite at load and the mission is not told they start. The step runs after actions advance and vehicles leave, and before triggers, timers and commands (session.cpp's order, step 1b): it sees where movers went and which sprays still run, and scripts at the same boundary read this tick's fire. Entities in spawn order, fire objects in their prototype's order, then the map's; the traces and the events follow it. After the step the mission hears, in that order, `OnStartBurning` and `OnStopBurning` for each object whose burning changed and `OnExplode` for each vehicle whose material exploded. A step with nothing burning, warm or sprayed since the last is skipped; a step skips fire objects outside the box the fires' outer radii cover.
+
+Parameters and where they come from:
+
+| Parameter | Value | From |
+|---|---|---|
+| Ignition, maximum temperature, burn time, charge time, cooling, resistance, explosion | each material's `combustion`, `maxtemp`, `burntime`, `chargetime`, `cooling`, `heatres`, `explode` | `Specs/materials.xml`, with the manual's meanings (inventory above) |
+| Where a fire object is and how far its heat reaches | a fire child's position, `InnerRadius` and `OuterRadius`; a map fire object's position and radii | prototypes, maps; the manual: the outer radius is the range of the radiated energy, the core the hottest |
+| A person's and a vehicle's material | the prototype's `Material` (`Person`, `EmPerson_*`, `Car`, `EmVehicle_*`) | prototypes |
+| What burns at load | the map's fire child entries holding 1 1 | maps (inventory above) |
+| Vehicle energy and its maximum | the vehicle record's two floats | maps |
+| `OF_COOLABLE` | bit 0x80 | maps against prototypes (inventory above) |
+| Water a second | the energy `PushActionExtinguish` is given: 12.5 for the extinguisher, 20 for the hose in Data's `Extinguish`; for `Cool`, which gives none, the same by tool | scripts; chosen for `Cool` |
+| Heat with distance | linear from the inner to the outer radius, in x and y | chosen (probe 35); worked out by hand from the map, with distances in 3D no fire the heap on mission 01 sets would reach the tree the mission names `HintBurner`, 339 units up, which its `OnStartBurning` expects to burn; in x and y it does, at 92.250 |
+| Resistance per fire, not to the sum | each fire counted where it alone reaches it | chosen (probe 35) |
+| Starting temperature | 0, also for a fire the map sets burning | chosen (probe 35); missions follow `Burn` with `SetTemperature` to the maximum |
+| Unit of heat, cooling, water | per second | chosen (probe 35) |
+| Reach of water | extinguisher 400, hose 600 units in x and y | chosen (probe 35) |
+| Where a person sprays from | the burning fire object of the target nearest it, half way between its radii (where a fire at its maximum is half as hot), at most 450 units | chosen (probe 35) |
+| Life lost to fire | the heat beyond resistance, a second; the drain 2 once injured | chosen (probe 35); the drain is the traits dialog's default |
+| Hydrant | an object whose prototype path names one | chosen (probe 35) |
+
+Water and hoses. `PushActionExtinguish` and `PushActionCool` from a person queue a spray of their object; a vehicle's cannon fails the call as not implemented. A spray starts while one of its object's fire objects within the tool's reach of the person burns (extinguish), or while the object does not burn and one can still burn (cool), and only with an extinguisher or a hose joined to a hydrant; it ends, traced, when nothing within reach burns, when the object burns (cool), the object goes or the tool does. The hose's use on a hydrant joins it after the command's time (1 s in Data's `AttachFireHose`), and on the hydrant it is joined to takes it off (10 s in `RemoveFirehose`); both then give `GetFirehoseID` the same number. Putting the hose away, or deleting either end, takes it off. No file gives an extinguisher's capacity, a hose's length or a hydrant's flow, so none runs out and a hose has no length.
+
+Host calls registered: `GameObject::IsBurning`, `Burn` (every fire object that can burn, at temperature 0; traced when nothing can), `StopBurning`, `GetNumFireChilds`, `GetNumActiveFireChilds` (fire objects with a material not out), `GetBurningStatus` with `OBS_HALFBURNED` 1 and `OBS_FULLBURNED` 2, this host's own values; `IsHydrant`, `IsHydrantInUse`, `GetHydrant`, `PushActionExtinguish`, `PushActionCool`, `PushActionTurnTo(int, Vector)`, `PushActionMoveWithHose` (a move), `PushActionUseEquipment` for a hose on a hydrant; target points `TARGET_EXTINGUISH_PERSON`, `TARGET_EXTINGUISH`, `TARGET_ENGINE_EXTINGUISH` (where to spray from), `TARGET_FLAME_EFFECT`, `TARGET_ENGINE` (the flame) and `TARGET_FREE_CONNECTOR`, `TARGET_FIREHOSE_HOOKUP` (beside a hydrant); `IsCurrentAction` names `EActionExtinguish` and `EActionCool`. Made real: `Vehicle::IsDestroyed`, `GetEnergy`, `GetMaxEnergy`, `GameObject::GetFirehoseID`, `IsFlagSet(OF_COOLABLE)`. Answers about systems the world lacks, added: `GetParentHouseID` -1 (no object is in an open house) and `Person::CanUseDLKCannon` false (no turntable ladder basket), which Data's `Extinguish` and `Cool` ask of every person. The capture writes each fire object that is not cold, a vehicle's energy where it differs from its maximum or the vehicle is destroyed, the heat a vehicle has gathered, hoses, and the new actions; floats after `energy`, `max` and `temperature` compare within the tolerance. `openem4 --run` gains `--burn <s> <object>`, which sets an object burning as `Burn` does, and prints the fire steps' cost.
+
+The item's comparisons, as tests on authored maps (materials, prototypes and scripts written for them), each the same in 17 runs: serially with ticks back to back, and on 0, 1, 2 and 16 workers, each back to back, at 60 frames a second, at 144 frames a second at game speed 2 and at irregular frames. A brazier (combustion 1, maximum 200, charge 0, burn time 1,000, resistance 99,999 so that it burns only when lit, radii 100 and 300) lit at 1 s gives heat from 1.100.
+
+Continuous against intermittent heating, damp and dry wood (combustion 3,000, maximum 150, charge 10, burn time 60, cooling 100 and 0, radii 50 and 250) 150 units on either side of the brazier, 300 apart, each feeling three quarters of its 200:
+
+| Heating | Water | Damp wood | Dry wood |
+|---|---|---|---|
+| Continuous, 20 s (lit 1.000 to 21.050) | none | ignites 21.050 | ignites 21.050 |
+| Four bursts of 5 s with 5 s pauses, 20 s in all (lit 1.000, 11.000, 21.000, 31.000, each for 5.05 s) | none | never: loses 500 in each pause, ends at 1,500 | ignites 36.050, the last step of the fourth burst |
+| Continuous | a firefighter cooling each from 300 units, from 0.600 | never | never |
+| Bursts | the same | never | never |
+
+The row, brazier at x 0, straw (combustion 500, maximum 300, charge 20, burn time 40, cooling 20) at 200, a shed of a straw and an oak (combustion 4,000, maximum 400, charge 30, burn time 90, cooling 10, resistance 40) fire child 120 apart at 450, dry wood at 720, slate (never burns) at 900, damp wood at 1,050 and dry wood at 1,500, to 200 s:
+
+| Object | Ignites | Out | Outcome |
+|---|---|---|---|
+| Straw | 6.050 | 46.050 | burnt |
+| Shed, straw end | 21.000 | 61.000 | burnt |
+| Shed, oak end | 51.450 | 141.450 | burnt; the shed fully burnt |
+| Dry wood at 720 | 98.000 | 158.000 | burnt |
+| Slate, damp wood, dry wood at 1,500 | never | | untouched |
+
+Other tests: straw lit at 4.400 by 150 a second; oak 200 from it never reaching its resistance for long enough; a bystander 78 from the brazier injured at 1.100 and dead at 20.250; a tanker 250 away, feeling 50, its resistance, destroyed at 51.050 with `OnExplode`; `OnStartBurning` and `OnStopBurning`; `GetBurningStatus`, `GetNumFireChilds`, `GetNumActiveFireChilds`, `IsDestroyed` and the energies read by a script; a firefighter walking to the spraying point, turning to the flame and putting the straw out at 41.650, the brazier lighting it again at 45.000, and the same firefighter ordered away half-way leaving it to burn out at 44.400; a hose refused before it is joined, joined at 6.100, putting the straw out and coming off when the hydrant is deleted; a fire the map sets burning, unheard by the mission; a burning object deleted, after which its neighbour keeps the 990 it had gathered and never ignites; a callback that lit a fire and then failed, undone to the byte. They take 1.4 s of the suite's 18.3 s without the game; with the game variables set, a test runs the extinguisher and hose steps on mission 01 through Data's commands (3.6 s).
+
+Installed content, Windows, `openem4 --run` with the default 15 workers, unframed:
+
+- Mission 01's heap, Data, `--burn 1 Heap --move 1 worker01 -1600 1430 --for 300`. The barrel burns from load at 100. The heap (heapm01: combustion 10,000,000, so heat never lights it; maximum 300, charge 45 s, burn time 180 s) lit at 1.000 lights the small tree 107 units away at 25.550, a portable toilet at 40.650, plastic barrels at 42.650, 69.150, 70.650, 93.550 and 110.750, a bush at 46.450, a bench at 52.050, `HintBurner` at 92.250, more bushes at 94.950 and 108.350 to 108.700, two electrical boxes at 116.050 and 117.700, a bench at 120.900 and litter bins at 137.150 and 170.450: 22 ignitions. The heap burns out at 181.000 and 18 others by 300 s. worker01, 70 units from the heap's fire, feels its heat beyond 290 once it passes that at 44.600 and dies at 134.100; worker02 at 179 units feels at most 243 and is not hurt. Money stays 7,500. Digest `0459799e0b88e5d2`, 154,754 bytes.
+- The same heap with an RW called, Data: `--burn 1 Heap --call 1 RW -1350 1250 --issue 40 EmptyCar RW RW --issue 42 GetExtinguisher FIREFIGHTER RW --issue 50 Extinguish FIREFIGHTER Heap --for 120`. Money 7,500 → 5,975 (1,500, firefighter 25). The firefighter gets the extinguisher at 48.950, walks to the spraying point by 68.100 and puts the heap out at 92.050, 24 s at 12.5 a second; by then the tree it lit burns, and lights `HintBurner` at 92.250. Digest `c339101e81be2cd0`.
+- With the hose: `--issue 42 GetFirehose FIREFIGHTER RW --issue 52 AttachFireHose FIREFIGHTER #3475 --issue 75 Extinguish FIREFIGHTER Heap --issue 120 RemoveFirehose FIREFIGHTER FIREFIGHTER --for 160`: the hose is joined to hydrant #3475, 1,003 units from the heap, at 67.450, the heap is out at 97.600 after 15 s at 20 a second, and the hose comes off at 137.600. Digest `e0146bb787a89783`.
+- Every step after the call ran through installed Data commands: `EmptyCar`, `GetExtinguisher`, `GetFirehose`, `AttachFireHose`, `Extinguish`, `RemoveFirehose`, each callback to the end. Only the call and the fire are the harness's.
+- Data's freeplay map, a row house set alight, `--burn 1 #18895 --for 600`: 118 ignitions in 600 s (49 wooden objects, 34 bushes and hedges, 19 trees, 11 plastic, 5 row houses: #18897 at 67.300, #18893 at 67.400, #18899 at 112.000, #18891 at 115.100), 116 burnt out by 600 s, three parked cars destroyed at 140.450, 216.650 and 265.800. Digest `9b5677abe4d75fc6`.
+- LA's lamod06 without its mission, `--for 300`: the map sets 90 fire children burning; 738 ignitions in 300 s, 526 of the `Forest` material and 207 large trees, up to 645 fire objects burning at once.
+
+Costs, the fire step against the rest of the tick (Windows, 16 hardware threads, Release, measured inside `--run`):
+
+| Run | Fire objects burning at most | Fire step mean / worst | Rest of the tick mean / worst |
+|---|---:|---|---|
+| LA freeplay, nothing burns, 300 s, three runs | 0 | 0.00033 / 0.042 ms | 1.89 to 2.00 / 6.1 to 17.7 ms; the previous revision, two runs, 1.98 and 2.19 / 6.4 and 75.1 ms |
+| Mission 01, the barrel alone, 120 s | 1 | 0.047 / 0.35 ms | 0.17 / 0.68 ms |
+| Mission 01, the heap, 300 s | 22 | 0.050 / 0.40 ms | 0.17 / 0.97 ms |
+| Data freeplay, a row house, 600 s | 89 | 0.32 / 7.3 ms | 2.6 / 24 ms |
+| lamod06's forest, 300 s | 645 | 0.49 / 2.8 ms | 1.1 / 5.9 ms |
+
+The bounding box round the fires took the row-house run from 0.52 to 0.35 ms a tick (0.32 on the idle machine), the digest unchanged. Heat is summed source by source over the receivers inside the box; with 645 sources burning it stays under 1% of a 50 ms tick on average. A grid of sources would be the next step if a larger fire needs it.
+
+Digests at revision `639718b`, each scenario unframed and at 30, 60, 144 and irregular frames at speeds 1 and 2, serially and on 1, 2 and 16 workers, and with the default worker count: 37 byte-identical outputs a scenario, the route, collision and fire cost lines left out.
+
+| Scenario | Orders | Digest before | Digest | Capture bytes |
+|---|---|---|---|---:|
+| Base `MoveTo` | as in T07 | `004db8379b09d169` | `3dabc9cc79bc524d` | 153,253 |
+| Interrupted | as in T07 | `07100ea042203dce` | `ac83fd4052f247a2` | 153,253 |
+| LA Mod first | as in T07 | `c2af7536ff55a902` | `727715ae8d51cc56` | 264,895 |
+| Data on a vehicle | as in T07 | `476f3fc298f90d0c` | `9302b04660306d7e` | 153,962 |
+| LA on a vehicle | as in T07 | `80f2eda1dd4c06e4` | `02dd44790db87cbe` | 265,604 |
+| Mission 01 | as in T07 | `c427cf2ab48305eb` | `c2f50f59c760955e` | 154,752 |
+| Mission 01 triggers | as in T07 | `217f45f0fe3b5fe7` | `4f8dcc7f7dbb88d5` | 154,768 |
+| m01 by street | as in item 1 | `4e2f06cf96cada46` | `971887047b0b6712` | 153,252 |
+| LA freeplay by street | as in item 1 | `32d10c757de623e8` | `004261997a0c3a12` | 943,049 |
+| LA freeplay paths | as in item 1 | `45a524bafebc4770` | `f9437f2a7be5a844` | 950,908 |
+| m01 person round buildings | as in item 1 | `aa07c8567ed7c719` | `bd3029904fb64432` | 153,251 |
+| LA freeplay person round buildings | as in item 1 | `38831c1ce6f58f6f` | `ace4ec4f3f5dabeb` | 940,509 |
+| Mission 01 triggers by shape | as in item 2 | `217f45f0fe3b5fe7` | `4f8dcc7f7dbb88d5` | 154,768 |
+| m01 lorry by `MoveTo` | as in item 3 (a) | `48c98b530acf7c3a` | `0e2cadaf37d6d1b6` | 153,252 |
+| LA freeplay car by `MoveTo` | as in item 3 (a) | `793714bfb3b88211` | `adfb28b8b44db3b5` | 941,196 |
+| LA freeplay person by `MoveTo` | as in item 3 (a) | `486c5fb00f70756b` | `5b0581499d4f9677` | 940,509 |
+| Tutorial crew | as in item 3 (a) | `d49e3ab3bf3a7943` | `d49e3ab3bf3a7943` | 458,386 |
+| Tutorial `EnterCar`, Data | as in item 3 (a) | `c2f7bafabf6b6b52` | `c2f7bafabf6b6b52` | 348,105 |
+| m01 dispatch | as in item 3 (b) | `f88e3b465dae3902` | `564d1873f9b31e5a` | 155,360 |
+| Data freeplay dispatch | as in item 3 (b) | `1447c6b69da8a2f8` | `1447c6b69da8a2f8` | 888,447 |
+| LA freeplay dispatch | as in item 3 (b) | `2281675a0ee2991d` | `5b9e5fb8e6c636e7` | 943,797 |
+| m15 medical handoff | as in item 3 (c) | `391c7df289c89b7d` | `5905e78455f573fe` | 332,883 |
+| m03 arrest and transport | as in item 3 (c) | `98bcd366d1dff662` | `98bcd366d1dff662` | 331,980 |
+| Data freeplay rescue | as in item 3 (c) | `dfc98b3485be4f34` | `dfc98b3485be4f34` | 876,264 |
+| m01 heap fire and worker01 | `mod:Maps/m01.e4m`, Data, `--burn 1 Heap --move 1 worker01 -1600 1430 --for 300` | | `0459799e0b88e5d2` | 154,754 |
+| m01 heap, extinguisher | as above | | `c339101e81be2cd0` | 155,483 |
+| m01 heap, hose | as above | | `e0146bb787a89783` | 155,558 |
+| Data freeplay row house fire | `mod:Maps/freeplay.e4m`, Data, `--burn 1 #18895 --for 600` | | `9b5677abe4d75fc6` | 865,325 |
+| lamod06 forest fire | `mod:Maps/lamod06.e4m`, LA Mod and Data, `--for 300` | | `5f28d662ceabeb84` | 900,610 |
+
+Why each changed, from a build of the previous revision, `4f8030d`, which gives item 3 (c)'s digests again, run serially and unframed through a throwaway harness that writes the trace and the capture, compared line by line:
+
+- Every trace gains the load line `fire: 151 materials; ... fire objects on ... objects, ... burning; ... fire objects of the map`. With it alone, the traces of the tutorial, Data freeplay and m03 scenarios are the previous ones and their captures are byte for byte the same: nothing burns there and every vehicle holds 5,000 of 5,000, so their digests stay.
+- The 12 scenarios on mission 01's map also gain `ignite #96307 'Barrel' fire 3941 (Barrel2_M01): the map`, and the four that load its mission no longer list `OnStartBurning` among the callbacks this world does not call. Each capture gains one line, the barrel's fire state (69 bytes; 68 in mission 01's at 5 s and 70 in the dispatch's at 110 s, as its burnt time has fewer or more digits). The barrel's heat reaches 37 units and touches nothing, so no other line changes.
+- The 6 on LA freeplay gain on one entity line the energy of the event wreck `ccard_12`, 200 of 5,000 (29 bytes).
+- m15: the map sets 8 fire children burning, castle_west's three among them; by 210 s 41 more ignite by heat and 5 burn out. Mission 15's `OnStartBurning` now runs for each object that starts burning and stops at the unregistered `GameObject::GetFireChild(int)`, undone with 0 changes, as its `Start` already stopped at `PersonList(name)`. No person feels heat beyond its resistance, and every line of the medical handoff is as before. The capture gains 3,528 bytes of fire and heat lines.
+- The `T07 digests` line is unchanged: `trace 6ae3c6dbdb52df28, capture at 6 s 35bbab98b710b6d0, at 12 s 47b1a62e2434ca37`.
+
+Missions that depend on fire, Data and LA, each loaded with its map for 10 s; the first error now:
+
+| Mission | Burning at load | First stop |
+|---|---:|---|
+| Data 1 | 1 | `Game::CreateAreaLightsAroundTrigger`, `Start`'s first statement, as before |
+| Data 2 | 4, 16 ignitions in 10 s | `Game::GetGameObjects()` |
+| Data 4, 18, d03 | 0, 0, 7 | the mission object does not construct: `FireObject` is not registered |
+| Data 6, 15, 16; LA 16 | 0, 8, 9, 9 | `PersonList(name)` |
+| Data 7, 8, 10, 11, 12, 20; LA lamod10 | 15, 0, 5, 8, 5, 8; 6 | `System::Log` |
+| Data 9 | 0 | `Mission09::Start` does not parse, as before |
+| Data 19 | 5 | `Game::GetGameObjects(name)` |
+| Data d01 | 0 | a `const char*` passed as `char`, as before |
+| Data tutorial | 0 | `ScriptInterface::EnableTutorialMode` |
+| LA lamod01, 03, 04, 05, 06 | 0, 0, 5, 5, 90 | `Game::GetGameObjects()` |
+
+None of them reaches the code that starts or fights its fires. Where a mission is loaded and something starts burning, as on m15, its `OnStartBurning` now runs: mission 15's stops at `GameObject::GetFireChild(int)` and is undone. Mission 01's `OnStartBurning` would stop at `GameObject::HasName`. On m11 and lamod10 the map sets three fire children of a shop burning whose material is `none`; they are traced and do not burn.
+
+Chosen without evidence, each marked in the code; probes 35 and 36 added to [inventory section 8](OpenEM4-Script-Inventory.md):
+
+- The law of heat with distance, in x and y; resistance per fire; the units of heat, cooling and water per second; ignition at temperature 0, also for what the map sets burning; the charge as a straight line; the burn time exact, though the manual calls it an average, as the world has no random generator (probe 35).
+- Water: what it does to a burning fire object (lowers its temperature, stops its charge) and to one that does not burn (blocks heat, adds to cooling); the reach of each tool; the spraying point; water for `Cool` by tool; no supply running out and no hose length; a cannon not implemented (probe 35).
+- Persons: injured at the first heat beyond resistance, losing that heat from life a second, the drain 2; the prototype's fire resistance (`Resistance` index 1) not used, though scripts change it with `SetResistance` (probe 35).
+- Vehicles: destroyed at combustion with energy 0, energy not otherwise lowered by heat, no explosion; created vehicles at 5,000 (probe 35).
+- `GetBurningStatus`'s half and full; `GetNumActiveFireChilds` counting fire objects that can still burn; hydrants by name; the map's 1 1 read from the first byte; fires the map sets burning not reported; the callbacks' results ignored; the fire step's place in the boundary (probe 35).
+- `GetParentHouseID` and `CanUseDLKCannon` answering for systems the world lacks.
+
+Answers about systems the world still lacks: from part (a) `IsContaminated`, `IsPulling`, `IsBlueLightEnabled`, `IsLightOn` and the three `Input` keys; from part (b) `IsInstalled` and `IsDecontaminating`; from part (c) `IsRescueDog`, `GetEnteredHouseID`, `IsPhysicsSimulationEnabled`, `IsInsideWater` (water bodies, not extinguishing water) and `IsCommandEnabled`; and from this item `GetParentHouseID` and `CanUseDLKCannon`. `IsDestroyed`, `GetEnergy`, `GetMaxEnergy` and `GetFirehoseID` are now real.
+
+Corrected earlier statements: part (a)'s "`GetEnergy` and `GetMaxEnergy` 1000 (the editor's default)" (the maps hold 5,000); part (c)'s closing paragraph's "`OF_COOLABLE` ... no established bit" (0x80; the scripts name no flag for burning or destroyed); item 2's list of what mission 01's collapse needs, of which `IsBurning` and `Burn` are now registered; T04's table, where fire objects now also return their radii. Each is marked where it stands, and the format inventory says what the prototype reader now reads.
+
+Not done:
+
+- The comparison with the original: probes 35 and 36.
+- Explosions and their blast, contamination, smoke as a hazard, debris, the collapse in mission 01, rendering of fire and smoke.
+- `FireObject` and `FireObjectList` (`GetFireChild`, `SetActive`, `SetTemperature`, `GetMaxMaterialTemperature`, `Restart`), `SetFireObjectBurning`, `Mission::GetCounter` with the burning counters, `Explode`, `Destroy`, `Damage`, `SetEnergy`, `Person::Injure`, `SetResistance`, `IsBurningInside`, `IsBurningOutside`, `GameObjectList::GetNumBurningObjects`, `IsBurningObjectInVirtualObject`, and `OnObjectFullburned`.
+- Vehicles' cannons (`PushActionCannonExtinguish`, `PushActionTurnBase`, `CheckExtinguishDistance`), the turntable ladder's basket, the GTF as a hose's water source (`IsConnectorFree`, `PushActionCheckFreeConnector`, `IsUsingConnector`, `GetUsedConnectorPosition`), the fire boat.
+- The map's fire objects are read and burn by heat, but no host call reaches them, and none is set burning in the files.
+- Fire children of a vehicle keep the offset its placement gave them when it turns.
+- macOS: the hosted run has to build these commits and pass. The fire arithmetic is double, one operation a statement, and `sqrt`, which IEEE rounds exactly; no trace has been compared between platforms.
+
+The T08 checkbox stays open.
+
+**T08 as a whole.** Every item is implemented on Windows from the installed files, the editor's dialogs and manual, the player manual and the installed scripts, with each choice the files leave open marked in the code and named by a probe in [inventory section 8](OpenEM4-Script-Inventory.md). No box is ticked: each needs observations of the original, which needs the running game, and the macOS build of every item has still to pass the hosted run.
+
+- Item 1, navigation. Implemented: streets joined into networks with a lane each way at the stored offsets and routes by travel time; paths with their four modes, `Delete at end` and lane offsets; virtual objects with the terrain rules of `Specs/terrain.xml`, their heights, and `SetVirtualObjectTerrain` and `SetTerrain`; walkable meshes from Recast & Detour for persons and for vehicles off the streets, round the prototypes' router boxes. Evidence: counts over the 54 maps (a single network on 49 of 49 maps with land streets; path, spawn, entry and waiting fields), and checks of the meshes against path samples, placed persons and vehicles, houses and lanes. Not implemented: spawning (its interval, variance, probability and enabled byte are not established and the world has no random generator), entry and exit points beyond calling units, waiting and stopping points, helicopters' routes. Needed from the original: probes 18 to 26: a car routed across authored junctions with gaps of 20, 50 and 150 units, across a crossing and under an overpass, the lane it takes at corners; terrain where no area lies, where areas overlap and under bridge decks; a forward path with `Delete at end` cleared, a timed walk and drive along a path of known length, a car on a path ordered elsewhere, a traffic light; a station gate opened by its command; persons through gaps of 40, 60 and 80 units, up slopes, to unreachable targets; vehicles parked behind buildings ordered onto the street. Each probe logs positions every 50 ms from a mission timer.
+- Item 2, physical interaction. Implemented: a Jolt world of the prototypes' physics boxes and of persons and vehicles, a sweep that holds a mover 20 units short of another in its way with rules for rings and standing movers, and a trigger test by shape beside the origin test. Evidence: the physics objects and router entries of 11,802 prototypes, the installed `OnCheckMoveCollision` definitions (halt and continue by default), the trigger dialog's kinds. Not implemented: rigid bodies, falling debris, towing and other moving attachments but occupants and carried persons. Needed from the original: probe 27 (a car driven toward a parked car of another length, persons head-on and crossing, logged by `OnCheckMoveCollision` and positions every 50 ms: who halts for whom, the gap between bumpers, whether a car's shape is its boxes), probe 29 (a towed car, a carried patient, a basket and a passenger logged every 50 ms against what carries them), probe 17 (a person and a car crossing a square trigger's edge, the position at `OnTrigger`), probe 28 (mission 01's collapse logged from 21 s).
+- Item 3, units, roles and equipment. Implemented and run through installed Data commands: selection, calling units from the unit files with their cost, entry, run-in and return, cancellation at each stage, getting in and out with seats and doors, person types, roles, object flags, equipment from vehicles, injury, treatment, carrying, loading, arrest and the shears; the medical handoff on m15, the arrest on m03 and the rescue on Data's freeplay map complete, each with state and money before and after an interruption. Evidence: the five roots' unit files and specs, the maps' person and object records, the scripts' calls, the player and LA Mod manuals. Needed from the original: probe 30 (seats, doors, entering and leaving, and `GetPersonType` and `IsParamedicTeam` of each squad prototype), probe 31 (the budget before and after a call, the travel time, the entry used, the run-in, what a return refunds, cancelling), probe 32 (each traits box set alone and saved, which names the flag bits not established, and fetching and cutting logged every 50 ms), probe 33 (life, health and drain logged through injury and treatment, which give their units), probe 34 (lifting, loading and arresting timed, and a holder deleted).
+- Item 4, fire. Implemented: materials, fire objects with their radii, heat with distance, gathering, cooling, ignition, charge, burning out, damage to persons and destruction of vehicles, water from an extinguisher and from a hose joined to a hydrant, through Data's installed `GetExtinguisher`, `GetFirehose`, `AttachFireHose`, `Extinguish` and `RemoveFirehose`; fires the map sets burning; the comparisons of continuous and intermittent heating with and without water and a row's ignition order, the same at any speed, frame rate and worker count. Evidence: the materials files and the editor manual's section 20, the 2,389 fire children, the maps' fire child entries and vehicle energy, the commands' energies. Needed from the original: probe 35 (one parameter at a time: the law of heat with distance and height, resistance per fire or summed, what cooling does, the starting temperature, the units of heat, burn time and water, the water's reach, how persons are hurt and vehicles destroyed, which byte marks a fire burning at load, what makes a hydrant) and probe 36 (the item's comparison scenes rebuilt in a probe mod and timed at game speeds 1 and 2 against this implementation's table: both woods at 21.050 under continuous heat, dry wood alone at 36.050 in bursts, neither with water, and the row's order and ticks).
 
 - [ ] Load authored civilian paths, emergency streets, spawns, virtual objects and access rules. Verify one-way endpoint deletion, looping, blocked streets, intersections, station aprons and class-specific access. Combine Recast & Detour walkable navigation with EM4 road routing.
 - [ ] Integrate Jolt where physical interaction affects supported scenarios. Compare obstacle contact, vehicle stopping position, moving attachments and collision-trigger timing to the reference.
