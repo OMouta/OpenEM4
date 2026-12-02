@@ -1048,7 +1048,7 @@ Not done:
 - Raised walkable surfaces: bridge decks, floors and roofs. The mesh holds only the ground, so a person cannot cross a river by a bridge whose deck the ground mesh does not hold, and a person standing on one routes from the ground below it within 400 units.
 - Steering and avoidance. Contact between movers is in the block on Jolt below.
 - Helicopters still fly straight; boats' legs to and from waterways stay straight.
-- The street to join is still chosen by the straight line to it: 25 of 300 random LA freeplay vehicle routes fail because the vehicle cannot reach that street over the ground, where another street might be reachable.
+- The street to join is still chosen by the straight line to it: 25 of 300 random LA freeplay vehicle routes fail because the vehicle cannot reach that street over the ground, where another street might be reachable. Done in the block on the street a vehicle joins below.
 - No picture of a mesh over a map: the checks above stand in for one. Drawing the polygons over the terrain in the viewer would be the next step if a doubt remains.
 - macOS, confirmed at `185d83f`: the hosted run builds these commits and passes, and on the M5 Air `m01 person round buildings` gives the Windows digest. The meshes themselves have not been compared between platforms, and LA's maps were not run there.
 
@@ -1867,7 +1867,7 @@ Not done:
 - The comparison with the original: probes 35 and 36.
 - Explosions and their blast, contamination, smoke as a hazard, debris, the collapse in mission 01, rendering of fire and smoke.
 - `FireObject` and `FireObjectList` (`GetFireChild`, `SetActive`, `SetTemperature`, `GetMaxMaterialTemperature`, `Restart`), `SetFireObjectBurning`, `Mission::GetCounter` with the burning counters, `Explode`, `Destroy`, `Damage`, `SetEnergy`, `Person::Injure`, `SetResistance`, `IsBurningInside`, `IsBurningOutside`, `GameObjectList::GetNumBurningObjects`, `IsBurningObjectInVirtualObject`, and `OnObjectFullburned`. Done in the block on script calls below.
-- Vehicles' cannons (`PushActionCannonExtinguish`, `PushActionTurnBase`, `CheckExtinguishDistance`), the turntable ladder's basket, the GTF as a hose's water source (`IsConnectorFree`, `PushActionCheckFreeConnector`, `IsUsingConnector`, `GetUsedConnectorPosition`), the fire boat.
+- Vehicles' cannons (`PushActionCannonExtinguish`, `PushActionTurnBase`, `CheckExtinguishDistance`), the turntable ladder's basket, the GTF as a hose's water source (`IsConnectorFree`, `PushActionCheckFreeConnector`, `IsUsingConnector`, `GetUsedConnectorPosition`), the fire boat. The cannons of vehicles and `CheckExtinguishDistance` are done in the block on cannons below; the basket's `PushActionCannonExtinguish` and `PushActionTurnBase` are not.
 - The map's fire objects are read and burn by heat, but no host call reaches them, and none is set burning in the files. Scripts reach them since the block on script calls below.
 - Fire children of a vehicle keep the offset its placement gave them when it turns. Fixed in the block on script calls below.
 - macOS, confirmed at `185d83f`: the hosted run builds these commits and passes. The fire arithmetic is double, one operation a statement, and `sqrt`, which IEEE rounds exactly, and on the M5 Air the heap fire, extinguisher, hose and row house scenarios give the Windows digests. `lamod06 forest fire` needs LA Mod and was not run there.
@@ -2040,6 +2040,26 @@ Still open:
 - Movable objects in the contact rule, which waits for rigid bodies.
 - Objects entering triggers: Objects (bit 1) reports nothing, as objects do not move here.
 - Mission 19 asks `Game::GetActors` for a trigger (item 3's block above).
+
+The T08 checkbox stays open.
+
+**Item 1, macOS: the street a vehicle joins.** A ground vehicle chose the street to join and to leave by the straight line to it, and its route failed when the vehicles' walkable mesh gave no way to that street. `route_streets` now takes a ground test: of the 16 nearest streets a straight line reaches, in order, it joins or leaves the first whose leg the mesh passes, a leg with an end the mesh does not reach counting as passing, as it stays straight; if none of the 16 passes, it takes the nearest as before, and the route fails as it did. `find_route` keeps the legs searched while choosing, so the leg the route takes is not searched twice. Revision `1ece03a`, macOS ARM64, Apple Clang 21, the M5 Air; not run on Windows, and LA Mod not run, so the LA freeplay figure above was not measured again. `ctest --preset native` passes, 198 of 215 cases with 17 skipped; with `OPENEM4_GAME_DATA` set, 207 of 215 pass.
+
+- Test, authored: a car south of a wall of three barriers along y -150, longer than the walkable ground, whose nearest streets, the south and the west, lie beyond it; it joins the middle street's lane south of the wall and drives on. Without the ground test the same move fails, `onto the street`.
+- Data's freeplay map, each of its 172 vehicles not on a path ordered by `--move` to the position of the one half the list further on, between 1.0 and 3.0 s: 17 routes failed before and 16 now. The one that drives, `ccar_5`, failed with `onto the street: every way over the ground crosses an area its class may not enter`; the other 16 fail because every way along the streets crosses an area closed to their class, which this change leaves alone. A route by street cost a mean of 0.12 ms before and 0.14 to 0.18 ms now, the worst about 2.5 ms, on a machine other builds were using, so these are not clean measurements.
+- Digests: the 19 Data scenarios give the same traces and digests as at `0ae22c5` in all four settings; none of their vehicles' routes failed this way.
+- Chosen without evidence (probe 26): the 16 streets tried, their order by straight-line distance, and a leg the mesh does not reach counting as reachable.
+
+Not done, with the reason: waiting and stopping points need civilians that walk to them and stop, spawning and random draws, which the world lacks; entry and exit points serve calling units since item 3 (b) and nothing else in the files uses them; raised walkable surfaces, bridge decks among them, would change every map's mesh and need the original's routes over a deck to check against (probes 20 and 24); helicopters' routes have no evidence beyond the straight line they fly now.
+
+**Item 4, macOS: vehicles' cannons.** Data's TLF, LPF and fire boat hold `Extinguish`, and Data's `Extinguish` and `Cool` let a vehicle spray: `Extinguish` asks `CheckExtinguishDistance(target)`, moves the vehicle to `TARGET_EXTINGUISH` when it says no, and pushes `PushActionExtinguish(target, energy)` with 25 for the TLF and LPF, 30 for the fire boat and 70 for others; `Cool` pushes `PushActionCool(target)` after the same move. Both failed here as not implemented. Revision `f4ca6c5`, macOS ARM64, Apple Clang 21, the M5 Air; not run on Windows, and LA Mod not run. `ctest --preset native` passes, 199 of 216 cases with 17 skipped; with `OPENEM4_GAME_DATA` set, 208 of 216 pass.
+
+- A vehicle now sprays as a person does (spray_refusal), from its origin, at the fire objects of its target within a cannon reach of 1,000 units in x and y, unless it is destroyed; `PushActionExtinguish` puts the energy given on them a second, and `PushActionCool` the water Data's `Extinguish` gives its type. `Vehicle::CheckExtinguishDistance(GameObject*)` is true when a fire object of the target with a material, or a target without any by its origin, lies within that reach. `TARGET_EXTINGUISH` puts the vehicle where it puts a person.
+- The basket's `PushActionCannonExtinguish` and `PushActionTurnBase` are not registered: Data's commands push them only for a person in a turntable ladder's basket, and `CanUseDLKCannon` answers false, this world having no basket.
+- Test, authored: a pumper of the TLF's type 3,000 units from a lit straw, out of reach, drives to the spraying point and puts the straw out; another beside dry wood cools it, so it never catches.
+- Installed content: on Data's freeplay map, `--burn 1 #2834 --call 1 TLF -9000 -1300 --issue 40 Extinguish TLF #2834 --for 160`. The TLF comes at once from the base, drives to its point by 24.050, and Data's `Extinguish` sends it 3,472.40 units by street to the apartment's spraying point by 48.700; it sprays from there and puts both fire objects out at 96.300, 47.6 s at 25 a second, and the apartment's burning neighbours light it again at 105.500.
+- Digests: the 19 Data scenarios give the same traces and digests as at `1ece03a`.
+- Chosen without evidence (probe 35): the cannon's reach, the water `Cool` gives by type, spraying from the vehicle's origin, and a destroyed vehicle not spraying.
 
 The T08 checkbox stays open.
 
