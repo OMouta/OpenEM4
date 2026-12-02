@@ -2044,8 +2044,9 @@ TEST_CASE("A terrain read again for its tiles must still be the file its map loa
     longer.resize(longer.size() + content::EftLayout::tile_bytes);
     REQUIRE_THAT(changed(longer), ContainsSubstring("no longer holds the 787472 bytes"));
     // No more than one byte past the size checked at load is read, not the tile the file gained.
+    // Half a tile of room: macOS rounds a block this large up to the next 32 KiB.
     const std::size_t held = peak_heap([&] { error_from([&] { content::read_terrain_tiles(map, "mod:Maps/yard.e4m"); }); });
-    REQUIRE(held < terrain.data.size() + content::EftLayout::tile_bytes / 4);
+    REQUIRE(held < terrain.data.size() + content::EftLayout::tile_bytes / 2);
     // Six tiles either way: the same size, another grid.
     REQUIRE(changed(terrain_file(2, 3).data) == "mod:Maps/yard.e4m: mod:Maps/shared.eft in root 1: the file's grid is now 2 by 3 tiles, 3 by 2 when the map loaded");
     std::filesystem::remove(root.path / "base/Maps/shared.eft");
