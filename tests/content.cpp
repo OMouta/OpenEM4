@@ -2852,6 +2852,19 @@ TEST_CASE("A TGA image reads as RGBA rows from the top, plain or run-length enco
     REQUIRE_THROWS_WITH(content::read_tga(long_run.data), ContainsSubstring("past the last pixel"));
     const std::vector<std::byte> whole = tga_image().data;
     for (std::size_t size = 0; size < whole.size(); ++size) REQUIRE_THROWS_AS(content::read_tga(std::span(whole).first(size)), Error);
+
+    // 16385 by 1 pixels in run-length packets of 128 the same: the reader rejects the side before
+    // it allocates the pixels, as the viewer would after.
+    Bytes wide;
+    wide.u8(0).u8(0).u8(10).raw(std::string(9, '\0')).u16(16385).u16(1).u8(24).u8(0x20);
+    for (int packet = 0; packet < 129; ++packet) wide.u8(0xFF).u8(1).u8(2).u8(3);
+    std::string message;
+    const std::size_t held = peak_heap([&] { message = error_from([&] { content::read_tga(wide.data); }); });
+    REQUIRE(message == "TGA offset 18: image of 16385 by 1 pixels is larger than 16384 a side");
+    REQUIRE(held < 4096);
+    wide.data[12] = std::byte{0};
+    wide.data[13] = std::byte{0x40};
+    REQUIRE(content::read_tga(wide.data).width == 16384);
 }
 
 namespace {

@@ -19,6 +19,12 @@ TgaImage read_tga(std::span<const std::byte> data) {
     const std::uint8_t descriptor = reader.u8();
     if (bits != 24 && bits != 32) reader.fail(std::to_string(bits) + " bits per pixel are not supported");
     if (image.width == 0 || image.height == 0) reader.fail("image has no pixels");
+    // The viewer draws no image larger than this, and a run-length image may claim 32 pixels for
+    // each byte it holds, so the side is checked before the pixels are allocated.
+    constexpr std::uint32_t max_side = 16384;
+    if (image.width > max_side || image.height > max_side) {
+        reader.fail("image of " + std::to_string(image.width) + " by " + std::to_string(image.height) + " pixels is larger than 16384 a side");
+    }
     reader.skip(id_length);
 
     // A run-length packet takes at least four bytes, a header and a 24-bit pixel, for 128 pixels.

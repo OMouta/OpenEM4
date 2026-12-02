@@ -12,7 +12,7 @@ struct TgaImage {
 };
 
 // Reads a true-colour TGA image of 24 or 32 bits, uncompressed (type 2) or run-length encoded
-// (type 10), the kinds the installed corona textures use. 24-bit images get full alpha. Throws
-// Error for other kinds and for data that ends early.
+// (type 10), the kinds the installed corona textures use, of at most 16384 pixels a side. 24-bit
+// images get full alpha. Throws Error for other kinds, larger images and data that ends early.
 TgaImage read_tga(std::span<const std::byte> data);
 }
