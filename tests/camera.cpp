@@ -2,6 +2,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
+#include <cstdint>
 
 using Catch::Approx;
 
@@ -66,6 +67,21 @@ TEST_CASE("Zoom stays within limits") {
     REQUIRE(camera.distance == 1);
     camera.zoom(1.0e9f);
     REQUIRE(camera.distance == 1.0e6f);
+}
+
+TEST_CASE("A scroll in fractions is a trackpad's until its events stop, and whole notches are a wheel's") {
+    constexpr std::uint64_t ms = 1'000'000;
+    scene::ScrollSource scroll;
+    REQUIRE_FALSE(scroll.from_trackpad(0, 1, 0));
+    REQUIRE_FALSE(scroll.from_trackpad(0, -3, 10 * ms));
+    REQUIRE(scroll.from_trackpad(0, 0.3f, 1000 * ms));
+    REQUIRE(scroll.from_trackpad(-0.1f, 0, 1010 * ms));
+    // A fast scroll reaches whole numbers, and its momentum runs on after the fingers lift.
+    REQUIRE(scroll.from_trackpad(0, 2, 1020 * ms));
+    REQUIRE(scroll.from_trackpad(1, 0, 1260 * ms));
+    // After a pause a whole number is a notch again.
+    REQUIRE_FALSE(scroll.from_trackpad(0, 1, 1510 * ms));
+    REQUIRE_FALSE(scroll.from_trackpad(0, 1, 1520 * ms));
 }
 
 TEST_CASE("The far plane reaches the whole scene however far the camera zooms in") {

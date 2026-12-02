@@ -2,6 +2,7 @@
 #include "scene/math.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <numbers>
 
 namespace scene {
@@ -49,6 +50,25 @@ struct OrbitCamera {
 
 private:
     static float radians(float degrees) { return degrees * std::numbers::pi_v<float> / 180; }
+};
+
+// Tells a trackpad's two-finger scroll from the notches of a mouse wheel, which arrive as the
+// same event. A notch comes as a whole number and a trackpad's scroll in fractions of one. A fast
+// scroll passes through whole numbers too, so one that has shown a fraction stays a trackpad's
+// while its events, and those of its momentum, keep coming.
+struct ScrollSource {
+    static constexpr std::uint64_t gap_ns = 250'000'000;
+
+    bool trackpad = false;
+    std::uint64_t last_ns = 0;
+
+    // Whether the scroll by (x, y) at the given time comes from a trackpad.
+    bool from_trackpad(float x, float y, std::uint64_t time_ns) {
+        const bool fraction = x != std::trunc(x) || y != std::trunc(y);
+        trackpad = fraction || (trackpad && time_ns - last_ns < gap_ns);
+        last_ns = time_ns;
+        return trackpad;
+    }
 };
 
 struct ClipPlanes {
