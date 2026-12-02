@@ -42,6 +42,10 @@ struct Gpu {
     static constexpr std::size_t frames_in_flight = 2;
     void submit_frame(SDL_GPUCommandBuffer* commands);
 
+    // Shows the window's frames as they finish instead of at the display's refresh, which is the
+    // default and holds the frame rate to the display's. Frames may tear.
+    void present_without_vsync();
+
     // Presents frames until the window closes or Escape is pressed. on_event sees every other
     // event. draw gets the swapchain texture and its size in pixels.
     void present_loop(const std::function<void(const SDL_Event&)>& on_event,

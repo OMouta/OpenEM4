@@ -107,6 +107,16 @@ void Gpu::submit_frame(SDL_GPUCommandBuffer* commands) {
     }
 }
 
+void Gpu::present_without_vsync() {
+    // Mailbox, where a driver has no immediate mode, shows the latest finished frame at each refresh.
+    for (const SDL_GPUPresentMode mode : {SDL_GPU_PRESENTMODE_IMMEDIATE, SDL_GPU_PRESENTMODE_MAILBOX}) {
+        if (!SDL_WindowSupportsGPUPresentMode(device, window, mode)) continue;
+        require(SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, mode), "Present without vsync");
+        return;
+    }
+    throw std::runtime_error(std::string(driver) + " cannot present to this window without vsync");
+}
+
 void Gpu::present_loop(const std::function<void(const SDL_Event&)>& on_event,
                        const std::function<void(SDL_GPUCommandBuffer*, SDL_GPUTexture*, Uint32, Uint32)>& draw) {
     for (;;) {

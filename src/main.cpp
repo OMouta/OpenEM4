@@ -29,7 +29,7 @@ constexpr const char* usage =
     "          [--capture <file.png> [--overlay]] [--measure <frames>] [--size <width> <height>]\n"
     "          [--yaw <degrees>] [--pitch <degrees>]\n"
     "          [--target <x> <y> <z>] [--distance <units>] [--time <seconds>] [--animation <name>]\n"
-    "          [--lights <name>[,<name>...]] [--workers <n>]\n"
+    "          [--lights <name>[,<name>...]] [--workers <n>] [--no-vsync]\n"
     "          [--switch-after <uploads> (--prototype <logical> | --map <logical>) --root <dir>...]...\n"
     "      Show a prototype such as mod:Prototypes/Vehicles/Ambulance/itw.e4p, or a map such as\n"
     "      mod:Maps/m01.e4m with its terrain and objects. Roots are searched in the order given: a\n"
@@ -43,6 +43,8 @@ constexpr const char* usage =
     "      trackpad, a two-finger scroll slides the view, with Alt or Option held it orbits, and a\n"
     "      pinch zooms. F1 shows or hides the debug overlay of frame times, the load's figures and\n"
     "      the last frame's draws.\n"
+    "      The window shows frames at the display's refresh, which holds the frame rate to it.\n"
+    "      --no-vsync shows them as they finish instead; they may tear.\n"
     "      Objects appear as they load. --switch-after loads another scene in place of the one\n"
     "      loading once that has uploaded the given number of textures and buffers or finished, as\n"
     "      a profile switch would. It may repeat.\n"
@@ -377,6 +379,8 @@ ViewerOptions parse_viewer_options(const std::vector<std::string_view>& args) {
             const long long workers = std::atoll(text().c_str());
             if (workers < 1 || workers > 256) throw std::runtime_error("--workers takes 1 to 256\n" + std::string(usage));
             options.workers = static_cast<std::size_t>(workers);
+        } else if (name == "--no-vsync") {
+            options.vsync = false;
         } else {
             throw std::runtime_error("Unknown argument " + std::string(name) + "\n" + usage);
         }

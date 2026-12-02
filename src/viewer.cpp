@@ -237,6 +237,7 @@ void view_scene(const ViewerOptions& options) {
     const Uint64 start = SDL_GetTicksNS();
     const bool headless = !options.capture.empty() || options.measure > 0;
     Gpu gpu(headless);
+    if (!headless && !options.vsync) gpu.present_without_vsync();
     const SDL_GPUTextureFormat color_format = headless ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM : SDL_GetGPUSwapchainTextureFormat(gpu.device, gpu.window);
     // Workers load scenes and help frames pose and simulate particles; frames run on the thread left.
     const unsigned threads = std::thread::hardware_concurrency();
