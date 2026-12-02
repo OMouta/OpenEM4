@@ -63,11 +63,28 @@ double heat_at(const Source& source, Vec3 point) {
     return source.temperature * share;
 }
 
+// The burning fire objects of a step and the box in x and y outside which none gives heat, so that
+// the many fire objects far from any fire are passed over at once.
+struct Field {
+    std::vector<Source> sources;
+    double low_x = 0, low_y = 0, high_x = 0, high_y = 0;
+    void add(const Source& source) {
+        const double low_x_here = source.at[0] - source.outer, low_y_here = source.at[1] - source.outer;
+        const double high_x_here = source.at[0] + source.outer, high_y_here = source.at[1] + source.outer;
+        if (sources.empty() || low_x_here < low_x) low_x = low_x_here;
+        if (sources.empty() || low_y_here < low_y) low_y = low_y_here;
+        if (sources.empty() || high_x_here > high_x) high_x = high_x_here;
+        if (sources.empty() || high_y_here > high_y) high_y = high_y_here;
+        sources.push_back(source);
+    }
+};
+
 // What something at a point feels from the sources, each counted where it reaches resistance:
 // the sum, and the sum of each beyond resistance.
-std::pair<double, double> feel(const std::vector<Source>& sources, Vec3 point, double resistance, const FireObject* self) {
+std::pair<double, double> feel(const Field& field, Vec3 point, double resistance, const FireObject* self) {
     double sum = 0, beyond = 0;
-    for (const Source& source : sources) {
+    if (point[0] < field.low_x || point[0] > field.high_x || point[1] < field.low_y || point[1] > field.high_y) return {sum, beyond};
+    for (const Source& source : field.sources) {
         if (source.self == self) continue;
         const double heat = heat_at(source, point);
         if (heat <= 0 || heat < resistance) continue;
@@ -372,9 +389,9 @@ std::vector<FireEvent> fire_step(World& world) {
     ++world.fires.steps;
     const double dt = static_cast<double>(world.step_ms) / 1000;
 
-    std::vector<Source> sources;
+    Field field;
     const auto add_source = [&](Vec3 at, const FireObject& object) {
-        if (object.burning && object.temperature > 0) sources.push_back({at, object.temperature, object.inner, object.outer, &object});
+        if (object.burning && object.temperature > 0) field.add({at, object.temperature, object.inner, object.outer, &object});
     };
     std::size_t burning = 0;
     for (const Entity entity : world.spawned) {
@@ -410,14 +427,14 @@ std::vector<FireEvent> fire_step(World& world) {
         }
     }
 
-    bool active = !sources.empty() || !water.empty();
+    bool active = !field.sources.empty() || !water.empty();
     const auto update = [&](FireObject& object, Vec3 at, double sprayed, const Who& who) {
         if (!can_burn(object)) return;
         if (object.burning) {
             blaze(world, object, sprayed, world.step_ms, who);
         } else {
             const content::Material& material = world.materials[static_cast<std::size_t>(object.material)];
-            const double received = sprayed > 0 ? 0 : feel(sources, at, material.resistance, &object).first;
+            const double received = sprayed > 0 ? 0 : feel(field, at, material.resistance, &object).first;
             warm(world, object, received, sprayed, dt, who);
         }
         const bool cooling = object.energy > 0 && world.materials[static_cast<std::size_t>(object.material)].cooling > 0;
@@ -439,7 +456,7 @@ std::vector<FireEvent> fire_step(World& world) {
             }
         }
         Heat* heat = world.registry.try_get<Heat>(entity);
-        if (!heat || sources.empty() || world.registry.all_of<Inside>(entity)) {
+        if (!heat || field.sources.empty() || world.registry.all_of<Inside>(entity)) {
             // Without sources a vehicle still cools.
             if (heat && heat->energy > 0 && world.registry.get<Identity>(entity).kind == Kind::vehicle) {
                 const content::Material& material = world.materials[static_cast<std::size_t>(heat->material)];
@@ -451,7 +468,7 @@ std::vector<FireEvent> fire_step(World& world) {
             continue;
         }
         const content::Material& material = world.materials[static_cast<std::size_t>(heat->material)];
-        const auto [received, beyond] = feel(sources, world.registry.get<Position>(entity).value, material.resistance, nullptr);
+        const auto [received, beyond] = feel(field, world.registry.get<Position>(entity).value, material.resistance, nullptr);
         if (Traits* traits = world.registry.try_get<Traits>(entity)) {
             if (beyond <= 0 || traits->dead) continue;
             if (!traits->injured) {
