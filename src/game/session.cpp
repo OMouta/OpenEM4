@@ -113,6 +113,21 @@ std::vector<Door> doors_of(const content::E4pElement& root) {
     return doors;
 }
 
+// A vehicle prototype's hose connectors: each child named connector and a number, as the GTF's
+// connector0 to connector3, in the file's order.
+std::vector<Door> connectors_of(const content::E4pElement& element) {
+    std::vector<Door> found;
+    for (const content::E4pElement& child : element.children) {
+        if (child.name == "Child") {
+            const auto* name = child.attribute("Name");
+            const auto* text = name ? std::get_if<std::string>(name) : nullptr;
+            if (text && lower(*text).starts_with("connector")) found.push_back(Door{-1, {real_attribute(child, "PosX"), real_attribute(child, "PosY"), real_attribute(child, "PosZ")}});
+        }
+        for (Door& door : connectors_of(child)) found.push_back(door);
+    }
+    return found;
+}
+
 // The scripts' TargetPoint names, TARGET_ANY first. Which value the engine gives each is not
 // known; TARGET_ANY is 0 because LA's EnterCar passes an unassigned TargetPoint, which this
 // runtime starts at 0, for every vehicle but three (chosen without evidence, probe 30). The rest
@@ -159,6 +174,7 @@ std::optional<DoorKind> point_on(Kind kind, std::int32_t point) {
         if (point == target_value("TARGET_EXTINGUISH_PERSON") || point == target_value("TARGET_EXTINGUISH") || point == target_value("TARGET_ENGINE_EXTINGUISH")) return DoorKind::extinguish;
         if (point == target_value("TARGET_FLAME_EFFECT") || point == target_value("TARGET_ENGINE")) return DoorKind::flame;
     }
+    if (kind == Kind::vehicle && point == target_value("TARGET_FREE_CONNECTOR")) return DoorKind::connector;
     if (kind == Kind::vehicle) return door_of(point);
     if (kind == Kind::person && beside_person(point)) return DoorKind::beside;
     if (kind == Kind::object && (point == target_value("TARGET_FREE_CONNECTOR") || point == target_value("TARGET_FIREHOSE_HOOKUP"))) return DoorKind::beside;
@@ -269,7 +285,7 @@ Tool tool_of(std::int32_t value) {
 // order of Action::Type. Execute and delete owner end as they start; no script names them.
 // Put in base has no name in the installed scripts.
 constexpr std::string_view action_names[]{"EActionMove", "EActionWait", "", "", "EActionEnterCar", "EActionLeaveCar", "EActionTurnTo", "EActionGetEquipment", "EActionRemoveEquipment", "EActionTreatPerson", "EActionLiftPerson", "EActionPutInCar", "EActionArrest", "EActionUseEquipment", "EActionExtinguish", "EActionCool",
-                                          "EActionShowHide", "", "EActionPickUp", "EActionDrop", "EActionUnloadPerson"};
+                                          "EActionShowHide", "", "EActionPickUp", "EActionDrop", "EActionUnloadPerson", ""};
 
 // Lists of persons a script holds, as GetPassengers returns them, are kept per world and shared
 // when equal; a world that makes more distinct ones than this fails the call loudly.
@@ -357,7 +373,7 @@ struct Session::State {
         std::optional<std::int32_t> role, task_type;
         std::int32_t passengers = 0, transports = 0;
         std::uint32_t flags = 0;  // Its Flags, which an object made from it starts with.
-        std::shared_ptr<const std::vector<Door>> doors;
+        std::shared_ptr<const std::vector<Door>> doors, connectors;
         std::optional<content::MoverClass> mover;
         std::vector<content::RouterBox> boxes, physics;
         // Its fire children, and the Material a person or vehicle feels heat by.
@@ -831,6 +847,7 @@ struct Session::State {
                 read.transports = integer_attribute(file.root, "NumTransports").value_or(0);
                 read.flags = static_cast<std::uint32_t>(integer_attribute(file.root, "Flags").value_or(0));
                 read.doors = std::make_shared<const std::vector<Door>>(doors_of(file.root));
+                if (std::vector<Door> connectors = connectors_of(file.root); !connectors.empty()) read.connectors = std::make_shared<const std::vector<Door>>(std::move(connectors));
                 for (const content::E4pElement& group : file.root.children) {
                     if (group.name != "animations") continue;
                     for (const content::E4pElement& animation : group.children) {
@@ -929,7 +946,7 @@ struct Session::State {
 
     Cabin cabin_of(const std::string& logical) {
         const Prototype& read = prototype_of(logical);
-        Cabin cabin{read.passengers, read.transports, false, gate_kind(read), read.task_type.value_or(0), read.doors, {}, {}};
+        Cabin cabin{read.passengers, read.transports, false, gate_kind(read), read.task_type.value_or(0), read.doors, {}, {}, read.connectors, {}};
         if (const auto spec = spec_seats.find(lower(logical)); spec != spec_seats.end()) std::tie(cabin.passenger_seats, cabin.transport_seats) = spec->second;
         return cabin;
     }
@@ -2400,9 +2417,11 @@ void Session::State::register_host() {
         if (!traits) throw HostError(label(world, entity) + " is not a person");
         const Entity target = placed_at(call.handle(1), "the target");
         const bool shears = traits->tool == Tool::shears && kind(target) == Kind::vehicle;
-        const bool hose = traits->tool == Tool::hose && hydrant(world, target);
+        const Cabin* cabin = world.registry.try_get<Cabin>(target);
+        const bool hose = traits->tool == Tool::hose && (hydrant(world, target) || (cabin && cabin->connectors));
         if (!shears && !hose) {
-            throw HostError("using " + std::string(tool_names[static_cast<int>(traits->tool)]) + " on " + label(world, target) + " is not implemented, only the shears on a vehicle and a hose on a hydrant");
+            throw HostError("using " + std::string(tool_names[static_cast<int>(traits->tool)]) + " on " + label(world, target) +
+                            " is not implemented, only the shears on a vehicle and a hose on a hydrant or a vehicle's connector");
         }
         const double seconds = call.real(3);
         if (!(seconds >= 0) || seconds > 1e6) throw HostError("using equipment for " + number(seconds) + " s");
@@ -2702,6 +2721,29 @@ void Session::State::register_host() {
         push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::cool, .object = target, .object_label = label(world, target)});
         return {};
     });
+    // A vehicle's hose connectors, as Data's AttachFireHose and RemoveFirehose use the GTF's.
+    add("bool Vehicle::IsConnectorFree()", [this](HostCall& call) -> Value { return connector_free(world, vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle")); });
+    add("bool Vehicle::IsUsingConnector(GameObject*)", [this](HostCall& call) -> Value {
+        const Entity entity = vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle");
+        return used_connector(world, entity, placed_at(call.handle(0), "the person")).has_value();
+    });
+    // Writes where a person stands at the connector its hose is joined to and returns true, or
+    // returns false for one joined to none.
+    add("bool Vehicle::GetUsedConnectorPosition(GameObject*, Vector&)", [this](HostCall& call) -> Value {
+        const Entity entity = vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle");
+        const std::optional<std::size_t> joined = used_connector(world, entity, placed_at(call.handle(0), "the person"));
+        if (!joined) return false;
+        call.store(1, make_vector(call, connector_point(world, entity, *joined)));
+        return true;
+    });
+    add("void GameObject::PushActionCheckFreeConnector(int, Actor*)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the person");
+        if (kind(entity) != Kind::person) throw HostError(label(world, entity) + " is not a person");
+        const Entity target = vehicle_at(call.handle(1), "the vehicle");
+        push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::check_connector, .object = target, .object_label = label(world, target)});
+        return {};
+    });
+
     // Whether the vehicle's cannon reaches the target from where it stands (within_cannon); Data's
     // Extinguish and Cool move the vehicle to TARGET_EXTINGUISH first when it does not.
     add("bool Vehicle::CheckExtinguishDistance(GameObject*)", [this](HostCall& call) -> Value {
@@ -3514,6 +3556,11 @@ std::string Session::capture() const {
             for (const FireObject& object : fire->objects) write_fire(out, "  fire " + std::to_string(object.id), object);
         }
         if (const auto* heat = registry.try_get<Heat>(entity); heat && heat->energy != 0) out += "  heat energy " + bits(heat->energy) + "\n";
+        if (cabin && std::ranges::any_of(cabin->hoses, [](const std::optional<Entity>& person) { return person.has_value(); })) {
+            out += "  connectors";
+            for (const std::optional<Entity>& person : cabin->hoses) out += person ? " " + spawn_of(*person) : std::string(" free");
+            out += "\n";
+        }
         if (cabin && (!cabin->passengers.empty() || !cabin->transports.empty())) {
             out += "  occupants passengers";
             for (const Entity occupant : cabin->passengers) out += " " + spawn_of(occupant);
@@ -3561,6 +3608,7 @@ std::string Session::capture() const {
                 case Action::Type::pick_up: out += " pick up " + spawn_of(action.object); break;
                 case Action::Type::drop: out += " drop"; break;
                 case Action::Type::unload: out += " unload person"; break;
+                case Action::Type::check_connector: out += " check connector of " + spawn_of(action.object); break;
                 }
                 if (action.started) out += " started " + std::to_string(action.started_ms) + " from " + bits(action.from);
                 if (action.route && !action.route->via.empty()) {

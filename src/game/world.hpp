@@ -91,7 +91,8 @@ using Registry = entt::basic_registry<Entity>;
 // hydrant's TARGET_FREE_CONNECTOR and TARGET_FIREHOSE_HOOKUP put the mover; or where a person
 // stands to spray a burning object (TARGET_EXTINGUISH_PERSON, TARGET_EXTINGUISH and
 // TARGET_ENGINE_EXTINGUISH) and the flame it sprays at (TARGET_FLAME_EFFECT, TARGET_ENGINE).
-enum class DoorKind : std::uint8_t { any, passenger, rear, equipment, beside, extinguish, flame };
+// TARGET_FREE_CONNECTOR on a vehicle puts the mover beside one of its hose connectors.
+enum class DoorKind : std::uint8_t { any, passenger, rear, equipment, beside, extinguish, flame, connector };
 
 // What a person holds: the eight items an object's flags say it holds, bits 16 to 23 in this
 // order, as the unit files' equipment lists match them (T08 item 3 (c)); and the pistol and rifle
@@ -131,7 +132,9 @@ struct Action {
     // hides its owner by flag; put_in_base sends its owner off the map at the next boundary, as a
     // vehicle that reached its exit leaves; pick_up holds a person as lift does, or for a vehicle
     // seats it as a transport; drop and unload put down the person carried.
-    enum class Type : std::uint8_t { move, wait, execute, delete_owner, enter, leave, turn, equip, unequip, heal, lift, load, arrest, use, extinguish, cool, show_hide, put_in_base, pick_up, drop, unload };
+    // check_connector ends as it starts too: when its vehicle has no free hose connector, the
+    // owner's actions after it are removed.
+    enum class Type : std::uint8_t { move, wait, execute, delete_owner, enter, leave, turn, equip, unequip, heal, lift, load, arrest, use, extinguish, cool, show_hide, put_in_base, pick_up, drop, unload, check_connector };
     std::uint32_t id = 0;  // In push order, from 1.
     Type type = Type::wait;
     Vec3 target{};                 // A move's destination.
@@ -221,6 +224,10 @@ struct Cabin {
     std::int32_t type = 0;
     std::shared_ptr<const std::vector<Door>> doors;
     std::vector<Entity> passengers, transports;
+    // Where hoses join it, its prototype's children named connector0 to connector3 on the GTF, and
+    // the person whose hose is joined to each, empty until one is (connect_hose).
+    std::shared_ptr<const std::vector<Door>> connectors;
+    std::vector<std::optional<Entity>> hoses;
     // The traits dialog's energy and its maximum, as the map stores them: 5,000 and 5,000 on all
     // but three placed vehicles, which a created vehicle takes (chosen, probe 35). Heat does not
     // lower it; a vehicle that heat destroys has 0 (chosen without evidence, probe 35).
@@ -827,7 +834,16 @@ bool within_cannon(const World& world, Entity vehicle, Entity target);
 // A hydrant is an object whose prototype's path names one: nothing in the 4,511 placed hydrants
 // or their prototypes marks them otherwise (chosen without evidence, probe 35).
 bool hydrant(const World& world, Entity entity);
-// Joins a person holding a hose to a hydrant, or takes it off, both traced.
+// Where a person stands at a vehicle's hose connector: door_clearance out from its side, as for
+// a door. TARGET_FREE_CONNECTOR is beside the free connector nearest the mover, or without a free
+// one the nearest, or without any connector a door (chosen without evidence, probe 35).
+Vec3 connector_point(const World& world, Entity vehicle, std::size_t index);
+// A vehicle's connector a person's hose is joined to, and whether one is free.
+std::optional<std::size_t> used_connector(const World& world, Entity vehicle, Entity person);
+bool connector_free(const World& world, Entity vehicle);
+// Joins a person holding a hose to a hydrant, or to the free connector of a vehicle nearest the
+// person, or takes it off, each traced. A vehicle's connectors have no Hose of their own: the
+// person's names the vehicle, and the vehicle's Cabin who is joined at each.
 void connect_hose(World& world, Entity person, Entity hydrant, std::string_view how);
 void disconnect_hose(World& world, Entity entity, std::string_view why);
 // Why a person or a vehicle's cannon cannot spray an object now, or nothing (spray states the

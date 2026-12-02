@@ -62,7 +62,7 @@ void unindex(World& world, Entity entity) {
     if (named->second.empty()) world.names.erase(named);
 }
 
-constexpr const char* door_names[]{"any door", "passenger door", "rear door", "equipment door", "beside", "to spray", "at the flame"};
+constexpr const char* door_names[]{"any door", "passenger door", "rear door", "equipment door", "beside", "to spray", "at the flame", "at a free connector"};
 
 std::string describe(const Action& action) {
     switch (action.type) {
@@ -95,13 +95,14 @@ std::string describe(const Action& action) {
     case Action::Type::pick_up: return "pick up " + action.object_label;
     case Action::Type::drop: return "drop";
     case Action::Type::unload: return "unload person";
+    case Action::Type::check_connector: return "check a free connector of " + action.object_label;
     case Action::Type::delete_owner: break;
     }
     return "delete owner";
 }
 
 constexpr const char* type_names[]{"move", "wait", "execute", "delete owner", "enter", "leave", "turn", "equip", "unequip", "heal", "lift", "load", "arrest", "use", "extinguish", "cool",
-                                   "show or hide", "put in base", "pick up", "drop", "unload"};
+                                   "show or hide", "put in base", "pick up", "drop", "unload", "check connector"};
 
 std::string queue(const std::deque<Action>& actions) {
     std::string text = "[";
@@ -686,6 +687,7 @@ void remove_object(World& world, Entity entity) {
     }
     if (const Held* held = world.registry.try_get<Held>(entity)) release(world, held->by, "it was deleted");
     if (world.registry.all_of<Hose>(entity)) disconnect_hose(world, entity, "it was deleted");
+    else if (world.registry.all_of<Cabin>(entity)) disconnect_hose(world, entity, label(world, entity) + " was deleted");
     if (const Cabin* cabin = world.registry.try_get<Cabin>(entity)) {
         // A copy, as each delete takes its occupant off the lists.
         std::vector<Entity> occupants = cabin->passengers;
@@ -769,8 +771,28 @@ void push(World& world, Entity entity, Insert mode, Action action) {
     for (const std::string& effect : effects) note(world, effect);
 }
 
+Vec3 connector_point(const World& world, Entity vehicle, std::size_t index) { return beside(world, vehicle, (*world.registry.get<Cabin>(vehicle).connectors)[index]); }
+
 Vec3 door_point(const World& world, Entity vehicle, DoorKind kind, std::optional<Vec3> near) {
     if (kind == DoorKind::extinguish || kind == DoorKind::flame) return fire_point(world, vehicle, kind == DoorKind::flame, near.value_or(world.registry.get<Position>(vehicle).value));
+    if (kind == DoorKind::connector) {
+        const Cabin* cabin = world.registry.try_get<Cabin>(vehicle);
+        if (cabin && cabin->connectors && !cabin->connectors->empty()) {
+            const Vec3 from = near.value_or(world.registry.get<Position>(vehicle).value);
+            const bool any_free = connector_free(world, vehicle);
+            std::optional<std::size_t> chosen;
+            double best = 0;
+            for (std::size_t i = 0; i < cabin->connectors->size(); ++i) {
+                if (any_free && i < cabin->hoses.size() && cabin->hoses[i]) continue;
+                const double d2 = distance2_xy(connector_point(world, vehicle, i), from);
+                if (chosen && d2 >= best) continue;
+                chosen = i;
+                best = d2;
+            }
+            return connector_point(world, vehicle, *chosen);
+        }
+        kind = DoorKind::any;
+    }
     if (world.registry.get<Identity>(vehicle).kind != Kind::vehicle) {
         const Vec3 at = world.registry.get<Position>(vehicle).value;
         std::array<double, 3> way{1, 0, 0};
@@ -1297,12 +1319,23 @@ std::string use_refusal(const World& world, Entity person, const Action& action)
     if (!alive(world, action.object)) return "its target " + action.object_label + " was deleted";
     if (world.registry.get<Traits>(person).tool != action.tool) return who + " holds no " + tool_names[static_cast<int>(action.tool)];
     // A hose is joined to a hydrant, or taken off the one it is joined to, from within enter_reach
-    // of the hydrant (chosen without evidence, probe 35).
+    // of the hydrant; on a vehicle, of the free connector nearest the person, or of the one it is
+    // joined to (chosen without evidence, probe 35).
     if (action.tool == Tool::hose) {
         const Hose* hose = world.registry.try_get<Hose>(person);
         const Hose* used = world.registry.try_get<Hose>(action.object);
         if (hose && hose->other != action.object) return who + "'s hose is joined to " + label(world, hose->other);
         if (!hose && used) return label(world, action.object) + " is in use";
+        if (world.registry.all_of<Cabin>(action.object)) {
+            if (!hose && !connector_free(world, action.object)) return label(world, action.object) + " has no free connector";
+            const Vec3 at = world.registry.get<Position>(person).value;
+            const std::optional<std::size_t> joined = used_connector(world, action.object, person);
+            const Vec3 point = joined ? connector_point(world, action.object, *joined) : door_point(world, action.object, DoorKind::connector, at);
+            if (within_reach(world, person, point)) return {};
+            char reach[32];
+            std::snprintf(reach, sizeof reach, "%.0f", world.enter_reach);
+            return who + " stands farther than " + reach + " from a connector of " + label(world, action.object);
+        }
         if (!within_reach(world, person, world.registry.get<Position>(action.object).value)) {
             char reach[32];
             std::snprintf(reach, sizeof reach, "%.0f", world.enter_reach);
@@ -1495,6 +1528,11 @@ void settle(World& world) {
             case Action::Type::pick_up: pick_up(world, entity, done); break;
             case Action::Type::drop: put_down(world, entity, done, "drop"); break;
             case Action::Type::unload: put_down(world, entity, done, "unload"); break;
+            case Action::Type::check_connector:
+                if (alive(world, done.object) && (connector_free(world, done.object) || used_connector(world, done.object, entity))) break;
+                note(world, "check " + done.object_label + " by " + label(world, entity) + ": no free connector, so its next actions go");
+                clear_actions(world, entity);
+                break;
             default: break;
             }
             if (done.type == Action::Type::delete_owner) break;

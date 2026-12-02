@@ -569,17 +569,62 @@ bool hydrant(const World& world, Entity entity) {
     return identity.kind == Kind::object && lower(identity.prototype).find("hydrant") != std::string::npos;
 }
 
+std::optional<std::size_t> used_connector(const World& world, Entity vehicle, Entity person) {
+    const Cabin* cabin = world.registry.try_get<Cabin>(vehicle);
+    if (!cabin) return std::nullopt;
+    for (std::size_t i = 0; i < cabin->hoses.size(); ++i) {
+        if (cabin->hoses[i] == person) return i;
+    }
+    return std::nullopt;
+}
+
+bool connector_free(const World& world, Entity vehicle) {
+    const Cabin* cabin = world.registry.try_get<Cabin>(vehicle);
+    if (!cabin || !cabin->connectors) return false;
+    for (std::size_t i = 0; i < cabin->connectors->size(); ++i) {
+        if (i >= cabin->hoses.size() || !cabin->hoses[i]) return true;
+    }
+    return false;
+}
+
 void connect_hose(World& world, Entity person, Entity hydrant, std::string_view how) {
     touch(world, person);
     touch(world, hydrant);
     changed(world);
     const std::uint32_t id = world.next_hose++;
     world.registry.emplace_or_replace<Hose>(person, id, hydrant);
-    world.registry.emplace_or_replace<Hose>(hydrant, id, person);
-    note(world, "hose " + std::to_string(id) + " joins " + label(world, person) + " to " + label(world, hydrant) + " (" + std::string(how) + ")");
+    std::string where;
+    if (Cabin* cabin = world.registry.try_get<Cabin>(hydrant)) {
+        // The free connector nearest the person.
+        const Vec3 at = world.registry.get<Position>(person).value;
+        cabin->hoses.resize(cabin->connectors->size());
+        std::optional<std::size_t> chosen;
+        double best = 0;
+        for (std::size_t i = 0; i < cabin->hoses.size(); ++i) {
+            if (cabin->hoses[i]) continue;
+            const double d2 = distance2(connector_point(world, hydrant, i), at);
+            if (chosen && d2 >= best) continue;
+            chosen = i;
+            best = d2;
+        }
+        cabin->hoses[*chosen] = person;
+        where = " connector " + std::to_string(*chosen);
+    } else {
+        world.registry.emplace_or_replace<Hose>(hydrant, id, person);
+    }
+    note(world, "hose " + std::to_string(id) + " joins " + label(world, person) + " to " + label(world, hydrant) + where + " (" + std::string(how) + ")");
 }
 
 void disconnect_hose(World& world, Entity entity, std::string_view why) {
+    // A vehicle's connectors: each person joined to it is taken off.
+    if (const Cabin* cabin = world.registry.try_get<Cabin>(entity)) {
+        std::vector<Entity> joined;
+        for (const std::optional<Entity>& person : cabin->hoses) {
+            if (person) joined.push_back(*person);
+        }
+        for (const Entity person : joined) disconnect_hose(world, person, why);
+        return;
+    }
     const Hose* hose = world.registry.try_get<Hose>(entity);
     if (!hose) return;
     const Hose taken = *hose;
@@ -587,7 +632,15 @@ void disconnect_hose(World& world, Entity entity, std::string_view why) {
     if (world.registry.valid(taken.other)) touch(world, taken.other);
     changed(world);
     world.registry.remove<Hose>(entity);
-    if (world.registry.valid(taken.other)) world.registry.remove<Hose>(taken.other);
+    if (world.registry.valid(taken.other)) {
+        if (Cabin* cabin = world.registry.try_get<Cabin>(taken.other)) {
+            for (std::optional<Entity>& person : cabin->hoses) {
+                if (person == entity) person.reset();
+            }
+        } else {
+            world.registry.remove<Hose>(taken.other);
+        }
+    }
     note(world, "hose " + std::to_string(taken.id) + " off " + label(world, entity) + ": " + std::string(why));
 }
 

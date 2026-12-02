@@ -6895,6 +6895,121 @@ TEST_CASE("A vehicle's cannon puts out a fire from within its reach, driving the
     CHECK(with_word(world.trace, "start #805 'cooler' action 1 cool #803 'dry'").size() == 1);
 }
 
+namespace {
+// A vehicle prototype with hose connectors as children named connector0 and so on, as the GTF holds
+// them, and integer attributes on its root.
+std::string connector_file(std::string_view logical, const std::vector<std::array<float, 3>>& connectors, const std::vector<std::pair<std::string, std::int32_t>>& attributes) {
+    std::string out;
+    const auto u32 = [&](std::uint32_t value) {
+        for (int i = 0; i < 4; ++i) out.push_back(static_cast<char>(value >> (8 * i)));
+    };
+    const auto text = [&](std::string_view value) {
+        u32(static_cast<std::uint32_t>(value.size()));
+        for (const char c : value) out += {c, '\0'};
+    };
+    const auto open = [&](std::string_view name, std::uint32_t children) {
+        u32(1);
+        text(name);
+        u32(children);
+    };
+    text(logical);
+    u32(1);
+    open("Prototype", 1);
+    open("Children", static_cast<std::uint32_t>(connectors.size()));
+    for (std::size_t i = 0; i < connectors.size(); ++i) {
+        open("Child", 0);
+        u32(4);
+        text("Name");
+        u32(4);
+        text("connector" + std::to_string(i));
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            text(axis == 0 ? "PosX" : axis == 1 ? "PosY" : "PosZ");
+            u32(2);
+            u32(std::bit_cast<std::uint32_t>(connectors[i][axis]));
+        }
+    }
+    u32(0);
+    u32(static_cast<std::uint32_t>(attributes.size()));
+    for (const auto& [name, value] : attributes) {
+        text(name);
+        u32(1);
+        u32(static_cast<std::uint32_t>(value));
+    }
+    return out;
+}
+
+// Joining hoses to a vehicle's connectors as Data's AttachFireHose does, and taking one off as
+// its RemoveFirehose does.
+constexpr std::string_view connector_orders = R"(
+bool gFree;
+bool gUsing;
+object Couple : CommandScript
+{
+	Couple() { SetValidTargets(ACTOR_VEHICLE); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Caller->PushActionMove(ACTION_NEWLIST, Target, TARGET_FREE_CONNECTOR);
+		Caller->PushActionCheckFreeConnector(ACTION_APPEND, Target);
+		Caller->PushActionUseEquipment(ACTION_APPEND, Target, childID, 1.0f);
+	}
+};
+object Uncouple : CommandScript
+{
+	Uncouple() { SetValidTargets(ACTOR_PERSON); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		GameObject h = Caller->GetHydrant();
+		Vehicle v(&h);
+		Vector at;
+		if (!v.GetUsedConnectorPosition(Caller, at))
+			return;
+		Caller->PushActionMoveWithHose(ACTION_NEWLIST, at);
+		Caller->PushActionUseEquipment(ACTION_APPEND, &h, childID, 10.0f);
+	}
+};
+object AskConnector : CommandScript { AskConnector() { SetValidTargets(ACTOR_VEHICLE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Vehicle v(Target); gFree = v.IsConnectorFree(); gUsing = v.IsUsingConnector(Caller); } };
+)";
+}
+
+// A tanker of two connectors, one each side 100 behind its origin: two hosemen join it, a third
+// finds none free and its use never starts; one comes off, after which a connector is free; the
+// tanker's deletion takes the other off (chosen points and reach, probe 35).
+TEST_CASE("Hoses join a vehicle's free connectors, one finds none free, and a deleted vehicle takes them off") {
+    const Root root("openem4-game-connectors");
+    prepare_units(root);
+    root.write("Game/Command/connectors.script", connector_orders);
+    put(root, "Prototypes/tanker2.e4p", connector_file("mod:Prototypes/tanker2.e4p", {{-100, 45, 30}, {-100, -45, 30}}, {{"TaskType", 200}}));
+    game::Session session({root.path},
+                          fire_yard({{8, "gtf", "tanker2", 0}, {16, "one", "firefighter", -300, 300}, {16, "two", "firefighter", -300, -300}, {16, "three", "firefighter", 300, 0}}), "yard");
+    session.load_commands();
+    const game::World& world = session.world();
+    for (const char* hoseman : {"one", "two", "three"}) session.issue("ArmHose", hoseman, 0, 0, 500);
+    session.issue("Couple", "one", "gtf", 1000);
+    session.issue("Couple", "two", "gtf", 1000);
+    session.issue("Couple", "three", "gtf", 8000);
+    session.issue("AskConnector", "one", "gtf", 15000);
+    session.run_until(15000);
+    REQUIRE_FALSE(session.failed());
+    CHECK(with_word(world.trace, "hose 1 joins #802 'one' to #801 'gtf' connector 0").size() == 1);
+    CHECK(with_word(world.trace, "hose 2 joins #803 'two' to #801 'gtf' connector 1").size() == 1);
+    CHECK(with_word(world.trace, "check #801 'gtf' by #804 'three': no free connector, so its next actions go").size() == 1);
+    std::string capture = session.capture();
+    CHECK(global(capture, "gFree") == "gFree = false");
+    CHECK(global(capture, "gUsing") == "gUsing = true");
+    CHECK(capture.find("  connectors 2 3\n") != std::string::npos);
+    session.issue("Uncouple", "one", "one", 16000);
+    session.issue("AskConnector", "three", "gtf", 40000);
+    session.run_until(40000);
+    CHECK(with_word(world.trace, "hose 1 off #802 'one': taken off by action").size() == 1);
+    capture = session.capture();
+    CHECK(global(capture, "gFree") == "gFree = true");
+    CHECK(global(capture, "gUsing") == "gUsing = false");
+    CHECK(capture.find("  connectors free 3\n") != std::string::npos);
+    game::remove_object(session.world(), session.find_object("gtf"));
+    CHECK(world.trace.back() == "40.000 hose 2 off #803 'two': #801 'gtf' was deleted");
+    CHECK(session.capture().find(" hose ") == std::string::npos);
+}
+
 // Needs a lawful installation, as above. Mission 01's heap set alight, and a called RW's
 // firefighter putting it out through Data's commands, with the extinguisher and with a hose joined
 // to a hydrant.
