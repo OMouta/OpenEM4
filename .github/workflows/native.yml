@@ -45,6 +45,8 @@ jobs:
             }
           }
       - run: ctest --preset native
+        # The suite takes under a minute; a test that hangs must not hold the runner for hours.
+        timeout-minutes: 15
       - uses: actions/upload-artifact@v4
         with:
           name: metal-shaders
@@ -65,3 +67,5 @@ jobs:
           cmake --preset native -DOPENEM4_SHADER_DIR="$PWD/build/metal-shaders"
           cmake --build --preset native
       - run: ctest --preset native
+        # The suite takes under a minute; a test that hangs must not hold the runner for hours.
+        timeout-minutes: 15
