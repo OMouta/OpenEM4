@@ -5988,3 +5988,35 @@ TEST_CASE("A fire the map sets burning burns from the start unheard by the missi
     REQUIRE(dry != std::string::npos);
     CHECK(capture.substr(dry, capture.find('\n', dry) - dry) == "  fire 7 energy 44778000 temperature 00000000 burnt 0");
 }
+
+// Needs a lawful installation, as above. Mission 01's heap set alight, and a called RW's
+// firefighter putting it out through Data's commands, with the extinguisher and with a hose joined
+// to a hydrant.
+TEST_CASE("Installed commands put out mission 01's heap with an extinguisher and with a hose joined to a hydrant") {
+    const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
+    if (!data_directory) SKIP("OPENEM4_GAME_DATA is not set");
+    const std::vector<std::filesystem::path> roots{data_directory};
+    const content::E4mMap map = content::read_e4m(content::read_file(content::find_logical(roots, "mod:Maps/m01.e4m")));
+    const auto play = [&](bool hose) {
+        auto session = std::make_unique<game::Session>(roots, map, "mod:Maps/m01.e4m");
+        session->load_commands();
+        session->burn("Heap", 1000);
+        session->call("RW", -1350, 1250, 1000);
+        session->issue("EmptyCar", "RW", "RW", 40000);
+        session->issue(hose ? "GetFirehose" : "GetExtinguisher", "FIREFIGHTER", "RW", 42000);
+        if (hose) session->issue("AttachFireHose", "FIREFIGHTER", "#3475", 52000);
+        session->issue("Extinguish", "FIREFIGHTER", "Heap", hose ? 75000 : 50000);
+        session->run_until(hose ? 100000 : 95000);
+        return session;
+    };
+    const auto extinguisher = play(false);
+    const std::vector<std::string>& e = extinguisher->world().trace;
+    CHECK(with_word(e, "25.550 ignite #562 'Unnamed' fire 1293 (TreeSmall): heat").size() == 1);
+    CHECK(with_word(e, "48.950 equip #96309 'FIREFIGHTER' with fire extinguisher (from #96308 'RW', action 7)").size() == 1);
+    CHECK(with_word(e, "92.050 extinguish #70274 'Heap' fire 1807 (heapm01) by water, after 91.000 s burning").size() == 1);
+    CHECK(with_word(e, "92.250 ignite #30559 'HintBurner' fire 1212 (TreeLarge): heat").size() == 1);
+    const auto with_hose = play(true);
+    const std::vector<std::string>& h = with_hose->world().trace;
+    CHECK(with_word(h, "67.450 hose 1 joins #96309 'FIREFIGHTER' to #3475 'hydrant01' (action 9)").size() == 1);
+    CHECK(with_word(h, "97.600 extinguish #70274 'Heap' fire 1807 (heapm01) by water, after 96.550 s burning").size() == 1);
+}
