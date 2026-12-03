@@ -2116,6 +2116,59 @@ Not confirmed on macOS: the 10 scenarios that need LA Mod, which the Air does no
 
 Requires T05–T08.
 
+**Item 1, macOS: mission 01 from `Start` to its end, headless.** Data's mission 01 now runs its `Start` to the end, has `Update` and `GetMissionState` called on every tick, and ends through its own `GetMissionState`: once in success and once in the failure its script defines. Its cutscene does not run as the original's does: the `Collapse` timer's callback fails at `1.script` line 382, its call of `UnfreezePhysics` on the first debris object, as this world simulates no rigid bodies. Sources: the installed scripts, the editor manual's mission conditions, the first probe run (inventory section 8: the `MISSION_` and `ACTION_` values, `Update` and `GetMissionState` called once a tick, the callback names and parameters of probe 12) and mission 01's map. Revision `4ba80bf` with the working tree's changes, macOS 26.7.3 on ARM64, Apple Clang 21, the M5 Air; not run on Windows. `ctest --preset native` passes, 226 of 247 cases with 21 skipped and 25,132 assertions; with `OPENEM4_GAME_DATA` set, 239 of 247 pass with 32,166 assertions, and the 8 skipped need LA Mod.
+
+- The mission. Each tick ends with the mission's `Update`, then `GetMissionState`. `MISSION_SUCCEEDED` or `MISSION_FAILED` ends it: no tick runs after it, `run_until` and frames stop, and `--run` and `capture` show the outcome. A failure calls `GetFailReason` and `GetFailComment`; a success does not call `GetSuccessComment`, whose scoring is not established. A mission whose `Start` failed is not asked, since its answer would rest on set-up its `Start` did not finish: mission 15's empty objectives would otherwise succeed at once. A repeated call is taken out of the trace as `OnTrigger`'s is.
+- Actions. The world tells a mission's `OnPreAction`, `OnPostAction` and `OnAbortAction` of each action started, ended and removed once started, at the next delivery, by the engine's names (a move is `EActionFindPath`, an execute action `EActionExecuteCommand`) with the parameters of probe 12. A kind whose name is not known is traced and not told. An answer other than `ACTION_CONTINUE` is traced as an error and the action goes on.
+- Pulling. `PushActionPull` and `PushActionStopPulling` take hold of an object and let go of it. The map's `BlockedTarget` names the person an object lies on, and pulling the object takes `OF_BLOCKED` off that person; the object then stands where the person stands. `IsPulling` is real.
+- Fleeing and paths. `PathList` with `GetNumPaths` and `GetPath`, and `Path::SetOnFinishDeleteObject`. `Person::SetEscapePath` and `SetFleeing` set a person following its escape path, kept or deleted at its end.
+- The level. Objectives (`AddObjective`, `HasObjective`, `IsObjectiveAccomplished`, `SetObjectiveAccomplished`, `AllObjectivesAccomplished`), the cutscene (`StartCutScene`, `EndCutScene`, `IsCutSceneRunning`), the rain (`Weather::GetRainIntensity`, `SetRainIntensity`, `SetRainVisible`), `EnableUpdateMissionOnPause` and `Path::SetOnFinishDeleteObject` are the level's, in the capture, and are undone with a failed callback. `Mission::GetCounter` counts persons by role, injured and dead now, the injuries and deaths since the map loaded, and the placed and burning counters; a name the manual does not give fails. `IsDefaultLogicPositive` answers true and `IsDefaultLogicNegative` false.
+- Finding objects. `Game::GetActor`, `Actor::HasName`, `GameObject::IsIdle`, `GetNumActions`, `PersonList(const char*)`, `Game::GetFirefighters`, `GetDoctors`, `GetParamedics`, `VehicleList(int, int)` with `GetNumVehicles` and `GetVehicle`, `Game::ExistsFreeVehicle` (nonzero second or third values fail), `GameObject::SetHighlighted`, `Mission::TimerIsStarted`, `System::GetTickCount` (simulated time; the original's is a wall clock) and `System::Log`.
+- Traced only, as presentation without a window: area lights, help texts, the message group, ambient sound, music, samples, the camera's transitions, black bars, spoken comments and the HUD's blinking buttons. The HUD's questions answer that no command is current, no menu open, no vehicle of the browser selected and no crew added.
+- `GameObject::UnfreezePhysics` fails: the world has no rigid bodies.
+- Tests, authored: action callbacks with their names, parameters, the tick they come at and an aborted action's `ACTION_SKIP`; pulling a plank off a person, dragging it and letting go, with the refusals; the end by failure and by success, and a mission whose `Start` failed; objectives, the cutscene, the rain and timers undone by a failed callback; counters; fleeing to a kept and a deleted path end, and highlights; finding objects and lists; presentation, the tick count and `UnfreezePhysics`. Installed content: the two runs below, and mission 01's `Start`, `Update` and `GetMissionState` over 5 s.
+
+Success, 300 s asked, exit 1 for the failed `Collapse` callback:
+
+```sh
+openem4 --run mod:Maps/m01.e4m --root game/Data --mission mod:Scripts/Game/Mission/1.script --call 0 RW -780 1080 --call 0 RTW -560 1260 --call 0 RTW -720 1040 --issue 38 EmptyCar '#96308' '#96308' --issue 38 EmptyCar '#96310' '#96310' --issue 38 EmptyCar '#96313' '#96313' --issue 40 Pull '#96309' Plank --issue 40 Heal '#96311' Injured2 --issue 51 Heal '#96314' Injured --issue 67 Lift '#96312' Injured2 --issue 80 Lift '#96315' Injured --issue 100 EnterCar '#96312' '#96310' --issue 105 EnterCar '#96315' '#96313' --issue 115 EnterCar '#96311' '#96310' --issue 120 EnterCar '#96314' '#96313' --issue 130 GoHome '#96310' '#96310' --issue 135 GoHome '#96313' '#96313' --for 300
+```
+
+The firefighter pulls the plank at 50.250 and frees Injured; the mission's `OnPostAction('EActionPull', ...)` starts `cs0`, whose cutscene starts at 70.250. `Collapse` fails at 71.250, `WorkersRun` sends worker01 fleeing along `run_worker01` at 74.250, and `t_endcs` ends the cutscene at 78.750. The RTWs leave the map at 147.750 and 152.200. The trace ends:
+
+```
+152.200 enter Mission01::GetMissionState() [load 104]
+152.200 objective 'TRANSPORT_INJURED' accomplished
+152.200 present Audio::SetMusicLevel(0.700)
+152.200 return Mission01::GetMissionState = 1
+152.200 mission succeeded at 152.200 s; no tick runs after it
+152.200 GetSuccessComment not called: the scoring it receives is not established
+```
+
+Failure, exit 0: `openem4 --run mod:Maps/m01.e4m --root game/Data --mission mod:Scripts/Game/Mission/1.script --for 900`. Untreated, Injured2 dies at 750.150 and Injured at 800.150, two civilian deaths where the mission allows one. The trace ends:
+
+```
+800.150 return Mission01::GetMissionState = 2
+800.150 mission failed at 800.150 s; no tick runs after it
+800.150 enter Mission01::GetFailReason() [load 104]
+800.150 return Mission01::GetFailReason = 'TOO_MANY_DIED'
+800.150 enter Mission01::GetFailComment() [load 104]
+800.150 return Mission01::GetFailComment = 'SUPERV_M01_FAIL01'
+```
+
+Where the success run differs from the original. `UnfreezePhysics` would let the debris fall, and the mission's `OnCollision`, which this world does not call, would then push the barrel, set the heap burning, injure the workers, end the cutscene and mark it played. The heap fire would add the `EXTINGUISH_FIRES` objective. Here `t_endcs` marks it played and the mission succeeds without that fire. Closing the gap needs rigid bodies for the debris, collision events between dynamic objects reaching `OnCollision`, and `ApplyForce` and `StartParticleEffect`: Jolt is in the world for sweeps, but bodies that fall and collide are T08 item 2's open work and probe 28's measurement, larger than this block.
+
+Digests: of the 8 scenarios recorded before this block, m03's arrest and Data's freeplay rescue keep their digests. Mission 01's map without a mission, and with a vehicle driven by street, grow by 12 bytes, the plank's ` lies on 2` in the capture, with identical traces. The three that load mission 01 (5 s, the dispatch and the triggers) now run `Start` to its end, with timers, kept paths and rain in the capture, and exit 0 instead of 1; their world events are unchanged. In m15's handoff the mission now hears of actions, `OnStartBurning` succeeds with `HasName`, and `Start` fails later, at `Game::GetActors` with an int; its world events are unchanged.
+
+Chosen without evidence, each in a code comment:
+
+- Probe 39: where in a tick the mission is asked; that nothing runs after the end; `GetSuccessComment`'s scoring; what `ACTION_SKIP` does; what the counters count in vehicles and from when; the objective rules; the default logic; `IsIdle` for a person following a path; `ExistsFreeVehicle` and its unknown values; which kinds `GetFirefighters` counts and what `VehicleList`'s values are; what a cutscene holds back; the rain at load; area lights.
+- Probe 40: where Data's `Pull` walks a person, the reach, when the object is off its person, and where the object goes.
+- Probe 41: where a fleeing person joins its path, at what speed, what happens to its actions, and a person without an escape path.
+- Here, not in the original: `OnAbortAction` for a move `ACTION_NEWLIST` replaces, and `OnPostAction` for an action `ACTION_REPLACEFIRST` replaces, are delivered at the next tick with the rest rather than inside the push (probes 9 and 14).
+
+The T09 checkbox stays open: the mission's event order and score are not compared with the original's, and its collapse needs rigid bodies.
+
 - [ ] Connect mission triggers, objectives, budgets, timers, scoring, success/failure and transitions. Complete a reference mission and deliberately fail it. Compare event order and final score.
 - [ ] Implement freeplay generation, incident resolution and progression. Compare repeated runs when original RNG seeds are unavailable. Check simultaneous incidents and offscreen actors over a long session.
 - [ ] Implement the player HUD, camera, picking, keyboard/mouse commands, locale text, fonts and cutscenes. Match selection and input after a resize, fullscreen change or switch between monitors of different scale.
