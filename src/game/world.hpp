@@ -251,6 +251,9 @@ struct Selectable {};
 // An object a script has hidden (Hide, PushActionShowHide). Nothing else follows from it here:
 // what hiding does besides is not established (chosen without evidence, probe 38).
 struct Hidden {};
+// An object a script has highlighted (SetHighlighted), which the original draws outlined. Kept so
+// that a change is traced once, not on every call.
+struct Highlighted {};
 
 // A person's traits, as the map's traits dialog or its prototype gives them, and what it holds.
 struct Traits {
@@ -313,6 +316,11 @@ struct Pulling {
 };
 struct Pulled {
     Entity by{};
+};
+// The path a person flees along once it is set fleeing (SetEscapePath, set_fleeing).
+struct EscapePath {
+    std::uint32_t path = 0;  // Into Navigation::paths.
+    bool fleeing = false;
 };
 
 // A point that burns: a prototype's fire child placed with its object, or a fire object the map
@@ -417,6 +425,8 @@ struct Level {
     bool rain_visible = true;
     // Game::EnableUpdateMissionOnPause. A paused session runs nothing here, so nothing reads it yet.
     bool update_on_pause = false;
+    // Paths whose Delete at end a script changed (Path::SetOnFinishDeleteObject), by index.
+    std::map<std::uint32_t, bool> path_deletes;
     // Persons injured and dead since the map loaded, by the scripts' ROLE_ value, 0 for a person
     // with none: what the mission conditions' deaths and injuries counters count (count_harm).
     std::array<std::uint32_t, 6> injuries{}, deaths{};
@@ -448,9 +458,12 @@ struct Saved {
     std::optional<Fire> fire;
     std::optional<Heat> heat;
     std::optional<Hose> hose;
+    bool highlighted = false;
     std::optional<Blocking> blocking;
     std::optional<Pulling> pulling;
     std::optional<Pulled> pulled;
+    std::optional<EscapePath> escape;
+    std::optional<PathFollow> path;
 };
 
 // What a script callback changed, so that a callback that fails can be undone. Spawn, action and
@@ -734,6 +747,19 @@ void release(World& world, Entity holder, std::string_view why);
 void let_go(World& world, Entity person, std::string_view why);
 // Whether an object lies on a person: it blocks it, and it is alive.
 bool lies_on(const World& world, Entity object);
+// Highlights an object or takes the highlight off, traced when it changes.
+void set_highlighted(World& world, Entity entity, bool highlighted);
+// Fleeing. set_escape_path gives a person the path it flees along; set_fleeing(true) removes its
+// actions and sets it following that path from the point of it nearest where it stands, as a
+// placed person follows its path, at the path's speed; set_fleeing(false) stops it where it
+// stands. A person with no escape path that is set fleeing is traced and stays (chosen without
+// evidence, probe 41).
+void set_escape_path(World& world, Entity person, std::uint32_t path);
+void set_fleeing(World& world, Entity person, bool fleeing);
+// Whether an object following a path is deleted at its open end: the map's Delete at end, unless a
+// script set it (set_path_deletes, traced).
+bool path_deletes(const World& world, std::uint32_t path);
+void set_path_deletes(World& world, std::uint32_t path, bool deletes);
 // Counts a person's injury or death by its role for the mission conditions' counters (Level).
 // Inside a callback the level is kept as it was first (touch_level).
 void count_harm(World& world, Entity person, bool death);

@@ -490,6 +490,10 @@ struct Session::State {
     std::vector<FireRef> fire_refs;
     std::map<std::tuple<std::uint64_t, std::uint32_t, bool>, std::uint32_t> fire_ref_index;
     std::vector<std::string> fire_lists;  // Lower case.
+    // A path as scripts hold it, whose handle indexes the navigation's paths, and lists of paths:
+    // a PathList's handle indexes path_lists.
+    TypeId path_class = 0, path_list = 0;
+    std::vector<std::string> path_lists;  // Lower case.
 
     void register_host();
     void load_world(std::vector<std::filesystem::path> search, const content::E4mMap& map, std::string_view map_name);
@@ -561,7 +565,7 @@ struct Session::State {
         if (handle.type == 0) throw HostError(std::string(what) + " is null");
         if (handle.type == command_script || handle.type == mission_script) throw HostError(std::string(what) + " is a script object, not a world object");
         if (handle.type == virtual_object || handle.type == trigger_actor || handle.type == path_actor || handle.type == actor_list || handle.type == person_list ||
-            handle.type == object_list || handle.type == fire_object || handle.type == fire_object_list) {
+            handle.type == object_list || handle.type == fire_object || handle.type == fire_object_list || handle.type == path_class || handle.type == path_list) {
             throw HostError(std::string(what) + " is not an object on the map");
         }
         return entity_of(handle);
@@ -754,6 +758,14 @@ struct Session::State {
             }
         }
         return actors;
+    }
+    // The map's paths of a lower-case name, compared without case, in the map's order.
+    std::vector<std::uint32_t> paths_named(std::string_view name) const {
+        std::vector<std::uint32_t> found;
+        for (std::uint32_t i = 0; world.navigation && i < world.navigation->paths.size(); ++i) {
+            if (lower(world.navigation->paths[i].name) == name) found.push_back(i);
+        }
+        return found;
     }
     // An ActorList of a name, shared with the lists made of it before.
     Value actor_list_of(std::string_view text) {
@@ -1668,6 +1680,7 @@ void Session::State::unload_world() {
     counted_ms = -1;
     issued = created = 0;
     trigger_calls.clear();
+    std::vector<std::string>().swap(path_lists);
     prototypes.clear();
     person_shape.reset();
     vehicle_shape.reset();
@@ -1696,10 +1709,11 @@ void Session::State::register_host() {
     game_object = host.add_class("GameObject", "Actor");
     person = host.add_class("Person", "GameObject");
     vehicle = host.add_class("Vehicle", "GameObject");
-    // Types without functions, so that a script declaring them loads (mission 01's fields).
-    host.add_class("Path");
-    // Missions 6, 9, 10, 15, 19 and the tutorial declare fields of it; this world has no open
-    // houses, so it has no functions.
+    // A path of the map as mission 01 keeps its workers' escape paths, from a PathList.
+    path_class = host.add_class("Path");
+    path_list = host.add_class("PathList");
+    // A type without functions, so that a script declaring it loads: missions 6, 9, 10, 15, 19
+    // and the tutorial declare fields of it. This world has no open houses.
     host.add_class("OpenHouse");
     object_list = host.add_class("GameObjectList");
     // Scripts reach virtual objects as Actors from an ActorList. No script names VirtualObject.
@@ -1796,6 +1810,8 @@ void Session::State::register_host() {
         if (handle.type == object_list) return handle.index < object_lists.size() && handle.generation == part_generation();
         if (handle.type == fire_object) return handle.index < fire_refs.size() && handle.generation == part_generation() && fire_alive(world, fire_refs[handle.index]);
         if (handle.type == fire_object_list) return handle.index < fire_lists.size() && handle.generation == part_generation();
+        if (handle.type == path_class) return world.navigation && handle.index < world.navigation->paths.size() && handle.generation == part_generation();
+        if (handle.type == path_list) return handle.index < path_lists.size() && handle.generation == part_generation();
         const Entity entity = entity_of(handle);
         return alive(world, entity) && type_of(kind(entity)) == handle.type;
     };
@@ -3062,6 +3078,51 @@ void Session::State::register_host() {
     });
     add("bool Mission::TimerIsStarted(const char*)", [this](HostCall& call) -> Value { return std::ranges::contains(world.timers, call.text(0), &Timer::name); });
 
+    // Paths by name, compared without case, in the map's order. Mission 01 keeps its workers'
+    // escape paths so and keeps them from deleting the workers at their ends.
+    add("PathList(const char*)", [this](HostCall& call) -> Value {
+        const std::string name = lower(call.text(0));
+        auto found = std::ranges::find(path_lists, name);
+        if (found == path_lists.end()) found = path_lists.insert(path_lists.end(), name);
+        const auto index = static_cast<std::uint32_t>(found - path_lists.begin());
+        return script::Object{path_list, Handle{path_list, index, part_generation()}};
+    });
+    const auto paths_in = [this](const HostCall& call) {
+        const Handle handle = std::get<script::Object>(call.self).handle;
+        return handle.type == 0 ? std::vector<std::uint32_t>{} : paths_named(path_lists.at(handle.index));
+    };
+    add("int PathList::GetNumPaths()", [paths_in](HostCall& call) -> Value { return static_cast<std::int32_t>(paths_in(call).size()); });
+    add("Path* PathList::GetPath(int)", [this, paths_in](HostCall& call) -> Value {
+        const std::vector<std::uint32_t> paths = paths_in(call);
+        const std::int32_t i = call.integer(0);
+        if (i < 0 || static_cast<std::size_t>(i) >= paths.size()) throw HostError("path " + std::to_string(i) + " of a list of " + std::to_string(paths.size()));
+        return script::Object{path_class, Handle{path_class, paths[static_cast<std::size_t>(i)], part_generation()}};
+    });
+    add("void Path::SetOnFinishDeleteObject(bool)", [this](HostCall& call) -> Value {
+        const Handle handle = std::get<script::Object>(call.self).handle;
+        if (handle.type == 0) throw HostError("the path is null");
+        set_path_deletes(world, handle.index, call.boolean(0));
+        return {};
+    });
+    // Fleeing along a path of the map (set_fleeing states the rules).
+    add("void Person::SetEscapePath(const char*)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the person");
+        if (kind(entity) != Kind::person) throw HostError(label(world, entity) + " is not a person");
+        const std::vector<std::uint32_t> paths = paths_named(lower(call.text(0)));
+        if (paths.empty()) throw HostError("no path is named '" + std::string(call.text(0)) + "'");
+        set_escape_path(world, entity, paths[0]);
+        return {};
+    });
+    add("void Person::SetFleeing(bool)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the person");
+        if (kind(entity) != Kind::person) throw HostError(label(world, entity) + " is not a person");
+        set_fleeing(world, entity, call.boolean(0));
+        return {};
+    });
+    add("void GameObject::SetHighlighted(bool)", [this](HostCall& call) -> Value {
+        set_highlighted(world, placed_at(std::get<script::Object>(call.self).handle, "the object"), call.boolean(0));
+        return {};
+    });
     // Pulling (World's pull). A person takes hold of an object that is no person or vehicle, as
     // Data's Pull walks it beside one first; StopPull lets go.
     add("void GameObject::PushActionPull(int, Actor*)", [this](HostCall& call) -> Value {
@@ -3683,7 +3744,8 @@ std::string Session::State::target(const Handle& handle) const {
     if (handle.type == mission_script) return "mission " + std::to_string(handle.index);
     if (handle.type == virtual_object) return "area " + std::to_string(handle.index);
     if (handle.type == trigger_actor) return "trigger " + std::to_string(handle.index);
-    if (handle.type == path_actor) return "path " + std::to_string(handle.index);
+    if (handle.type == path_actor || handle.type == path_class) return "path " + std::to_string(handle.index);
+    if (handle.type == path_list) return "path list '" + path_lists[handle.index] + "'";
     if (handle.type == actor_list) return "actor list '" + actor_lists[handle.index] + "'";
     if (handle.type == fire_object_list) return "fire object list '" + fire_lists[handle.index] + "'";
     if (handle.type == fire_object) {
@@ -3742,6 +3804,7 @@ std::string Session::capture() const {
         if (identity.mover) out += " class " + std::to_string(static_cast<int>(*identity.mover));
         if (registry.all_of<Selectable>(entity)) out += " selectable";
         if (registry.all_of<Hidden>(entity)) out += " hidden";
+        if (registry.all_of<Highlighted>(entity)) out += " highlighted";
         if (const auto* traits = registry.try_get<Traits>(entity); traits && traits->role >= 0) out += " role " + std::to_string(traits->role);
         if (const auto* traits = registry.try_get<Traits>(entity); traits && traits->tool != Tool::none) out += " tool " + std::to_string(static_cast<int>(traits->tool));
         if (const auto* traits = registry.try_get<Traits>(entity)) {
@@ -3757,6 +3820,7 @@ std::string Session::capture() const {
         if (const auto* hose = registry.try_get<Hose>(entity)) out += " hose " + std::to_string(hose->id) + " to " + spawn_of(hose->other);
         if (const auto* blocking = registry.try_get<Blocking>(entity)) out += " lies on " + spawn_of(blocking->person);
         if (const auto* pulling = registry.try_get<Pulling>(entity)) out += " pulls " + spawn_of(pulling->object);
+        if (const auto* escape = registry.try_get<EscapePath>(entity)) out += " escape path '" + world.navigation->paths[escape->path].name + "'" + (escape->fleeing ? " fleeing" : "");
         const auto* cabin = registry.try_get<Cabin>(entity);
         if (cabin && cabin->set) out += " seats " + std::to_string(cabin->passenger_seats) + " " + std::to_string(cabin->transport_seats);
         if (cabin && (cabin->destroyed || cabin->energy != cabin->max_energy)) out += " energy " + bits(cabin->energy) + " max " + bits(cabin->max_energy) + (cabin->destroyed ? " destroyed" : "");
@@ -3869,6 +3933,7 @@ std::string Session::capture() const {
     if (level.cutscene) out += "cutscene running\n";
     if (level.rain != 0 || !level.rain_visible) out += "rain " + bits(level.rain) + (level.rain_visible ? " shown\n" : " hidden\n");
     if (level.update_on_pause) out += "mission updates on pause\n";
+    for (const auto& [path, deletes] : level.path_deletes) out += "path " + std::to_string(path) + (deletes ? " deletes at end\n" : " keeps at end\n");
     for (std::size_t i = 0; i < level.injuries.size(); ++i) {
         if (level.injuries[i] != 0 || level.deaths[i] != 0) out += "harm role " + std::to_string(i) + " injuries " + std::to_string(level.injuries[i]) + " deaths " + std::to_string(level.deaths[i]) + "\n";
     }

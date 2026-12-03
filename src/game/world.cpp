@@ -35,9 +35,12 @@ void touch(World& world, Entity entity) {
     if (const auto* hose = registry.try_get<Hose>(entity)) saved.hose = *hose;
     saved.hidden = registry.all_of<Hidden>(entity);
     if (const auto* faces = registry.try_get<Faces>(entity)) saved.faces = *faces;
+    saved.highlighted = registry.all_of<Highlighted>(entity);
     if (const auto* blocking = registry.try_get<Blocking>(entity)) saved.blocking = *blocking;
     if (const auto* pulling = registry.try_get<Pulling>(entity)) saved.pulling = *pulling;
     if (const auto* pulled = registry.try_get<Pulled>(entity)) saved.pulled = *pulled;
+    if (const auto* escape = registry.try_get<EscapePath>(entity)) saved.escape = *escape;
+    if (const auto* path = registry.try_get<PathFollow>(entity)) saved.path = *path;
     world.journal->entities.emplace(entity, std::move(saved));
 }
 
@@ -421,8 +424,9 @@ void follow(World& world, Entity entity, PathFollow& following, bool& tried) {
     if (clear) wait_or_go(world, entity, *clear);
     const bool ended = walked.ended;
     if (!ended) return;
-    note(world, "path end " + label(world, entity) + " '" + line.name + "'" + (line.delete_at_end ? "" : ": stops"));
-    if (line.delete_at_end) remove_object(world, entity);
+    const bool deletes = path_deletes(world, following.path);
+    note(world, "path end " + label(world, entity) + " '" + line.name + "'" + (deletes ? "" : ": stops"));
+    if (deletes) remove_object(world, entity);
     else world.registry.remove<PathFollow>(entity);
 }
 
@@ -1509,6 +1513,55 @@ bool lies_on(const World& world, Entity object) {
     return blocking && alive(world, blocking->person);
 }
 
+void set_highlighted(World& world, Entity entity, bool highlighted) {
+    if (world.registry.all_of<Highlighted>(entity) == highlighted) return;
+    touch(world, entity);
+    changed(world);
+    if (highlighted) world.registry.emplace<Highlighted>(entity);
+    else world.registry.remove<Highlighted>(entity);
+    note(world, std::string(highlighted ? "highlight " : "take the highlight off ") + label(world, entity));
+}
+
+void set_escape_path(World& world, Entity person, std::uint32_t path) {
+    touch(world, person);
+    changed(world);
+    EscapePath& escape = world.registry.get_or_emplace<EscapePath>(person);
+    escape.path = path;
+    note(world, "escape path of " + label(world, person) + " '" + world.navigation->paths[path].name + "'");
+}
+
+void set_fleeing(World& world, Entity person, bool fleeing) {
+    EscapePath* escape = world.registry.try_get<EscapePath>(person);
+    if (!escape) {
+        note(world, std::string(fleeing ? "flee " : "stop fleeing ") + label(world, person) + ": it has no escape path");
+        return;
+    }
+    touch(world, person);
+    changed(world);
+    escape = &world.registry.get<EscapePath>(person);
+    escape->fleeing = fleeing;
+    const std::uint32_t path = escape->path;
+    if (!fleeing) {
+        if (const PathFollow* following = world.registry.try_get<PathFollow>(person); following && following->path == path) world.registry.remove<PathFollow>(person);
+        note(world, "stop fleeing " + label(world, person) + " at " + text(world.registry.get<Position>(person).value));
+        return;
+    }
+    clear_actions(world, person);
+    world.registry.emplace_or_replace<PathFollow>(person, join_path(*world.navigation, path, false, world.registry.get<Position>(person).value));
+    note(world, "flee " + label(world, person) + " along '" + world.navigation->paths[path].name + "' from " + text(world.registry.get<Position>(person).value));
+}
+
+bool path_deletes(const World& world, std::uint32_t path) {
+    const auto set = world.level.path_deletes.find(path);
+    return set != world.level.path_deletes.end() ? set->second : world.navigation->paths[path].delete_at_end;
+}
+
+void set_path_deletes(World& world, std::uint32_t path, bool deletes) {
+    touch_level(world);
+    world.level.path_deletes[path] = deletes;
+    note(world, "path '" + world.navigation->paths[path].name + "' " + (deletes ? "deletes" : "keeps") + " what reaches its end");
+}
+
 void count_harm(World& world, Entity person, bool death) {
     touch_level(world);
     const std::int32_t role = world.registry.get<Traits>(person).role;
@@ -2161,12 +2214,18 @@ std::size_t rollback(World& world) {
         else registry.remove<Hidden>(entity);
         if (saved.faces) registry.emplace_or_replace<Faces>(entity, *saved.faces);
         else registry.remove<Faces>(entity);
+        if (saved.highlighted) registry.emplace_or_replace<Highlighted>(entity);
+        else registry.remove<Highlighted>(entity);
         if (saved.blocking) registry.emplace_or_replace<Blocking>(entity, *saved.blocking);
         else registry.remove<Blocking>(entity);
         if (saved.pulling) registry.emplace_or_replace<Pulling>(entity, *saved.pulling);
         else registry.remove<Pulling>(entity);
         if (saved.pulled) registry.emplace_or_replace<Pulled>(entity, *saved.pulled);
         else registry.remove<Pulled>(entity);
+        if (saved.escape) registry.emplace_or_replace<EscapePath>(entity, *saved.escape);
+        else registry.remove<EscapePath>(entity);
+        if (saved.path) registry.emplace_or_replace<PathFollow>(entity, *saved.path);
+        else registry.remove<PathFollow>(entity);
         // A body goes back with its object, as SetPosition or getting out moved it.
         if (world.collision && registry.all_of<Body>(entity)) carry(world, entity);
     }
