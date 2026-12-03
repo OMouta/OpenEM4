@@ -499,9 +499,9 @@ struct Session::State {
     std::vector<FireRef> fire_refs;
     std::map<std::tuple<std::uint64_t, std::uint32_t, bool>, std::uint32_t> fire_ref_index;
     std::vector<std::string> fire_lists;  // Lower case.
-    // A path as scripts hold it, whose handle indexes the navigation's paths, and lists of paths:
-    // a PathList's handle indexes path_lists.
-    TypeId path_class = 0, path_list = 0;
+    // A path as scripts hold it, whose handle indexes the navigation's paths, and lists of paths
+    // and vehicles: a PathList's handle indexes path_lists, a VehicleList's object_lists.
+    TypeId path_class = 0, path_list = 0, vehicle_list = 0;
     std::vector<std::string> path_lists;  // Lower case.
     // What the mission's OnPreAction, OnPostAction and OnAbortAction receive.
     TypeId action_callback = 0;
@@ -580,7 +580,8 @@ struct Session::State {
         if (handle.type == 0) throw HostError(std::string(what) + " is null");
         if (handle.type == command_script || handle.type == mission_script) throw HostError(std::string(what) + " is a script object, not a world object");
         if (handle.type == virtual_object || handle.type == trigger_actor || handle.type == path_actor || handle.type == actor_list || handle.type == person_list ||
-            handle.type == object_list || handle.type == fire_object || handle.type == fire_object_list || handle.type == path_class || handle.type == path_list) {
+            handle.type == object_list || handle.type == fire_object || handle.type == fire_object_list || handle.type == path_class || handle.type == path_list ||
+            handle.type == vehicle_list) {
             throw HostError(std::string(what) + " is not an object on the map");
         }
         return entity_of(handle);
@@ -1866,6 +1867,7 @@ void Session::State::register_host() {
     // A path of the map as mission 01 keeps its workers' escape paths, from a PathList.
     path_class = host.add_class("Path");
     path_list = host.add_class("PathList");
+    vehicle_list = host.add_class("VehicleList");
     // A type without functions, so that a script declaring it loads: missions 6, 9, 10, 15, 19
     // and the tutorial declare fields of it. This world has no open houses.
     host.add_class("OpenHouse");
@@ -1978,6 +1980,7 @@ void Session::State::register_host() {
         if (handle.type == fire_object_list) return handle.index < fire_lists.size() && handle.generation == part_generation();
         if (handle.type == path_class) return world.navigation && handle.index < world.navigation->paths.size() && handle.generation == part_generation();
         if (handle.type == path_list) return handle.index < path_lists.size() && handle.generation == part_generation();
+        if (handle.type == vehicle_list) return handle.index < object_lists.size() && handle.generation == part_generation();
         const Entity entity = entity_of(handle);
         return alive(world, entity) && type_of(kind(entity)) == handle.type;
     };
@@ -3244,6 +3247,89 @@ void Session::State::register_host() {
     });
     add("bool Mission::TimerIsStarted(const char*)", [this](HostCall& call) -> Value { return std::ranges::contains(world.timers, call.text(0), &Timer::name); });
 
+    // Objects by map ID and name. GetActor gives the object of the ID, or a null Actor for an ID
+    // no object has: mission 01 asks it for the IDs its action callbacks receive.
+    add("Actor Game::GetActor(int)", [this](HostCall& call) -> Value {
+        const std::int32_t id = call.integer(0);
+        for (const Entity entity : world.spawned) {
+            if (entity != floor && static_cast<std::int32_t>(world.registry.get<Identity>(entity).map_id) == id) return handle_of(entity);
+        }
+        return script::Object{actor, {}};
+    });
+    // Names compare without case, as everywhere in this world.
+    add("bool Actor::HasName(const char*)", [this](HostCall& call) -> Value {
+        return lower(world.registry.get<Identity>(placed_at(std::get<script::Object>(call.self).handle, "the object")).name) == lower(call.text(0));
+    });
+    // Idle is having no action queued (chosen without evidence, probe 39): a person following a
+    // path, as a placed civilian, is idle.
+    add("bool GameObject::IsIdle()", [this](HostCall& call) -> Value { return !world.registry.all_of<Actions>(self(call)); });
+    add("int GameObject::GetNumActions()", [this](HostCall& call) -> Value {
+        const Actions* actions = world.registry.try_get<Actions>(self(call));
+        return static_cast<std::int32_t>(actions ? actions->queue.size() : 0);
+    });
+
+    // Lists of persons and vehicles on the map, in spawn order, those in vehicles among them, as
+    // they were when asked for: persons of a name, compared without case; the squad members of
+    // the kinds person_type gives, firefighters being FIREFIGHTER, FIREFIGHTERMASK and
+    // FIREFIGHTERABC; and vehicles whose type, a VT_ value, lies between the two given, as
+    // mission 01 passes the same type twice. Which kinds the original counts as firefighters,
+    // and what VehicleList's two values are, is not established (probe 39).
+    add("PersonList(const char*)", [this](HostCall& call) -> Value {
+        const std::string name = lower(call.text(0));
+        std::vector<Entity> found;
+        for (const Entity entity : world.spawned) {
+            if (kind(entity) == Kind::person && lower(world.registry.get<Identity>(entity).name) == name) found.push_back(entity);
+        }
+        return list_of(found);
+    });
+    for (const auto& [signature, kinds] : {std::pair{"PersonList Game::GetFirefighters()", std::vector<std::string_view>{"PT_FIREFIGHTER_NORMAL", "PT_FIREFIGHTER_MASK", "PT_FIREFIGHTER_ABC"}},
+                                           std::pair{"PersonList Game::GetDoctors()", std::vector<std::string_view>{"PT_DOCTOR"}},
+                                           std::pair{"PersonList Game::GetParamedics()", std::vector<std::string_view>{"PT_PARAMEDIC"}}}) {
+        add(signature, [this, kinds](HostCall&) -> Value {
+            std::vector<Entity> found;
+            for (const Entity entity : world.spawned) {
+                if (kind(entity) == Kind::person && std::ranges::contains(kinds, person_types[static_cast<std::size_t>(person_type(entity))].second)) found.push_back(entity);
+            }
+            return list_of(found);
+        });
+    }
+    add("VehicleList(int, int)", [this](HostCall& call) -> Value {
+        const std::int32_t low = call.integer(0), high = call.integer(1);
+        std::vector<Entity> found;
+        for (const Entity entity : world.spawned) {
+            if (kind(entity) != Kind::vehicle) continue;
+            const std::optional<std::int32_t> type = prototype_of(world.registry.get<Identity>(entity).prototype).task_type;
+            if (type && *type >= low && *type <= high) found.push_back(entity);
+        }
+        const Value list = object_list_of(found);
+        return script::Object{vehicle_list, Handle{vehicle_list, std::get<script::Object>(list).handle.index, part_generation()}};
+    });
+    const auto vehicles_in = [this](const HostCall& call) -> const std::vector<Handle>& {
+        static const std::vector<Handle> none;
+        const Handle handle = std::get<script::Object>(call.self).handle;
+        return handle.type == 0 ? none : object_lists.at(handle.index);
+    };
+    add("int VehicleList::GetNumVehicles()", [vehicles_in](HostCall& call) -> Value { return static_cast<std::int32_t>(vehicles_in(call).size()); });
+    // A vehicle deleted since the list was made is a handle that fails when used.
+    add("Vehicle* VehicleList::GetVehicle(int)", [this, vehicles_in](HostCall& call) -> Value {
+        const std::vector<Handle>& vehicles = vehicles_in(call);
+        const std::int32_t i = call.integer(0);
+        if (i < 0 || static_cast<std::size_t>(i) >= vehicles.size()) throw HostError("vehicle " + std::to_string(i) + " of a list of " + std::to_string(vehicles.size()));
+        return script::Object{vehicle, vehicles[static_cast<std::size_t>(i)]};
+    });
+    // Whether a vehicle of the type stands on the map with no action queued and not destroyed
+    // (chosen without evidence, probe 39). Mission 01 passes 0 for the other two values, whose
+    // meaning is not known; any other value fails the call.
+    add("bool Game::ExistsFreeVehicle(int, int, int)", [this](HostCall& call) -> Value {
+        const std::int32_t type = call.integer(0);
+        if (call.integer(1) != 0 || call.integer(2) != 0) throw HostError("ExistsFreeVehicle with " + std::to_string(call.integer(1)) + ", " + std::to_string(call.integer(2)) + " is not implemented: what the values mean is not established");
+        return std::ranges::any_of(world.spawned, [&](Entity entity) {
+            if (kind(entity) != Kind::vehicle || world.registry.all_of<Actions>(entity)) return false;
+            const Cabin* cabin = world.registry.try_get<Cabin>(entity);
+            return cabin && !cabin->destroyed && prototype_of(world.registry.get<Identity>(entity).prototype).task_type == type;
+        });
+    });
+
     // Paths by name, compared without case, in the map's order. Mission 01 keeps its workers'
     // escape paths so and keeps them from deleting the workers at their ends.
     add("PathList(const char*)", [this](HostCall& call) -> Value {
@@ -3933,8 +4019,8 @@ std::string Session::State::target(const Handle& handle) const {
         if (ref.loose) return "map fire object " + std::to_string(ref.index);
         return "fire object " + std::to_string(ref.index) + " of spawn " + std::to_string(world.registry.get<Identity>(ref.entity).spawn);
     }
-    if (handle.type == person_list || handle.type == object_list) {
-        std::string list = handle.type == person_list ? "person list [" : "object list [";
+    if (handle.type == person_list || handle.type == object_list || handle.type == vehicle_list) {
+        std::string list = handle.type == person_list ? "person list [" : handle.type == object_list ? "object list [" : "vehicle list [";
         for (const Handle& member : (handle.type == person_list ? person_lists : object_lists)[handle.index]) list += (list.ends_with("[") ? "" : " ") + target(member);
         return list + "]";
     }
