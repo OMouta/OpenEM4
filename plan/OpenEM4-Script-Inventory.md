@@ -626,7 +626,7 @@ Run once in full. An earlier run gave the same lines for its first 9 s and then 
 - `OnTrigger` runs on every tick an object is inside, not once on entry: 1,710 calls for a vehicle standing inside for 80 s.
 - Nothing reports leaving. The calls stop.
 - `target_church`, whose map record has the Vehicles kind only, never reported a firefighter who walked 170 units into it. `Game::IsSquadInTrigger` was true while he and the RTW stood inside.
-- `move_plank`, with the Persons kind, reported a walking firefighter from 31 to 33 units outside its outline, and not at 38. The origin is not the point tested.
+- `move_plank`, with the Persons kind, reported a walking firefighter from 31 to 33 units outside its outline, and not at 38. The origin is not the point tested. It also reported, on every tick, a map person lying 38.9 units outside its north-east edge, which one radius for both does not explain.
 - The RTW was reported with its origin 83 units short of the edge and not at 120 on the way in, forwards. Reversing out it was still reported at 95 and not at 113.
 - `OnTrigger` runs before the tick's movement. It reports a position on the tick after the object reached it.
 - A vehicle created and set inside, a vehicle or person set inside by `SetPosition`, and a vehicle already inside when `Game::ActivateTrigger` ran were each reported from the next tick. While `Game::DeactivateTrigger` held, a vehicle driving in was not reported.

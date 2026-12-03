@@ -42,18 +42,18 @@ Partial evidence: [Windows reference machine, scenario definitions and first mis
 
 Probe run: [inventory section 8, first probe run](OpenEM4-Script-Inventory.md#first-probe-run). On 2 December 2026 the mod that `tools/probe/install.ps1` writes ran a mission that drives itself on m01 for 210 s on the reference executable, and logged 37,907 lines. It answers parts of probes 2, 5 to 12, 14 to 17, 22, 23, 25, 27, 30, 33, 34 and 37 and Probe A. It ran once, without tracing, so no box is ticked for it.
 
-The run contradicts these choices recorded under T06 to T08. The code has not changed yet.
+The run contradicted these choices recorded under T06 to T08. On 3 December 2026 the code changed to match all but the second, with tests in `tests/runtime.cpp` and `tests/game.cpp`. The statements under T06 to T08 still read as they did, and this list replaces them where they differ.
 
-- T06: a function that ends without `return` fails. The original gives 0 and logs nothing.
-- T06: `switch` and `==` on strings compare text. A `char[]` filled by `snprintf` did not match a literal of the same text.
-- T06: `IsValid` on a stale handle fails the call. The original gives false.
-- T06: timers due together fire in start order. They fired in the order of their names.
-- T06: `ACTION_REPLACEFIRST` aborts the running move. The move got `OnPostAction`, and the replacing action no `OnPreAction`.
-- T07: a command a script issues runs after the issuing callback. `Game::ExecuteCommand` ran `PushActions` inside the call, and only `PushActions`.
-- T07 and T08: a created object, person or vehicle stands at the origin. It stands at (-65500, 65500, -65500).
-- T07: a trigger tests an object's origin and reports its entry. `OnTrigger` runs on every tick the object is inside, a person is reported from about 32 units outside the outline and an RTW from about 100, and a trigger of the Vehicles kind did not report a person.
-- T08: `GetActors` returns only virtual objects. It also returned triggers, a path and an object.
-- T08: an arrest takes 3 s. It took 190 ms.
+- T06: a function that ends without `return` fails. The original gives 0 and logs nothing. It now gives the zero of its return type.
+- T06: `switch` and `==` on strings compare text. A `char[]` filled by `snprintf` did not match a literal of the same text. Not changed: the cause is not known, and the names the engine passes do match.
+- T06: `IsValid` on a stale handle fails the call. The original gives false, and so does the runtime now. Other calls on a stale handle still fail.
+- T06: timers due together fire in start order. They fired in the order of their names, as they do now.
+- T06: `ACTION_REPLACEFIRST` aborts the running move. The move got `OnPostAction`, and the replacing action no `OnPreAction`. The trace now shows the move finished as replaced and no start for what replaces it.
+- T07: a command a script issues runs after the issuing callback. `Game::ExecuteCommand` ran `PushActions` inside the call, and only `PushActions`. It now runs there, and an execute action runs its command inside the action. Commands from clicks and from `Session::issue` are as before.
+- T07 and T08: a created object, person or vehicle stands at the origin. It stands at (-65500, 65500, -65500), now here too.
+- T07: a trigger tests an object's origin and reports its entry. `OnTrigger` runs on every tick the object is inside, a person is reported from about 32 units outside the outline and an RTW from about 100, and a trigger of the Vehicles kind did not report a person. Now the trigger check runs before actions advance and calls `OnTrigger` on every tick of a stay, and the shape rule is the default. A vehicle is tested by its physics boxes, which reach 102.7 units ahead of the RTW's origin, inside the measured 94.8 to 113.4. A person is tested as a circle of radius 35, chosen from the measured 32.6 to 38.0. One case does not fit: the original also reports a person lying 38.9 units outside `move_plank`.
+- T08: `GetActors` returns only virtual objects. It also returned triggers, a path and an object. The list now holds every actor of the name. Calls other than `IsValid` and `GetType` on a trigger or a path from it fail.
+- T08: an arrest takes 3 s. It took 190 ms. It now takes 200 ms, and `IsCurrentAction` knows it as `EActionArrestPerson`.
 
 It agrees with the 50 ms tick and game speed as more ticks, `OnTimer`'s period argument, function scope and zero-initialized locals, the other four insertion modes, names compared without case, 1,000 as maximum life and health, a vehicle turning at once to face its way, and nothing reporting that an object left a trigger.
 

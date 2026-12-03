@@ -119,7 +119,7 @@ struct Door {
 
 struct Action {
     // execute, delete_owner, enter, leave, turn, equip, unequip, lift and load end as they start:
-    // execute issues its command, which runs with the commands of that tick boundary; delete_owner
+    // execute runs its command's PushActions and ends when that returns; delete_owner
     // deletes the object; enter seats it in a vehicle, leave puts it out of one, turn turns it to
     // face an object; equip takes a tool from a vehicle or object, unequip puts the tool away;
     // lift picks up a person and load puts the person held into a vehicle. heal treats a person
@@ -160,6 +160,9 @@ struct Action {
     // A return to base: a move to the vehicle's exit point, found when it starts, after which the
     // vehicle leaves the map.
     bool home = false;
+    // Pushed with ACTION_REPLACEFIRST in place of a running action: its start is not traced, as
+    // the original calls no OnPreAction for it.
+    bool quiet = false;
     bool started = false;
     std::int64_t started_ms = 0;
     Vec3 from{};  // Where a move started.
@@ -357,7 +360,7 @@ struct PathFollow {
 };
 
 // A trigger the map draws: an outline on the ground that reports the persons and vehicles
-// entering it to the mission (check_triggers states the test).
+// inside it to the mission, each tick (check_triggers states the test).
 struct Trigger {
     std::string name;
     std::vector<std::array<float, 2>> outline;  // x and y of each point, in the map's order.
@@ -377,13 +380,18 @@ struct Trigger {
 };
 // The kind bits of a trigger, the dialog's boxes in order.
 inline constexpr std::uint32_t trigger_objects = 1, trigger_vehicles = 2, trigger_persons = 4, trigger_by_name = 8, trigger_person_squads = 16, trigger_vehicle_squads = 32;
+// The radius of the circle a trigger tests a person by (in_trigger). The original reported a
+// firefighter walking into m01's move_plank with his origin 31.4 units outside its edge and not
+// at 38.0, and walking out still at 32.6 and not at 38.8 (inventory section 8, first probe run).
+// The middle of that bracket is chosen, for every person.
+inline constexpr float trigger_person_radius = 35;
 
 struct Timer {
     std::string name;
     std::int64_t due_ms = 0;
     std::int64_t period_ms = 0;  // The delay it was started with.
     bool repeat = false;
-    std::uint64_t order = 0;  // Start order, which decides between timers due at the same time.
+    std::uint64_t order = 0;  // Start order: one started while timers fire waits a step (fire_timer).
 };
 
 // An entity's components before a callback first changed it.
@@ -516,11 +524,12 @@ struct World {
     // A person's full life and health: the traits dialog's default and every uninjured placed
     // person's value; the maps store no maximum (chosen, probe 33).
     float max_life = 1000;
-    // How long an arrest takes before the officer leads the person away. Chosen without evidence
-    // (probe 34).
-    std::int64_t arrest_ms = 3000;
-    // Whether triggers test a mover's shape rather than its origin (in_trigger). Kept across loads.
-    bool trigger_shapes = false;
+    // How long an arrest takes before the officer leads the person away: 4 ticks, as the original
+    // took from the action's start to its end (inventory section 8, first probe run).
+    std::int64_t arrest_ms = 200;
+    // Whether triggers test a mover's shape rather than its origin (in_trigger), as the original
+    // does. Kept across loads.
+    bool trigger_shapes = true;
     // The materials of the roots' Specs/materials.xml, and their indices by lower-case name.
     std::vector<content::Material> materials;
     std::map<std::string, std::int32_t> material_names;
@@ -553,7 +562,7 @@ struct World {
     std::uint64_t topology = 0;
     // Computes a route from its query on a worker. Tests replace it to hold jobs back.
     std::function<Route(const RouteQuery&)> router = find_route;
-    // Issues the command of an execute action as it starts; the session sets it.
+    // Runs the command of an execute action as it starts; the session sets it.
     std::function<void(Entity owner, const Action& execute)> execute;
 };
 
@@ -585,14 +594,17 @@ std::string text(Vec3 position);
 void note(World& world, std::string_view line);
 
 // Queues an action as mode says. Removing a started action aborts it where the object stands;
-// inserting in front of one suspends it until it is first again.
+// inserting in front of one suspends it until it is first again. Replacing a started one ends it
+// as finished, not aborted, and the new action starts in its place untraced. An execute action
+// running its command stays through ACTION_NEWLIST. The last two are the original's.
 void push(World& world, Entity entity, Insert mode, Action action);
 // Starts the first action of each entity that has one waiting, in spawn order. A move asks for
 // its route; a move to a vehicle's door first finds its target with door_point, nearest the
 // mover, and a move of an occupant, or to a door of a vehicle deleted since, fails at once. An
 // execute, delete_owner, enter, leave or turn ends as it starts, and the next action starts after
-// it. An enter seats its person as a passenger unless seat_refusal refuses, the vehicle is moving,
-// or the person stands farther than enter_reach from every door point of the vehicle, each traced.
+// it; an execute runs its command in between, and the pass then runs again. An enter seats its
+// person as a passenger unless seat_refusal refuses, the vehicle is moving, or the person stands
+// farther than enter_reach from every door point of the vehicle, each traced.
 // A leave puts out an occupant (unseat) and does nothing but trace for anyone else. A turn faces
 // its object (Faces). The pass covers the entities alive when it begins; one deleted during it is
 // skipped.
@@ -726,8 +738,10 @@ bool enters_triggers(Kind kind);
 // 6's OnTrigger handles squads entering alarm_terrorists, which holds no kind; otherwise a vehicle
 // for Vehicles, or for Vehicle squads one of a squad vehicle type (a TaskType other than 0, 25,
 // 26 and 27), and a person for Persons, or for Person squads one whose role is ROLE_SQUAD; with By
-// name, only one named as its target, compared without case. Objects do not move, so Objects
-// reports nothing here (chosen, probe 17).
+// name, only one named as its target, compared without case. On the original m01's target_church,
+// of Vehicles alone, never reported a squad firefighter who walked into it, and move_plank, of
+// Persons, reported persons (inventory section 8, first probe run). Objects do not move, so
+// Objects reports nothing here (chosen, probe 17).
 bool reports(const World& world, const Trigger& trigger, Entity entity);
 // Switches the triggers of a name, compared without case, off or on, traced; returns how many.
 std::size_t set_trigger_active(World& world, std::string_view name, bool active);
@@ -737,24 +751,29 @@ std::size_t set_trigger_active(World& world, std::string_view name, bool active)
 enum class ContactAnswer : std::uint8_t { halt_continue, ignore_continue, halt_done };
 void answer_contact(World& world, Entity mover, Entity other, ContactAnswer answer);
 // Whether an object counts as inside a trigger. Its origin's z must lie between the trigger's bottom
-// and top. By default its origin is tested, as inside() does.
-// With World::trigger_shapes, on a map with a collision world, its body's shape seen from above
-// is: it is inside when that overlaps the outline, a cylinder by its circle and boxes by the hull
-// of their corners turned to the vehicle's facing. Neither rule looks at z. Which the original
-// uses is not known (probe 17); the origin is kept, and the shape is there to measure the
-// difference.
+// and top. With World::trigger_shapes, the default, on a map with a collision world, its shape
+// seen from above is tested: it is inside when that overlaps the outline. A person is a circle of
+// trigger_person_radius. A vehicle is the hull of the corners of each of its physics boxes turned
+// to its facing, or without boxes its body's circle. The original reported an RTW driving into
+// m01's target_church with its origin 82.8 units short of the edge and not at 119.9, and
+// reversing out, still facing in, at 94.8 and not at 113.4; the RTW's box reaches 102.7 units
+// ahead of its origin (inventory section 8, first probe run). One vehicle and one person were
+// measured, each across one edge; that the original tests these shapes is chosen.
+// Without trigger_shapes, or on a map without a collision world, the origin is tested, as
+// inside() does. Neither rule looks at z.
 bool in_trigger(const World& world, const Trigger& trigger, Entity entity);
 // Sets which rule in_trigger follows and finds again who is inside each trigger, as a load does:
-// nobody is reported entering or leaving.
+// nobody is traced entering or leaving.
 void set_trigger_shapes(World& world, bool shapes);
-// For each trigger in map order, then each person and vehicle in spawn order, compares where the
-// object stands with where it stood at the last check; a person inside a vehicle is inside no
-// trigger, so one that gets in leaves at the next check and one that gets out may enter (chosen
-// without evidence, probe 30). One that has come inside is traced and
-// passed to entered, which may run a callback; one that has gone out is traced. The pass covers
-// the entities alive when it begins: one deleted during it is skipped, one spawned during it
-// waits for the next check.
-void check_triggers(World& world, const std::function<void(const std::string& trigger, Entity entity)>& entered);
+// For each trigger in map order, then each person and vehicle in spawn order, passes one that
+// stands inside to report, which may run a callback: on every check, as the original calls
+// OnTrigger on every tick an object is inside and nothing when it leaves (inventory section 8,
+// first probe run). A trigger switched off passes no one. The trace gets a line when an object
+// has come inside since the last check and one when it has gone out. A person inside a vehicle
+// is inside no trigger, so one that gets in leaves at the next check and one that gets out may
+// enter (chosen without evidence, probe 30). The pass covers the entities alive when it begins:
+// one deleted during it is skipped, one spawned during it waits for the next check.
+void check_triggers(World& world, const std::function<void(const std::string& trigger, Entity entity)>& report);
 
 // Fire, in fire.cpp.
 //
@@ -892,9 +911,10 @@ std::vector<FireEvent> fire_step(World& world);
 void start_timer(World& world, std::string_view name, float seconds, bool repeat);
 void stop_timer(World& world, std::string_view name);
 // The next timer due by now among those started before the timer numbered started_before,
-// earliest first, then in start order. A repeating timer is due again one period later; a single
-// one is removed. Timers started while others fire wait for the next step, so a callback that
-// restarts its own timer cannot hold time still.
+// earliest first, then in the order of their names, as the original fires timers due together:
+// compared byte by byte, as case and locale were not observed. A repeating timer is due again one
+// period later; a single one is removed. Timers started while others fire wait for the next step,
+// so a callback that restarts its own timer cannot hold time still.
 std::optional<Timer> fire_timer(World& world, std::uint64_t started_before);
 
 // Inside a callback, keeps an entity's components as they were before the callback first changed

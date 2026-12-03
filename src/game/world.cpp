@@ -742,10 +742,17 @@ void push(World& world, Entity entity, Insert mode, Action action) {
         actions.pop_front();
     };
     switch (mode) {
-    case Insert::newlist:
-        while (!actions.empty()) remove_first();
+    case Insert::newlist: {
+        // A started execute action is running its command, and stays: on the original an
+        // ACTION_NEWLIST pushed from that command's PushActions left it in the list.
+        const std::size_t kept = !actions.empty() && actions.front().started && actions.front().type == Action::Type::execute ? 1 : 0;
+        while (actions.size() > kept) {
+            effects.push_back(removal(world, entity, actions[kept]));
+            actions.erase(actions.begin() + static_cast<std::ptrdiff_t>(kept));
+        }
         actions.push_back(action);
         break;
+    }
     case Insert::append: actions.push_back(action); break;
     case Insert::insert:
         if (!actions.empty() && actions.front().started) {
@@ -762,7 +769,21 @@ void push(World& world, Entity entity, Insert mode, Action action) {
         break;
     case Insert::insert_after_first: actions.insert(actions.begin() + static_cast<std::ptrdiff_t>(std::min<std::size_t>(1, actions.size())), action); break;
     case Insert::replace_first:
-        if (!actions.empty()) remove_first();
+        if (!actions.empty() && actions.front().started) {
+            // The original ends a running action inside the push as finished (OnPostAction, not
+            // OnAbortAction), and the new one is current at once with no OnPreAction: seen for a
+            // move replaced by a wait. The replaced action does not take the effect finishing
+            // has for an arrest, a use or a return to base, which was not observed.
+            const Action& running = actions.front();
+            const std::string line = "finish " + label(world, entity) + " action " + std::to_string(running.id);
+            effects.push_back((running.type == Action::Type::move ? line + " move at " + text(world.registry.get<Position>(entity).value)
+                                                                 : line + " " + type_names[static_cast<int>(running.type)]) +
+                              ": replaced");
+            actions.pop_front();
+            action.quiet = true;
+        } else if (!actions.empty()) {
+            remove_first();
+        }
         actions.push_front(action);
         break;
     }
@@ -1298,9 +1319,9 @@ std::string arrest_refusal(const World& world, Entity officer, const Action& act
     return {};
 }
 
-// An arrest runs World::arrest_ms, the person free meanwhile; at its end, if the person can
-// still be arrested, the officer leads it, and it is arrested from then on (chosen without
-// evidence, probe 34).
+// An arrest runs World::arrest_ms; at its end the officer leads the person, and it is arrested
+// from then on, as on the original (inventory section 8, first probe run). The person is free
+// meanwhile and is arrested only if it still can be (chosen without evidence, probe 34).
 void complete_arrest(World& world, Entity officer, const Action& action) {
     if (const std::string refused = arrest_refusal(world, officer, action); !refused.empty()) {
         note(world, "arrest " + action.object_label + " by " + label(world, officer) + " failed: " + refused);
@@ -1424,7 +1445,10 @@ void set_tool(World& world, Entity person, Tool tool, std::string_view how) {
     else note(world, "equip " + label(world, person) + " with " + tool_names[static_cast<int>(tool)] + " (" + std::string(how) + ")");
 }
 
-void settle(World& world) {
+namespace {
+// One pass of settle. Returns whether an execute action ran its command.
+bool settle_pass(World& world) {
+    bool executed = false;
     // Starting an action can delete its owner, so the pass runs over a copy of the list.
     const std::vector<Entity> pass = world.spawned;
     for (const Entity entity : pass) {
@@ -1435,6 +1459,7 @@ void settle(World& world) {
             action.started = true;
             action.started_ms = world.now_ms;
             action.from = world.registry.get<Position>(entity).value;
+            const bool quiet = std::exchange(action.quiet, false);
             const std::string who = label(world, entity) + " action " + std::to_string(action.id);
             const auto end = [&] {
                 Action done = std::move(action);
@@ -1464,13 +1489,32 @@ void settle(World& world) {
                     continue;
                 }
                 if (action.door) action.target = door_point(world, action.object, *action.door, action.from);
-                note(world, "start " + who + " move from " + text(action.from) + " to " + text(action.target));
+                if (!quiet) note(world, "start " + who + " move from " + text(action.from) + " to " + text(action.target));
                 action.next = 0;
                 action.requested = ask_route(world, entity, action);
                 break;
             }
-            note(world, "start " + who + " " + describe(action));
+            if (!quiet) note(world, "start " + who + " " + describe(action));
             if (action.type == Action::Type::wait) break;
+            if (action.type == Action::Type::execute) {
+                // Its command runs while it is the current action, and it ends when the command
+                // returns: the original calls OnPreAction, the command's PushActions and
+                // OnPostAction in one tick, the action still in the list meanwhile. The command
+                // may change or remove the queue, so it gets a copy.
+                if (!world.execute) throw std::logic_error("an execute action started in a world without a session to issue its command");
+                const Action running = action;
+                world.execute(entity, running);
+                executed = true;
+                if (!alive(world, entity)) break;
+                auto* left = world.registry.try_get<Actions>(entity);
+                if (!left) break;
+                const auto found = std::ranges::find(left->queue, running.id, &Action::id);
+                if (found == left->queue.end()) continue;
+                note(world, "finish " + who + " execute");
+                left->queue.erase(found);
+                if (left->queue.empty()) world.registry.erase<Actions>(entity);
+                continue;
+            }
             if (action.type == Action::Type::heal) {
                 if (start_treatment(world, entity, action)) break;
                 end();
@@ -1506,10 +1550,6 @@ void settle(World& world) {
             const Action done = end();
             switch (done.type) {
             case Action::Type::delete_owner: remove_object(world, entity); break;
-            case Action::Type::execute:
-                if (!world.execute) throw std::logic_error("an execute action started in a world without a session to issue its command");
-                world.execute(entity, done);
-                break;
             case Action::Type::enter: enter(world, entity, done); break;
             case Action::Type::leave:
                 if (world.registry.all_of<Inside>(entity)) unseat(world, entity, "action " + std::to_string(done.id));
@@ -1537,6 +1577,15 @@ void settle(World& world) {
             }
             if (done.type == Action::Type::delete_owner) break;
         }
+    }
+    return executed;
+}
+}
+
+void settle(World& world) {
+    // A command an execute action runs may push actions for objects its pass had gone by or
+    // that the command made, so the pass runs again after one.
+    while (settle_pass(world)) {
     }
 }
 
@@ -1829,7 +1878,8 @@ bool in_trigger(const World& world, const Trigger& trigger, Entity entity) {
     const BodyShape& shape = world.collision->shape_of(body->shape);
     const Point centre{position[0], position[1]};
     if (shape.boxes.empty()) {
-        const double radius2 = static_cast<double>(shape.radius) * shape.radius;
+        const double radius = world.registry.get<Identity>(entity).kind == Kind::person ? trigger_person_radius : shape.radius;
+        const double radius2 = radius * radius;
         for (std::size_t i = 0; i < corners; ++i) {
             if (distance2(centre, corner(i), corner(i + 1)) < radius2) return true;
         }
@@ -1878,7 +1928,7 @@ void set_trigger_shapes(World& world, bool shapes) {
     }
 }
 
-void check_triggers(World& world, const std::function<void(const std::string& trigger, Entity entity)>& entered) {
+void check_triggers(World& world, const std::function<void(const std::string& trigger, Entity entity)>& report) {
     // Callbacks can delete and spawn, so the pass runs over a copy of the list.
     const std::vector<Entity> pass = world.spawned;
     for (std::size_t t = 0; t < world.triggers.size(); ++t) {
@@ -1887,19 +1937,18 @@ void check_triggers(World& world, const std::function<void(const std::string& tr
             Trigger& trigger = world.triggers[t];
             const bool was = std::ranges::find(trigger.inside, entity) != trigger.inside.end();
             const bool is = !world.registry.all_of<Inside>(entity) && reports(world, trigger, entity) && in_trigger(world, trigger, entity);
-            if (is == was) continue;
-            if (was) {
-                std::erase(trigger.inside, entity);
-                note(world, "trigger '" + trigger.name + "': " + label(world, entity) + " left");
+            if (!is) {
+                if (was) {
+                    std::erase(trigger.inside, entity);
+                    note(world, "trigger '" + trigger.name + "': " + label(world, entity) + " left");
+                }
                 continue;
             }
-            insert_in_order(world.registry, trigger.inside, entity);
-            if (!trigger.active) {
-                note(world, "trigger '" + trigger.name + "': " + label(world, entity) + " entered while it is switched off");
-                continue;
+            if (!was) {
+                insert_in_order(world.registry, trigger.inside, entity);
+                note(world, "trigger '" + trigger.name + "': " + label(world, entity) + (trigger.active ? " entered" : " entered while it is switched off"));
             }
-            note(world, "trigger '" + trigger.name + "': " + label(world, entity) + " entered");
-            entered(std::string(trigger.name), entity);
+            if (trigger.active) report(std::string(trigger.name), entity);
         }
     }
 }
@@ -1932,7 +1981,7 @@ std::optional<Timer> fire_timer(World& world, std::uint64_t started_before) {
     auto due = world.timers.end();
     for (auto timer = world.timers.begin(); timer != world.timers.end(); ++timer) {
         if (timer->due_ms > world.now_ms || timer->order >= started_before) continue;
-        if (due == world.timers.end() || timer->due_ms < due->due_ms || (timer->due_ms == due->due_ms && timer->order < due->order)) due = timer;
+        if (due == world.timers.end() || timer->due_ms < due->due_ms || (timer->due_ms == due->due_ms && timer->name < due->name)) due = timer;
     }
     if (due == world.timers.end()) return std::nullopt;
     Timer fired = *due;
@@ -1971,8 +2020,8 @@ PathFollow join_path(const Navigation& navigation, std::uint32_t path, bool vehi
 }
 
 void begin(World& world) {
-    // No host function starts a callback from inside another: commands that scripts issue run
-    // later, with the commands of the tick boundary. So journals do not nest.
+    // No host function begins a callback from inside another: a command a script issues there
+    // runs as part of the callback issuing it, under its journal. So journals do not nest.
     if (world.journal) throw std::logic_error("a callback began while another's changes were being recorded");
     world.journal = Journal{.entities = {}, .timers = world.timers, .created = {}, .deleted = {}, .terrains = {}, .changes = 0};
 }

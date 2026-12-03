@@ -217,9 +217,10 @@ object Halve : CommandScript { Halve() { SetValidTargets(ACTOR_FLOOR); } void Pu
     CHECK(std::ranges::count_if(lines, [](const std::string& line) { return line.ends_with(": operator '/' on (Vector, int) is not registered"); }) == 1);
 }
 
-// What each insertion mode does to a queue holding a started move and two waits not started.
-// None of this is observed in the original yet (inventory section 8, probe 14).
-TEST_CASE("Each insertion mode changes a queue with a running move as its name says") {
+// What each insertion mode does to a queue holding a started move and two waits not started, as
+// the first probe run showed it on the original (inventory section 8). A start line stands for
+// OnPreAction, a finish for OnPostAction and an aborted removal for OnAbortAction.
+TEST_CASE("Each insertion mode changes a queue with a running move as the original does") {
     const Root root("openem4-game-modes");
     root.write("Game/Command/orders.script", orders);
     struct Case {
@@ -234,8 +235,8 @@ TEST_CASE("Each insertion mode changes a queue with a running move as its name s
         {"Insert", {"*4 wait", "1 move", "2 wait", "3 wait"}, {"suspend #101 'walker' action 1 at (50.00, 0.00, -782.00)", "return Insert::PushActions",
                                                               "start #101 'walker' action 4 wait 5.000 s"}},
         {"AfterFirst", {"*1 move", "4 wait", "2 wait", "3 wait"}, {"return AfterFirst::PushActions"}},
-        {"ReplaceFirst", {"*4 wait", "2 wait", "3 wait"}, {"remove #101 'walker' action 1 move: aborted at (50.00, 0.00, -782.00)", "return ReplaceFirst::PushActions",
-                                                          "start #101 'walker' action 4 wait 5.000 s"}},
+        // The move ends as finished, not aborted, and the wait is current without a start.
+        {"ReplaceFirst", {"*4 wait", "2 wait", "3 wait"}, {"finish #101 'walker' action 1 move at (50.00, 0.00, -782.00): replaced", "return ReplaceFirst::PushActions"}},
     };
     for (const Case& expected : cases) {
         INFO(expected.command);
@@ -268,6 +269,23 @@ TEST_CASE("Each insertion mode changes a queue with a running move as its name s
                 });
         REQUIRE(position(session, "walker") == game::Vec3{60, 0, -782});
     }
+    SECTION("a wait that replaced a running move finishes when its time has run, and the waits behind it start as usual") {
+        game::Session session({root.path}, yard(), "yard");
+        session.load_commands();
+        issue_now(session, "Errand", "walker", 0, 0);
+        session.run_until(500);
+        issue_now(session, "ReplaceFirst", "walker", 0, 0);
+        const std::size_t before = session.world().trace.size();
+        session.run_until(8500);
+        REQUIRE(lines_from(session.world(), before) == std::vector<std::string>{
+                    "5.500 finish #101 'walker' action 4 wait",
+                    "5.500 start #101 'walker' action 2 wait 1.000 s",
+                    "6.500 finish #101 'walker' action 2 wait",
+                    "6.500 start #101 'walker' action 3 wait 2.000 s",
+                    "8.500 finish #101 'walker' action 3 wait",
+                });
+        REQUIRE(position(session, "walker") == game::Vec3{50, 0, -782});
+    }
 }
 
 TEST_CASE("A move replaced before arrival stops where the unit stands, and the new one starts there") {
@@ -298,7 +316,9 @@ TEST_CASE("A move replaced before arrival stops where the unit stands, and the n
     REQUIRE(lines_from(session.world(), before) == expected);
 }
 
-TEST_CASE("Mission timers fire in due order, then start order, and a timer started while others fire waits a step") {
+// Timers due together fire in the order of their names, as on the original (inventory section 8,
+// first probe run), whichever started first.
+TEST_CASE("Mission timers fire in due order, then in the order of their names, and a timer started while others fire waits a step") {
     const Root root("openem4-game-timers");
     root.write("Game/Mission/story.script", R"(
 object Story : MissionScript
@@ -309,7 +329,7 @@ object Story : MissionScript
 	{
 		Mission::StartSingleTimer("Once", 1.5f);
 		Mission::StartIntervalTimer("Tick", 1.f);
-		Mission::StartSingleTimer("Same", 1.5f);
+		Mission::StartSingleTimer("Also", 1.5f);
 	}
 	void OnTimer(const char *timer, float time)
 	{
@@ -330,17 +350,18 @@ object Story : MissionScript
         "0.000 enter Story::Start() [load 1]",
         "0.000 timer start 'Once' single 1.500 s due 1.500",
         "0.000 timer start 'Tick' interval 1.000 s due 1.000",
-        "0.000 timer start 'Same' single 1.500 s due 1.500",
+        "0.000 timer start 'Also' single 1.500 s due 1.500",
         "0.000 return Story::Start",
         "1.000 timer fire 'Tick'",
         "1.000 enter Story::OnTimer('Tick', 1.000) [load 1]",
         "1.000 return Story::OnTimer",
+        // Also was started after Once and fires before it.
+        "1.500 timer fire 'Also'",
+        "1.500 enter Story::OnTimer('Also', 1.500) [load 1]",
+        "1.500 return Story::OnTimer",
         "1.500 timer fire 'Once'",
         "1.500 enter Story::OnTimer('Once', 1.500) [load 1]",
         "1.500 timer start 'Late' single 0.000 s due 1.500",
-        "1.500 return Story::OnTimer",
-        "1.500 timer fire 'Same'",
-        "1.500 enter Story::OnTimer('Same', 1.500) [load 1]",
         "1.500 return Story::OnTimer",
         "1.550 timer fire 'Late'",
         "1.550 enter Story::OnTimer('Late', 0.000) [load 1]",
@@ -1174,7 +1195,7 @@ std::string replaced(std::string text, std::string_view from, std::string_view t
 }
 }
 
-TEST_CASE("Scripts delete, create and command objects, and a command a script issues runs only its PushActions, after the callback issuing it") {
+TEST_CASE("Scripts delete, create and command objects, and a command a script issues runs only its PushActions, inside the call or action issuing it") {
     const Root root("openem4-game-rules");
     root.write("Game/Command/rules.script", rules);
     game::Session session({root.path}, yard(), "yard");
@@ -1195,23 +1216,23 @@ TEST_CASE("Scripts delete, create and command objects, and a command a script is
                 "0.000 start #101 'walker' action 1 wait 1.000 s",
                 "0.000 issue Send" + from + "#101 'walker' at #102 'van', which it does not hold",
                 "0.000 enter Send::PushActions(#101 'walker', #102 'van', 0) [load 1]",
-                "0.000 queue Rest for #102 'van' at #101 'walker' child 0",
-                "0.000 return Send::PushActions",
-                // Rest sets no valid targets and runs anyway: a script issued it.
+                // Rest sets no valid targets and runs anyway, inside the call: a script issued it.
                 "0.000 issue Rest" + from + "#102 'van' at #101 'walker' child 0 from a script, which it does not hold",
                 "0.000 enter Rest::PushActions(#102 'van', #101 'walker', 0) [load 1]",
                 "0.000 push #102 'van' action 4 wait 2.000 s newlist queue [4]",
                 "0.000 return Rest::PushActions",
+                "0.000 return Send::PushActions",
                 "0.000 start #102 'van' action 4 wait 2.000 s",
                 "1.000 finish #101 'walker' action 1 wait",
-                // The execute action ends as it starts, and the wait behind it starts at once.
+                // The command runs inside the execute action, which ends when it returns; the wait
+                // behind it starts at once.
                 "1.000 start #101 'walker' action 2 execute Take on #103 'crate' child 3 flag false",
-                "1.000 queue Take for #101 'walker' at #103 'crate' child 3",
-                "1.000 start #101 'walker' action 3 wait 1.000 s",
                 "1.000 issue Take" + from + "#101 'walker' at #103 'crate' child 3 from a script, which it does not hold",
                 "1.000 enter Take::PushActions(#101 'walker', #103 'crate', 3) [load 1]",
                 "1.000 delete #103 'crate'",
                 "1.000 return Take::PushActions",
+                "1.000 finish #101 'walker' action 2 execute",
+                "1.000 start #101 'walker' action 3 wait 1.000 s",
                 "2.000 finish #101 'walker' action 3 wait",
                 "2.000 finish #102 'van' action 4 wait",
             });
@@ -1235,7 +1256,8 @@ TEST_CASE("Scripts delete, create and command objects, and a command a script is
                 "remove #102 'van' action 7 wait: never started",
                 "issue Make" + from + "#101 'walker' at floor (0.00, 0.00, -782.00), which it does not hold",
                 "enter Make::PushActions(#101 'walker', floor (0.00, 0.00, -782.00), 0) [load 1]",
-                "create #104 'box' from mod:Prototypes/box.e4p at (0.00, 0.00, 0.00)",
+                // A created object stands where the original puts one (inventory section 8).
+                "create #104 'box' from mod:Prototypes/box.e4p at (-65500.00, 65500.00, -65500.00)",
                 "return Make::PushActions",
                 "issue Use" + from + "#101 'walker' at floor (0.00, 0.00, -782.00), which it does not hold",
                 "enter Use::PushActions(#101 'walker', floor (0.00, 0.00, -782.00), 0) [load 1]",
@@ -1253,6 +1275,77 @@ TEST_CASE("Scripts delete, create and command objects, and a command a script is
     REQUIRE(session.executed().at("void Game::ExecuteCommand(const char*, GameObject*, Actor*)") == 1);
     REQUIRE(session.executed().at("void Game::RemoveGameObject(GameObject*)") == 1);
     REQUIRE(session.executed().at("GameObject Game::CreateObject(const char*, const char*)") == 1);
+}
+
+// As the first probe run showed on the original (inventory section 8): Game::ExecuteCommand runs
+// the command's PushActions inside the call, also from another command's PushActions, the name
+// compared without case; an execute action runs it while it is the current action, which an
+// ACTION_NEWLIST pushed from there leaves in the list. CheckPossible and CheckTarget do not run.
+TEST_CASE("A command a script issues runs its PushActions alone, inside the call that issues it or the execute action that carries it") {
+    const Root root("openem4-game-issue");
+    root.write("Game/Command/issue.script", R"(
+object Inner : CommandScript
+{
+	bool CheckPossible(GameObject *Caller) { return false; }
+	bool CheckTarget(GameObject *Caller, Actor *Target, int childID) { return false; }
+	void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionWait(ACTION_NEWLIST, 1.f); }
+};
+object Outer : CommandScript
+{
+	Outer() { SetValidTargets(ACTOR_FLOOR); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Caller->PushActionMove(ACTION_NEWLIST, Vector(1000, 0, -782), false);
+		Game::ExecuteCommand("inner", Caller, Caller);
+		Caller->PushActionWait(ACTION_APPEND, 0.5f);
+	}
+};
+object Later : CommandScript
+{
+	Later() { SetValidTargets(ACTOR_FLOOR); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionExecuteCommand(ACTION_NEWLIST, "Inner", Caller, 7, false); }
+};
+)");
+    game::Session session({root.path}, yard(), "yard");
+    session.load_commands();
+    game::World& world = session.world();
+    const std::size_t before = world.trace.size();
+    const std::string from = " [load 1 mod:Scripts/Game/Command/issue.script from root 0] to #101 'walker' at ";
+    session.issue("Outer", "walker", 0, 0, 0);
+    session.issue("Later", "walker", 0, 0, 1500);
+    session.run_until(2500);
+    REQUIRE(lines_from(world, before) == std::vector<std::string>{
+                "0.000 issue Outer" + from + "floor (0.00, 0.00, -782.00), which it does not hold",
+                "0.000 enter Outer::PushActions(#101 'walker', floor (0.00, 0.00, -782.00), 0) [load 1]",
+                "0.000 push #101 'walker' action 1 move to (1000.00, 0.00, -782.00) flag false newlist queue [1]",
+                // The inner command's new list removes the move, and the outer's wait follows its wait.
+                "0.000 issue Inner" + from + "#101 'walker' child 0 from a script, which it does not hold",
+                "0.000 enter Inner::PushActions(#101 'walker', #101 'walker', 0) [load 1]",
+                "0.000 push #101 'walker' action 2 wait 1.000 s newlist queue [2]",
+                "0.000 remove #101 'walker' action 1 move: never started",
+                "0.000 return Inner::PushActions",
+                "0.000 push #101 'walker' action 3 wait 0.500 s append queue [2 3]",
+                "0.000 return Outer::PushActions",
+                "0.000 start #101 'walker' action 2 wait 1.000 s",
+                "1.000 finish #101 'walker' action 2 wait",
+                "1.000 start #101 'walker' action 3 wait 0.500 s",
+                "1.500 finish #101 'walker' action 3 wait",
+                "1.500 issue Later" + from + "floor (0.00, 0.00, -782.00), which it does not hold",
+                "1.500 enter Later::PushActions(#101 'walker', floor (0.00, 0.00, -782.00), 0) [load 1]",
+                "1.500 push #101 'walker' action 4 execute Inner on #101 'walker' child 7 flag false newlist queue [4]",
+                "1.500 return Later::PushActions",
+                // The execute action stays through the new list its command pushes, and ends in the
+                // tick it started.
+                "1.500 start #101 'walker' action 4 execute Inner on #101 'walker' child 7 flag false",
+                "1.500 issue Inner" + from + "#101 'walker' child 7 from a script, which it does not hold",
+                "1.500 enter Inner::PushActions(#101 'walker', #101 'walker', 7) [load 1]",
+                "1.500 push #101 'walker' action 5 wait 1.000 s newlist queue [*4 5]",
+                "1.500 return Inner::PushActions",
+                "1.500 finish #101 'walker' action 4 execute",
+                "1.500 start #101 'walker' action 5 wait 1.000 s",
+                "2.500 finish #101 'walker' action 5 wait",
+            });
+    REQUIRE_FALSE(session.failed());
 }
 
 TEST_CASE("A failed callback undoes the objects it deleted and created and the commands it issued, and the deleted come back under their handles") {
@@ -1286,10 +1379,14 @@ object Undone : CommandScript
     lines.erase(lines.begin() + 3);
     REQUIRE(std::vector(lines.begin() + 2, lines.end()) == std::vector<std::string>{
                 "delete #103 'crate'",
-                "create #104 'box' from mod:Prototypes/box.e4p at (0.00, 0.00, 0.00)",
-                "queue Rest for #101 'walker' at #101 'walker' child 0",
-                "push #101 'walker' action 1 delete owner append queue [1]",
-                "push #104 'box' action 2 wait 1.000 s newlist queue [2]",
+                "create #104 'box' from mod:Prototypes/box.e4p at (-65500.00, 65500.00, -65500.00)",
+                // The command issued ran inside the callback, and is undone with it.
+                "issue Rest [load 1 mod:Scripts/Game/Command/rules.script from root 0] to #101 'walker' at #101 'walker' child 0 from a script, which it does not hold",
+                "enter Rest::PushActions(#101 'walker', #101 'walker', 0) [load 1]",
+                "push #101 'walker' action 1 wait 2.000 s newlist queue [1]",
+                "return Rest::PushActions",
+                "push #101 'walker' action 2 delete owner append queue [1 2]",
+                "push #104 'box' action 3 wait 1.000 s newlist queue [3]",
                 // The crate's slot stays taken until the callback is kept, so the box took another.
                 "error mod:Scripts/Game/Command/rules.script:44:24: a GameObject handle (slot 3, generation 0) no longer names an object",
                 "error   in Undone::PushActions at mod:Scripts/Game/Command/rules.script:44:24",
@@ -1298,7 +1395,7 @@ object Undone : CommandScript
             });
     // As before the callback, but for the numbers it used, which are not used again, and the
     // script variable it wrote, which keeps a handle that now names nothing.
-    REQUIRE(session.capture() == replaced(replaced(capture, "next spawn 4 id 104 action 1", "next spawn 5 id 105 action 3"), "  gMade = GameObject null\n",
+    REQUIRE(session.capture() == replaced(replaced(capture, "next spawn 4 id 104 action 1", "next spawn 5 id 105 action 4"), "  gMade = GameObject null\n",
                                           "  gMade = GameObject stale\n"));
     REQUIRE(session.find_object("crate") == crate);
 
@@ -1307,8 +1404,49 @@ object Undone : CommandScript
     issue_now(session, "Use", "walker", 0, 0);
     issue_now(session, "UseMade", "walker", 0, 0);
     const std::vector<std::string> used = lines_from(world, again, false);
-    REQUIRE(used[2] == "push #103 'crate' action 3 wait 1.000 s append queue [3]");
+    REQUIRE(used[2] == "push #103 'crate' action 4 wait 1.000 s append queue [4]");
     REQUIRE(used[7] == "error mod:Scripts/Game/Command/rules.script:7:165: a GameObject handle (slot 4, generation 0) no longer names an object");
+}
+
+// Chosen: what the original does after an error in a command issued so was not observed.
+TEST_CASE("A failure in a command a script issues fails the callback issuing it, and both are undone") {
+    const Root root("openem4-game-issue-undo");
+    root.write("Game/Command/rules.script", std::string(rules) + R"(
+object Broken : CommandScript { void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionWait(ACTION_NEWLIST, 1.f); gKept->PushActionWait(ACTION_APPEND, 1.f); } };
+object Lead : CommandScript
+{
+	Lead() { SetValidTargets(ACTOR_FLOOR); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Caller->PushActionWait(ACTION_NEWLIST, 3.f);
+		Game::ExecuteCommand("Broken", Caller, Caller);
+		Caller->PushActionWait(ACTION_APPEND, 2.f);
+	}
+};
+)");
+    game::Session session({root.path}, yard(), "yard");
+    session.load_commands();
+    const std::size_t before = session.world().trace.size();
+    issue_now(session, "Lead", "walker", 0, 0);
+    const std::vector<std::string> lines = lines_from(session.world(), before, false);
+    REQUIRE(std::vector(lines.begin() + 2, lines.end()) == std::vector<std::string>{
+                "push #101 'walker' action 1 wait 3.000 s newlist queue [1]",
+                "issue Broken [load 1 mod:Scripts/Game/Command/rules.script from root 0] to #101 'walker' at #101 'walker' child 0 from a script, which it does not hold",
+                "enter Broken::PushActions(#101 'walker', #101 'walker', 0) [load 1]",
+                "push #101 'walker' action 2 wait 1.000 s newlist queue [2]",
+                "remove #101 'walker' action 1 wait: never started",
+                "error mod:Scripts/Game/Command/rules.script:34:166: the object is null in 'GameObject::PushActionWait'",
+                "error   in Broken::PushActions at mod:Scripts/Game/Command/rules.script:34:166",
+                "error   in (host) at mod:Scripts/Game/Command/rules.script:34:38",
+                "error   in Lead::PushActions at mod:Scripts/Game/Command/rules.script:41:23",
+                "error   in (host) at mod:Scripts/Game/Command/rules.script:38:7",
+                "rollback 2 changes",
+            });
+    REQUIRE(queue(session, "walker").empty());
+    REQUIRE(session.failed());
+    // The run goes on: the next command runs.
+    issue_now(session, "Leave", "walker", 0, 0);
+    REQUIRE(queue(session, "walker") == std::vector<std::string>{"*3 wait", "4 wait", "5 wait"});
 }
 
 TEST_CASE("Scripts issue at most 1,024 commands and create at most 1,024 objects at one tick boundary") {
@@ -1319,28 +1457,40 @@ object Begin : CommandScript { Begin() { SetValidTargets(ACTOR_FLOOR); } void Pu
 object Spread : CommandScript { Spread() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { int i; for (i = 0; i < 1025; i++) Caller->PushActionExecuteCommand(ACTION_APPEND, "Idle", Caller, i, false); } };
 object Idle : CommandScript { };
 object Flood : CommandScript { Flood() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { int i; for (i = 0; i < 2000; i++) Game::CreateObject("mod:Prototypes/box.e4p", "box"); } };
+object Volley : CommandScript { Volley() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { int i; for (i = 0; i < 1025; i++) Game::ExecuteCommand("Idle", Caller, Caller); } };
 )");
     game::Session session({root.path}, yard(), "yard");
     session.load_commands();
     game::World& world = session.world();
 
-    SECTION("a command that issues itself runs 1,024 times at a boundary, then fails") {
+    SECTION("a callback that issues past the bound fails, at each boundary anew") {
         for (const std::int64_t at : {0, 50}) {
             const std::size_t before = world.trace.size();
-            session.issue("Begin", "walker", 0, 0, at);
+            session.issue("Volley", "walker", 0, 0, at);
             session.run_until(at);
             const std::vector<std::string> lines = lines_from(world, before, false);
-            CHECK(count_lines(lines, "enter Echo::PushActions") == 1024);
+            CHECK(count_lines(lines, "issue Idle") == 1024);
             CHECK(count_lines(lines, "error ") == 3);
-            CHECK(lines[lines.size() - 4] == "error mod:Scripts/Game/Command/bounds.script:2:118: more than 1024 commands issued by scripts at one tick boundary in 'Game::ExecuteCommand'");
+            CHECK(lines[lines.size() - 4].ends_with(": more than 1024 commands issued by scripts at one tick boundary in 'Game::ExecuteCommand'"));
             CHECK(lines.back() == "rollback 0 changes");
         }
+    }
+    // Each runs inside the one before, so the runtime's limit on nested script calls ends it.
+    SECTION("a command that issues itself fails the callback that began it") {
+        const std::size_t before = world.trace.size();
+        issue_now(session, "Begin", "walker", 0, 0);
+        const std::vector<std::string> lines = lines_from(world, before, false);
+        CHECK(count_lines(lines, "enter Echo::PushActions") == 64);
+        CHECK(count_lines(lines, "return Echo::PushActions") == 0);
+        CHECK(count_lines(lines, ": script calls nest more than 64 deep") == 1);
+        CHECK(lines.back() == "rollback 0 changes");
+        CHECK(session.failed());
     }
     SECTION("an execute action past the bound ends without its command") {
         const std::size_t before = world.trace.size();
         issue_now(session, "Spread", "walker", 0, 0);
         const std::vector<std::string> lines = lines_from(world, before, false);
-        CHECK(count_lines(lines, "queue Idle for") == 1024);
+        CHECK(count_lines(lines, "finish #101 'walker' action ") == 1025);
         CHECK(count_lines(lines, "issue Idle") == 1024);
         CHECK(std::ranges::count(lines, std::string("error #101 'walker' action 1025: more than 1024 commands issued by scripts at one tick boundary")) == 1);
         CHECK(session.failed());
@@ -1374,9 +1524,9 @@ TEST_CASE("An execute action whose target is deleted while it waits issues its c
                 "0.500 return Take::PushActions",
                 "1.000 finish #101 'walker' action 1 wait",
                 "1.000 start #101 'walker' action 2 execute Take on #103 'crate' child 3 flag false",
-                "1.000 queue Take for #101 'walker' at #103 'crate' child 3",
-                "1.000 start #101 'walker' action 3 wait 1.000 s",
                 "1.000 issue Take to #101 'walker': its target #103 'crate' was deleted before the command ran",
+                "1.000 finish #101 'walker' action 2 execute",
+                "1.000 start #101 'walker' action 3 wait 1.000 s",
                 "2.000 finish #101 'walker' action 3 wait",
             });
 }
@@ -1419,17 +1569,23 @@ TEST_CASE("A point on a trigger's left or lower edge is inside it, and one on it
     CHECK_FALSE(game::inside(outline({}), {0, 0, 0}));
 }
 
-TEST_CASE("Triggers report persons and vehicles that come inside to the mission, after actions advance and before timers fire") {
+TEST_CASE("Triggers report the persons and vehicles inside them to the mission on every tick, before actions advance and timers fire") {
     const Root root("openem4-game-triggers");
     root.write("Game/Command/orders.script", orders);
     root.write("Game/Mission/watch.script", R"(
+float gTriggerX;
+float gTimerX;
 object Watch : MissionScript
 {
-	int mEntries;
-	Watch() { mEntries = 0; }
-	void Start() { Mission::StartSingleTimer("Late", 1.f); }
-	void OnTrigger(const char *trigger, Actor *collider) { mEntries++; }
-	void OnTimer(const char *timer, float time) {}
+	int mCalls;
+	Watch() { mCalls = 0; }
+	void Start() { Mission::StartSingleTimer("Late", 1.5f); }
+	void OnTrigger(const char *trigger, Actor *collider)
+	{
+		mCalls++;
+		if (trigger == "gate") { Vector at = collider->GetPosition(); gTriggerX = at.x; }
+	}
+	void OnTimer(const char *timer, float time) { GameObjectList walkers("walker"); Vector at = walkers.GetObject(0)->GetPosition(); gTimerX = at.x; }
 };
 )");
     content::E4mMap map = yard();
@@ -1445,16 +1601,19 @@ object Watch : MissionScript
     const std::size_t before = world.trace.size();
     issue_now(session, "Walk", "walker", 300, 0);
     session.issue("Walk", "van", 1000, 500, 1000);
+    session.run_until(1500);
+    // In the tick of 1.5 s OnTrigger read the walker at x = 145, where the tick before left it;
+    // then it walked, and the timer of that tick read it at 150.
+    const std::string midway = session.capture();
+    CHECK(midway.find("  gTriggerX = float 43110000\n") != std::string::npos);
+    CHECK(midway.find("  gTimerX = float 43160000\n") != std::string::npos);
     session.run_until(3000);
     const std::vector<std::string> lines = lines_from(world, before);
     REQUIRE(std::vector(lines.begin() + 7, lines.end()) == std::vector<std::string>{
-                // At 1 s the walker stands at x = 100, on the gate's left edge: inside.
-                "1.000 trigger 'gate': #101 'walker' entered",
-                "1.000 enter Watch::OnTrigger('gate', #101 'walker') [load 2]",
-                "1.000 return Watch::OnTrigger",
-                "1.000 timer fire 'Late'",
-                "1.000 enter Watch::OnTimer('Late', 1.000) [load 2]",
-                "1.000 return Watch::OnTimer",
+                // The van stands in the lot from the start and is reported from the first tick.
+                // Of a stay's calls the trace keeps the first, the others tracing the same.
+                "0.050 enter Watch::OnTrigger('lot', #102 'van') [load 2]",
+                "0.050 return Watch::OnTrigger",
                 "1.000 issue Walk [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #102 'van' at floor (1000.00, 500.00, -782.00)",
                 "1.000 enter Walk::CheckTarget(#102 'van', floor (1000.00, 500.00, -782.00), 0) [load 1]",
                 "1.000 return Walk::CheckTarget = true",
@@ -1462,11 +1621,19 @@ object Watch : MissionScript
                 "1.000 push #102 'van' action 2 move to (1000.00, 500.00, -782.00) flag true newlist queue [2]",
                 "1.000 return Walk::PushActions",
                 "1.000 start #102 'van' action 2 move from (500.00, 500.00, -782.00) to (1000.00, 500.00, -782.00)",
-                // The van reaches x = 600, the lot's right edge, after 100 units at 400 a second.
-                // Leaving calls nothing.
-                "1.250 trigger 'lot': #102 'van' left",
-                // At 2 s the walker stands at x = 200, on the gate's right edge: outside.
-                "2.000 trigger 'gate': #101 'walker' left",
+                // At 1 s the walker reached x = 100, the gate's left edge: inside, and reported
+                // in the next tick.
+                "1.050 trigger 'gate': #101 'walker' entered",
+                "1.050 enter Watch::OnTrigger('gate', #101 'walker') [load 2]",
+                "1.050 return Watch::OnTrigger",
+                // The van reached x = 600, the lot's right edge, at 1.25 s, after 100 units at 400 a
+                // second. Leaving calls nothing.
+                "1.300 trigger 'lot': #102 'van' left",
+                "1.500 timer fire 'Late'",
+                "1.500 enter Watch::OnTimer('Late', 1.500) [load 2]",
+                "1.500 return Watch::OnTimer",
+                // At 2 s the walker reached x = 200, the gate's right edge: outside.
+                "2.050 trigger 'gate': #101 'walker' left",
                 "2.250 finish #102 'van' action 2 move at (1000.00, 500.00, -782.00)",
                 "3.000 finish #101 'walker' action 1 move at (300.00, 0.00, -782.00)",
             });
@@ -1474,7 +1641,10 @@ object Watch : MissionScript
     CHECK(count_lines(world.trace, "not called by this world") == 0);
     const std::string capture = session.capture();
     CHECK(capture.find("trigger 0 'gate' inside\ntrigger 1 'lot' inside\n") != std::string::npos);
-    CHECK(capture.find("  Watch = {int 1; base mission 0}\n") != std::string::npos);
+    // One call for each tick inside: 25 for the van, from 0.05 to 1.25 s, and 20 for the walker,
+    // from 1.05 to 2 s, the last where it stood at 1.95 s, at x = 195. None after either left.
+    CHECK(capture.find("  Watch = {int 45; base mission 0}\n") != std::string::npos);
+    CHECK(capture.find("  gTriggerX = float 43430000\n") != std::string::npos);
 }
 
 namespace {
@@ -1735,8 +1905,9 @@ TEST_CASE("Loading and playing a world that unloads during a callback 20 times l
 
 // Three units ordered at one tick to take one crate: the two that reach it in the same tick take
 // it in spawn order and the second finds it gone, as does the third later. A player's command and
-// a command a trigger's callback issues reach one unit at one tick: the script's runs after. A
-// unit deleted at a tick is not the target or caller of a command at that tick.
+// a command a trigger's callback issues reach one unit at one tick: the script's runs inside the
+// callback, the player's after it. A unit deleted at a tick is not the target or caller of a
+// command at that tick.
 TEST_CASE("Units ordered at one tick onto one target, a player's and a script's command for one unit at one tick, and a unit deleted in the tick it is ordered") {
     const Root root("openem4-game-targeting");
     root.write("Game/Command/orders.script", orders);
@@ -1745,7 +1916,7 @@ TEST_CASE("Units ordered at one tick onto one target, a player's and a script's 
 object Watch : MissionScript
 {
 	Watch() {}
-	void OnTrigger(const char *trigger, Actor *collider) { Game::ExecuteCommand("Rest", (GameObject*)collider, collider); }
+	void OnTrigger(const char *trigger, Actor *collider) { Game::ExecuteCommand("Rest", (GameObject*)collider, collider); Game::DeactivateTrigger("halt"); }
 };
 )");
     content::E4mMap map = field({{201, "p1", 0, 0}, {202, "p2", -100, 100}, {203, "p3", 0, 200}, {204, "p4", 1000, 0}, {205, "p5", 0, -300}});
@@ -1762,7 +1933,7 @@ object Watch : MissionScript
         session.issue("KeepTarget", "p1", "p5", 1000);
         session.issue("Walk", "p5", 0, -500, 1000);
         session.issue("Walk", "p4", 500, 0, 1000);
-        session.issue("Walk", "p4", 1000, 0, 4050);
+        session.issue("Walk", "p4", 1000, 0, 4100);
         drive.to(session, 7000);
         std::vector<std::string> out = from_first_issue(session.world().trace);
         out.push_back(session.capture());
@@ -1810,52 +1981,58 @@ object Watch : MissionScript
                 "1.000 push #204 'p4' action 10 move to (500.00, 0.00, -782.00) flag true newlist queue [10]",
                 "1.000 return Walk::PushActions",
                 "1.000 start #204 'p4' action 10 move from (1000.00, 0.00, -782.00) to (500.00, 0.00, -782.00)",
-                // At 4 s p4 stands at x = 700, the trigger's right edge, outside; at 4.05 s inside.
-                "4.050 trigger 'halt': #204 'p4' entered",
-                "4.050 enter Watch::OnTrigger('halt', #204 'p4') [load 3]",
-                "4.050 queue Rest for #204 'p4' at #204 'p4' child 0",
-                "4.050 return Watch::OnTrigger",
-                // The player's command, waiting since setup, runs first; the script's after it.
-                "4.050 issue Walk" + walk_load + "#204 'p4' at floor (1000.00, 0.00, -782.00)",
-                "4.050 enter Walk::CheckTarget(#204 'p4', floor (1000.00, 0.00, -782.00), 0) [load 1]",
-                "4.050 return Walk::CheckTarget = true",
-                "4.050 enter Walk::PushActions(#204 'p4', floor (1000.00, 0.00, -782.00), 0) [load 1]",
-                "4.050 push #204 'p4' action 11 move to (1000.00, 0.00, -782.00) flag true newlist queue [11]",
-                "4.050 remove #204 'p4' action 10 move: aborted at (695.00, 0.00, -782.00)",
-                "4.050 return Walk::PushActions",
-                "4.050 start #204 'p4' action 11 move from (695.00, 0.00, -782.00) to (1000.00, 0.00, -782.00)",
-                "4.050 issue Rest" + rules_load + "#204 'p4' at #204 'p4' child 0 from a script, which it does not hold",
-                "4.050 enter Rest::PushActions(#204 'p4', #204 'p4', 0) [load 2]",
-                "4.050 push #204 'p4' action 12 wait 2.000 s newlist queue [12]",
-                "4.050 remove #204 'p4' action 11 move: aborted at (695.00, 0.00, -782.00)",
-                "4.050 return Rest::PushActions",
-                "4.050 start #204 'p4' action 12 wait 2.000 s",
-                // p1 and p3 walk 316.23 units and arrive together; p1 comes first in spawn order.
+                // At 4 s p4 stands at x = 700, the trigger's right edge, outside; at 4.05 s inside,
+                // which the next tick's check finds.
+                "4.100 trigger 'halt': #204 'p4' entered",
+                "4.100 enter Watch::OnTrigger('halt', #204 'p4') [load 3]",
+                // The script's command runs inside the trigger's callback. The callback then
+                // switches the trigger off, or it would run again on each tick p4 rests inside.
+                "4.100 issue Rest" + rules_load + "#204 'p4' at #204 'p4' child 0 from a script, which it does not hold",
+                "4.100 enter Rest::PushActions(#204 'p4', #204 'p4', 0) [load 2]",
+                "4.100 push #204 'p4' action 11 wait 2.000 s newlist queue [11]",
+                "4.100 remove #204 'p4' action 10 move: aborted at (695.00, 0.00, -782.00)",
+                "4.100 return Rest::PushActions",
+                "4.100 deactivate trigger 'halt': 1 of that name",
+                "4.100 return Watch::OnTrigger",
+                "4.100 start #204 'p4' action 11 wait 2.000 s",
+                // The player's command, waiting since setup, runs in the commands' turn, after it.
+                "4.100 issue Walk" + walk_load + "#204 'p4' at floor (1000.00, 0.00, -782.00)",
+                "4.100 enter Walk::CheckTarget(#204 'p4', floor (1000.00, 0.00, -782.00), 0) [load 1]",
+                "4.100 return Walk::CheckTarget = true",
+                "4.100 enter Walk::PushActions(#204 'p4', floor (1000.00, 0.00, -782.00), 0) [load 1]",
+                "4.100 push #204 'p4' action 12 move to (1000.00, 0.00, -782.00) flag true newlist queue [12]",
+                "4.100 remove #204 'p4' action 11 wait: aborted with 2.000 s left",
+                "4.100 return Walk::PushActions",
+                "4.100 start #204 'p4' action 12 move from (695.00, 0.00, -782.00) to (1000.00, 0.00, -782.00)",
+                "4.200 trigger 'halt': #204 'p4' left",
+                // p1 and p3 walk 316.23 units and arrive together; p1 comes first in spawn order,
+                // and its command runs inside its action, before p3's action starts.
                 "4.200 finish #201 'p1' action 4 move at (300.00, 100.00, -782.00)",
                 "4.200 finish #203 'p3' action 8 move at (300.00, 100.00, -782.00)",
                 "4.200 start #201 'p1' action 5 execute Take on #103 'crate' child 0 flag false",
-                "4.200 queue Take for #201 'p1' at #103 'crate' child 0",
-                "4.200 start #203 'p3' action 9 execute Take on #103 'crate' child 0 flag false",
-                "4.200 queue Take for #203 'p3' at #103 'crate' child 0",
                 "4.200 issue Take" + rules_load + "#201 'p1' at #103 'crate' child 0 from a script, which it does not hold",
                 "4.200 enter Take::PushActions(#201 'p1', #103 'crate', 0) [load 2]",
                 "4.200 delete #103 'crate'",
                 "4.200 return Take::PushActions",
+                "4.200 finish #201 'p1' action 5 execute",
+                "4.200 start #203 'p3' action 9 execute Take on #103 'crate' child 0 flag false",
                 "4.200 issue Take to #203 'p3': its target #103 'crate' was deleted before the command ran",
+                "4.200 finish #203 'p3' action 9 execute",
                 "5.000 finish #202 'p2' action 6 move at (300.00, 100.00, -782.00)",
                 "5.000 start #202 'p2' action 7 execute Take on #103 'crate' child 0 flag false",
-                "5.000 queue Take for #202 'p2' at #103 'crate' child 0",
                 "5.000 issue Take to #202 'p2': its target #103 'crate' was deleted before the command ran",
-                "6.050 finish #204 'p4' action 12 wait",
+                "5.000 finish #202 'p2' action 7 execute",
             });
-    CHECK(record.back().find("trigger 0 'halt' inside 5\n") != std::string::npos);
+    // p4 walked out of the trigger again on the player's order.
+    CHECK(record.back().find("trigger 0 'halt' off inside\n") != std::string::npos);
 }
 
-// At 1 s: a trigger's callback deletes the person who entered; another's deletes a person later
+// At 1.05 s: a trigger's callback deletes the person who entered; another's deletes a person later
 // in the same pass, whose entry is then never reported; a timer due in that tick uses the handle
 // to it; a command deletes its own caller and another then creates an object in the freed slot;
 // a command deletes its caller and then uses it, and is undone; a command deletes the caller of a
-// command after it in the same pass. No handle to a deleted object succeeds afterwards.
+// command after it in the same pass. No handle to a deleted object succeeds afterwards, and the
+// trigger's callback failing at one on every tick of a stay is traced once.
 TEST_CASE("Callbacks delete their own object, the object that triggered them and objects later in the same pass") {
     const Root root("openem4-game-deletion");
     root.write("Game/Command/orders.script", orders);
@@ -1867,7 +2044,7 @@ GameObject *gMarked;
 object Watch : MissionScript
 {
 	Watch() {}
-	void Start() { Mission::StartSingleTimer("Check", 1.f); }
+	void Start() { Mission::StartSingleTimer("Check", 1.05f); }
 	void OnTrigger(const char *trigger, Actor *collider)
 	{
 		if (trigger == "mark") gMarked = (GameObject*)collider;
@@ -1888,14 +2065,14 @@ object Watch : MissionScript
         session.issue("Walk", "b", 300, 500, 0);
         session.issue("Walk", "c", 300, 600, 0);
         session.issue("Keep", "d", 0, 0, 0);
-        session.issue("Vanish", "d", 0, 0, 1000);
-        session.issue("Make", "b", 0, 0, 1000);
-        session.issue("Use", "b", 0, 0, 1000);
-        session.issue("VanishThenWait", "e", 0, 0, 1000);
-        session.issue("Take", "f", "g", 1000);
-        session.issue("Walk", "g", 300, 2000, 1000);
+        session.issue("Vanish", "d", 0, 0, 1050);
+        session.issue("Make", "b", 0, 0, 1050);
+        session.issue("Use", "b", 0, 0, 1050);
+        session.issue("VanishThenWait", "e", 0, 0, 1050);
+        session.issue("Take", "f", "g", 1050);
+        session.issue("Walk", "g", 300, 2000, 1050);
         const game::Entity d = session.find_object("d");
-        drive.to(session, 1000);
+        drive.to(session, 1050);
         slots = {d, session.find_object("box")};
         drive.to(session, 4000);
         std::vector<std::string> out = from_first_issue(session.world().trace);
@@ -1908,65 +2085,73 @@ object Watch : MissionScript
     const std::string rules_load = " [load 2 mod:Scripts/Game/Command/rules.script from root 0] to ";
     const std::vector<std::string> lines(record.begin() + 24, record.end() - 1);
     REQUIRE(lines == std::vector<std::string>{
-                // b and c stand on mark's left edge at 0.5 s and on its right edge at 0.6 s.
-                "0.500 trigger 'mark': #402 'b' entered",
-                "0.500 enter Watch::OnTrigger('mark', #402 'b') [load 3]",
-                "0.500 return Watch::OnTrigger",
-                "0.500 trigger 'mark': #403 'c' entered",
-                "0.500 enter Watch::OnTrigger('mark', #403 'c') [load 3]",
-                "0.500 return Watch::OnTrigger",
-                "0.600 trigger 'mark': #402 'b' left",
-                "0.600 trigger 'mark': #403 'c' left",
-                "1.000 trigger 'pit': #401 'a' entered",
-                "1.000 enter Watch::OnTrigger('pit', #401 'a') [load 3]",
-                "1.000 delete #401 'a'",
-                "1.000 remove #401 'a' action 1 move: aborted at (100.00, 0.00, -782.00)",
-                "1.000 return Watch::OnTrigger",
+                // b and c reach mark's left edge at 0.5 s and its right edge at 0.6 s; each is
+                // found in the next tick.
+                "0.550 trigger 'mark': #402 'b' entered",
+                "0.550 enter Watch::OnTrigger('mark', #402 'b') [load 3]",
+                "0.550 return Watch::OnTrigger",
+                "0.550 trigger 'mark': #403 'c' entered",
+                "0.550 enter Watch::OnTrigger('mark', #403 'c') [load 3]",
+                "0.550 return Watch::OnTrigger",
+                "0.650 trigger 'mark': #402 'b' left",
+                "0.650 trigger 'mark': #403 'c' left",
+                "1.050 trigger 'pit': #401 'a' entered",
+                "1.050 enter Watch::OnTrigger('pit', #401 'a') [load 3]",
+                "1.050 delete #401 'a'",
+                "1.050 remove #401 'a' action 1 move: aborted at (100.00, 0.00, -782.00)",
+                "1.050 return Watch::OnTrigger",
                 // b's callback deletes c, which the pass then skips: c's entry is not reported.
-                "1.000 trigger 'cull': #402 'b' entered",
-                "1.000 enter Watch::OnTrigger('cull', #402 'b') [load 3]",
-                "1.000 delete #403 'c'",
-                "1.000 remove #403 'c' action 3 move: aborted at (100.00, 600.00, -782.00)",
-                "1.000 return Watch::OnTrigger",
+                "1.050 trigger 'cull': #402 'b' entered",
+                "1.050 enter Watch::OnTrigger('cull', #402 'b') [load 3]",
+                "1.050 delete #403 'c'",
+                "1.050 remove #403 'c' action 3 move: aborted at (100.00, 600.00, -782.00)",
+                "1.050 return Watch::OnTrigger",
                 // The timer due in the same tick holds the handle to c.
-                "1.000 timer fire 'Check'",
-                "1.000 enter Watch::OnTimer('Check', 1.000) [load 3]",
-                "1.000 error mod:Scripts/Game/Mission/watch.script:13:71: a Person handle (slot 4, generation 0) no longer names an object",
-                "1.000 error   in Watch::OnTimer at mod:Scripts/Game/Mission/watch.script:13:71",
-                "1.000 error   in (host) at mod:Scripts/Game/Mission/watch.script:13:7",
-                "1.000 rollback 0 changes",
-                "1.000 issue Vanish" + rules_load + "#404 'd' at floor (0.00, 0.00, -782.00), which it does not hold",
-                "1.000 enter Vanish::PushActions(#404 'd', floor (0.00, 0.00, -782.00), 0) [load 2]",
-                "1.000 delete #404 'd'",
-                "1.000 return Vanish::PushActions",
-                "1.000 issue Make" + rules_load + "#402 'b' at floor (0.00, 0.00, -782.00), which it does not hold",
-                "1.000 enter Make::PushActions(#402 'b', floor (0.00, 0.00, -782.00), 0) [load 2]",
-                "1.000 create #408 'box' from mod:Prototypes/box.e4p at (0.00, 0.00, 0.00)",
-                "1.000 return Make::PushActions",
+                "1.050 timer fire 'Check'",
+                "1.050 enter Watch::OnTimer('Check', 1.050) [load 3]",
+                "1.050 error mod:Scripts/Game/Mission/watch.script:13:71: a Person handle (slot 4, generation 0) no longer names an object",
+                "1.050 error   in Watch::OnTimer at mod:Scripts/Game/Mission/watch.script:13:71",
+                "1.050 error   in (host) at mod:Scripts/Game/Mission/watch.script:13:7",
+                "1.050 rollback 0 changes",
+                "1.050 issue Vanish" + rules_load + "#404 'd' at floor (0.00, 0.00, -782.00), which it does not hold",
+                "1.050 enter Vanish::PushActions(#404 'd', floor (0.00, 0.00, -782.00), 0) [load 2]",
+                "1.050 delete #404 'd'",
+                "1.050 return Vanish::PushActions",
+                "1.050 issue Make" + rules_load + "#402 'b' at floor (0.00, 0.00, -782.00), which it does not hold",
+                "1.050 enter Make::PushActions(#402 'b', floor (0.00, 0.00, -782.00), 0) [load 2]",
+                "1.050 create #408 'box' from mod:Prototypes/box.e4p at (-65500.00, 65500.00, -65500.00)",
+                "1.050 return Make::PushActions",
                 // The kept handle to d does not name the box in its slot.
-                "1.000 issue Use" + rules_load + "#402 'b' at floor (0.00, 0.00, -782.00), which it does not hold",
-                "1.000 enter Use::PushActions(#402 'b', floor (0.00, 0.00, -782.00), 0) [load 2]",
-                "1.000 error mod:Scripts/Game/Command/rules.script:6:158: a Person handle (slot 5, generation 0) no longer names an object",
-                "1.000 error   in Use::PushActions at mod:Scripts/Game/Command/rules.script:6:158",
-                "1.000 error   in (host) at mod:Scripts/Game/Command/rules.script:6:75",
-                "1.000 rollback 0 changes",
+                "1.050 issue Use" + rules_load + "#402 'b' at floor (0.00, 0.00, -782.00), which it does not hold",
+                "1.050 enter Use::PushActions(#402 'b', floor (0.00, 0.00, -782.00), 0) [load 2]",
+                "1.050 error mod:Scripts/Game/Command/rules.script:6:158: a Person handle (slot 5, generation 0) no longer names an object",
+                "1.050 error   in Use::PushActions at mod:Scripts/Game/Command/rules.script:6:158",
+                "1.050 error   in (host) at mod:Scripts/Game/Command/rules.script:6:75",
+                "1.050 rollback 0 changes",
                 // Deleted, its caller fails at once, and the undo brings it back.
-                "1.000 issue VanishThenWait" + rules_load + "#405 'e' at floor (0.00, 0.00, -782.00), which it does not hold",
-                "1.000 enter VanishThenWait::PushActions(#405 'e', floor (0.00, 0.00, -782.00), 0) [load 2]",
-                "1.000 delete #405 'e'",
-                "1.000 error mod:Scripts/Game/Command/rules.script:34:213: a Person handle (slot 6, generation 0) no longer names an object",
-                "1.000 error   in VanishThenWait::PushActions at mod:Scripts/Game/Command/rules.script:34:213",
-                "1.000 error   in (host) at mod:Scripts/Game/Command/rules.script:34:97",
-                "1.000 rollback 1 changes",
-                "1.000 issue Take" + rules_load + "#406 'f' at #407 'g', which it does not hold",
-                "1.000 enter Take::PushActions(#406 'f', #407 'g', 0) [load 2]",
-                "1.000 delete #407 'g'",
-                "1.000 return Take::PushActions",
-                "1.000 issue Walk to #407 'g': deleted before the command ran",
-                "2.000 trigger 'cull': #402 'b' left",
+                "1.050 issue VanishThenWait" + rules_load + "#405 'e' at floor (0.00, 0.00, -782.00), which it does not hold",
+                "1.050 enter VanishThenWait::PushActions(#405 'e', floor (0.00, 0.00, -782.00), 0) [load 2]",
+                "1.050 delete #405 'e'",
+                "1.050 error mod:Scripts/Game/Command/rules.script:34:213: a Person handle (slot 6, generation 0) no longer names an object",
+                "1.050 error   in VanishThenWait::PushActions at mod:Scripts/Game/Command/rules.script:34:213",
+                "1.050 error   in (host) at mod:Scripts/Game/Command/rules.script:34:97",
+                "1.050 rollback 1 changes",
+                "1.050 issue Take" + rules_load + "#406 'f' at #407 'g', which it does not hold",
+                "1.050 enter Take::PushActions(#406 'f', #407 'g', 0) [load 2]",
+                "1.050 delete #407 'g'",
+                "1.050 return Take::PushActions",
+                "1.050 issue Walk to #407 'g': deleted before the command ran",
+                // b walks on through cull, whose callback runs on each tick and now fails at the
+                // handle to c: 19 times until b leaves, traced the first time.
+                "1.100 enter Watch::OnTrigger('cull', #402 'b') [load 3]",
+                "1.100 error mod:Scripts/Game/Mission/watch.script:11:48: a Person handle (slot 4, generation 0) no longer names an object",
+                "1.100 error   in Watch::OnTrigger at mod:Scripts/Game/Mission/watch.script:11:48",
+                "1.100 error   in (host) at mod:Scripts/Game/Mission/watch.script:7:7",
+                "1.100 rollback 0 changes",
+                "2.050 trigger 'cull': #402 'b' left",
                 "3.000 finish #402 'b' action 2 move at (300.00, 500.00, -782.00)",
             });
-    // e is back under its handle; a, c, d and g are gone; the box stands at the origin.
+    // e is back under its handle; a, c, d and g are gone; the box stands where it was created.
     const std::string& capture = record.back();
     CHECK(capture.find("'e' 'mod:Prototypes/person.e4p'") != std::string::npos);
     CHECK(capture.find("'a' 'mod:") == std::string::npos);
@@ -2013,7 +2198,7 @@ object PushDrop : CommandScript { PushDrop() { SetValidTargets(ACTOR_FLOOR); } v
                          "  action 15 move to 447a0000 00000000 c4438000 flag false started 3000 from 00000000 43fa0000 c4438000\n"
                          "  action 16 wait 1000\n  action 17 wait 2000\n") != std::string::npos);
     // n's delete owner is pushed and removed in one callback; the crate m's execute names goes at
-    // 0.5 s and the command it issues at 1 s is dropped; k goes with its three actions; h goes at
+    // 0.5 s and the command it runs at 1 s is dropped; k goes with its three actions; h goes at
     // the tick its move starts, with its route; o's Errand is replaced in the tick it is pushed;
     // the unload at 3 s discards q's route and nothing more is traced of its queue.
     REQUIRE(std::vector(record.begin() + 1, record.end()) == std::vector<std::string>{
@@ -2045,7 +2230,8 @@ object PushDrop : CommandScript { PushDrop() { SetValidTargets(ACTOR_FLOOR); } v
                 "1.000 finish #503 'm' action 4 wait",
                 "1.000 finish #504 'n' action 8 wait",
                 "1.000 start #503 'm' action 5 execute Take on #103 'crate' child 3 flag false",
-                "1.000 queue Take for #503 'm' at #103 'crate' child 3",
+                "1.000 issue Take to #503 'm': its target #103 'crate' was deleted before the command ran",
+                "1.000 finish #503 'm' action 5 execute",
                 "1.000 start #503 'm' action 6 wait 1.000 s",
                 "1.000 issue Take [load 2 mod:Scripts/Game/Command/rules.script from root 0] to #502 'l' at #501 'k', which it does not hold",
                 "1.000 enter Take::PushActions(#502 'l', #501 'k', 0) [load 2]",
@@ -2054,7 +2240,6 @@ object PushDrop : CommandScript { PushDrop() { SetValidTargets(ACTOR_FLOOR); } v
                 "1.000 remove #501 'k' action 2 wait: never started",
                 "1.000 remove #501 'k' action 3 wait: never started",
                 "1.000 return Take::PushActions",
-                "1.000 issue Take to #503 'm': its target #103 'crate' was deleted before the command ran",
                 "2.000 finish #503 'm' action 6 wait",
                 "2.000 issue Walk [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #507 'h' at floor (300.00, 600.00, -782.00)",
                 "2.000 enter Walk::CheckTarget(#507 'h', floor (300.00, 600.00, -782.00), 0) [load 1]",
@@ -2183,9 +2368,8 @@ TEST_CASE("The five insertion modes against a running move whose route is still 
                 "1.000 issue ReplaceFirst [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #605 'r5' at floor (0.00, 0.00, -782.00), which it does not hold",
                 "1.000 enter ReplaceFirst::PushActions(#605 'r5', floor (0.00, 0.00, -782.00), 0) [load 1]",
                 "1.000 push #605 'r5' action 10 wait 5.000 s replacefirst queue [10]",
-                "1.000 remove #605 'r5' action 9 move: aborted at (0.00, 400.00, -782.00)",
+                "1.000 finish #605 'r5' action 9 move at (0.00, 400.00, -782.00): replaced",
                 "1.000 return ReplaceFirst::PushActions",
-                "1.000 start #605 'r5' action 10 wait 5.000 s",
                 "6.000 finish #601 'r1' action 2 wait",
                 "6.000 finish #602 'r2' action 3 move at (500.00, 100.00, -782.00)",
                 "6.000 finish #603 'r3' action 6 wait",
@@ -3496,11 +3680,13 @@ TEST_CASE("Two persons meeting head-on and two crossing resolve the same way on 
     }
 }
 
-TEST_CASE("A trigger reports a mover entering when its origin crosses the outline, or with the shape rule when its shape first overlaps it") {
+TEST_CASE("A trigger reports a mover from the tick after its shape first overlaps the outline, or with the origin rule after its origin crosses it") {
     const Root root("openem4-game-trigger-shape");
     prepare_walking(root);
     put(root, "Prototypes/car.e4p", wall_file("mod:Prototypes/car.e4p", 200, 80, 60, 1));
-    // The walker, a cylinder of radius 20, crosses a square 200 wide at 5 units a tick.
+    // The walker, a circle of radius 35 to a trigger, crosses a square 200 wide at 5 units a tick:
+    // its origin is on the left edge at 3 s and on the right edge at 5 s, and its circle overlaps
+    // the square from x = 270 at 2.7 s until x = 535 at 5.35 s.
     const auto walk = [&](bool shapes) {
         content::E4mMap map = meeting_map({0, 1000, -782});
         map.triggers = {square("gate", 300, -100, 500, 100)};
@@ -3510,8 +3696,8 @@ TEST_CASE("A trigger reports a mover entering when its origin crosses the outlin
         session.run_until(12000);
         return with_word(session.world().trace, "trigger 'gate': #");
     };
-    REQUIRE(walk(false) == std::vector<std::string>{"3.000 trigger 'gate': #601 'walker' entered", "5.000 trigger 'gate': #601 'walker' left"});
-    REQUIRE(walk(true) == std::vector<std::string>{"2.850 trigger 'gate': #601 'walker' entered", "5.200 trigger 'gate': #601 'walker' left"});
+    REQUIRE(walk(false) == std::vector<std::string>{"3.050 trigger 'gate': #601 'walker' entered", "5.050 trigger 'gate': #601 'walker' left"});
+    REQUIRE(walk(true) == std::vector<std::string>{"2.750 trigger 'gate': #601 'walker' entered", "5.400 trigger 'gate': #601 'walker' left"});
 
     // The car's box reaches 100 units ahead of its origin: at 20 units a tick, five ticks earlier.
     const auto drive = [&](bool shapes) {
@@ -3816,6 +4002,100 @@ std::string global(const std::string& capture, std::string_view name) {
 }
 
 namespace {
+// Written for these tests: what the actor lists of a name hold, and a call a trigger does not answer.
+constexpr std::string_view actor_orders = R"(
+int gNone;
+int gDepot;
+int gNamed;
+int gTriggerType;
+int gNamedType;
+int gDepotID;
+bool gArea;
+bool gPath;
+bool gObject;
+bool gPerson;
+bool gVehicle;
+object Actors : CommandScript
+{
+	Actors() { SetValidTargets(ACTOR_FLOOR); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		ActorList none = Game::GetActors("nobody");
+		gNone = none.GetNumActors();
+		ActorList depot = Game::GetActors("depot");
+		gDepot = depot.GetNumActors();
+		gArea = depot.GetActor(0)->GetType() == ACTOR_VIRTUAL;
+		gTriggerType = depot.GetActor(1)->GetType();
+		gPath = depot.GetActor(2)->GetType() == ACTOR_PATH;
+		gObject = depot.GetActor(3)->GetType() == ACTOR_OBJECT;
+		GameObject shed(depot.GetActor(3));
+		gDepotID = shed.GetID();
+		ActorList walker = Game::GetActors("WALKER");
+		gPerson = walker.GetNumActors() == 1 && walker.GetActor(0)->GetType() == ACTOR_PERSON;
+		ActorList van = Game::GetActors("Van");
+		gVehicle = van.GetNumActors() == 1 && van.GetActor(0)->GetType() == ACTOR_VEHICLE;
+		ActorList named("Depot");
+		gNamed = named.GetNumActors();
+		gNamedType = named.GetActor(1)->GetType();
+	}
+};
+object AskTrigger : CommandScript
+{
+	AskTrigger() { SetValidTargets(ACTOR_FLOOR); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		ActorList depot = Game::GetActors("depot");
+		Vector at = depot.GetActor(1)->GetPosition();
+	}
+};
+)";
+}
+
+// As the first probe run showed on the original (inventory section 8): Game::GetActors gives the
+// actors of a name whatever their kind, compared without case, and a trigger's type is 2048. The
+// order of kinds sharing a name was not observed; the test pins the one session.cpp states.
+TEST_CASE("Game::GetActors and an ActorList of a name hold every actor of the name: virtual objects, triggers, paths, objects, persons and vehicles") {
+    const Root root("openem4-game-actors");
+    root.write("Game/Command/actors.script", actor_orders);
+    put(root, "Specs/terrain.xml", test_terrains);
+    // A virtual object, a trigger, a path and an object share a name, each written in its own case.
+    content::E4mMap map = yard();
+    map.objects.push_back(placed(2, 104, "Depot", {-200, 300, -782}));
+    map.virtual_objects = {area("DEPOT", "Freely accessible", 2000, 2000, 2200, 2200)};
+    map.triggers = {square("depot", 3000, 2000, 3200, 2200)};
+    content::E4mPath lane{};
+    lane.name = "dePot";
+    lane.points = {{4000, 2000, -782}, {4000, 3000, -782}};
+    lane.lane_offsets = {100};
+    lane.speed = 8;
+    map.paths = {lane};
+    game::Session session({root.path}, map, "actors");
+    session.load_commands();
+    const game::World& world = session.world();
+    issue_now(session, "Actors", "walker", 0, 0);
+    const std::string capture = session.capture();
+    CHECK(global(capture, "gNone") == "gNone = int 0");
+    CHECK(global(capture, "gDepot") == "gDepot = int 4");
+    CHECK(global(capture, "gArea") == "gArea = true");
+    CHECK(global(capture, "gTriggerType") == "gTriggerType = int 2048");
+    CHECK(global(capture, "gPath") == "gPath = true");
+    CHECK(global(capture, "gObject") == "gObject = true");
+    CHECK(global(capture, "gDepotID") == "gDepotID = int 104");
+    CHECK(global(capture, "gPerson") == "gPerson = true");
+    CHECK(global(capture, "gVehicle") == "gVehicle = true");
+    // Constructed from the name, the same list.
+    CHECK(global(capture, "gNamed") == "gNamed = int 4");
+    CHECK(global(capture, "gNamedType") == "gNamedType = int 2048");
+
+    // A call a trigger does not answer fails, as it does on a virtual object.
+    const std::size_t before = world.trace.size();
+    issue_now(session, "AskTrigger", "walker", 0, 0);
+    const std::vector<std::string> lines = lines_from(world, before, false);
+    CHECK(with_word(lines, "the object is not an object on the map in 'Actor::GetPosition'").size() == 1);
+    CHECK(lines.back() == "rollback 0 changes");
+}
+
+namespace {
 // Written for these tests: reading and changing the selection from a command.
 constexpr std::string_view selection_orders = R"(
 int gCount;
@@ -4099,8 +4379,14 @@ TEST_CASE("Scripts create vehicles and persons, place them, charge for them and 
         return capture.erase(at, capture.find('\n', at) - at);
     };
     CHECK(without_next(session.capture()) == without_next(before));
+    start = world.trace.size();
     issue_now(session, "Buy", "clerk", 0, 0);
     REQUIRE(world.money == 1500);
+    // Each is made where the original makes one (inventory section 8), and moved from there.
+    CHECK(with_word(lines_from(world, start, false), " at (-65500.00, 65500.00, -65500.00)") == std::vector<std::string>{
+              "create #804 'bought' from mod:Prototypes/pumper.e4p at (-65500.00, 65500.00, -65500.00)",
+              "create #805 'crew' from mod:Prototypes/hoseman.e4p at (-65500.00, 65500.00, -65500.00)",
+          });
     CHECK(position(session, "bought") == game::Vec3{100, 100, -782});
     CHECK(position(session, "crew") == game::Vec3{100, 100, -782});
     CHECK(world.selection == std::vector<game::Entity>{session.find_object("bought")});
@@ -4448,10 +4734,11 @@ TEST_CASE("A person in a vehicle is in no trigger and in no mover's way, and the
     };
     const auto reference = run(unframed, nullptr);
     const std::vector<std::string>& trace = reference.first;
-    // In the yard trigger it leaves once inside and enters again once out.
+    // In the yard trigger it leaves once inside and enters again once out, each found by the
+    // next tick's check. Walking in, it is inside once its circle of radius 35 overlaps the edge.
     CHECK(with_word(trace, "trigger 'yard': #601") == std::vector<std::string>{
-                "3.150 trigger 'yard': #601 'walker' entered",
-                "5.800 trigger 'yard': #601 'walker' left",
+                "2.850 trigger 'yard': #601 'walker' entered",
+                "5.850 trigger 'yard': #601 'walker' left",
                 "24.050 trigger 'yard': #601 'walker' entered",
             });
     CHECK(with_word(trace, " enter #601") == std::vector<std::string>{"5.800 enter #601 'walker' into #704 'van' (action 3): passenger 1 of 2"});
@@ -4576,8 +4863,11 @@ TEST_CASE("Installed mission 01 constructs and its Start stops at the first host
     session.run_until(5000);
     const std::vector<std::string> lines = scenario_lines(session.world());
     // Start fails as before. target_church reports vehicles only, its kinds being 2, so the person
-    // walking its path into it at 2.950 is not reported.
-    REQUIRE(lines.size() == 7);
+    // walking its path into it at 2.950 is not reported. move_plank reports the injured person
+    // lying in it on every tick; the trace keeps the first call.
+    REQUIRE(lines.size() == 9);
+    REQUIRE(lines[7] == "0.050 enter Mission01::OnTrigger('move_plank', #1551 'Injured') [load 1]");
+    REQUIRE(lines[8] == "0.050 return Mission01::OnTrigger");
     REQUIRE(lines[0] == "0.000 enter Mission01::Mission01() [load 1]");
     REQUIRE(lines[1].starts_with("0.000 not called by this world: Mission01::GetMissionState, "));
     REQUIRE(lines[2] == "0.000 enter Mission01::Start() [load 1]");
@@ -4613,19 +4903,62 @@ TEST_CASE("Installed MoveTo walks a mission 01 worker into both of the map's tri
     REQUIRE(std::vector(start + 1, lines.end()) == std::vector<std::string>{
                 // Straight, the way is 718.99 units; over the mesh it bends at two corners.
                 "1.050 route #1711 'worker01' action 1 over the ground: 3 points, 719.39 units",
-                // target_church reports vehicles only (kinds 2), move_plank persons (kinds 4).
-                "5.850 trigger 'move_plank': #1711 'worker01' entered",
-                "5.850 enter Mission01::OnTrigger('move_plank', #1711 'worker01') [load 104]",
+                // target_church reports vehicles only (kinds 2), move_plank persons (kinds 4): from
+                // the tick after the worker's circle first overlaps its outline, 8 ticks before
+                // his origin crosses it.
+                "5.500 trigger 'move_plank': #1711 'worker01' entered",
+                "5.500 enter Mission01::OnTrigger('move_plank', #1711 'worker01') [load 104]",
                 // GetType matched ACTOR_PERSON and Person p(Collider) wrapped the worker, whose
                 // prototype's Role is a civilian's, so no hint plays.
-                "5.850 return Mission01::OnTrigger",
+                "5.500 return Mission01::OnTrigger",
                 "8.200 finish #1711 'worker01' action 1 move at (-800.00, 1100.00, -781.32)",
             });
-    REQUIRE(session.executed().at("int Actor::GetType()") == 2);
-    REQUIRE(session.executed().at("Person(Actor*)") == 1);
-    REQUIRE(session.executed().at("int Person::GetRole()") == 1);
+    // OnTrigger ran on each tick: 200 times for the injured person lying in move_plank and 91 for
+    // the worker. MoveTo asked its caller's type once.
+    REQUIRE(session.executed().at("int Actor::GetType()") == 292);
+    REQUIRE(session.executed().at("Person(Actor*)") == 291);
+    REQUIRE(session.executed().at("int Person::GetRole()") == 291);
     REQUIRE(session.failed());  // Start still fails at its first statement.
     REQUIRE(session.capture().find("trigger 0 'target_church' inside\ntrigger 1 'move_plank' inside ") != std::string::npos);
+}
+
+// Needs a lawful installation, as above. The two entries the first probe run measured on the
+// original (inventory section 8): each object stands where the original's samples had it in the
+// last tick without OnTrigger and the first with it, and the same on its way out.
+TEST_CASE("Mission 01's triggers hold a firefighter and an RTW where the original reported them and not a tick farther out") {
+    const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
+    if (!data_directory) SKIP("OPENEM4_GAME_DATA is not set");
+    const std::vector<std::filesystem::path> roots{data_directory};
+    content::E4mMap map = mission_01(roots);
+    map.objects.push_back(placed(16, 200001, "probe_t1", {-1400, 1000, -782}));
+    map.objects.back().prototype = "mod:Prototypes/Persons/Fire Department/firefighternorm.e4p";
+    // The RTW faces +x, as it did driving in and reversing out.
+    map.objects.push_back(placed(8, 200002, "probe_v1", {-2000, -408.7f, -782}));
+    map.objects.back().prototype = "mod:Prototypes/Vehicles/Ambulance/rtw.e4p";
+    game::Session session(roots, map, "mod:Maps/m01.e4m");
+    game::World& world = session.world();
+    const auto trigger = [&](const std::string& name) -> const game::Trigger& { return *std::ranges::find(world.triggers, name, &game::Trigger::name); };
+    const auto holds = [&](const std::string& name, std::string_view object, float x, float y) {
+        const game::Entity entity = session.find_object(object);
+        world.registry.get<game::Position>(entity).value = {x, y, -782};
+        return game::in_trigger(world, trigger(name), entity);
+    };
+    // Over move_plank's south-west edge: 38.0 and 31.4 units outside it walking in, 32.6 and 38.8
+    // walking out.
+    CHECK_FALSE(holds("move_plank", "probe_t1", -1110.7f, 1022.6f));
+    CHECK(holds("move_plank", "probe_t1", -1100.7f, 1023.4f));
+    CHECK(holds("move_plank", "probe_t1", -1085.8f, 1010.8f));
+    CHECK_FALSE(holds("move_plank", "probe_t1", -1095.5f, 1010.3f));
+    // Over target_church's west edge at x = -1618: 119.9 and 82.8 units short of it driving in,
+    // 94.8 and 113.4 reversing out.
+    CHECK_FALSE(holds("target_church", "probe_v1", -1737.9f, -408.7f));
+    CHECK(holds("target_church", "probe_v1", -1700.8f, -408.7f));
+    CHECK(holds("target_church", "probe_v1", -1712.8f, -405.0f));
+    CHECK_FALSE(holds("target_church", "probe_v1", -1731.4f, -405.0f));
+    // target_church, of Vehicles alone, never reported the firefighter who walked into it.
+    CHECK_FALSE(game::reports(world, trigger("target_church"), session.find_object("probe_t1")));
+    CHECK(game::reports(world, trigger("target_church"), session.find_object("probe_v1")));
+    CHECK(game::reports(world, trigger("move_plank"), session.find_object("probe_t1")));
 }
 
 // Needs a lawful installation with Los Angeles Mod v2.1, as above. The tutorial places an
@@ -5303,6 +5636,7 @@ int gState;
 bool gArrested;
 bool gLinked;
 int gArrestedID;
+bool gArresting;
 object Cuff : CommandScript
 {
 	Cuff() { SetValidTargets(ACTOR_PERSON); }
@@ -5340,6 +5674,7 @@ object State : CommandScript
 		gArrested = t.IsArrested();
 		gLinked = p.IsLinkedWithPerson();
 		gArrestedID = p.GetArrestedID();
+		gArresting = Caller->IsCurrentAction("EActionArrestPerson");
 	}
 };
 )";
@@ -5379,18 +5714,22 @@ TEST_CASE("An officer arrests a gangster after the arrest's time and leads it in
     // Ordered away during the arrest, the officer arrests no one.
     std::size_t before = world.trace.size();
     issue_now(session, "Cuff", "cop2", "crook2");
-    session.move("cop2", 0, -700, 4000);
+    session.move("cop2", 0, -700, 2700);
     session.run_until(9000);
     CHECK(with_word(lines_from(world, before), "action 2 arrest") == std::vector<std::string>{
               "0.000 push #982 'cop2' action 2 arrest #984 'crook2' fight true append queue [1 2]",
               "2.600 start #982 'cop2' action 2 arrest #984 'crook2' fight true",
-              "4.000 remove #982 'cop2' action 2 arrest: aborted at (260.00, -400.00, -782.00)",
+              "2.700 remove #982 'cop2' action 2 arrest: aborted at (260.00, -400.00, -782.00)",
           });
     CHECK(state("cop2", "crook2") == "gState = int 0, gArrested = false, gLinked = false, gArrestedID = int -1");
 
-    // Arrested after 3 s beside it, the gangster is led into the car's transport seat.
+    // Arrested 4 ticks after the arrest starts beside it, as on the original (inventory section 8),
+    // the gangster is led into the car's transport seat. The action goes by the original's name.
     before = world.trace.size();
     issue_now(session, "Cuff", "cop", "crook");
+    session.run_until(11750);
+    CHECK(state("cop", "crook") == "gState = int 0, gArrested = false, gLinked = false, gArrestedID = int -1");
+    CHECK(global(session.capture(), "gArresting") == "gArresting = true");
     session.run_until(15000);
     CHECK(state("cop", "crook") == "gState = int 1, gArrested = true, gLinked = true, gArrestedID = int 983");
     CHECK(session.capture().find(" leads 3 ") != std::string::npos);
@@ -5400,7 +5739,7 @@ TEST_CASE("An officer arrests a gangster after the arrest's time and leads it in
               "9.000 push #981 'cop' action 4 move beside #983 'crook' flag false newlist queue [4]",
               "9.000 push #981 'cop' action 5 arrest #983 'crook' fight true append queue [4 5]",
               "11.600 start #981 'cop' action 5 arrest #983 'crook' fight true",
-              "14.600 lead #983 'crook' by #981 'cop' (action 5)",
+              "11.800 lead #983 'crook' by #981 'cop' (action 5)",
               "24.500 release #983 'crook' from #981 'cop': put into #985 'patrol'",
               "24.500 enter #983 'crook' into #985 'patrol' (action 8 by #981 'cop'): transport 1 of 1",
           });
@@ -6816,33 +7155,45 @@ TEST_CASE("Triggers report the movers their kinds select, between their heights,
     // Neither the trigger drawn 300 units up nor the one whose top lies 100 below the yard reports
     // anyone, nor the one for objects; the one for all is switched off at 1 s.
     CHECK(entered == std::vector<std::string>{
-              "5.000 trigger 'people': #801 'walker' entered",
-              "5.000 trigger 'people': #802 'crew' entered",
-              "5.000 trigger 'squads': #802 'crew' entered",
-              "5.000 trigger 'named': #801 'walker' entered",
-              "5.000 trigger 'all': #801 'walker' entered while it is switched off",
-              "5.000 trigger 'all': #802 'crew' entered while it is switched off",
-              "7.000 trigger 'cars': #803 'van' entered",
-              "7.000 trigger 'cars': #804 'car' entered",
-              "7.000 trigger 'squads': #803 'van' entered",
-              "7.000 trigger 'all': #803 'van' entered while it is switched off",
-              "7.000 trigger 'all': #804 'car' entered while it is switched off",
+              "5.050 trigger 'people': #801 'walker' entered",
+              "5.050 trigger 'people': #802 'crew' entered",
+              "5.050 trigger 'squads': #802 'crew' entered",
+              "5.050 trigger 'named': #801 'walker' entered",
+              "5.050 trigger 'all': #801 'walker' entered while it is switched off",
+              "5.050 trigger 'all': #802 'crew' entered while it is switched off",
+              "7.050 trigger 'cars': #803 'van' entered",
+              "7.050 trigger 'cars': #804 'car' entered",
+              "7.050 trigger 'squads': #803 'van' entered",
+              "7.050 trigger 'all': #803 'van' entered while it is switched off",
+              "7.050 trigger 'all': #804 'car' entered while it is switched off",
           });
     std::string capture = session.capture();
     CHECK(global(capture, "gSquad") == "gSquad = true");
-    CHECK(global(capture, "gEntered") == "gEntered = int 7");
+    // A call for each tick inside: a person crosses the square in 40 ticks and a vehicle in 10.
+    // 'people' reports both persons, 'named' the walker, 'squads' the crew and the van, 'cars'
+    // both vehicles; 'all' is switched off.
+    CHECK(global(capture, "gEntered") == "gEntered = int 190");
     CHECK(capture.find("trigger 7 'all' off inside") != std::string::npos);
     const std::string before = session.capture();
     const std::size_t lines = world.trace.size();
     issue_now(session, "CloseBadly", "walker", 0, 0);
     CHECK(with_word(lines_from(world, lines), "rollback ").size() == 1);
     CHECK(game::compare_captures(before, session.capture()) == "");
-    // Switched on again, the trigger reports the walker coming back.
+    // Switched on again, the trigger reports the walker coming back: 40 ticks in each of 'people',
+    // 'named' and 'all'.
     session.issue("OpenAll", "walker", 0, 0, 12000);
     session.move("walker", 0, 0, 12000);
     session.run_until(20000);
-    CHECK(with_word(world.trace, "16.050 trigger 'all': #801 'walker' entered").size() == 1);
-    CHECK(global(session.capture(), "gEntered") == "gEntered = int 10");
+    CHECK(with_word(world.trace, "16.100 trigger 'all': #801 'walker' entered").size() == 1);
+    CHECK(global(session.capture(), "gEntered") == "gEntered = int 310");
+    // Switched off while the walker walks back in and on again while it stands inside, the
+    // trigger reports it from the next tick, as the original did a vehicle.
+    session.issue("CloseAll", "walker", 0, 0, 20000);
+    session.move("walker", 500, 0, 20000);
+    session.issue("OpenAll", "walker", 0, 0, 24000);
+    session.run_until(24100);
+    CHECK(with_word(world.trace, "22.050 trigger 'all': #801 'walker' entered while it is switched off").size() == 1);
+    CHECK(with_word(world.trace, "enter Gatekeeper::OnTrigger('all', #801 'walker')").back().starts_with("24.050 "));
 }
 
 namespace {

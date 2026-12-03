@@ -338,6 +338,29 @@ float FloatByZero() { float zero = 0; return 1 / zero; }
     REQUIRE(failure([&] { fixture.call("Overflowing"); }).message == "integer division overflows");
 }
 
+TEST_CASE("A function that ends without return gives the zero of its return type and no error") {
+    Fixture fixture;
+    fixture.load(R"(
+int gRan = 0;
+int Count() { gRan++; }
+bool Flag() { gRan++; }
+int Sometimes(int a) { if (a > 0) return 5; }
+int Ran() { return gRan; }
+float Real() { }
+const char* Text() { }
+GameObject* Thing() { }
+)");
+    REQUIRE(fixture.integer("Count") == 0);
+    REQUIRE_FALSE(std::get<bool>(fixture.call("Flag")));
+    REQUIRE(fixture.integer("Ran") == 2);
+    REQUIRE(fixture.integer("Sometimes", {std::int32_t{1}}) == 5);
+    REQUIRE(fixture.integer("Sometimes", {std::int32_t{0}}) == 0);
+    // Not observed on the original: the other types give their zero, null or empty value.
+    REQUIRE(std::get<float>(fixture.call("Real")) == 0.0f);
+    REQUIRE(std::get<script::String>(fixture.call("Text")).chars == nullptr);
+    REQUIRE(std::get<script::Object>(fixture.call("Thing")).handle == Handle{});
+}
+
 TEST_CASE("Every control-flow form runs as in C++") {
     Fixture fixture;
     fixture.load(R"(
@@ -556,12 +579,13 @@ void Write() { LIMIT = 3; }
     REQUIRE(failure([&] { fixture.call("Write"); }).message == "cannot assign to a constant");
 }
 
-TEST_CASE("A handle to a deleted object, or to its reused slot, fails before the host sees it") {
+TEST_CASE("A handle to a deleted object, or to its reused slot, fails before the host sees it, and its IsValid is false") {
     Fixture fixture;
     fixture.load(R"(
 GameObject* gKept;
 void Keep(GameObject* obj) { gKept = obj; }
 int Use() { return gKept->GetID(); }
+bool Valid() { return gKept->IsValid(); }
 bool Same(GameObject* obj) { return obj == gKept; }
 void Pass() { Game::Remove(gKept); }
 int Fresh() { GameObject* obj = Game::Find("new"); return obj->GetID(); }
@@ -570,15 +594,18 @@ int Fresh() { GameObject* obj = Game::Find("new"); return obj->GetID(); }
     const Handle old = test.world.make(test.vehicle, "old");
     fixture.call("Keep", {script::Object{test.game_object, old}});
     REQUIRE(fixture.integer("Use") == static_cast<std::int32_t>(old.index));
+    REQUIRE(std::get<bool>(fixture.call("Valid")));
 
     test.world.remove(old);
     const script::RuntimeError deleted = failure([&] { fixture.call("Use"); });
     REQUIRE(deleted.fault == Fault::stale_handle);
     REQUIRE(deleted.message == "a Vehicle handle (slot 0, generation 1) no longer names an object");
+    REQUIRE_FALSE(std::get<bool>(fixture.call("Valid")));
     // The slot is reused by a new object: the kept handle is still stale, the new one works.
     const Handle reused = test.world.make(test.person, "new");
     REQUIRE(reused.index == old.index);
     REQUIRE(failure([&] { fixture.call("Use"); }).fault == Fault::stale_handle);
+    REQUIRE_FALSE(std::get<bool>(fixture.call("Valid")));
     REQUIRE(failure([&] { fixture.call("Pass"); }).fault == Fault::stale_handle);
     REQUIRE_FALSE(std::get<bool>(fixture.call("Same", {script::Object{test.game_object, reused}})));
     REQUIRE(fixture.integer("Fresh") == static_cast<std::int32_t>(reused.index));

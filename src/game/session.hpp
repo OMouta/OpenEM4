@@ -34,7 +34,8 @@ struct Command {
 
 // Scripts running against a world built from a map: the host functions they reach, the commands
 // and mission loaded from the content roots, and the loop that advances simulated time. Every
-// callback, state change and script error goes to the world's trace.
+// callback, state change and script error goes to the world's trace, except an OnTrigger call
+// that traces the same as the call for that object a tick before.
 //
 // A callback that fails leaves the world as it was before the callback: actions it pushed, timers
 // it started or stopped, objects it created or deleted and commands it issued are undone, and the

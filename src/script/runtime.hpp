@@ -22,7 +22,8 @@ using TypeId = std::uint32_t;
 
 // An engine object as the host names it. The host gives an object a new generation when it
 // deletes it, so a handle kept across the deletion, or to a slot since reused, no longer matches
-// and is reported (Fault::stale_handle) before any host function sees it.
+// and is reported (Fault::stale_handle) before any host function sees it. IsValid on it is false,
+// as on the original, and does not reach the host either.
 struct Handle {
     TypeId type = 0;  // The object's own class. 0 in a null handle.
     std::uint32_t index = 0;

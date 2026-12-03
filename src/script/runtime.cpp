@@ -1398,10 +1398,12 @@ struct Runtime::State {
     OPENEM4_NOINLINE Value finish(const Function& function, const Layout* owner, Flow flow) {
         const bool returns = function.result && !(function.result->builtin == Builtin::void_ && !function.result->pointer);
         if (flow != Flow::return_) {
-            // C++ leaves the result undefined; the original returned whatever a register held.
-            // Probe 11 in section 8 would settle what the engine saw. Here it fails.
-            if (returns) fail(Fault::script, function.end, [&] { return std::string() + "'" + label(frame()) + "' ends without returning a value"; });
-            return {};
+            // The original returns 0 from an int function and false from a bool one that end
+            // without return, and logs no error (first probe run, section 8). Only those two were
+            // observed; any other type gives the value a declaration without an initializer has.
+            if (!returns) return {};
+            const Shape shape = resolve(*function.result, function.where, function_module(owner), owner);
+            return create(Shape{shape.of, shape.pointee, shape.type, shape.layout}, {}, function.end);
         }
         Value result = std::move(frame().result);
         if (!function.result) return result;  // A method written without a return type returns what it returns.
@@ -1431,6 +1433,11 @@ struct Runtime::State {
         }
         HostCall call(runtime, name);
         call.self = self;
+        // The original's IsValid is false on the wrapper of a removed object and logs no error
+        // (first probe run, section 8). No other call on one was observed, so the rest fail.
+        if (const auto* x = std::get_if<Object>(&self); x && x->handle.type != 0 && name.ends_with("::IsValid") && !(host.alive && host.alive(x->handle))) {
+            return accept_result(Value{false}, chosen->result, name, where);
+        }
         check_alive(self, where);
         build_arguments(call, *chosen, operands, where);
         Value result;
@@ -1470,8 +1477,8 @@ struct Runtime::State {
     OPENEM4_NOINLINE void check_alive(const Value& v, Location where) {
         const auto* x = std::get_if<Object>(&v);
         if (!x || x->handle.type == 0) return;
-        // What the original does with a handle to a deleted object is probe 7 in section 8. Here
-        // the call fails before the host sees the handle.
+        // What the original does with a handle to a deleted object, beyond IsValid, is probe 7 in
+        // section 8. Here the call fails before the host sees the handle.
         if (!host.alive || !host.alive(x->handle)) {
             fail(Fault::stale_handle, where, [&] {
                 return "a " + host.type_name(x->handle.type) + " handle (slot " + std::to_string(x->handle.index) + ", generation " + std::to_string(x->handle.generation) +

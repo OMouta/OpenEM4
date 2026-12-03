@@ -284,7 +284,7 @@ Tool tool_of(std::int32_t value) {
 // The engine's action names, which IsCurrentAction takes, for the actions this world has, in the
 // order of Action::Type. Execute and delete owner end as they start; no script names them.
 // Put in base has no name in the installed scripts.
-constexpr std::string_view action_names[]{"EActionMove", "EActionWait", "", "", "EActionEnterCar", "EActionLeaveCar", "EActionTurnTo", "EActionGetEquipment", "EActionRemoveEquipment", "EActionTreatPerson", "EActionLiftPerson", "EActionPutInCar", "EActionArrest", "EActionUseEquipment", "EActionExtinguish", "EActionCool",
+constexpr std::string_view action_names[]{"EActionMove", "EActionWait", "", "", "EActionEnterCar", "EActionLeaveCar", "EActionTurnTo", "EActionGetEquipment", "EActionRemoveEquipment", "EActionTreatPerson", "EActionLiftPerson", "EActionPutInCar", "EActionArrestPerson", "EActionUseEquipment", "EActionExtinguish", "EActionCool",
                                           "EActionShowHide", "", "EActionPickUp", "EActionDrop", "EActionUnloadPerson", ""};
 
 // Lists of persons a script holds, as GetPassengers returns them, are kept per world and shared
@@ -396,8 +396,8 @@ struct Session::State {
     // an index here.
     std::vector<std::vector<Handle>> object_lists;
 
-    // A command issued and not yet run: a click on the floor or an object, or a command a script
-    // issued with Game::ExecuteCommand or an execute action.
+    // A command issued and not yet run: a click on the floor or an object. A command a script
+    // issues with Game::ExecuteCommand or an execute action is one too, run at once (scripted).
     struct Order {
         std::int64_t due_ms = 0;  // The tick boundary it runs at.
         std::uint64_t number = 0;  // In the order issued.
@@ -476,6 +476,9 @@ struct Session::State {
     TypeId actor = 0, game_object = 0, person = 0, vehicle = 0, command_script = 0, mission_script = 0, vector = 0, move_result = 0;
     // A virtual object, whose handle indexes the navigation's areas, and lists of actors and persons.
     TypeId virtual_object = 0, actor_list = 0, person_list = 0, object_list = 0;
+    // A trigger and a path as an ActorList holds them: handles indexing the world's triggers and
+    // the navigation's paths.
+    TypeId trigger_actor = 0, path_actor = 0;
     // A fire object, whose handle indexes fire_refs, and a list of the map's fire objects by name,
     // whose handle indexes fire_lists.
     TypeId fire_object = 0, fire_object_list = 0;
@@ -552,8 +555,8 @@ struct Session::State {
     Entity object_at(const Handle& handle, std::string_view what) const {
         if (handle.type == 0) throw HostError(std::string(what) + " is null");
         if (handle.type == command_script || handle.type == mission_script) throw HostError(std::string(what) + " is a script object, not a world object");
-        if (handle.type == virtual_object || handle.type == actor_list || handle.type == person_list || handle.type == object_list || handle.type == fire_object ||
-            handle.type == fire_object_list) {
+        if (handle.type == virtual_object || handle.type == trigger_actor || handle.type == path_actor || handle.type == actor_list || handle.type == person_list ||
+            handle.type == object_list || handle.type == fire_object || handle.type == fire_object_list) {
             throw HostError(std::string(what) + " is not an object on the map");
         }
         return entity_of(handle);
@@ -721,15 +724,31 @@ struct Session::State {
         const Handle handle = std::get<script::Object>(call.self).handle;
         return handle.type == 0 ? none : person_lists.at(handle.index);
     }
-    // What an ActorList holds: the virtual objects of its name, in the map's order, then the map's
-    // own fire objects of the name, in its order (missions 18 and d03 reach theirs so).
-    std::pair<std::vector<std::uint32_t>, std::vector<std::uint32_t>> listed(const HostCall& call) const {
+    // What an ActorList holds: every actor of its name, compared without case. On the original a
+    // name gave a trigger, a virtual object, a path or a placed object (inventory section 8, first
+    // probe run); persons and vehicles are actors by GetType and are listed too. The order of
+    // kinds sharing a name was not observed and is chosen: virtual objects, the map's own fire
+    // objects (missions 18 and d03 reach theirs so), triggers and paths, each in the map's order,
+    // then objects in spawn order.
+    std::vector<Handle> listed(const HostCall& call) {
         const std::string& name = actor_lists.at(std::get<script::Object>(call.self).handle.index);
-        std::vector<std::uint32_t> areas;
+        std::vector<Handle> actors;
         for (std::uint32_t i = 0; world.navigation && i < world.navigation->areas.size(); ++i) {
-            if (lower(world.navigation->areas[i].name) == name) areas.push_back(i);
+            if (lower(world.navigation->areas[i].name) == name) actors.push_back({virtual_object, i, part_generation()});
         }
-        return {std::move(areas), loose_named(name)};
+        for (const std::uint32_t fire : loose_named(name)) actors.push_back(std::get<script::Object>(fire_value({Entity{}, fire, true})).handle);
+        for (std::uint32_t i = 0; i < world.triggers.size(); ++i) {
+            if (lower(world.triggers[i].name) == name) actors.push_back({trigger_actor, i, part_generation()});
+        }
+        for (std::uint32_t i = 0; world.navigation && i < world.navigation->paths.size(); ++i) {
+            if (lower(world.navigation->paths[i].name) == name) actors.push_back({path_actor, i, part_generation()});
+        }
+        if (const auto named = world.names.find(name); named != world.names.end()) {
+            for (const Entity entity : named->second) {
+                if (entity != floor) actors.push_back(handle_of(entity).handle);
+            }
+        }
+        return actors;
     }
     // An ActorList of a name, shared with the lists made of it before.
     Value actor_list_of(std::string_view text) {
@@ -786,8 +805,10 @@ struct Session::State {
         return undone;
     }
 
-    // Runs one callback. A failure is traced and undone, and the run goes on.
-    std::optional<Value> callback(std::size_t load, const std::string& object, const std::string& method, std::vector<Value> arguments, const std::string& shown) {
+    // Runs one callback. A failure is traced and undone, and the run goes on. The actions it
+    // pushed then start, unless the caller is the pass that starts them (settles false).
+    std::optional<Value> callback(std::size_t load, const std::string& object, const std::string& method, std::vector<Value> arguments, const std::string& shown,
+                                  bool settles = true) {
         const std::string name = object + "::" + method;
         note(world, "enter " + name + "(" + shown + ") [load " + std::to_string(load + 1) + "]");
         begin(world);
@@ -808,7 +829,7 @@ struct Session::State {
             throw;
         }
         checkpoint();
-        settle(world);
+        if (settles) settle(world);
         return result;
     }
 
@@ -822,16 +843,14 @@ struct Session::State {
         ++counter;
     }
 
-    // A command a script issues runs at this tick boundary, after the commands already waiting
-    // for it, so after the callback issuing it has returned. Whether the original runs it at once,
-    // inside the call, is not known (probe 16).
+    // A command a script issues runs at once, inside the call, as on the original: from
+    // Game::ExecuteCommand inside the callback issuing it, from an execute action inside the action.
     // The target may have been deleted, as an execute action's can be while it waits, so its
-    // label is given: the command is dropped when it runs.
+    // label is given: the command is then dropped.
     void issue_scripted(std::string_view command, Entity caller, Entity target, const std::string& target_label, std::int32_t child) {
         count(issued, commands_per_tick, "commands issued");
-        note(world, "queue " + std::string(command) + " for " + label(world, caller) + " at " + target_label + " child " + std::to_string(child));
-        queue({.due_ms = world.now_ms, .number = 0, .command = std::string(command), .caller = caller, .caller_label = label(world, caller), .target = target,
-               .target_label = target_label, .point = {}, .child = child, .scripted = true});
+        run({.due_ms = world.now_ms, .number = 0, .command = std::string(command), .caller = caller, .caller_label = label(world, caller), .target = target,
+             .target_label = target_label, .point = {}, .child = child, .scripted = true});
     }
 
     Prototype& prototype_of(const std::string& logical) {
@@ -1110,11 +1129,26 @@ struct Session::State {
         callback(*mission, mission_object, "OnTimer", {script::text(timer.name), period}, "'" + timer.name + "', " + number(period));
     }
 
-    // OnTrigger(const char *trigger, Actor *collider), as 29 installed missions define it. Nothing
-    // is called when an object leaves.
-    void entered(const std::string& trigger, Entity entity) {
+    // OnTrigger(const char *trigger, Actor *collider), as 29 installed missions define it, for an
+    // object inside a trigger: on every tick it is inside, as on the original. Nothing is called
+    // when it leaves. A call that traces what the call for the same object traced a tick before
+    // is taken out of the trace again, so a stay leaves its first call and each call that did
+    // something else, and a callback failing the same way on every tick is told of once.
+    struct TriggerCall {
+        std::int64_t at_ms = -1;
+        std::vector<std::string> lines;  // Without their times.
+    };
+    std::map<std::pair<std::string, Entity>, TriggerCall> trigger_calls;
+    void on_trigger(const std::string& trigger, Entity entity) {
         if (!mission || !loads[*mission].module->defines(mission_object, "OnTrigger")) return;
+        const std::size_t before = world.trace.size();
         callback(*mission, mission_object, "OnTrigger", {script::text(trigger), handle_of(entity)}, "'" + trigger + "', " + label(world, entity));
+        std::vector<std::string> lines;
+        for (std::size_t i = before; i < world.trace.size(); ++i) lines.push_back(world.trace[i].substr(world.trace[i].find(' ') + 1));
+        TriggerCall& last = trigger_calls[{trigger, entity}];
+        if (last.at_ms == world.now_ms - world.step_ms && last.lines == lines) world.trace.resize(before);
+        else last.lines = std::move(lines);
+        last.at_ms = world.now_ms;
     }
 
     // Runs a mission callback taking one object, if the mission defines it.
@@ -1495,8 +1529,9 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
         build_navigation(map, movers);
         build_collision(placed_all);
     }
-    // A person or vehicle the map places inside a trigger is inside from the start and is not
-    // reported (chosen without evidence; probe 17).
+    // A person or vehicle the map places inside a trigger is inside from the start: no entry is
+    // traced for it, and it is reported from the first tick, as the original reports the two
+    // persons lying in m01's move_plank.
     for (const content::E4mTrigger& shape : map.triggers) {
         Trigger trigger{shape.name, {}, {}, shape.kinds, shape.target};
         for (const auto& point : shape.points) trigger.outline.push_back({point[0], point[1]});
@@ -1619,6 +1654,7 @@ void Session::State::unload_world() {
     next_order = 0;
     counted_ms = -1;
     issued = created = 0;
+    trigger_calls.clear();
     prototypes.clear();
     person_shape.reset();
     vehicle_shape.reset();
@@ -1655,6 +1691,10 @@ void Session::State::register_host() {
     object_list = host.add_class("GameObjectList");
     // Scripts reach virtual objects as Actors from an ActorList. No script names VirtualObject.
     virtual_object = host.add_class("VirtualObject", "Actor");
+    // Likewise triggers and paths. No script names these classes; the scripts' Path is the class
+    // above.
+    trigger_actor = host.add_class("TriggerActor", "Actor");
+    path_actor = host.add_class("PathActor", "Actor");
     actor_list = host.add_class("ActorList");
     // A vehicle's passengers or transports as GetPassengers and GetTransports return them.
     person_list = host.add_class("PersonList");
@@ -1736,6 +1776,8 @@ void Session::State::register_host() {
         if (handle.type == command_script) return handle.index < commands.size() && handle.generation == part_generation();
         if (handle.type == mission_script) return handle.index < missions.size() && handle.generation == part_generation();
         if (handle.type == virtual_object) return world.navigation && handle.index < world.navigation->areas.size() && handle.generation == part_generation();
+        if (handle.type == trigger_actor) return handle.index < world.triggers.size() && handle.generation == part_generation();
+        if (handle.type == path_actor) return world.navigation && handle.index < world.navigation->paths.size() && handle.generation == part_generation();
         if (handle.type == actor_list) return handle.index < actor_lists.size() && handle.generation == part_generation();
         if (handle.type == person_list) return handle.index < person_lists.size() && handle.generation == part_generation();
         if (handle.type == object_list) return handle.index < object_lists.size() && handle.generation == part_generation();
@@ -1810,7 +1852,16 @@ void Session::State::register_host() {
         return make_vector(call, {a[0] * k, a[1] * k, a[2] * k});
     });
 
-    add("int Actor::GetType()", [this](HostCall& call) -> Value { return actor_flag(kind(self(call))); });
+    // A virtual object and a path give ACTOR_VIRTUAL and ACTOR_PATH, by their places in
+    // actor_names. A trigger gives 2048 on the original, which no ACTOR_* constant holds
+    // (inventory section 8, first probe run).
+    add("int Actor::GetType()", [this](HostCall& call) -> Value {
+        const TypeId type = std::get<script::Object>(call.self).handle.type;
+        if (type == virtual_object) return std::int32_t{1} << 8;
+        if (type == path_actor) return std::int32_t{1} << 6;
+        if (type == trigger_actor) return std::int32_t{2048};
+        return actor_flag(kind(self(call)));
+    });
     // The number of the hose joining a person to a hydrant, which both give, else 0. Scripts test it
     // with > 0 and compare a person's with its hydrant's.
     add("int GameObject::GetFirehoseID()", [this](HostCall& call) -> Value {
@@ -1849,9 +1900,10 @@ void Session::State::register_host() {
         push(world, self(call), insertion(call.integer(0)), Action{.type = Action::Type::delete_owner});
         return {};
     });
-    // Issues the command when the action starts, with the object as caller, the given target and
-    // childID. Scripts use it to run a command after the actions queued before it. Its last
-    // argument is kept and printed; its meaning is unknown.
+    // Runs the command's PushActions when the action starts, with the object as caller, the given
+    // target and childID, and the action ends when it returns. Scripts use it to run a command
+    // after the actions queued before it. Its last argument is kept and printed; its meaning is
+    // unknown.
     add("void GameObject::PushActionExecuteCommand(int, const char*, Actor*, int, bool)", [this](HostCall& call) -> Value {
         const Entity entity = self(call);
         const Entity target = object_at(call.handle(2), "the target");
@@ -1860,10 +1912,10 @@ void Session::State::register_host() {
                     .child = call.integer(3)});
         return {};
     });
-    // A command a script issues runs PushActions alone, with childID 0: neither the valid
-    // targets nor CheckPossible or CheckTarget gate it. LA's MoveTo issues DummyPatrol to end a
-    // patrol, and DummyPatrol's CheckPossible and CheckTarget return false; 52 LA Dummy commands
-    // that scripts issue set no valid targets.
+    // A command a script issues runs PushActions alone, inside this call, with childID 0, as on
+    // the original: neither the valid targets nor CheckPossible or CheckTarget gate it. LA's
+    // MoveTo issues DummyPatrol to end a patrol, and DummyPatrol's CheckPossible and CheckTarget
+    // return false; 52 LA Dummy commands that scripts issue set no valid targets.
     add("void Game::ExecuteCommand(const char*, GameObject*, Actor*)", [this](HostCall& call) -> Value {
         const Entity target = object_at(call.handle(2), "the target");
         issue_scripted(call.text(0), object_at(call.handle(1), "the caller"), target, label(world, target), 0);
@@ -1874,19 +1926,18 @@ void Session::State::register_host() {
         return {};
     });
     // An object of the prototype, holding the prototype's commands, under the name given and the
-    // next free ID. Where the original puts it before a script moves it, and which IDs it gives,
-    // are not known (probe 15); here it stands at the origin.
-    // Unturned at the origin, as it stands; an undo frees its body with its slot. CreateVehicle and
-    // CreatePerson, which LA Mod's, BH's and MT's dispatch commands and MT's missions call, make a
-    // vehicle with its prototype's seats and doors and a person the same way, at the origin until
-    // SetPosition moves them (probe 15).
+    // next free ID (the IDs are chosen, probe 15). Until a script moves it, it stands unturned at
+    // (-65500, 65500, -65500), as on the original (inventory section 8, first probe run); an undo
+    // frees its body with its slot. CreateVehicle and CreatePerson, which LA Mod's, BH's and MT's
+    // dispatch commands and MT's missions call, make a vehicle with its prototype's seats and
+    // doors and a person the same way, at the same place.
     for (const auto& [signature, kind_made] : {std::pair{"GameObject Game::CreateObject(const char*, const char*)", Kind::object},
                                           std::pair{"Vehicle Game::CreateVehicle(const char*, const char*)", Kind::vehicle},
                                           std::pair{"Person Game::CreatePerson(const char*, const char*)", Kind::person}}) {
         const Kind made = kind_made;
         add(signature, [this, made](HostCall& call) -> Value {
             count(created, objects_per_tick, "objects created");
-            return handle_of(create(made, std::string(call.text(0)), std::string(call.text(1)), {}, {1, 0, 0, 0, 1, 0, 0, 0, 1}));
+            return handle_of(create(made, std::string(call.text(0)), std::string(call.text(1)), {-65500, 65500, -65500}, {1, 0, 0, 0, 1, 0, 0, 0, 1}));
         });
     }
     // Moves an object at once, a vehicle's occupants with it. 96% of the installed calls pass a
@@ -1922,24 +1973,17 @@ void Session::State::register_host() {
         set_mover(world, self(call), static_cast<content::MoverClass>(value));
         return {};
     });
-    // The virtual objects of a name, compared without case, in the map's order. Scripts fetch
-    // gates, water areas and spawn markers this way; whether the original also lists objects,
-    // paths or triggers of the name is not known (probe 22).
+    // The actors of a name, compared without case (listed states which and in what order). Scripts
+    // fetch gates, water areas, spawn markers, triggers and placed objects this way.
     add("ActorList Game::GetActors(const char*)", [this](HostCall& call) -> Value { return actor_list_of(call.text(0)); });
     // Constructed from a name, as 33 Data calls do, the list GetActors gives.
     add("ActorList(const char*)", [this](HostCall& call) -> Value { return actor_list_of(call.text(0)); });
-    add("int ActorList::GetNumActors()", [this](HostCall& call) -> Value {
-        const auto [areas, fires] = listed(call);
-        return static_cast<std::int32_t>(areas.size() + fires.size());
-    });
+    add("int ActorList::GetNumActors()", [this](HostCall& call) -> Value { return static_cast<std::int32_t>(listed(call).size()); });
     add("Actor* ActorList::GetActor(int)", [this](HostCall& call) -> Value {
-        const auto [areas, fires] = listed(call);
+        const std::vector<Handle> actors = listed(call);
         const std::int32_t i = call.integer(0);
-        const std::size_t count = areas.size() + fires.size();
-        if (i < 0 || static_cast<std::size_t>(i) >= count) throw HostError("actor " + std::to_string(i) + " of a list of " + std::to_string(count));
-        const auto at = static_cast<std::size_t>(i);
-        if (at < areas.size()) return script::Object{actor, Handle{virtual_object, areas[at], part_generation()}};
-        return script::Object{actor, std::get<script::Object>(fire_value({Entity{}, fires[at - areas.size()], true})).handle};
+        if (i < 0 || static_cast<std::size_t>(i) >= actors.size()) throw HostError("actor " + std::to_string(i) + " of a list of " + std::to_string(actors.size()));
+        return script::Object{actor, actors[static_cast<std::size_t>(i)]};
     });
 
     // Decides how a unit reaches the target of a move. This world has no houses to enter or
@@ -1976,7 +2020,8 @@ void Session::State::register_host() {
     add("Person(Actor*)", wrapper(person));
     add("Vehicle(Actor*)", wrapper(vehicle));
     add("GameObject(Actor*)", wrapper(game_object));
-    // A null handle reaches the host; one the host deleted fails before it (probe 7).
+    // A null handle reaches the host; for one the host deleted the runtime answers false, as the
+    // original does.
     add("bool Actor::IsValid()", [](HostCall& call) -> Value { return std::get<script::Object>(call.self).handle.type != 0; });
     add("int Actor::GetID()", [this](HostCall& call) -> Value {
         return static_cast<std::int32_t>(world.registry.get<Identity>(placed_at(std::get<script::Object>(call.self).handle, "the object")).map_id);
@@ -2965,7 +3010,7 @@ Session::Session(std::vector<std::filesystem::path> roots, const content::E4mMap
     : state_(std::make_unique<State>()) {
     State& state = *state_;
     state.world.jobs = jobs ? jobs : &state.serial;
-    // An execute action issues its command as it starts, outside any callback. One past the
+    // An execute action runs its command as it starts, outside any callback. One past the
     // bound is traced as an error and the action ends without it.
     state.world.execute = [&state](Entity owner, const Action& action) {
         try {
@@ -3169,7 +3214,19 @@ void Session::State::run(const Order& order) {
     const std::vector<Value> arguments{caller_value, target_value, order.child};
     const std::string shown = caller_text + ", " + target_text + ", " + std::to_string(order.child);
     if (order.scripted) {
-        if (load.module->defines(command.name, "PushActions")) callback(command.load, command.name, "PushActions", arguments, shown);
+        if (!load.module->defines(command.name, "PushActions")) return;
+        // An execute action runs it as a callback of its own, in the pass that starts actions.
+        if (!world.journal) {
+            callback(command.load, command.name, "PushActions", arguments, shown, false);
+            return;
+        }
+        // Inside the callback that issues it, it is part of that callback: its actions start when
+        // that one returns, and a failure in it fails that one, which is undone whole. What the
+        // original does after an error in the inner command was not observed.
+        const std::string name = command.name + "::PushActions";
+        note(world, "enter " + name + "(" + shown + ") [load " + std::to_string(command.load + 1) + "]");
+        const Value result = runtime->call(*load.module, command.name, "PushActions", arguments);
+        note(world, "return " + name + describe(result));
         return;
     }
     // A command takes a click only on a kind its constructor named a valid target (chosen without
@@ -3203,32 +3260,35 @@ void Session::State::run(const Order& order) {
 //      simulation waits here for a job that has not finished, and never applies a route earlier
 //      or later, so outcomes do not depend on worker count or thread timing. A route asked for
 //      before the topology changed is discarded and asked for again, and waited for here.
-//   1. Actions advance to t: each entity's current action progresses, and one that is done
+//   1. Triggers report the persons and vehicles inside them (check_triggers), each to the
+//      mission's OnTrigger as it is found: where they stood after the tick before, as the
+//      original calls OnTrigger before the tick's movement.
+//   2. Actions advance to t: each entity's current action progresses, and one that is done
 //      finishes and the next starts, entities in spawn order. A move asks for its route when it
 //      starts, and moves from the next boundary on.
 //      Each mover that came to halt behind another in the pass then asks the mission's
 //      OnCheckMoveCollision, in the pass's order (ask_contacts).
 //      Vehicles that reached their exit on a return to base then leave the map, in the order
 //      they reached it, each with the mission's OnMissionLeft for it and its occupants.
-//   1b. Fire steps once (fire_step): heat from the fires burning after the last step, water from
+//   2b. Fire steps once (fire_step): heat from the fires burning after the last step, water from
 //      the sprays running after this tick's actions, persons and vehicles where they now stand.
 //      Then the mission hears, in the step's order, of each object that started or stopped
 //      burning and each vehicle whose material exploded. After the actions, so that it sees
-//      where movers went and which sprays still run; before triggers, timers and commands, so
-//      that scripts at this boundary read this tick's fire (chosen without evidence, probe 35).
-//   2. Triggers report the persons and vehicles that have come inside since the last check
-//      (check_triggers), each to the mission's OnTrigger as it is found.
-//   3. Timers due by t fire, earliest due first, then in start order. A timer started while
-//      timers fire waits for the next tick.
+//      where movers went and which sprays still run; before timers and commands, so that
+//      scripts at this boundary read this tick's fire (chosen without evidence, probe 35).
+//   3. Timers due by t fire, earliest due first, then in the order of their names, as the
+//      original's do. A timer started while timers fire waits for the next tick.
 //   4. Commands stamped t run, in the order issued, each running its callbacks to the end; so
 //      do the player's other orders: selections, calls, cancellations and returns to base, and
 //      a called unit's arrival at its entry point.
-//      Commands that scripts issue at t, in any step, run here after those already waiting.
+// A command a script issues waits for no step: its PushActions runs inside the call that issues
+// it, or inside the execute action that carries it, as on the original.
 // Actions a callback pushes start when it returns. A pass over entities covers those alive when
 // it begins, skips any deleted during it, and leaves any spawned during it to the next pass.
 // Nothing depends on container layout or hash order. Scripts, and everything but route jobs,
-// run on the caller's thread. Advancing actions before triggers, triggers before timers and all
-// three before commands is chosen without evidence (probes 8, 9 and 17).
+// run on the caller's thread. Triggers before actions and actions before timers is the
+// original's order (inventory section 8, first probe run); routes before triggers and all of
+// them before commands is chosen without evidence (probes 8 and 9).
 void Session::State::run_commands() {
     while (!pending.empty() && pending.front().due_ms <= world.now_ms) {
         Order order = std::move(pending.front());
@@ -3271,6 +3331,9 @@ void Session::State::tick() {
     const std::chrono::nanoseconds physics_before = world.collision ? world.collision->cost().total : std::chrono::nanoseconds{};
     world.now_ms += world.step_ms;
     if (apply_routes(world) > 0) failed = true;
+    // The calls of stays that have ended are forgotten.
+    std::erase_if(trigger_calls, [&](const auto& call) { return call.second.at_ms < world.now_ms - world.step_ms; });
+    check_triggers(world, [this](const std::string& trigger, Entity entity) { on_trigger(trigger, entity); });
     advance(world);
     // Jolt's broad phase catches up with the bodies that moved. No body is dynamic, so the step
     // changes nothing a script can observe.
@@ -3288,7 +3351,6 @@ void Session::State::tick() {
         constexpr const char* callbacks[]{"OnStartBurning", "OnStopBurning", "OnExplode", "OnObjectFullburned"};
         tell(callbacks[static_cast<int>(event.what)], event.entity);
     }
-    check_triggers(world, [this](const std::string& trigger, Entity entity) { entered(trigger, entity); });
     const std::uint64_t started_before = world.next_timer;
     while (const std::optional<Timer> timer = fire_timer(world, started_before)) fire(*timer);
     run_commands();
@@ -3467,6 +3529,8 @@ std::string Session::State::target(const Handle& handle) const {
     if (handle.type == command_script) return "command " + std::to_string(handle.index);
     if (handle.type == mission_script) return "mission " + std::to_string(handle.index);
     if (handle.type == virtual_object) return "area " + std::to_string(handle.index);
+    if (handle.type == trigger_actor) return "trigger " + std::to_string(handle.index);
+    if (handle.type == path_actor) return "path " + std::to_string(handle.index);
     if (handle.type == actor_list) return "actor list '" + actor_lists[handle.index] + "'";
     if (handle.type == fire_object_list) return "fire object list '" + fire_lists[handle.index] + "'";
     if (handle.type == fire_object) {
@@ -3610,6 +3674,7 @@ std::string Session::capture() const {
                 case Action::Type::unload: out += " unload person"; break;
                 case Action::Type::check_connector: out += " check connector of " + spawn_of(action.object); break;
                 }
+                if (action.quiet) out += " quiet";
                 if (action.started) out += " started " + std::to_string(action.started_ms) + " from " + bits(action.from);
                 if (action.route && !action.route->via.empty()) {
                     out += (action.route->by_street ? " street next " : " ground next ") + std::to_string(action.next);
@@ -3663,7 +3728,7 @@ std::string Session::capture() const {
         }
         out += "pending " + std::to_string(order.due_ms) + " '" + order.command + "' caller " + caller;
         out += order.point ? " at " + bits(*order.point) : " target " + target;
-        out += order.scripted ? " child " + std::to_string(order.child) + " from a script\n" : "\n";
+        out += "\n";
     }
     constexpr const char* stages[]{"ordered", "refused", "travelling", "arrived", "cancelled"};
     for (const State::Call& call : state.calls) {

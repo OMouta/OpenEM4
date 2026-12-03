@@ -86,8 +86,8 @@ constexpr const char* usage =
     "      0.1 to 120 ms with a 1.5 s stall every 40 frames, at game speed --speed (1 by default).\n"
     "      Without it, ticks run back to back. --workers runs route jobs on n threads, or with 0 on\n"
     "      the simulation's thread; by default one fewer than the processor's hardware threads.\n"
-    "      --triggers shape tests the shape of a person or vehicle against triggers instead of its\n"
-    "      origin, on a map with navigation. --digest prints the state capture's digest last.";
+    "      Triggers test the shape of a person or vehicle, on a map with navigation; --triggers\n"
+    "      origin tests its origin instead. --digest prints the state capture's digest last.";
 
 // Prints each candidate as selected, found or missing. Returns 1 if none exists.
 int print_lookup(const std::vector<std::string_view>& args) {
@@ -241,7 +241,7 @@ int run_scenario(const std::vector<std::string_view>& args) {
     const unsigned threads = std::thread::hardware_concurrency();
     long long workers = threads > 1 ? threads - 1 : 1;
     bool digest = false;
-    bool trigger_shapes = false;
+    bool trigger_shapes = true;
     for (std::size_t i = 2; i < args.size(); ++i) {
         const auto value = [&]() -> std::string {
             if (++i >= args.size()) throw std::runtime_error(std::string(args[i - 1]) + " needs a value\n" + usage);
@@ -315,7 +315,7 @@ int run_scenario(const std::vector<std::string_view>& args) {
     const content::E4mMap e4m = content::reading(map, [&] { return content::read_e4m(content::read_file(content::find_logical(roots, map))); });
     jobs::Scheduler scheduler(static_cast<std::size_t>(workers));
     game::Session session(roots, e4m, map, &scheduler);
-    if (trigger_shapes) game::set_trigger_shapes(session.world(), true);
+    if (!trigger_shapes) game::set_trigger_shapes(session.world(), false);
     session.load_commands();
     if (!mission.empty()) session.load_mission(mission);
     for (const Order& order : orders) {
