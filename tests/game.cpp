@@ -4858,7 +4858,7 @@ TEST_CASE("Installed MoveTo walks a mission 01 worker, a second order replaces t
     REQUIRE_FALSE(la->failed());
 }
 
-TEST_CASE("Installed mission 01 constructs and its Start stops at the first host function this world lacks") {
+TEST_CASE("Installed mission 01 constructs, its Start runs to the end, and Update and GetMissionState run on every tick") {
     const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
     if (!data_directory) SKIP("OPENEM4_GAME_DATA is not set");
     const std::vector<std::filesystem::path> roots{data_directory};
@@ -4866,20 +4866,115 @@ TEST_CASE("Installed mission 01 constructs and its Start stops at the first host
     session.load_mission("mod:Scripts/Game/Mission/1.script");
     session.run_until(5000);
     const std::vector<std::string> lines = scenario_lines(session.world());
-    // Start fails as before. target_church reports vehicles only, its kinds being 2, so the person
-    // walking its path into it at 2.950 is not reported. move_plank reports the injured person
-    // lying in it on every tick; the trace keeps the first call.
-    REQUIRE(lines.size() == 9);
-    REQUIRE(lines[7] == "0.050 enter Mission01::OnTrigger('move_plank', #1551 'Injured') [load 1]");
-    REQUIRE(lines[8] == "0.050 return Mission01::OnTrigger");
     REQUIRE(lines[0] == "0.000 enter Mission01::Mission01() [load 1]");
-    REQUIRE(lines[1].starts_with("0.000 not called by this world: Mission01::GetMissionState, "));
-    REQUIRE(lines[2] == "0.000 enter Mission01::Start() [load 1]");
-    REQUIRE(lines[3] ==
-            "0.000 error mod:Scripts/Game/Mission/1.script:222:38: function 'Game::CreateAreaLightsAroundTrigger(char[14], char[10], float)' is not declared or registered");
-    REQUIRE(lines[6] == "0.000 rollback 0 changes");
-    REQUIRE(session.world().timers.empty());
-    REQUIRE(session.failed());
+    REQUIRE(lines[1].starts_with("0.000 not called by this world: Mission01::GetSuccessComment, "));
+    // Start makes no area lights, keeps the workers at their paths' ends and starts two timers.
+    REQUIRE(std::vector(lines.begin() + 2, lines.begin() + 10) == std::vector<std::string>{
+                "0.000 enter Mission01::Start() [load 1]",
+                "0.000 present Game::CreateAreaLightsAroundTrigger('target_church', 'arealight', 400.000)",
+                "0.000 path 'run_worker01' keeps what reaches its end",
+                "0.000 path 'run_worker02' keeps what reaches its end",
+                "0.000 timer start 'HelpRTW' single 1.000 s due 1.000",
+                "0.000 timer start 'CutDownRain' interval 5.000 s due 5.000",
+                "0.000 present Audio::PlaySoundtrack('1')",
+                "0.000 return Mission01::Start",
+            });
+    // move_plank reports the injured person lying in it on every tick, Update runs then, and
+    // GetMissionState adds the objective the two injured persons call for. The trace keeps each
+    // first call, and the second GetMissionState, which no longer adds it.
+    REQUIRE(std::vector(lines.begin() + 10, lines.begin() + 19) == std::vector<std::string>{
+                "0.050 enter Mission01::OnTrigger('move_plank', #1551 'Injured') [load 1]",
+                "0.050 return Mission01::OnTrigger",
+                "0.050 enter Mission01::Update() [load 1]",
+                "0.050 return Mission01::Update",
+                "0.050 enter Mission01::GetMissionState() [load 1]",
+                "0.050 objective 'TRANSPORT_INJURED' added, 'SUPERV_M01_OBJ03', 'SUPERV_OBJ_VICTIMS_TRANSPORTED'",
+                "0.050 return Mission01::GetMissionState = 0",
+                "0.100 enter Mission01::GetMissionState() [load 1]",
+                "0.100 return Mission01::GetMissionState = 0",
+            });
+    // GetMissionState asks its default logic once a tick.
+    REQUIRE(session.executed().at("bool Mission::IsDefaultLogicNegative()") == 100);
+    REQUIRE(session.world().timers.size() == 1);
+    REQUIRE(session.outcome() == game::Outcome::running);
+    REQUIRE_FALSE(session.failed());
+}
+
+// Needs a lawful installation, as above. The orders of the T09 command line: an RW and two RTWs
+// called at once; the firefighter pulls the plank off Injured, the doctors treat both injured
+// persons, the paramedics carry them into the RTWs, which drive home. The cutscene's Collapse
+// timer fails at UnfreezePhysics, as this world simulates no rigid bodies, so the session reports
+// a failed callback; the mission ends through its own GetMissionState all the same.
+TEST_CASE("Installed mission 01 succeeds once the plank is pulled away and both injured persons have left in RTWs") {
+    const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
+    if (!data_directory) SKIP("OPENEM4_GAME_DATA is not set");
+    const std::vector<std::filesystem::path> roots{data_directory};
+    game::Session session(roots, mission_01(roots), "mod:Maps/m01.e4m");
+    session.load_commands();
+    session.load_mission("mod:Scripts/Game/Mission/1.script");
+    session.call("RW", -780, 1080, 0);
+    session.call("RTW", -560, 1260, 0);
+    session.call("RTW", -720, 1040, 0);
+    for (const char* vehicle : {"#96308", "#96310", "#96313"}) session.issue("EmptyCar", vehicle, vehicle, 38000);
+    session.issue("Pull", "#96309", "Plank", 40000);
+    session.issue("Heal", "#96311", "Injured2", 40000);
+    session.issue("Heal", "#96314", "Injured", 51000);
+    session.issue("Lift", "#96312", "Injured2", 67000);
+    session.issue("Lift", "#96315", "Injured", 80000);
+    session.issue("EnterCar", "#96312", "#96310", 100000);
+    session.issue("EnterCar", "#96315", "#96313", 105000);
+    session.issue("EnterCar", "#96311", "#96310", 115000);
+    session.issue("EnterCar", "#96314", "#96313", 120000);
+    session.issue("GoHome", "#96310", "#96310", 130000);
+    session.issue("GoHome", "#96313", "#96313", 135000);
+    session.run_until(300000);
+    const game::World& world = session.world();
+    CHECK(with_word(world.trace, "50.250 free #1551 'Injured' from under #79668 'Plank' (action 16)").size() == 1);
+    CHECK(with_word(world.trace, "50.250 enter Mission01::OnPostAction('EActionPull', #96309 'FIREFIGHTER' action 16)").size() == 1);
+    CHECK(with_word(world.trace, "70.250 cutscene starts").size() == 1);
+    CHECK(with_word(world.trace, "71.250 error mod:Scripts/Game/Mission/1.script:382:31: UnfreezePhysics on #49332 'Debris' is not implemented").size() == 1);
+    CHECK(with_word(world.trace, "74.250 flee #1711 'worker01' along 'run_worker01'").size() == 1);
+    CHECK(with_word(world.trace, "78.750 cutscene ends").size() == 1);
+    CHECK(with_word(world.trace, "147.750 leave map #96310 'RTW'").size() == 1);
+    CHECK(lines_from(world, world.trace.size() - 6) == std::vector<std::string>{
+              "152.200 enter Mission01::GetMissionState() [load 104]",
+              "152.200 objective 'TRANSPORT_INJURED' accomplished",
+              "152.200 present Audio::SetMusicLevel(0.700)",
+              "152.200 return Mission01::GetMissionState = 1",
+              "152.200 mission succeeded at 152.200 s; no tick runs after it",
+              "152.200 GetSuccessComment not called: the scoring it receives is not established",
+          });
+    CHECK(world.now_ms == 152200);
+    CHECK(session.outcome() == game::Outcome::succeeded);
+    CHECK(session.failed());
+}
+
+// Needs a lawful installation, as above. Without orders the injured persons' lives run out, and the
+// second death is one more than the mission allows.
+TEST_CASE("Installed mission 01 fails once both injured persons have died untreated") {
+    const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
+    if (!data_directory) SKIP("OPENEM4_GAME_DATA is not set");
+    const std::vector<std::filesystem::path> roots{data_directory};
+    game::Session session(roots, mission_01(roots), "mod:Maps/m01.e4m");
+    session.load_commands();
+    session.load_mission("mod:Scripts/Game/Mission/1.script");
+    session.run_until(900000);
+    const game::World& world = session.world();
+    CHECK(with_word(world.trace, "750.150 die #31142 'Injured2'").size() == 1);
+    CHECK(with_word(world.trace, "800.150 die #1551 'Injured'").size() == 1);
+    CHECK(lines_from(world, world.trace.size() - 9) == std::vector<std::string>{
+              "800.150 enter Mission01::GetMissionState() [load 104]",
+              "800.150 objective 'TRANSPORT_INJURED' accomplished",
+              "800.150 present Audio::SetMusicLevel(0.600)",
+              "800.150 return Mission01::GetMissionState = 2",
+              "800.150 mission failed at 800.150 s; no tick runs after it",
+              "800.150 enter Mission01::GetFailReason() [load 104]",
+              "800.150 return Mission01::GetFailReason = 'TOO_MANY_DIED'",
+              "800.150 enter Mission01::GetFailComment() [load 104]",
+              "800.150 return Mission01::GetFailComment = 'SUPERV_M01_FAIL01'",
+          });
+    CHECK(session.outcome() == game::Outcome::failed);
+    CHECK_FALSE(session.failed());
 }
 
 // Needs a lawful installation, as above. worker01 walks from outside both of the map's triggers
@@ -4907,6 +5002,14 @@ TEST_CASE("Installed MoveTo walks a mission 01 worker into both of the map's tri
     REQUIRE(std::vector(start + 1, lines.end()) == std::vector<std::string>{
                 // Straight, the way is 718.99 units; over the mesh it bends at two corners.
                 "1.050 route #1711 'worker01' action 1 over the ground: 3 points, 719.39 units",
+                // The mission hears of the move the tick after it started, as EActionFindPath.
+                "1.050 enter Mission01::OnPreAction('EActionFindPath', #1711 'worker01' action 1) [load 104]",
+                "1.050 return Mission01::OnPreAction = 0",
+                "5.000 timer fire 'CutDownRain'",
+                "5.000 enter Mission01::OnTimer('CutDownRain', 5.000) [load 104]",
+                "5.000 rain intensity 0.000",
+                "5.000 present Game::SetAmbientSoundVolumeByName('rain', 0.972)",
+                "5.000 return Mission01::OnTimer",
                 // target_church reports vehicles only (kinds 2), move_plank persons (kinds 4): from
                 // the tick after the worker's circle first overlaps its outline, 8 ticks before
                 // his origin crosses it.
@@ -4916,13 +5019,20 @@ TEST_CASE("Installed MoveTo walks a mission 01 worker into both of the map's tri
                 // prototype's Role is a civilian's, so no hint plays.
                 "5.500 return Mission01::OnTrigger",
                 "8.200 finish #1711 'worker01' action 1 move at (-800.00, 1100.00, -781.32)",
+                "8.200 enter Mission01::OnPostAction('EActionFindPath', #1711 'worker01' action 1) [load 104]",
+                "8.200 return Mission01::OnPostAction = 0",
+                "10.000 timer fire 'CutDownRain'",
+                "10.000 enter Mission01::OnTimer('CutDownRain', 5.000) [load 104]",
+                "10.000 rain intensity 0.000",
+                "10.000 present Game::SetAmbientSoundVolumeByName('rain', 0.944)",
+                "10.000 return Mission01::OnTimer",
             });
     // OnTrigger ran on each tick: 200 times for the injured person lying in move_plank and 91 for
     // the worker. MoveTo asked its caller's type once.
     REQUIRE(session.executed().at("int Actor::GetType()") == 292);
     REQUIRE(session.executed().at("Person(Actor*)") == 291);
     REQUIRE(session.executed().at("int Person::GetRole()") == 291);
-    REQUIRE(session.failed());  // Start still fails at its first statement.
+    REQUIRE_FALSE(session.failed());
     REQUIRE(session.capture().find("trigger 0 'target_church' inside\ntrigger 1 'move_plank' inside ") != std::string::npos);
 }
 
