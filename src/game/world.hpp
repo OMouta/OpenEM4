@@ -134,7 +134,9 @@ struct Action {
     // seats it as a transport; drop and unload put down the person carried.
     // check_connector ends as it starts too: when its vehicle has no free hose connector, the
     // owner's actions after it are removed.
-    enum class Type : std::uint8_t { move, wait, execute, delete_owner, enter, leave, turn, equip, unequip, heal, lift, load, arrest, use, extinguish, cool, show_hide, put_in_base, pick_up, drop, unload, check_connector };
+    // pull and stop_pull end as they start too: pull takes hold of an object, which the person
+    // then drags (pull states the rules), and stop_pull lets go of it.
+    enum class Type : std::uint8_t { move, wait, execute, delete_owner, enter, leave, turn, equip, unequip, heal, lift, load, arrest, use, extinguish, cool, show_hide, put_in_base, pick_up, drop, unload, check_connector, pull, stop_pull };
     std::uint32_t id = 0;  // In push order, from 1.
     Type type = Type::wait;
     Vec3 target{};                 // A move's destination.
@@ -300,6 +302,18 @@ struct Enclosing {
 };
 // The bit of the map's object flags that is OF_PERSON_ENCLOSED (T08 item 3 (c)).
 inline constexpr std::uint32_t enclosed_flag = 0x1;
+// An object the map has lying on a person, the debris object's BlockedTarget (T08 item 3 (c)): m01's
+// Plank on Injured. Pulling it away frees the person (pull).
+struct Blocking {
+    Entity person{};
+};
+// A person dragging an object it took hold of with a pull action, and the object dragged.
+struct Pulling {
+    Entity object{};
+};
+struct Pulled {
+    Entity by{};
+};
 
 // A point that burns: a prototype's fire child placed with its object, or a fire object the map
 // places alone (World::loose_fires). fire_step states the rules; T08 item 4 in plan/TASKS.md gives
@@ -412,6 +426,9 @@ struct Saved {
     std::optional<Fire> fire;
     std::optional<Heat> heat;
     std::optional<Hose> hose;
+    std::optional<Blocking> blocking;
+    std::optional<Pulling> pulling;
+    std::optional<Pulled> pulled;
 };
 
 // What a script callback changed, so that a callback that fails can be undone. Spawn, action and
@@ -679,6 +696,19 @@ void set_tool(World& world, Entity person, Tool tool, std::string_view how);
 // without evidence, probe 34).
 void hold(World& world, Entity holder, Entity person, bool arrested, std::string_view how);
 void release(World& world, Entity holder, std::string_view why);
+// Pulling. A person takes hold of an object with a pull action as it starts: from within
+// enter_reach of the object's origin, when the object is no person or vehicle, nobody pulls it
+// and the person is outside any vehicle and holds nothing. From then on the object stands where
+// the person stands from the tick the person moves, as a carried person does, until the person
+// lets go (stop_pull, or the person is deleted, gets into a vehicle or takes hold of a person). An
+// object that lay on a person (Blocking) is off it once taken hold of: the person loses OF_BLOCKED
+// unless another object still lies on it. The rules are chosen without evidence (probe 40): the
+// installed missions treat debris as removed at the end of the pull action, mission 01's Plank
+// among them, and the original's object may trail behind the person rather than stand where it
+// stands.
+void let_go(World& world, Entity person, std::string_view why);
+// Whether an object lies on a person: it blocks it, and it is alive.
+bool lies_on(const World& world, Entity object);
 // Whether a vehicle still encloses a person: its flags hold OF_PERSON_ENCLOSED and the person it
 // encloses is alive.
 bool encloses(const World& world, Entity vehicle);

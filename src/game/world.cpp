@@ -35,6 +35,9 @@ void touch(World& world, Entity entity) {
     if (const auto* hose = registry.try_get<Hose>(entity)) saved.hose = *hose;
     saved.hidden = registry.all_of<Hidden>(entity);
     if (const auto* faces = registry.try_get<Faces>(entity)) saved.faces = *faces;
+    if (const auto* blocking = registry.try_get<Blocking>(entity)) saved.blocking = *blocking;
+    if (const auto* pulling = registry.try_get<Pulling>(entity)) saved.pulling = *pulling;
+    if (const auto* pulled = registry.try_get<Pulled>(entity)) saved.pulled = *pulled;
     world.journal->entities.emplace(entity, std::move(saved));
 }
 
@@ -96,13 +99,15 @@ std::string describe(const Action& action) {
     case Action::Type::drop: return "drop";
     case Action::Type::unload: return "unload person";
     case Action::Type::check_connector: return "check a free connector of " + action.object_label;
+    case Action::Type::pull: return "pull " + action.object_label;
+    case Action::Type::stop_pull: return "stop pulling";
     case Action::Type::delete_owner: break;
     }
     return "delete owner";
 }
 
 constexpr const char* type_names[]{"move", "wait", "execute", "delete owner", "enter", "leave", "turn", "equip", "unequip", "heal", "lift", "load", "arrest", "use", "extinguish", "cool",
-                                   "show or hide", "put in base", "pick up", "drop", "unload", "check connector"};
+                                   "show or hide", "put in base", "pick up", "drop", "unload", "check connector", "pull", "stop pull"};
 
 std::string queue(const std::deque<Action>& actions) {
     std::string text = "[";
@@ -686,6 +691,8 @@ void remove_object(World& world, Entity entity) {
         if (Traits* traits = world.registry.try_get<Traits>(person)) traits->arrested = false;
     }
     if (const Held* held = world.registry.try_get<Held>(entity)) release(world, held->by, "it was deleted");
+    if (world.registry.all_of<Pulling>(entity)) let_go(world, entity, "it was deleted");
+    if (const Pulled* pulled = world.registry.try_get<Pulled>(entity)) let_go(world, pulled->by, label(world, entity) + " was deleted");
     if (world.registry.all_of<Hose>(entity)) disconnect_hose(world, entity, "it was deleted");
     else if (world.registry.all_of<Cabin>(entity)) disconnect_hose(world, entity, label(world, entity) + " was deleted");
     if (const Cabin* cabin = world.registry.try_get<Cabin>(entity)) {
@@ -892,6 +899,7 @@ void seat(World& world, Entity person, Entity vehicle, bool transport, std::stri
     // Seated by a script, a held person leaves its holder and a holder puts its person down.
     if (const Held* held = world.registry.try_get<Held>(person)) release(world, held->by, "it got into " + label(world, vehicle));
     if (world.registry.all_of<Holding>(person)) release(world, person, "its holder got into " + label(world, vehicle));
+    if (world.registry.all_of<Pulling>(person)) let_go(world, person, "it got into " + label(world, vehicle));
     touch(world, person);
     touch(world, vehicle);
     changed(world);
@@ -1119,6 +1127,7 @@ void lift(World& world, Entity lifter, const Action& action, std::string_view ve
     else if (const Flags* flags = world.registry.try_get<Flags>(person); flags && (flags->bits & blocked_flag)) refused = label(world, person) + " is blocked";
     else if (const std::optional<Entity> wreck = enclosing(world, person)) refused = label(world, person) + " is enclosed in " + label(world, *wreck);
     else if (world.registry.all_of<Holding>(lifter)) refused = who + " holds " + label(world, world.registry.get<Holding>(lifter).person);
+    else if (const Pulling* pulling = world.registry.try_get<Pulling>(lifter)) refused = who + " pulls " + label(world, pulling->object);
     else if (const Inside* inside = world.registry.try_get<Inside>(lifter)) refused = who + " is inside " + label(world, inside->vehicle);
     else if (!within_reach(world, lifter, world.registry.get<Position>(person).value)) {
         char reach[32];
@@ -1169,6 +1178,50 @@ void put_down(World& world, Entity owner, const Action& action, std::string_view
         return;
     }
     release(world, owner, std::string(verb) + ", action " + std::to_string(action.id));
+}
+
+// Takes hold of an object (Pulling in world.hpp states the rules).
+void pull(World& world, Entity person, const Action& action) {
+    const std::string who = label(world, person);
+    const Entity object = action.object;
+    std::string refused;
+    if (!alive(world, object)) refused = "its object " + action.object_label + " was deleted";
+    else if (const Pulled* pulled = world.registry.try_get<Pulled>(object)) refused = label(world, object) + " is pulled by " + label(world, pulled->by);
+    else if (const Inside* inside = world.registry.try_get<Inside>(person)) refused = who + " is inside " + label(world, inside->vehicle);
+    else if (const Holding* holding = world.registry.try_get<Holding>(person)) refused = who + " holds " + label(world, holding->person);
+    else if (const Pulling* pulling = world.registry.try_get<Pulling>(person)) refused = who + " pulls " + label(world, pulling->object);
+    else if (!within_reach(world, person, world.registry.get<Position>(object).value)) {
+        char reach[32];
+        std::snprintf(reach, sizeof reach, "%.0f", world.enter_reach);
+        refused = who + " stands farther than " + reach + " from " + label(world, object);
+    }
+    if (!refused.empty()) {
+        note(world, "pull " + action.object_label + " by " + who + " refused: " + refused);
+        return;
+    }
+    touch(world, person);
+    touch(world, object);
+    changed(world);
+    world.registry.emplace<Pulling>(person, object);
+    world.registry.emplace<Pulled>(object, person);
+    note(world, "pull " + label(world, object) + " by " + who + " (action " + std::to_string(action.id) + ")");
+    const Blocking* blocking = world.registry.try_get<Blocking>(object);
+    if (!blocking) return;
+    const Entity lying = blocking->person;
+    world.registry.remove<Blocking>(object);
+    if (!alive(world, lying)) return;
+    const bool still = std::ranges::any_of(world.spawned, [&](Entity other) {
+        const Blocking* on = world.registry.try_get<Blocking>(other);
+        return on && on->person == lying;
+    });
+    Flags* flags = world.registry.try_get<Flags>(lying);
+    if (still || !flags || !(flags->bits & blocked_flag)) {
+        note(world, label(world, object) + " is off " + label(world, lying) + (still ? ", which another object still blocks" : ""));
+        return;
+    }
+    touch(world, lying);
+    world.registry.get<Flags>(lying).bits &= ~blocked_flag;
+    note(world, "free " + label(world, lying) + " from under " + label(world, object) + " (action " + std::to_string(action.id) + ")");
 }
 
 // Puts the person a holder carries or leads into a vehicle's transport seat, the holder staying
@@ -1433,6 +1486,21 @@ void release(World& world, Entity holder, std::string_view why) {
     note(world, "release " + label(world, person) + " from " + label(world, holder) + ": " + std::string(why));
 }
 
+void let_go(World& world, Entity person, std::string_view why) {
+    const Entity object = world.registry.get<Pulling>(person).object;
+    touch(world, person);
+    touch(world, object);
+    changed(world);
+    world.registry.remove<Pulling>(person);
+    world.registry.remove<Pulled>(object);
+    note(world, "let go of " + label(world, object) + " by " + label(world, person) + ": " + std::string(why));
+}
+
+bool lies_on(const World& world, Entity object) {
+    const Blocking* blocking = world.registry.try_get<Blocking>(object);
+    return blocking && alive(world, blocking->person);
+}
+
 void set_tool(World& world, Entity person, Tool tool, std::string_view how) {
     touch(world, person);
     changed(world);
@@ -1566,6 +1634,11 @@ bool settle_pass(World& world) {
                 note(world, "put " + label(world, entity) + " in base: it leaves the map at the next tick boundary");
                 break;
             case Action::Type::pick_up: pick_up(world, entity, done); break;
+            case Action::Type::pull: pull(world, entity, done); break;
+            case Action::Type::stop_pull:
+                if (world.registry.all_of<Pulling>(entity)) let_go(world, entity, "action " + std::to_string(done.id));
+                else note(world, "stop pulling " + label(world, entity) + ": it pulls nothing");
+                break;
             case Action::Type::drop: put_down(world, entity, done, "drop"); break;
             case Action::Type::unload: put_down(world, entity, done, "unload"); break;
             case Action::Type::check_connector:
@@ -1729,6 +1802,11 @@ void advance(World& world) {
             if (const Holding* holding = world.registry.try_get<Holding>(entity)) {
                 world.registry.get<Position>(holding->person).value = at;
                 if (world.collision) carry(world, holding->person);
+            }
+            // And the object it pulls.
+            if (const Pulling* pulling = world.registry.try_get<Pulling>(entity)) {
+                world.registry.get<Position>(pulling->object).value = at;
+                if (world.collision) carry(world, pulling->object);
             }
         }
         if (!world.collision) continue;
@@ -2068,6 +2146,12 @@ std::size_t rollback(World& world) {
         else registry.remove<Hidden>(entity);
         if (saved.faces) registry.emplace_or_replace<Faces>(entity, *saved.faces);
         else registry.remove<Faces>(entity);
+        if (saved.blocking) registry.emplace_or_replace<Blocking>(entity, *saved.blocking);
+        else registry.remove<Blocking>(entity);
+        if (saved.pulling) registry.emplace_or_replace<Pulling>(entity, *saved.pulling);
+        else registry.remove<Pulling>(entity);
+        if (saved.pulled) registry.emplace_or_replace<Pulled>(entity, *saved.pulled);
+        else registry.remove<Pulled>(entity);
         // A body goes back with its object, as SetPosition or getting out moved it.
         if (world.collision && registry.all_of<Body>(entity)) carry(world, entity);
     }

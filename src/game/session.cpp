@@ -178,6 +178,9 @@ std::optional<DoorKind> point_on(Kind kind, std::int32_t point) {
     if (kind == Kind::vehicle) return door_of(point);
     if (kind == Kind::person && beside_person(point)) return DoorKind::beside;
     if (kind == Kind::object && (point == target_value("TARGET_FREE_CONNECTOR") || point == target_value("TARGET_FIREHOSE_HOOKUP"))) return DoorKind::beside;
+    // Where Data's Pull walks a person to take hold of an object, taken as beside it (chosen
+    // without evidence, probe 40).
+    if (kind == Kind::object && point == target_value("TARGET_OBJECTSURFACE")) return DoorKind::beside;
     return std::nullopt;
 }
 
@@ -285,7 +288,8 @@ Tool tool_of(std::int32_t value) {
 // order of Action::Type. Execute and delete owner end as they start; no script names them.
 // Put in base has no name in the installed scripts.
 constexpr std::string_view action_names[]{"EActionMove", "EActionWait", "", "", "EActionEnterCar", "EActionLeaveCar", "EActionTurnTo", "EActionGetEquipment", "EActionRemoveEquipment", "EActionTreatPerson", "EActionLiftPerson", "EActionPutInCar", "EActionArrestPerson", "EActionUseEquipment", "EActionExtinguish", "EActionCool",
-                                          "EActionShowHide", "", "EActionPickUp", "EActionDrop", "EActionUnloadPerson", ""};
+                                          "EActionShowHide", "", "EActionPickUp", "EActionDrop", "EActionUnloadPerson", "", "EActionPull", "EActionStopPulling"};
+static_assert(std::size(action_names) == static_cast<std::size_t>(Action::Type::stop_pull) + 1);
 
 // Lists of persons a script holds, as GetPassengers returns them, are kept per world and shared
 // when equal; a world that makes more distinct ones than this fails the call loudly.
@@ -1483,6 +1487,14 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
         if (named.size() == 1) world.registry.emplace<Enclosing>(entity, named[0]);
         else note(world, label(world, entity) + " encloses no one: " + std::to_string(named.size()) + " persons are named '" + placed->enclosed + "'");
     }
+    // An object the map has lying on a person lies on the one person named so (Blocking).
+    for (const auto& [entity, placed] : placed_all) {
+        if (placed->blocks.empty()) continue;
+        std::vector<Entity> named = objects_named(placed->blocks);
+        std::erase_if(named, [&](Entity other) { return kind(other) != Kind::person; });
+        if (named.size() == 1) world.registry.emplace<Blocking>(entity, named[0]);
+        else note(world, label(world, entity) + " lies on no one: " + std::to_string(named.size()) + " persons are named '" + placed->blocks + "'");
+    }
     // Fire objects the map sets burning burn from the start, at temperature 0, and the mission is
     // not told they start (chosen without evidence, probe 35). The map's own fire objects follow
     // every object's; none is set burning in the files (T08 item 4).
@@ -2103,18 +2115,16 @@ void Session::State::register_host() {
     });
 
     // Questions both installed EnterCar scripts ask of every person or vehicle, about systems
-    // this world does not have yet. Each answers what this world holds: nothing here pulls or
+    // this world does not have yet. Each answers what this world holds: nothing here
     // contaminates, or switches a light, and a headless world has no keyboard. The map's
     // per-object contamination and light switches are not read. The part that adds each system
-    // replaces its answer here; T08 item 4 replaced IsDestroyed and the energy.
+    // replaces its answer here; T08 item 4 replaced IsDestroyed and the energy, T09 pulling
+    // (pull).
     add("bool Person::IsContaminated()", [this](HostCall& call) -> Value {
         self(call);
         return false;
     });
-    add("bool GameObject::IsPulling()", [this](HostCall& call) -> Value {
-        self(call);
-        return false;
-    });
+    add("bool GameObject::IsPulling()", [this](HostCall& call) -> Value { return world.registry.all_of<Pulling>(self(call)); });
     // What a person holds, as an EQUIP_ value; other objects hold nothing.
     add("int GameObject::GetEquipment()", [this](HostCall& call) -> Value {
         const Traits* traits = world.registry.try_get<Traits>(self(call));
@@ -3004,6 +3014,23 @@ void Session::State::register_host() {
         stop_timer(world, call.text(0));
         return {};
     });
+    // Pulling (World's pull). A person takes hold of an object that is no person or vehicle, as
+    // Data's Pull walks it beside one first; StopPull lets go.
+    add("void GameObject::PushActionPull(int, Actor*)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the person");
+        if (kind(entity) != Kind::person) throw HostError(label(world, entity) + " is not a person");
+        const Entity target = placed_at(call.handle(1), "the object");
+        if (kind(target) != Kind::object) throw HostError("pulling " + label(world, target) + ", which is a person, vehicle or house, is not implemented");
+        push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::pull, .object = target, .object_label = label(world, target)});
+        return {};
+    });
+    add("void GameObject::PushActionStopPulling(int)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the person");
+        if (kind(entity) != Kind::person) throw HostError(label(world, entity) + " is not a person");
+        push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::stop_pull});
+        return {};
+    });
+
 }
 
 Session::Session(std::vector<std::filesystem::path> roots, const content::E4mMap& map, std::string_view map_name, jobs::Scheduler* jobs)
@@ -3602,6 +3629,8 @@ std::string Session::capture() const {
         if (const auto* holding = registry.try_get<Holding>(entity)) out += (holding->arrested ? " leads " : " carries ") + spawn_of(holding->person);
         if (const auto* enclosing = registry.try_get<Enclosing>(entity)) out += " encloses " + spawn_of(enclosing->person);
         if (const auto* hose = registry.try_get<Hose>(entity)) out += " hose " + std::to_string(hose->id) + " to " + spawn_of(hose->other);
+        if (const auto* blocking = registry.try_get<Blocking>(entity)) out += " lies on " + spawn_of(blocking->person);
+        if (const auto* pulling = registry.try_get<Pulling>(entity)) out += " pulls " + spawn_of(pulling->object);
         const auto* cabin = registry.try_get<Cabin>(entity);
         if (cabin && cabin->set) out += " seats " + std::to_string(cabin->passenger_seats) + " " + std::to_string(cabin->transport_seats);
         if (cabin && (cabin->destroyed || cabin->energy != cabin->max_energy)) out += " energy " + bits(cabin->energy) + " max " + bits(cabin->max_energy) + (cabin->destroyed ? " destroyed" : "");
@@ -3673,6 +3702,8 @@ std::string Session::capture() const {
                 case Action::Type::drop: out += " drop"; break;
                 case Action::Type::unload: out += " unload person"; break;
                 case Action::Type::check_connector: out += " check connector of " + spawn_of(action.object); break;
+                case Action::Type::pull: out += " pull " + spawn_of(action.object); break;
+                case Action::Type::stop_pull: out += " stop pulling"; break;
                 }
                 if (action.quiet) out += " quiet";
                 if (action.started) out += " started " + std::to_string(action.started_ms) + " from " + bits(action.from);
