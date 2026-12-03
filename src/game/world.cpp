@@ -126,7 +126,15 @@ std::string queue(const std::deque<Action>& actions) {
     return text + "]";
 }
 
+// Records what the mission hears of an action, while the world tells actions (ActionEvent).
+void tell(World& world, Entity owner, const Action& action, ActionEvent::What what) {
+    if (!world.tell_actions) return;
+    const bool named = action.object != Entity{} && alive(world, action.object);
+    world.action_events.push_back({owner, what, action, named ? world.registry.get<Identity>(action.object).map_id : 0});
+}
+
 std::string removal(World& world, Entity entity, const Action& action) {
+    if (action.started) tell(world, entity, action, ActionEvent::What::aborted);
     std::string line = "remove " + label(world, entity) + " action " + std::to_string(action.id) + " " + type_names[static_cast<int>(action.type)];
     if (!action.started) return line + ": never started";
     if (action.type == Action::Type::wait) return line + ": aborted with " + seconds(action.remaining_ms - (world.now_ms - action.started_ms)) + " s left";
@@ -656,6 +664,8 @@ void clear(World& world) {
     world.next_hose = 1;
     world.fires = {};
     world.level = {};
+    world.tell_actions = false;
+    std::vector<ActionEvent>().swap(world.action_events);
     ++world.generation;
 }
 
@@ -793,6 +803,7 @@ void push(World& world, Entity entity, Insert mode, Action action) {
             // move replaced by a wait. The replaced action does not take the effect finishing
             // has for an arrest, a use or a return to base, which was not observed.
             const Action& running = actions.front();
+            tell(world, entity, running, ActionEvent::What::finished);
             const std::string line = "finish " + label(world, entity) + " action " + std::to_string(running.id);
             effects.push_back((running.type == Action::Type::move ? line + " move at " + text(world.registry.get<Position>(entity).value)
                                                                  : line + " " + type_names[static_cast<int>(running.type)]) +
@@ -1597,7 +1608,11 @@ bool settle_pass(World& world) {
             action.from = world.registry.get<Position>(entity).value;
             const bool quiet = std::exchange(action.quiet, false);
             const std::string who = label(world, entity) + " action " + std::to_string(action.id);
+            // The original calls no OnPreAction for an action that replaced a running one. A move
+            // is told of once its target is found.
+            if (!quiet && action.type != Action::Type::move) tell(world, entity, action, ActionEvent::What::started);
             const auto end = [&] {
+                tell(world, entity, action, ActionEvent::What::finished);
                 Action done = std::move(action);
                 actions->queue.pop_front();
                 if (actions->queue.empty()) world.registry.erase<Actions>(entity);
@@ -1621,10 +1636,12 @@ bool settle_pass(World& world) {
                 }
                 if (!failure.empty()) {
                     note(world, "fail " + who + " move: " + failure);
+                    if (!quiet) tell(world, entity, action, ActionEvent::What::started);
                     end();
                     continue;
                 }
                 if (action.door) action.target = door_point(world, action.object, *action.door, action.from);
+                if (!quiet) tell(world, entity, action, ActionEvent::What::started);
                 if (!quiet) note(world, "start " + who + " move from " + text(action.from) + " to " + text(action.target));
                 action.next = 0;
                 action.requested = ask_route(world, entity, action);
@@ -1647,6 +1664,7 @@ bool settle_pass(World& world) {
                 const auto found = std::ranges::find(left->queue, running.id, &Action::id);
                 if (found == left->queue.end()) continue;
                 note(world, "finish " + who + " execute");
+                tell(world, entity, *found, ActionEvent::What::finished);
                 left->queue.erase(found);
                 if (left->queue.empty()) world.registry.erase<Actions>(entity);
                 continue;
@@ -1758,6 +1776,7 @@ std::size_t apply_routes(World& world) {
             // Ends where it stands, so that the next action starts (chosen without evidence, probe 23).
             ++world.routes.failed;
             note(world, "fail " + label(world, entity) + " action " + std::to_string(move->id) + " move: no route to " + text(move->target) + ": " + route.failure);
+            tell(world, entity, *move, ActionEvent::What::finished);
             auto& actions = world.registry.get<Actions>(entity).queue;
             actions.pop_front();
             if (actions.empty()) world.registry.erase<Actions>(entity);
@@ -1828,6 +1847,7 @@ void progress(World& world, Entity entity, bool& tried) {
     std::string line = "finish " + label(world, entity) + " action " + std::to_string(action.id);
     note(world, action.type == Action::Type::move ? line + " move at " + text(position) : line + " " + type_names[static_cast<int>(action.type)]);
     if (action.home) world.leaving.push_back(entity);
+    tell(world, entity, action, ActionEvent::What::finished);
     // Completing an arrest removes the person's actions, which can move this queue in the
     // registry's storage, so the finished action leaves the queue first.
     const Action finished = std::move(action);
@@ -1938,6 +1958,7 @@ void answer_contact(World& world, Entity mover, Entity other, ContactAnswer answ
     auto* actions = world.registry.try_get<Actions>(mover);
     if (actions && actions->queue.front().started && actions->queue.front().type == Action::Type::move) {
         note(world, "end " + label(world, mover) + " action " + std::to_string(actions->queue.front().id) + " move at " + text(world.registry.get<Position>(mover).value) + ": the mission ends it");
+        tell(world, mover, actions->queue.front(), ActionEvent::What::finished);
         actions->queue.pop_front();
         if (actions->queue.empty()) world.registry.erase<Actions>(mover);
         return;
@@ -2169,7 +2190,7 @@ void begin(World& world) {
     // No host function begins a callback from inside another: a command a script issues there
     // runs as part of the callback issuing it, under its journal. So journals do not nest.
     if (world.journal) throw std::logic_error("a callback began while another's changes were being recorded");
-    world.journal = Journal{.entities = {}, .timers = world.timers, .created = {}, .deleted = {}, .terrains = {}, .changes = 0};
+    world.journal = Journal{.entities = {}, .timers = world.timers, .created = {}, .deleted = {}, .terrains = {}, .action_events = world.action_events.size(), .changes = 0};
 }
 
 void commit(World& world) {
@@ -2255,6 +2276,8 @@ std::size_t rollback(World& world) {
         for (std::size_t i = 0; i < world.triggers.size(); ++i) world.triggers[i].active = (*journal.triggers_active)[i];
     }
     if (journal.level) world.level = std::move(*journal.level);
+    // What the callback set off is not heard of: actions it started, ended or removed are as before.
+    world.action_events.resize(std::min(world.action_events.size(), journal.action_events));
     return journal.changes;
 }
 }

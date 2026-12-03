@@ -408,6 +408,18 @@ inline constexpr std::uint32_t trigger_objects = 1, trigger_vehicles = 2, trigge
 // The middle of that bracket is chosen, for every person.
 inline constexpr float trigger_person_radius = 35;
 
+// What the mission's OnPreAction, OnPostAction and OnAbortAction hear of an action, kept until the
+// session delivers it (session.cpp states when): its start, its end, or its removal once started.
+// The action is as it was then, with the map ID of the object it names, which may be deleted by the
+// time the mission hears of it. A world records them only while tell_actions is set.
+struct ActionEvent {
+    enum class What : std::uint8_t { started, finished, aborted };
+    Entity owner{};
+    What what = What::started;
+    Action action;
+    std::uint32_t object_id = 0;  // 0 if the action names no object or it was gone.
+};
+
 // A mission's objective, as Mission::AddObjective names it with the texts the HUD shows for it.
 struct Objective {
     std::string name, text, done_text;
@@ -483,8 +495,9 @@ struct Journal {
     std::optional<bool> objects_selectable;
     // Whether each trigger was switched on before the callback first switched one.
     std::optional<std::vector<bool>> triggers_active;
-    // The level before the callback first changed it.
+    // The level before the callback first changed it, and how many action events there were.
     std::optional<Level> level;
+    std::size_t action_events = 0;
     std::size_t changes = 0;
 };
 
@@ -606,6 +619,11 @@ struct World {
     std::uint32_t next_action = 1;
     std::uint64_t next_timer = 1;
     Level level;
+    // Whether actions starting, ending and removed once started are recorded for the mission, and
+    // those not yet delivered, in the order they happened. The session sets it for a mission that
+    // defines an action callback; clear unsets it.
+    bool tell_actions = false;
+    std::vector<ActionEvent> action_events;
     std::optional<Journal> journal;
     std::vector<std::string> trace;
     // Runs route jobs; the session sets it.

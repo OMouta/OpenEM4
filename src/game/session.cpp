@@ -54,11 +54,11 @@ enum MoveMode : std::int32_t { MOVE_ABORT, MOVE_HOUSE_TO_HOUSE, MOVE_HOUSE_TO_PO
 
 // Callbacks the engine evidently calls on a mission by name (inventory section 3). The world
 // calls the constructor, Start, OnTimer, OnTrigger, OnSquadVehicleArrived, OnSquadArrived,
-// OnMissionLeft, OnStartBurning, OnStopBurning, OnExplode, OnObjectFullburned and
-// OnCheckMoveCollision; a trace lists the others a mission defines.
+// OnMissionLeft, OnStartBurning, OnStopBurning, OnExplode, OnObjectFullburned,
+// OnCheckMoveCollision, OnPreAction, OnPostAction and OnAbortAction; a trace lists the others a
+// mission defines.
 constexpr std::string_view mission_callbacks[]{
-    "GetMissionState", "GetFailReason", "GetFailComment", "GetSuccessComment", "SerializeTo", "SerializeFrom", "OnPreAction", "OnPostAction",
-    "OnAbortAction", "OnPathFinished", "OnCameraTransitionFinished",
+    "GetMissionState", "GetFailReason", "GetFailComment", "GetSuccessComment", "SerializeTo", "SerializeFrom", "OnPathFinished", "OnCameraTransitionFinished",
     "Update", "OnPostCommand", "OnCheckCommand", "OnPreCommand", "OnPhysicsEvent",
     "GetRating", "OnHit", "OnCollision", "OnPersonInjured", "OnPersonKilled", "OnHalt", "OnRedirectVehicle",
     "OnActionTag", "OnCountDownEnded", "OnJumpToEntryPoint", "OnLoadSavegame", "OnUnitSelected", "OnVehicleBrowserOpened",
@@ -292,6 +292,15 @@ constexpr std::string_view action_names[]{"EActionMove", "EActionWait", "", "", 
                                           "EActionShowHide", "", "EActionPickUp", "EActionDrop", "EActionUnloadPerson", "", "EActionPull", "EActionStopPulling"};
 static_assert(std::size(action_names) == static_cast<std::size_t>(Action::Type::stop_pull) + 1);
 
+// The names a mission's OnPreAction, OnPostAction and OnAbortAction receive, in the order of
+// Action::Type: those IsCurrentAction takes, but EActionFindPath for a move and
+// EActionExecuteCommand for an execute action, as the original passed them (inventory section 8,
+// first probe run). A deleted owner hears nothing, and the original's names for putting in base
+// and checking a connector are not known.
+constexpr std::string_view callback_names[]{"EActionFindPath", "EActionWait", "EActionExecuteCommand", "", "EActionEnterCar", "EActionLeaveCar", "EActionTurnTo", "EActionGetEquipment", "EActionRemoveEquipment", "EActionTreatPerson", "EActionLiftPerson", "EActionPutInCar", "EActionArrestPerson", "EActionUseEquipment", "EActionExtinguish", "EActionCool",
+                                            "EActionShowHide", "", "EActionPickUp", "EActionDrop", "EActionUnloadPerson", "", "EActionPull", "EActionStopPulling"};
+static_assert(std::size(callback_names) == std::size(action_names));
+
 // Lists of persons a script holds, as GetPassengers returns them, are kept per world and shared
 // when equal; a world that makes more distinct ones than this fails the call loudly.
 constexpr std::size_t person_lists_per_world = 4096;
@@ -494,6 +503,8 @@ struct Session::State {
     // a PathList's handle indexes path_lists.
     TypeId path_class = 0, path_list = 0;
     std::vector<std::string> path_lists;  // Lower case.
+    // What the mission's OnPreAction, OnPostAction and OnAbortAction receive.
+    TypeId action_callback = 0;
 
     void register_host();
     void load_world(std::vector<std::filesystem::path> search, const content::E4mMap& map, std::string_view map_name);
@@ -1174,6 +1185,91 @@ struct Session::State {
         callback(*mission, mission_object, std::string(method), {handle_of(entity)}, label(world, entity));
     }
 
+    // The mission hears of actions once a tick, after vehicles leave the map, in the order they
+    // happened (World::action_events): OnPreAction when one starts, OnPostAction when it ends and
+    // OnAbortAction when one that started is removed, each with the engine's name for it
+    // (callback_names) and an ActionCallback whose Owner is the action's owner. An owner deleted
+    // since is not told of. The original calls OnAbortAction for a move ACTION_NEWLIST replaces,
+    // and OnPostAction for the action ACTION_REPLACEFIRST replaces, inside the push (probes 9 and
+    // 14); here they come with the rest, at the next delivery (chosen: one place calls them). A
+    // callback returning anything but ACTION_CONTINUE is traced as an error and the action goes
+    // on: what ACTION_SKIP does is not established (probe 39).
+    //
+    // The parameters by what the action names: a move's target, the bits of its x, y and z in
+    // iValue and the values in fValue of 0 to 2; an execute action 0, its childID and the target's
+    // ID; getting in and out and loading, the vehicle's ID; treating, lifting, arresting and
+    // picking up, the person's; extinguishing, cooling, turning toward and pulling, the object's;
+    // getting equipment, the giver's ID and the EQUIP_ value; using it, the target's ID, the
+    // childID and the EQUIP_ value; nothing else. The first probe run gave those of moves, waits,
+    // execute actions, getting in, treating, arresting and cooling (inventory section 8, probe
+    // 12); the others are chosen to match. Mission 01 reads the vehicle's ID of getting out, the
+    // person's of lifting and the EQUIP_ values of getting and using equipment.
+    void tell_actions() {
+        std::vector<ActionEvent> events;
+        events.swap(world.action_events);
+        if (!mission) return;
+        constexpr const char* methods[]{"OnPreAction", "OnPostAction", "OnAbortAction"};
+        for (const ActionEvent& event : events) {
+            const std::string method = methods[static_cast<int>(event.what)];
+            if (!alive(world, event.owner) || !loads[*mission].module->defines(mission_object, method)) continue;
+            const Action& action = event.action;
+            const std::string shown = label(world, event.owner) + " action " + std::to_string(action.id);
+            const std::string_view name = callback_names[static_cast<int>(action.type)];
+            if (name.empty()) {
+                note(world, method + " not called for " + shown + ": the original's name for its kind of action is not known");
+                continue;
+            }
+            const script::Lent data(runtime->record(action_callback));
+            auto& fields = std::get<script::Record>(data.value()).store->slots;
+            fields[0] = script::Object{game_object, handle_of(event.owner).handle};
+            auto& parameters = std::get<script::Array>(fields[1]).store->slots;
+            const auto set = [&](std::size_t i, std::int32_t value) { std::get<script::Record>(parameters[i]).store->slots[0] = value; };
+            const auto id = static_cast<std::int32_t>(event.object_id);
+            switch (action.type) {
+            case Action::Type::move:
+                for (std::size_t i = 0; i < 3; ++i) {
+                    set(i, std::bit_cast<std::int32_t>(action.target[i]));
+                    std::get<script::Record>(parameters[i]).store->slots[1] = action.target[i];
+                }
+                break;
+            case Action::Type::execute:
+                set(1, action.child);
+                set(2, id);
+                break;
+            case Action::Type::enter:
+            case Action::Type::leave:
+            case Action::Type::load:
+            case Action::Type::heal:
+            case Action::Type::lift:
+            case Action::Type::arrest:
+            case Action::Type::pick_up:
+            case Action::Type::extinguish:
+            case Action::Type::cool:
+            case Action::Type::pull: set(0, id); break;
+            case Action::Type::turn:
+                if (!action.to_point) set(0, id);
+                break;
+            case Action::Type::equip:
+                set(0, id);
+                set(1, equip_value(action.tool));
+                break;
+            case Action::Type::use:
+                set(0, id);
+                set(1, action.child);
+                set(2, equip_value(action.tool));
+                break;
+            default: break;
+            }
+            const std::optional<Value> result = callback(*mission, mission_object, method, {script::text(name), data.pointer()}, "'" + std::string(name) + "', " + shown);
+            if (!result) continue;
+            const auto* answer = std::get_if<std::int32_t>(&*result);
+            if (!answer || *answer != 0) {
+                note(world, "error " + method + " for " + shown + " returned no ACTION_CONTINUE; the action goes on");
+                failed = true;
+            }
+        }
+    }
+
     // A person's traits: where the map places it, its per-object role, injury, death and the
     // equipment person_tool reads; else, or for a role the map does not give, its prototype's
     // Role, and whole and uninjured.
@@ -1741,6 +1837,10 @@ void Session::State::register_host() {
     move_result = host.add_struct(
         "struct MoveResult { int Mode; Vector Target; Vector Intermediate1; Vector Intermediate2; GameObject EnterHouse; GameObject LeaveHouse; bool UnInstall; "
         "bool BasketDown; };");
+    // What the mission's action callbacks receive, with the fields missions read (inventory section
+    // 3). In C++ terms the four values are a union; the host fills the one it means (tell_actions).
+    host.add_struct("struct ActionParameter { int iValue; float fValue; bool bValue; void* pValue; };");
+    action_callback = host.add_struct("struct ActionCallback { GameObject* Owner; ActionParameter Parameters[8]; };");
 
     host.add_constant("NULL", 0);
     host.add_constant("PERSONSTATE_NORMAL", 0);
@@ -1798,6 +1898,12 @@ void Session::State::register_host() {
     enumeration(host, {"MCC_HALT_CONTINUE", "MCC_IGNORE_CONTINUE", "MCC_HALT_DONE"}, 0);
     // GetObjectType's values, this host's own: scripts compare them only by name.
     enumeration(host, {"TYPE_OBJECT", "TYPE_HOUSE", "TYPE_OPEN_HOUSE", "TYPE_VEHICLE", "TYPE_PERSON"}, 1);
+    // What GetMissionState and the action callbacks return, with the values the first probe run
+    // read (inventory section 8).
+    host.add_enum("MissionState");
+    enumeration(host, {"MISSION_RUNNING", "MISSION_SUCCEEDED", "MISSION_FAILED"}, 0);
+    host.add_enum("ActionCallbackResult");
+    enumeration(host, {"ACTION_CONTINUE", "ACTION_SKIP"}, 0);
 
     host.alive = [this](const Handle& handle) {
         if (handle.type == command_script) return handle.index < commands.size() && handle.generation == part_generation();
@@ -3314,6 +3420,8 @@ void Session::load_mission(std::string_view logical) {
             if (loaded.module->defines(found->name, callback)) unused += (unused.empty() ? "" : ", ") + std::string(callback);
         }
         if (!unused.empty()) note(state.world, "not called by this world: " + found->name + "::" + unused);
+        state.world.tell_actions = std::ranges::any_of(std::initializer_list<std::string_view>{"OnPreAction", "OnPostAction", "OnAbortAction"},
+                                                       [&](std::string_view method) { return loaded.module->defines(found->name, method); });
         if (loaded.module->defines(found->name, "Start")) state.callback(*state.mission, found->name, "Start", {}, "");
     });
 }
@@ -3484,6 +3592,8 @@ void Session::State::run(const Order& order) {
 //      OnCheckMoveCollision, in the pass's order (ask_contacts).
 //      Vehicles that reached their exit on a return to base then leave the map, in the order
 //      they reached it, each with the mission's OnMissionLeft for it and its occupants.
+//      Then the mission hears of the actions that started, ended or were removed since it last
+//      did, in the order they did (tell_actions).
 //   2b. Fire steps once (fire_step): heat from the fires burning after the last step, water from
 //      the sprays running after this tick's actions, persons and vehicles where they now stand.
 //      Then the mission hears, in the step's order, of each object that started or stopped
@@ -3556,6 +3666,7 @@ void Session::State::tick() {
     checkpoint();
     ask_contacts();
     leave();
+    tell_actions();
     const auto fire_start = std::chrono::steady_clock::now();
     const std::vector<FireEvent> events = fire_step(world);
     const std::chrono::nanoseconds fire_cost = std::chrono::steady_clock::now() - fire_start;
@@ -3925,7 +4036,8 @@ std::string Session::capture() const {
         out += "timer " + std::to_string(timer->order) + " '" + timer->name + "' due " + std::to_string(timer->due_ms) + " period " + std::to_string(timer->period_ms) +
                (timer->repeat ? " interval\n" : " single\n");
     }
-    // The level, where it differs from a level just loaded.
+    // The level, where it differs from a level just loaded, and the action events the mission has
+    // yet to hear of.
     const Level& level = world.level;
     for (const Objective& objective : level.objectives) {
         out += "objective '" + objective.name + "' '" + objective.text + "' '" + objective.done_text + (objective.accomplished ? "' accomplished\n" : "' open\n");
@@ -3936,6 +4048,11 @@ std::string Session::capture() const {
     for (const auto& [path, deletes] : level.path_deletes) out += "path " + std::to_string(path) + (deletes ? " deletes at end\n" : " keeps at end\n");
     for (std::size_t i = 0; i < level.injuries.size(); ++i) {
         if (level.injuries[i] != 0 || level.deaths[i] != 0) out += "harm role " + std::to_string(i) + " injuries " + std::to_string(level.injuries[i]) + " deaths " + std::to_string(level.deaths[i]) + "\n";
+    }
+    constexpr const char* happened[]{"started", "finished", "aborted"};
+    for (const ActionEvent& event : world.action_events) {
+        out += "action event " + std::string(happened[static_cast<int>(event.what)]) + " " + spawn_of(event.owner) + " action " + std::to_string(event.action.id) + " object #" +
+               std::to_string(event.object_id) + "\n";
     }
     out += "selection";
     for (const Entity entity : world.selection) out += " " + spawn_of(entity);
