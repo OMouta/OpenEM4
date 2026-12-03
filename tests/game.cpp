@@ -7396,3 +7396,575 @@ TEST_CASE("Installed commands put out mission 01's heap with an extinguisher and
     CHECK(with_word(h, "67.450 hose 1 joins #96309 'FIREFIGHTER' to #3475 'hydrant01' (action 9)").size() == 1);
     CHECK(with_word(h, "97.600 extinguish #70274 'Heap' fire 1807 (heapm01) by water, after 96.550 s burning").size() == 1);
 }
+
+namespace {
+// Written for these tests: a mission that ends once a command starts its timer "succeed" or
+// "fail", keeps what its action callbacks hear and answers an aborted action with ACTION_SKIP; one
+// whose Start fails; and commands reaching what mission 01 asks of the world.
+constexpr std::string_view salvage_mission = R"(
+int gUpdates;
+int gHeard;
+int gOwner;
+int gFirst;
+int gSecond;
+int gThird;
+float gX;
+object Salvage : MissionScript
+{
+	Salvage() { gUpdates = 0; gHeard = 0; }
+	void Update() { gUpdates = gUpdates + 1; }
+	MissionState GetMissionState()
+	{
+		if (Mission::TimerIsStarted("succeed")) return MISSION_SUCCEEDED;
+		if (Mission::TimerIsStarted("fail")) return MISSION_FAILED;
+		return MISSION_RUNNING;
+	}
+	ActionCallbackResult OnPreAction(const char *Action, ActionCallback *Data)
+	{
+		gHeard = gHeard + 1;
+		gOwner = Data->Owner->GetID();
+		gFirst = Data->Parameters[0].iValue;
+		gSecond = Data->Parameters[1].iValue;
+		gThird = Data->Parameters[2].iValue;
+		gX = Data->Parameters[0].fValue;
+		return ACTION_CONTINUE;
+	}
+	ActionCallbackResult OnPostAction(const char *Action, ActionCallback *Data)
+	{
+		gHeard = gHeard + 1;
+		gOwner = Data->Owner->GetID();
+		gFirst = Data->Parameters[0].iValue;
+		gSecond = Data->Parameters[1].iValue;
+		gThird = Data->Parameters[2].iValue;
+		gX = Data->Parameters[0].fValue;
+		return ACTION_CONTINUE;
+	}
+	ActionCallbackResult OnAbortAction(const char *Action, ActionCallback *Data) { gHeard = gHeard + 1; return ACTION_SKIP; }
+	const char *GetFailReason() { return "TOO_LATE"; }
+	const char *GetFailComment() { return "RESCUE_FAIL"; }
+	const char *GetSuccessComment(Mission::MissionScoring *scoring) { return "RESCUE_DONE"; }
+};
+)";
+
+constexpr std::string_view stalled_mission = R"(
+object Stalled : MissionScript
+{
+	void Start() { ActorList none = Game::GetActors("Nobody"); none.GetActor(0); }
+	void Update() {}
+	MissionState GetMissionState() { return MISSION_SUCCEEDED; }
+};
+)";
+
+constexpr std::string_view salvage_orders = R"(
+bool gBlocked;
+bool gPulling;
+bool gHas;
+bool gDone;
+bool gAll;
+bool gRunning;
+bool gStarted;
+bool gOther;
+bool gPositive;
+bool gNegative;
+bool gValid;
+bool gNamed;
+bool gIdle;
+bool gFree;
+int gActions;
+int gCount;
+int gTicks;
+float gRain;
+int gCounts[12];
+object Drag : CommandScript { Drag() { SetValidTargets(ACTOR_OBJECT); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionMove(ACTION_NEWLIST, Target, TARGET_OBJECTSURFACE); Caller->PushActionPull(ACTION_APPEND, Target); } };
+object Grip : CommandScript { Grip() { SetValidTargets(ACTOR_OBJECT); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionPull(ACTION_NEWLIST, Target); } };
+object LetGo : CommandScript { LetGo() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionStopPulling(ACTION_NEWLIST); } };
+object AskFree : CommandScript { AskFree() { SetValidTargets(ACTOR_PERSON); } void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject o(Target); gBlocked = o.IsFlagSet(OF_BLOCKED); gPulling = Caller->IsPulling(); } };
+object Stroll : CommandScript { Stroll() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionMove(ACTION_NEWLIST, Vector(-150, 300, -782), false); } };
+object Stay : CommandScript { Stay() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionWait(ACTION_NEWLIST, 1.f); } };
+object Succeed : CommandScript { Succeed() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Mission::StartSingleTimer("succeed", 100.f); } };
+object Fail : CommandScript { Fail() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Mission::StartSingleTimer("fail", 100.f); } };
+object Plan : CommandScript
+{
+	Plan() { SetValidTargets(ACTOR_FLOOR); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		gAll = Mission::AllObjectivesAccomplished();
+		Mission::AddObjective("SAVE", "OBJ_SAVE", "OBJ_SAVED");
+		Mission::AddObjective("GUARD");
+		gHas = Mission::HasObjective("SAVE") && !Mission::HasObjective("save");
+		gDone = Mission::IsObjectiveAccomplished("SAVE") || Mission::IsObjectiveAccomplished("NONE");
+		Mission::SetObjectiveAccomplished("SAVE", true);
+		gAll = gAll && !Mission::AllObjectivesAccomplished();
+		Mission::StartCutScene();
+		gRunning = Mission::IsCutSceneRunning();
+		gRain = Weather::GetRainIntensity();
+		Weather::SetRainIntensity(0.5f);
+		Weather::SetRainVisible(false);
+		Game::EnableUpdateMissionOnPause(true);
+		Mission::StartSingleTimer("Wait", 5.f);
+		gStarted = Mission::TimerIsStarted("Wait");
+		gOther = Mission::TimerIsStarted("wait");
+		gPositive = Mission::IsDefaultLogicPositive();
+		gNegative = Mission::IsDefaultLogicNegative();
+	}
+};
+object Finish : CommandScript { Finish() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Mission::SetObjectiveAccomplished("GUARD", true); gAll = Mission::AllObjectivesAccomplished(); Mission::EndCutScene(); gRunning = Mission::IsCutSceneRunning(); } };
+object PlanTwice : CommandScript { PlanTwice() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Mission::AddObjective("SAVE", "OBJ_SAVE", "OBJ_SAVED"); } };
+object PlanBadly : CommandScript { PlanBadly() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Mission::StartCutScene(); Weather::SetRainIntensity(1.f); Mission::AddObjective("LATE"); Mission::SetObjectiveAccomplished("NONE", true); } };
+object Count : CommandScript
+{
+	Count() { SetValidTargets(ACTOR_FLOOR); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		gCounts[0] = Mission::GetCounter("Persons");
+		gCounts[1] = Mission::GetCounter("civils");
+		gCounts[2] = Mission::GetCounter("Squads");
+		gCounts[3] = Mission::GetCounter("Animals");
+		gCounts[4] = Mission::GetCounter("Injured Persons");
+		gCounts[5] = Mission::GetCounter("Dead Animals");
+		gCounts[6] = Mission::GetCounter("Civil deaths");
+		gCounts[7] = Mission::GetCounter("Civil injuries");
+		gCounts[8] = Mission::GetCounter("Person deaths");
+		gCounts[9] = Mission::GetCounter("Contaminated Persons");
+		gCounts[10] = Mission::GetCounter("Squad Vehicles");
+		gCounts[11] = Mission::GetCounter("Objects");
+	}
+};
+object Slay : CommandScript { Slay() { SetValidTargets(ACTOR_PERSON); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Person p(Target); p.Kill(); } };
+object SlayBadly : CommandScript { SlayBadly() { SetValidTargets(ACTOR_PERSON); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Person p(Target); p.Kill(); ActorList none = Game::GetActors("Nobody"); none.GetActor(0); } };
+object Wound : CommandScript { Wound() { SetValidTargets(ACTOR_PERSON); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Person p(Target); p.Injure(INJUREREASON_UNKNOWN); } };
+object Flee : CommandScript
+{
+	Flee() { SetValidTargets(ACTOR_FLOOR); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		PathList paths("ESCAPE");
+		gCount = paths.GetNumPaths();
+		Path kept = *paths.GetPath(0);
+		kept.SetOnFinishDeleteObject(false);
+		Person p(Caller);
+		p.SetEscapePath("escape");
+		p.SetFleeing(true);
+	}
+};
+object Leave : CommandScript { Leave() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Person p(Caller); p.SetEscapePath("Exit"); p.SetFleeing(true); } };
+object Panic : CommandScript { Panic() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Person p(Caller); p.SetFleeing(true); } };
+object Calm : CommandScript { Calm() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Person p(Caller); p.SetFleeing(false); } };
+object Lost : CommandScript { Lost() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Person p(Caller); p.SetEscapePath("Nowhere"); } };
+object Mark : CommandScript { Mark() { SetValidTargets(ACTOR_OBJECT | ACTOR_PERSON); } void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject o(Target); o.SetHighlighted(true); o.SetHighlighted(true); } };
+object Unmark : CommandScript { Unmark() { SetValidTargets(ACTOR_OBJECT | ACTOR_PERSON); } void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject o(Target); o.SetHighlighted(false); } };
+object Find : CommandScript
+{
+	Find() { SetValidTargets(ACTOR_FLOOR); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Actor a = Game::GetActor(801);
+		Actor none = Game::GetActor(9999);
+		gValid = a.IsValid() && !none.IsValid();
+		gNamed = a.HasName("PLANK") && !a.HasName("plan");
+		GameObject v(Game::GetActor(804));
+		gIdle = v.IsIdle();
+		gActions = v.GetNumActions();
+		PersonList trapped("TRAPPED");
+		gCounts[0] = trapped.GetNumPersons();
+		gCounts[1] = Game::GetFirefighters().GetNumPersons();
+		gCounts[2] = Game::GetDoctors().GetNumPersons();
+		gCounts[3] = Game::GetParamedics().GetNumPersons();
+		VehicleList vans(VT_FIREFIGHTERS_RW, VT_FIREFIGHTERS_RW);
+		gCounts[4] = vans.GetNumVehicles();
+		gCounts[5] = vans.GetVehicle(0)->GetID();
+		VehicleList boats(VT_FIREFIGHTERS_FMB, VT_FIREFIGHTERS_TFMB);
+		gCounts[6] = boats.GetNumVehicles();
+		gFree = Game::ExistsFreeVehicle(VT_FIREFIGHTERS_RW, 0, 0);
+	}
+};
+object FindBadly : CommandScript { FindBadly() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { gFree = Game::ExistsFreeVehicle(VT_FIREFIGHTERS_RW, 1, 0); } };
+object Show : CommandScript
+{
+	Show() { SetValidTargets(ACTOR_FLOOR); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Game::CreateAreaLightsAroundTrigger("yard", "arealight", 400.f);
+		Game::ShowHelpTextWindow("HELP");
+		Game::ShowHelpTextWindow("HELP", 0);
+		Game::CloseHelpTextWindow();
+		Audio::PlaySoundtrack("1");
+		Audio::SetMusicLevel(0.5f);
+		Camera::StartTransition("cs0", 1.f);
+		Mission::ShowBlackBars();
+		ScriptInterface::BlinkActionButton("EmptyCar");
+		ScriptInterface::BlinkCrewButton("RW", true);
+		gRunning = ScriptInterface::IsCurrentCommand("Pull") || ScriptInterface::IsEquipmentMenuOpen() || ScriptInterface::IsFireDepartmentVehicleSelected("RW");
+		gCount = ScriptInterface::GetNumVehicleCrewMembersAdded();
+		gTicks = System::GetTickCount();
+		System::Log("?logged");
+	}
+};
+object Collapse : CommandScript { Collapse() { SetValidTargets(ACTOR_OBJECT); } void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject o(Target); o.SetHighlighted(true); o.UnfreezePhysics(); } };
+)";
+
+constexpr const char* salvage_commands[]{"Drag", "Grip", "LetGo", "AskFree", "Stroll", "Stay", "Succeed", "Fail", "Plan", "Finish", "PlanTwice", "PlanBadly", "Count",
+                                         "Slay", "SlayBadly", "Wound", "Flee", "Leave", "Panic", "Calm", "Lost", "Mark", "Unmark", "Find", "FindBadly", "Show", "Collapse"};
+
+// A content root with the fire tests' prototypes, a medic's, personnel unit files naming the
+// firefighter and the medic, and the scripts above.
+void prepare_salvage(const Root& root) {
+    prepare_units(root);
+    root.write("Game/Command/salvage.script", salvage_orders);
+    root.write("Game/Mission/salvage.script", salvage_mission);
+    root.write("Game/Mission/stalled.script", stalled_mission);
+    put(root, "Prototypes/medic.e4p", fire_file("mod:Prototypes/medic.e4p", {}, {{"Role", 2}}, "Skin"));
+    put(root, "Units/Personnel/Test/FIREFIGHTER/unit.xml", unit_xml("FIREFIGHTER", "mod:Prototypes/firefighter.e4p", "3", "22", "<price value=\"25\" />"));
+    put(root, "Units/Personnel/Test/DOCTOR/unit.xml", unit_xml("DOCTOR", "mod:Prototypes/medic.e4p", "3", "22", "<price value=\"25\" />"));
+}
+
+// The fire tests' flat yard: a plank lying on a trapped, injured civilian, a firefighter 150 units
+// west, a van of type VT_FIREFIGHTERS_RW, two civilians at the starts of the paths Escape and
+// Exit, which delete what reaches their ends, a medic and a dead animal. IDs from 801.
+content::E4mMap salvage_yard() {
+    content::E4mMap map = fire_yard({{2, "plank", "crate", 0},
+                                     {16, "trapped", "bystander", 40},
+                                     {16, "puller", "firefighter", -150},
+                                     {8, "van", "van", 1000},
+                                     {16, "runner", "bystander", 0, 1000},
+                                     {16, "leaver", "bystander", 0, 1500},
+                                     {16, "medic", "medic", 500, -500},
+                                     {16, "dog", "bystander", -500, -500}});
+    for (content::E4mObject& object : map.objects) object.commands.assign(std::begin(salvage_commands), std::end(salvage_commands));
+    map.objects[0].blocks = "Trapped";
+    map.objects[0].flags = 0xa0;
+    map.objects[1].flags = game::blocked_flag;
+    map.objects[1].role = 1;
+    map.objects[1].injured = true;
+    map.objects[1].life = 500;
+    map.objects[1].life_drain = 1;
+    map.objects[7].role = 5;
+    map.objects[7].injured = true;
+    map.objects[7].dead = true;
+    map.objects[7].life = 0;
+    const auto path = [](std::string name, float y) {
+        content::E4mPath made{};
+        made.name = std::move(name);
+        made.mode = content::PathMode::forward;
+        made.points = {{0, y, -782}, {400, y, -782}};
+        made.lane_offsets = {0};
+        made.speed = 2;
+        made.delete_at_end = true;
+        return made;
+    };
+    map.paths = {path("Escape", 1000), path("Exit", 1500)};
+    return map;
+}
+
+// A global of the commands or the mission above: other loaded scripts hold globals of the same
+// names, which global would find first.
+std::string orders_global(const std::string& capture, std::string_view name) { return global(capture.substr(capture.find("'mod:Scripts/Game/Command/salvage.script' root")), name); }
+std::string mission_global(const std::string& capture, std::string_view name) { return global(capture.substr(capture.find("'mod:Scripts/Game/Mission/salvage.script' root")), name); }
+
+std::string bits_of(float value) {
+    char text[16];
+    std::snprintf(text, sizeof text, "%08x", std::bit_cast<std::uint32_t>(value));
+    return text;
+}
+}
+
+// The parameters of a move are the bits of its target's coordinates (inventory section 8, probe
+// 12); the mission hears at the delivery after each start, end or removal (session.cpp).
+TEST_CASE("The mission hears of actions starting, ending and removed once started at the next tick, by the engine's names, with their parameters") {
+    const Root root("openem4-game-action-callbacks");
+    prepare_salvage(root);
+    game::Session session({root.path}, salvage_yard(), "yard");
+    session.load_commands();
+    session.load_mission("mod:Scripts/Game/Mission/salvage.script");
+    const game::World& world = session.world();
+    session.issue("Stroll", "puller", 0, 0, 1000);
+    session.run_until(1050);
+    REQUIRE(with_word(world.trace, "Salvage::OnPreAction") == std::vector<std::string>{"1.050 enter Salvage::OnPreAction('EActionFindPath', #803 'puller' action 1) [load 4]",
+                                                                                     "1.050 return Salvage::OnPreAction = 0"});
+    std::string capture = session.capture();
+    CHECK(mission_global(capture, "gOwner") == "gOwner = int 803");
+    CHECK(mission_global(capture, "gFirst") == "gFirst = int " + std::to_string(std::bit_cast<std::int32_t>(-150.f)));
+    CHECK(mission_global(capture, "gSecond") == "gSecond = int " + std::to_string(std::bit_cast<std::int32_t>(300.f)));
+    CHECK(mission_global(capture, "gX") == "gX = float " + bits_of(-150.f));
+    session.issue("Stay", "puller", 0, 0, 2000);
+    session.issue("Grip", "puller", "plank", 2500);
+    session.run_until(2600);
+    // The wait replaced the running move and the pull the running wait, each removed: OnAbortAction
+    // answers ACTION_SKIP, which is traced as an error and changes nothing.
+    CHECK(with_word(world.trace, "Salvage::OnAbortAction") == std::vector<std::string>{"2.050 enter Salvage::OnAbortAction('EActionFindPath', #803 'puller' action 1) [load 4]",
+                                                                                     "2.050 return Salvage::OnAbortAction = 1",
+                                                                                     "2.550 enter Salvage::OnAbortAction('EActionWait', #803 'puller' action 2) [load 4]",
+                                                                                     "2.550 return Salvage::OnAbortAction = 1"});
+    CHECK(with_word(world.trace, "error OnAbortAction") == std::vector<std::string>{"2.050 error OnAbortAction for #803 'puller' action 1 returned no ACTION_CONTINUE; the action goes on",
+                                                                                   "2.550 error OnAbortAction for #803 'puller' action 2 returned no ACTION_CONTINUE; the action goes on"});
+    CHECK(with_word(world.trace, "'EActionWait'").size() == 2);
+    // The pull is refused from 150 units away and still heard of, as ended, naming the plank.
+    CHECK(with_word(world.trace, "pull #801 'plank' by #803 'puller' refused").size() == 1);
+    CHECK(with_word(world.trace, "2.550 enter Salvage::OnPostAction('EActionPull', #803 'puller' action 3)").size() == 1);
+    capture = session.capture();
+    CHECK(mission_global(capture, "gFirst") == "gFirst = int 801");
+    CHECK(mission_global(capture, "gHeard") == "gHeard = int 6");
+    CHECK(session.failed());
+}
+
+// The rules of pulling are chosen without evidence (probe 40); the tests pin what world.hpp states.
+TEST_CASE("A person pulls a plank off the person it lies on, who loses OF_BLOCKED, drags it along and lets go of it") {
+    const Root root("openem4-game-pull");
+    prepare_salvage(root);
+    game::Session session({root.path}, salvage_yard(), "yard");
+    session.load_commands();
+    const game::World& world = session.world();
+    // The map's BlockedTarget names the trapped person, without case.
+    CHECK(session.capture().find("'plank' 'mod:Prototypes/crate.e4p' at 00000000 00000000 c4438000 flags 000000a0 lies on 2 commands") != std::string::npos);
+    issue_now(session, "AskFree", "puller", "trapped");
+    std::string capture = session.capture();
+    CHECK(orders_global(capture, "gBlocked") == "gBlocked = true");
+    CHECK(orders_global(capture, "gPulling") == "gPulling = false");
+    session.issue("Drag", "puller", "plank", 1000);
+    session.run_until(5000);
+    REQUIRE_FALSE(session.failed());
+    const std::vector<std::string> pulled = with_word(world.trace, "plank' by #803");
+    REQUIRE(pulled.size() == 1);
+    CHECK(pulled[0].ends_with(" pull #801 'plank' by #803 'puller' (action 2)"));
+    CHECK(with_word(world.trace, "free #802 'trapped' from under #801 'plank' (action 2)").size() == 1);
+    issue_now(session, "AskFree", "puller", "trapped");
+    capture = session.capture();
+    CHECK(orders_global(capture, "gBlocked") == "gBlocked = false");
+    CHECK(orders_global(capture, "gPulling") == "gPulling = true");
+    CHECK(capture.find(" lies on ") == std::string::npos);
+    CHECK(capture.find(" pulls 1 ") != std::string::npos);
+    // A second pull of anything is refused while it pulls.
+    issue_now(session, "Grip", "puller", "plank");
+    CHECK(with_word(world.trace, "refused: #801 'plank' is pulled by #803 'puller'").size() == 1);
+    session.issue("Stroll", "puller", 0, 0, 6000);
+    session.run_until(12000);
+    CHECK(position(session, "puller") == game::Vec3{-150, 300, -782});
+    CHECK(position(session, "plank") == position(session, "puller"));
+    issue_now(session, "LetGo", "puller", 0, 0);
+    CHECK(world.trace.back().ends_with(" let go of #801 'plank' by #803 'puller': action 5"));
+    session.issue("Stroll", "medic", 0, 0, 13000);
+    session.run_until(20000);
+    CHECK(position(session, "plank") == game::Vec3{-150, 300, -782});
+    issue_now(session, "LetGo", "puller", 0, 0);
+    CHECK(world.trace.back().ends_with(" stop pulling #803 'puller': it pulls nothing"));
+}
+
+TEST_CASE("Update and GetMissionState run at the end of every tick, and MISSION_FAILED or MISSION_SUCCEEDED ends the mission, after which no tick runs") {
+    const Root root("openem4-game-mission-end");
+    prepare_salvage(root);
+
+    SECTION("a failure calls GetFailReason and GetFailComment") {
+        game::Session session({root.path}, salvage_yard(), "yard");
+        session.load_commands();
+        session.load_mission("mod:Scripts/Game/Mission/salvage.script");
+        const game::World& world = session.world();
+        session.run_until(1000);
+        CHECK(mission_global(session.capture(), "gUpdates") == "gUpdates = int 20");
+        // Each call tracing what the one a tick before traced is taken out of the trace.
+        CHECK(with_word(world.trace, "Salvage::Update").size() == 2);
+        CHECK(with_word(world.trace, "Salvage::GetMissionState").size() == 2);
+        session.issue("Fail", "puller", 0, 0, 2000);
+        session.run_until(5000);
+        CHECK(world.now_ms == 2000);
+        CHECK(session.outcome() == game::Outcome::failed);
+        CHECK(lines_from(world, world.trace.size() - 7) == std::vector<std::string>{
+                  "2.000 enter Salvage::GetMissionState() [load 4]",
+                  "2.000 return Salvage::GetMissionState = 2",
+                  "2.000 mission failed at 2.000 s; no tick runs after it",
+                  "2.000 enter Salvage::GetFailReason() [load 4]",
+                  "2.000 return Salvage::GetFailReason = 'TOO_LATE'",
+                  "2.000 enter Salvage::GetFailComment() [load 4]",
+                  "2.000 return Salvage::GetFailComment = 'RESCUE_FAIL'",
+              });
+        CHECK(session.capture().find("mission load 4 'Salvage' failed\n") != std::string::npos);
+        CHECK(session.frame(std::chrono::milliseconds(100)) == 0);
+        CHECK_FALSE(session.failed());
+    }
+    SECTION("a success does not call GetSuccessComment") {
+        game::Session session({root.path}, salvage_yard(), "yard");
+        session.load_commands();
+        session.load_mission("mod:Scripts/Game/Mission/salvage.script");
+        session.issue("Succeed", "puller", 0, 0, 1000);
+        session.run_until(3000);
+        CHECK(session.world().now_ms == 1000);
+        CHECK(session.outcome() == game::Outcome::succeeded);
+        CHECK(lines_from(session.world(), session.world().trace.size() - 2) == std::vector<std::string>{
+                  "1.000 mission succeeded at 1.000 s; no tick runs after it",
+                  "1.000 GetSuccessComment not called: the scoring it receives is not established",
+              });
+    }
+    SECTION("a mission whose Start failed is not asked") {
+        game::Session session({root.path}, salvage_yard(), "yard");
+        session.load_mission("mod:Scripts/Game/Mission/stalled.script");
+        session.run_until(1000);
+        CHECK(with_word(session.world().trace, "not called after its Start failed: Stalled::Update, GetMissionState").size() == 1);
+        CHECK(with_word(session.world().trace, "Stalled::GetMissionState()").empty());
+        CHECK(session.outcome() == game::Outcome::running);
+    }
+}
+
+TEST_CASE("Objectives, the cutscene, the rain and the default logic are the level's, read back and undone with a failed callback, and a timer is found by its exact name") {
+    const Root root("openem4-game-level");
+    prepare_salvage(root);
+    game::Session session({root.path}, salvage_yard(), "yard");
+    session.load_commands();
+    const game::World& world = session.world();
+    const std::size_t before = world.trace.size();
+    issue_now(session, "Plan", "puller", 0, 0);
+    REQUIRE_FALSE(session.failed());
+    CHECK(with_word(lines_from(world, before, false), "objective") == std::vector<std::string>{"objective 'SAVE' added, 'OBJ_SAVE', 'OBJ_SAVED'",
+                                                                                               "objective 'GUARD' added, '', ''", "objective 'SAVE' accomplished"});
+    CHECK(with_word(lines_from(world, before, false), "cutscene") == std::vector<std::string>{"cutscene starts"});
+    CHECK(with_word(lines_from(world, before, false), "rain") == std::vector<std::string>{"rain intensity 0.500", "rain hidden"});
+    std::string capture = session.capture();
+    for (const char* kept : {"gHas = true", "gDone = false", "gAll = true", "gRunning = true", "gStarted = true", "gOther = false", "gPositive = true", "gNegative = false"}) {
+        CHECK(orders_global(capture, std::string_view(kept).substr(0, std::string_view(kept).find(' '))) == kept);
+    }
+    CHECK(orders_global(capture, "gRain") == "gRain = float 00000000");
+    CHECK(capture.find("objective 'SAVE' 'OBJ_SAVE' 'OBJ_SAVED' accomplished\nobjective 'GUARD' '' '' open\ncutscene running\nrain 3f000000 hidden\nmission updates on pause\n") !=
+          std::string::npos);
+    const std::size_t errors = world.trace.size();
+    issue_now(session, "PlanTwice", "puller", 0, 0);
+    CHECK(with_word(lines_from(world, errors), "the objective 'SAVE' was added already").size() == 1);
+    issue_now(session, "PlanBadly", "puller", 0, 0);
+    CHECK(with_word(lines_from(world, errors), "no objective 'NONE' was added").size() == 1);
+    CHECK(with_word(lines_from(world, errors), "rollback 3 changes").size() == 1);
+    CHECK(game::compare_captures(capture, session.capture()) == "");
+    issue_now(session, "Finish", "puller", 0, 0);
+    capture = session.capture();
+    CHECK(orders_global(capture, "gAll") == "gAll = true");
+    CHECK(orders_global(capture, "gRunning") == "gRunning = false");
+}
+
+// What the original counts is not established (probe 39); the tests pin what session.cpp states.
+TEST_CASE("Counters count persons by role now, those injured and dead, and the injuries and deaths since the map loaded, which a failed callback undoes") {
+    const Root root("openem4-game-person-counters");
+    prepare_salvage(root);
+    game::Session session({root.path}, salvage_yard(), "yard");
+    session.load_commands();
+    const auto counts = [&] {
+        issue_now(session, "Count", "puller", 0, 0);
+        REQUIRE_FALSE(session.failed());
+        return orders_global(session.capture(), "gCounts");
+    };
+    // Persons, civilians, squads, animals, injured persons, dead animals, civil deaths, civil
+    // injuries, person deaths, contaminated persons, squad vehicles and objects. The fire yard's
+    // prototypes give no roles but the bystander's (civilian) and the firefighter's (squad).
+    CHECK(counts() == "gCounts = [int 6, int 3, int 2, int 1, int 1, int 1, int 0, int 0, int 0, int 0, int 1, int 1]");
+    issue_now(session, "Slay", "puller", "runner");
+    issue_now(session, "Wound", "puller", "leaver");
+    CHECK(counts() == "gCounts = [int 6, int 3, int 2, int 1, int 2, int 1, int 1, int 2, int 1, int 0, int 1, int 1]");
+    issue_now(session, "SlayBadly", "puller", "leaver");
+    CHECK(with_word(session.world().trace, "rollback").size() == 1);
+    session.issue("Count", "puller", 0, 0);
+    session.run_until(session.world().now_ms);
+    CHECK(orders_global(session.capture(), "gCounts") == "gCounts = [int 6, int 3, int 2, int 1, int 2, int 1, int 1, int 2, int 1, int 0, int 1, int 1]");
+}
+
+// The rules of fleeing are chosen without evidence (probe 41).
+TEST_CASE("A person flees along its escape path, kept at the end of one a script kept from deleting and deleted at the end of another; highlights are traced when they change") {
+    const Root root("openem4-game-flee");
+    prepare_salvage(root);
+    game::Session session({root.path}, salvage_yard(), "yard");
+    session.load_commands();
+    const game::World& world = session.world();
+    const std::size_t before = world.trace.size();
+    session.issue("Flee", "runner", 0, 0, 1000);
+    session.issue("Leave", "leaver", 0, 0, 1000);
+    session.issue("Panic", "puller", 0, 0, 1000);
+    session.issue("Mark", "puller", "plank", 1000);
+    session.run_until(6000);
+    REQUIRE_FALSE(session.failed());
+    CHECK(orders_global(session.capture(), "gCount") == "gCount = int 1");
+    // 400 units at 2 x 50 units a second.
+    std::vector<std::string> lines;
+    for (const std::string& line : lines_from(world, before)) {
+        if (line.find(" issue ") == std::string::npos && line.find(" enter ") == std::string::npos && line.find(" return ") == std::string::npos) lines.push_back(line);
+    }
+    CHECK(lines == std::vector<std::string>{
+              "1.000 path 'Escape' keeps what reaches its end",
+              "1.000 escape path of #805 'runner' 'Escape'",
+              "1.000 flee #805 'runner' along 'Escape' from (0.00, 1000.00, -782.00)",
+              "1.000 escape path of #806 'leaver' 'Exit'",
+              "1.000 flee #806 'leaver' along 'Exit' from (0.00, 1500.00, -782.00)",
+              "1.000 flee #803 'puller': it has no escape path",
+              "1.000 highlight #801 'plank'",
+              "5.000 path end #805 'runner' 'Escape': stops",
+              "5.000 path end #806 'leaver' 'Exit'",
+              "5.000 delete #806 'leaver'",
+          });
+    CHECK(position(session, "runner") == game::Vec3{400, 1000, -782});
+    const std::string capture = session.capture();
+    CHECK(capture.find("'runner' 'mod:Prototypes/bystander.e4p' at 43c80000 447a0000 c4438000 class 9 role 1 escape path 'Escape' fleeing commands") != std::string::npos);
+    CHECK(capture.find("'plank' 'mod:Prototypes/crate.e4p' at 00000000 00000000 c4438000 highlighted flags") != std::string::npos);
+    CHECK(capture.find("path 0 keeps at end\n") != std::string::npos);
+    issue_now(session, "Unmark", "puller", "plank");
+    CHECK(with_word(world.trace, "take the highlight off").size() == 1);
+    issue_now(session, "Calm", "runner", 0, 0);
+    CHECK(with_word(world.trace, "stop fleeing #805 'runner' at (400.00, 1000.00, -782.00)").size() == 1);
+    issue_now(session, "Lost", "runner", 0, 0);
+    CHECK(with_word(world.trace, "no path is named 'Nowhere'").size() == 1);
+}
+
+TEST_CASE("Scripts find objects by map ID and name, ask whether they are idle, list persons by name and by kind and vehicles by type, and ask for a free vehicle") {
+    const Root root("openem4-game-finding");
+    prepare_salvage(root);
+    game::Session session({root.path}, salvage_yard(), "yard");
+    session.load_commands();
+    issue_now(session, "Find", "puller", 0, 0);
+    REQUIRE_FALSE(session.failed());
+    std::string capture = session.capture();
+    for (const char* kept : {"gValid = true", "gNamed = true", "gIdle = true", "gActions = int 0", "gFree = true"}) {
+        CHECK(orders_global(capture, std::string_view(kept).substr(0, std::string_view(kept).find(' '))) == kept);
+    }
+    // One trapped person, the firefighter and the medic by their unit files, no paramedic; the van
+    // of its type, and no boat of the types from VT_FIREFIGHTERS_FMB to VT_FIREFIGHTERS_TFMB.
+    CHECK(orders_global(capture, "gCounts").starts_with("gCounts = [int 1, int 1, int 1, int 0, int 1, int 804, int 0, "));
+    session.issue("Stroll", "van", 0, 0, 1000);
+    session.issue("Find", "puller", 0, 0, 1000);
+    session.run_until(1000);
+    capture = session.capture();
+    CHECK(orders_global(capture, "gIdle") == "gIdle = false");
+    CHECK(orders_global(capture, "gActions") == "gActions = int 1");
+    CHECK(orders_global(capture, "gFree") == "gFree = false");
+    issue_now(session, "FindBadly", "puller", 0, 0);
+    CHECK(with_word(session.world().trace, "ExistsFreeVehicle with 1, 0 is not implemented").size() == 1);
+}
+
+TEST_CASE("Presentation is traced and changes nothing, the HUD answers that nothing is open, the tick count is simulated time, and UnfreezePhysics fails loudly") {
+    const Root root("openem4-game-presentation");
+    prepare_salvage(root);
+    game::Session session({root.path}, salvage_yard(), "yard");
+    session.load_commands();
+    const game::World& world = session.world();
+    session.run_until(1500);
+    const std::string before = session.capture();
+    const std::size_t lines = world.trace.size();
+    issue_now(session, "Show", "puller", 0, 0);
+    REQUIRE_FALSE(session.failed());
+    CHECK(lines_from(world, lines + 1) == std::vector<std::string>{
+              "1.500 enter Show::PushActions(#803 'puller', floor (0.00, 0.00, -782.00), 0) [load 2]",
+              "1.500 present Game::CreateAreaLightsAroundTrigger('yard', 'arealight', 400.000)",
+              "1.500 present Game::ShowHelpTextWindow('HELP')",
+              "1.500 present Game::ShowHelpTextWindow('HELP', 0)",
+              "1.500 present Game::CloseHelpTextWindow()",
+              "1.500 present Audio::PlaySoundtrack('1')",
+              "1.500 present Audio::SetMusicLevel(0.500)",
+              "1.500 present Camera::StartTransition('cs0', 1.000)",
+              "1.500 present Mission::ShowBlackBars()",
+              "1.500 present ScriptInterface::BlinkActionButton('EmptyCar')",
+              "1.500 present ScriptInterface::BlinkCrewButton('RW', true)",
+              "1.500 log '?logged'",
+              "1.500 return Show::PushActions",
+          });
+    const std::string after = session.capture();
+    CHECK(orders_global(after, "gRunning") == "gRunning = false");
+    CHECK(orders_global(after, "gCount") == "gCount = int 0");
+    CHECK(orders_global(after, "gTicks") == "gTicks = int 1500");
+    // Apart from the globals the command set, nothing changed.
+    CHECK(before.substr(0, before.find("\nload ")) == after.substr(0, after.find("\nload ")));
+    issue_now(session, "Collapse", "puller", "plank");
+    CHECK(with_word(world.trace, "UnfreezePhysics on #801 'plank' is not implemented: this world simulates no rigid bodies").size() == 1);
+    CHECK(world.trace.back() == "1.500 rollback 1 changes");
+    CHECK(session.capture().find(" highlighted") == std::string::npos);
+}
