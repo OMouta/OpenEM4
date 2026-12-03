@@ -3375,6 +3375,13 @@ void Session::State::register_host() {
         set_highlighted(world, placed_at(std::get<script::Object>(call.self).handle, "the object"), call.boolean(0));
         return {};
     });
+    // No object's physics is simulated (T08 item 2), so nothing can be set falling: mission 01's
+    // debris collapse needs rigid bodies, and what they hit (probe 28).
+    add("void GameObject::UnfreezePhysics()", [this](HostCall& call) -> Value {
+        throw HostError("UnfreezePhysics on " + label(world, placed_at(std::get<script::Object>(call.self).handle, "the object")) +
+                        " is not implemented: this world simulates no rigid bodies");
+    });
+
     // Pulling (World's pull). A person takes hold of an object that is no person or vehicle, as
     // Data's Pull walks it beside one first; StopPull lets go.
     add("void GameObject::PushActionPull(int, Actor*)", [this](HostCall& call) -> Value {
@@ -3470,6 +3477,50 @@ void Session::State::register_host() {
         note(world, std::string("mission updates on pause ") + (call.boolean(0) ? "on" : "off"));
         return {};
     });
+    // Simulated time in milliseconds. The original's is a wall clock that advances about 16 ms at
+    // a time (inventory section 8, first probe run); simulated time keeps runs repeatable. Mission
+    // 01 spaces its hints by it.
+    add("int System::GetTickCount()", [this](HostCall&) -> Value { return static_cast<std::int32_t>(world.now_ms); });
+    add("void System::Log(const char*)", [this](HostCall& call) -> Value {
+        note(world, "log '" + std::string(call.text(0)) + "'");
+        return {};
+    });
+
+    // Presentation: music, sound, the camera, black bars, spoken comments, help texts and the
+    // HUD's blinking. A headless world has none of them, so each is traced as called and changes
+    // nothing. Area lights are lights the original makes around a trigger, which mission 01 finds
+    // by name to show and hide; none is made here, so the count of objects is the map's (chosen,
+    // probe 39).
+    for (const char* signature : {"void Game::CreateAreaLightsAroundTrigger(const char*, const char*, float)", "void Game::ShowHelpTextWindow(const char*)",
+                                  "void Game::ShowHelpTextWindow(const char*, int)", "void Game::CloseHelpTextWindow()", "void Game::SetDefaultMessageGroup(const char*)",
+                                  "void Game::StopAmbientSound(const char*)", "void Game::SetAmbientSoundVolumeByName(const char*, float)",
+                                  "void Audio::PlaySoundtrack(const char*)", "void Audio::SetMusicLevel(float)", "void Audio::PlaySample(const char*)",
+                                  "void Camera::StartTransition(const char*, float)", "void Mission::ShowBlackBars()", "void Mission::HideBlackBars()",
+                                  "void Mission::PlayComment(const char*)", "void ScriptInterface::BlinkActionButton(int)", "void ScriptInterface::BlinkActionButton(const char*)",
+                                  "void ScriptInterface::BlinkEquipmentButton(int)", "void ScriptInterface::BlinkEquipmentButton(const char*)",
+                                  "void ScriptInterface::BlinkNavigatorAmbulanceButton(bool)", "void ScriptInterface::BlinkNavigatorFireDepartmentButton(bool)",
+                                  "void ScriptInterface::BlinkSendVehicleTargetButton(bool)", "void ScriptInterface::BlinkCrewButton(const char*, bool)",
+                                  "void ScriptInterface::BlinkAmbulanceVehicle(const char*, bool)", "void ScriptInterface::BlinkFireDepartmentVehicle(const char*, bool)"}) {
+        const std::string_view whole = signature;
+        const std::string name(whole.substr(5, whole.find('(') - 5));
+        add(signature, [this, name](HostCall& call) -> Value {
+            std::string shown;
+            for (const Value& argument : call.arguments) {
+                if (!shown.empty()) shown += ", ";
+                const std::string value = describe(argument);
+                shown += value.substr(std::min<std::size_t>(3, value.size()));
+            }
+            note(world, "present " + name + "(" + shown + ")");
+            return {};
+        });
+    }
+    // The HUD's state as mission 01's tutorial asks it: a headless world has no command bar,
+    // equipment menu or vehicle browser, so no command is current, no menu open, no vehicle of
+    // the browser selected and no crew added.
+    add("bool ScriptInterface::IsCurrentCommand(const char*)", [](HostCall&) -> Value { return false; });
+    add("bool ScriptInterface::IsEquipmentMenuOpen()", [](HostCall&) -> Value { return false; });
+    add("bool ScriptInterface::IsFireDepartmentVehicleSelected(const char*)", [](HostCall&) -> Value { return false; });
+    add("int ScriptInterface::GetNumVehicleCrewMembersAdded()", [](HostCall&) -> Value { return std::int32_t{0}; });
 }
 
 Session::Session(std::vector<std::filesystem::path> roots, const content::E4mMap& map, std::string_view map_name, jobs::Scheduler* jobs)
