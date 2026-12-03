@@ -346,12 +346,16 @@ object Story : MissionScript
     const std::vector<std::string> expected{
         "0.000 load 1 mod:Scripts/Game/Mission/story.script from root 0",
         "0.000 enter Story::Story() [load 1]",
-        "0.000 not called by this world: Story::Update, OnUnitSelected",
+        "0.000 not called by this world: Story::OnUnitSelected",
         "0.000 enter Story::Start() [load 1]",
         "0.000 timer start 'Once' single 1.500 s due 1.500",
         "0.000 timer start 'Tick' interval 1.000 s due 1.000",
         "0.000 timer start 'Also' single 1.500 s due 1.500",
         "0.000 return Story::Start",
+        // Update runs at the end of every tick; each call tracing what the one before traced is
+        // taken out of the trace.
+        "0.050 enter Story::Update() [load 1]",
+        "0.050 return Story::Update",
         "1.000 timer fire 'Tick'",
         "1.000 enter Story::OnTimer('Tick', 1.000) [load 1]",
         "1.000 return Story::OnTimer",

@@ -55,11 +55,11 @@ enum MoveMode : std::int32_t { MOVE_ABORT, MOVE_HOUSE_TO_HOUSE, MOVE_HOUSE_TO_PO
 // Callbacks the engine evidently calls on a mission by name (inventory section 3). The world
 // calls the constructor, Start, OnTimer, OnTrigger, OnSquadVehicleArrived, OnSquadArrived,
 // OnMissionLeft, OnStartBurning, OnStopBurning, OnExplode, OnObjectFullburned,
-// OnCheckMoveCollision, OnPreAction, OnPostAction and OnAbortAction; a trace lists the others a
-// mission defines.
+// OnCheckMoveCollision, OnPreAction, OnPostAction, OnAbortAction, Update, GetMissionState,
+// GetFailReason and GetFailComment; a trace lists the others a mission defines.
 constexpr std::string_view mission_callbacks[]{
-    "GetMissionState", "GetFailReason", "GetFailComment", "GetSuccessComment", "SerializeTo", "SerializeFrom", "OnPathFinished", "OnCameraTransitionFinished",
-    "Update", "OnPostCommand", "OnCheckCommand", "OnPreCommand", "OnPhysicsEvent",
+    "GetSuccessComment", "SerializeTo", "SerializeFrom", "OnPathFinished", "OnCameraTransitionFinished",
+    "OnPostCommand", "OnCheckCommand", "OnPreCommand", "OnPhysicsEvent",
     "GetRating", "OnHit", "OnCollision", "OnPersonInjured", "OnPersonKilled", "OnHalt", "OnRedirectVehicle",
     "OnActionTag", "OnCountDownEnded", "OnJumpToEntryPoint", "OnLoadSavegame", "OnUnitSelected", "OnVehicleBrowserOpened",
     "OnVehicleBrowserClicked", "OnHeliHasReachedFollowTarget", "OnDummyRifleShoot", "OnCheckSendToTarget",
@@ -505,6 +505,10 @@ struct Session::State {
     std::vector<std::string> path_lists;  // Lower case.
     // What the mission's OnPreAction, OnPostAction and OnAbortAction receive.
     TypeId action_callback = 0;
+    // How the mission ended, by what its GetMissionState returned. Once it has ended no tick runs.
+    Outcome outcome = Outcome::running;
+    // Whether the mission's Update and GetMissionState are called: not once its Start failed.
+    bool updates = false;
 
     void register_host();
     void load_world(std::vector<std::filesystem::path> search, const content::E4mMap& map, std::string_view map_name);
@@ -1167,6 +1171,9 @@ struct Session::State {
         std::vector<std::string> lines;  // Without their times.
     };
     std::map<std::pair<std::string, Entity>, TriggerCall> trigger_calls;
+    // The same for the mission's Update and GetMissionState, by method: a call that traces what
+    // the call a tick before traced is taken out of the trace.
+    std::map<std::string, TriggerCall> mission_calls;
     void on_trigger(const std::string& trigger, Entity entity) {
         if (!mission || !loads[*mission].module->defines(mission_object, "OnTrigger")) return;
         const std::size_t before = world.trace.size();
@@ -1267,6 +1274,54 @@ struct Session::State {
                 note(world, "error " + method + " for " + shown + " returned no ACTION_CONTINUE; the action goes on");
                 failed = true;
             }
+        }
+    }
+
+    // Runs a mission callback without arguments, if the mission defines it, taking its trace out
+    // again when it traces what its call a tick before traced, as OnTrigger's.
+    std::optional<Value> call_repeating(const std::string& method) {
+        if (!loads[*mission].module->defines(mission_object, method)) return std::nullopt;
+        const std::size_t before = world.trace.size();
+        std::optional<Value> result = callback(*mission, mission_object, method, {}, "");
+        std::vector<std::string> lines;
+        for (std::size_t i = before; i < world.trace.size(); ++i) lines.push_back(world.trace[i].substr(world.trace[i].find(' ') + 1));
+        TriggerCall& last = mission_calls[method];
+        if (last.at_ms == world.now_ms - world.step_ms && last.lines == lines) world.trace.resize(before);
+        else last.lines = std::move(lines);
+        last.at_ms = world.now_ms;
+        return result;
+    }
+
+    // Each tick ends with the mission's Update, then its GetMissionState: the original calls each
+    // once a tick (inventory section 8, first probe run). Where in its tick is not known; last,
+    // after the player's orders, is chosen (probe 39). MISSION_SUCCEEDED or MISSION_FAILED ends
+    // the mission, and no tick runs after it, as the original leaves the map for its summary. On
+    // a failure the mission's GetFailReason and GetFailComment are called, which the summary
+    // shows; on a success GetSuccessComment is not, as the scoring it receives, its Efficiency
+    // among it, is not established (probe 39). A value that is no MISSION_ constant is traced as
+    // an error and the mission goes on. A mission whose Start failed is not called: what it would
+    // answer rests on the set-up its Start did not finish, as mission 15's objectives.
+    void update_mission() {
+        if (!mission || !updates || outcome != Outcome::running) return;
+        call_repeating("Update");
+        const std::optional<Value> state = call_repeating("GetMissionState");
+        if (!state) return;
+        const auto* value = std::get_if<std::int32_t>(&*state);
+        if (!value || *value < 0 || *value > 2) {
+            note(world, "error GetMissionState returned no MISSION_ constant; the mission goes on");
+            failed = true;
+            return;
+        }
+        if (*value == 0) return;
+        outcome = *value == 1 ? Outcome::succeeded : Outcome::failed;
+        note(world, std::string("mission ") + (outcome == Outcome::succeeded ? "succeeded" : "failed") + " at " + number(static_cast<double>(world.now_ms) / 1000) +
+                        " s; no tick runs after it");
+        if (outcome == Outcome::succeeded) {
+            note(world, "GetSuccessComment not called: the scoring it receives is not established");
+            return;
+        }
+        for (const char* method : {"GetFailReason", "GetFailComment"}) {
+            if (loads[*mission].module->defines(mission_object, method)) callback(*mission, mission_object, method, {}, "");
         }
     }
 
@@ -1776,6 +1831,9 @@ void Session::State::unload_world() {
     counted_ms = -1;
     issued = created = 0;
     trigger_calls.clear();
+    mission_calls.clear();
+    outcome = Outcome::running;
+    updates = false;
     std::vector<std::string>().swap(path_lists);
     prototypes.clear();
     person_shape.reset();
@@ -1841,6 +1899,8 @@ void Session::State::register_host() {
     // 3). In C++ terms the four values are a union; the host fills the one it means (tell_actions).
     host.add_struct("struct ActionParameter { int iValue; float fValue; bool bValue; void* pValue; };");
     action_callback = host.add_struct("struct ActionCallback { GameObject* Owner; ActionParameter Parameters[8]; };");
+    // What GetSuccessComment would receive, which nothing fills yet (update_mission).
+    host.add_struct("struct Mission::MissionScoring { float Efficiency; float ThingsResult; float PersonResult; };");
 
     host.add_constant("NULL", 0);
     host.add_constant("PERSONSTATE_NORMAL", 0);
@@ -3422,7 +3482,11 @@ void Session::load_mission(std::string_view logical) {
         if (!unused.empty()) note(state.world, "not called by this world: " + found->name + "::" + unused);
         state.world.tell_actions = std::ranges::any_of(std::initializer_list<std::string_view>{"OnPreAction", "OnPostAction", "OnAbortAction"},
                                                        [&](std::string_view method) { return loaded.module->defines(found->name, method); });
-        if (loaded.module->defines(found->name, "Start")) state.callback(*state.mission, found->name, "Start", {}, "");
+        state.updates = true;
+        if (loaded.module->defines(found->name, "Start") && !state.callback(*state.mission, found->name, "Start", {}, "")) {
+            state.updates = false;
+            note(state.world, "not called after its Start failed: " + found->name + "::Update, GetMissionState");
+        }
     });
 }
 
@@ -3605,6 +3669,8 @@ void Session::State::run(const Order& order) {
 //   4. Commands stamped t run, in the order issued, each running its callbacks to the end; so
 //      do the player's other orders: selections, calls, cancellations and returns to base, and
 //      a called unit's arrival at its entry point.
+//   5. The mission's Update runs, then its GetMissionState, which may end the mission
+//      (update_mission).
 // A command a script issues waits for no step: its PushActions runs inside the call that issues
 // it, or inside the execute action that carries it, as on the original.
 // Actions a callback pushes start when it returns. A pass over entities covers those alive when
@@ -3679,6 +3745,7 @@ void Session::State::tick() {
     const std::uint64_t started_before = world.next_timer;
     while (const std::optional<Timer> timer = fire_timer(world, started_before)) fire(*timer);
     run_commands();
+    update_mission();
     if (!world.collision) return;
     // Measured only. A tick an unload ends early is not counted.
     const std::chrono::nanoseconds physics = world.collision->cost().total - physics_before;
@@ -3802,9 +3869,10 @@ void Session::select(const std::vector<std::string>& objects, std::optional<std:
 
 void Session::run_until(std::int64_t ms) {
     State& state = *state_;
+    if (state.outcome != Outcome::running) return;
     state.guarded([&] {
         state.run_commands();
-        while (state.world.now_ms < ms) state.tick();
+        while (state.world.now_ms < ms && state.outcome == Outcome::running) state.tick();
     });
 }
 
@@ -3812,13 +3880,13 @@ std::size_t Session::frame(std::chrono::nanoseconds elapsed, std::int64_t until_
     State& state = *state_;
     if (elapsed < std::chrono::nanoseconds::zero()) throw std::invalid_argument("a frame cannot take negative time");
     // Paused, commands wait too, so no script runs. Chosen without evidence (probe 8).
-    if (state.paused) return 0;
+    if (state.paused || state.outcome != Outcome::running) return 0;
     std::size_t ticks = 0;
     state.guarded([&] {
         state.run_commands();
         const std::chrono::nanoseconds step = std::chrono::milliseconds(state.world.step_ms);
         state.owed = std::min(state.owed + std::min(elapsed, catch_up) * state.speed, catch_up * state.speed);
-        while (state.owed >= step && state.world.now_ms < until_ms) {
+        while (state.owed >= step && state.world.now_ms < until_ms && state.outcome == Outcome::running) {
             state.tick();
             state.owed -= step;
             ++ticks;
@@ -3847,6 +3915,7 @@ const std::vector<Load>& Session::loads() const { return state_->loads; }
 const std::vector<Command>& Session::commands() const { return state_->commands; }
 const std::map<std::string, std::size_t>& Session::executed() const { return state_->executed; }
 bool Session::failed() const { return state_->failed; }
+Outcome Session::outcome() const { return state_->outcome; }
 
 std::string Session::State::target(const Handle& handle) const {
     if (handle.type == 0) return "null";
@@ -4092,7 +4161,10 @@ std::string Session::capture() const {
         for (const std::string& setting : command.settings) out += " " + setting;
         out += "\n";
     }
-    if (state.mission) out += "mission load " + std::to_string(*state.mission + 1) + " '" + state.mission_object + "'\n";
+    if (state.mission) {
+        constexpr const char* outcomes[]{"", " succeeded", " failed"};
+        out += "mission load " + std::to_string(*state.mission + 1) + " '" + state.mission_object + "'" + outcomes[static_cast<int>(state.outcome)] + "\n";
+    }
     for (std::size_t i = 0; i < state.loads.size(); ++i) {
         out += "load " + std::to_string(i + 1) + " '" + state.loads[i].logical + "' root " + std::to_string(state.loads[i].root) + "\n";
         for (const auto& [name, value] : state.loads[i].module->variables()) {

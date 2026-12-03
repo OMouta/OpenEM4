@@ -32,6 +32,10 @@ struct Command {
     std::vector<std::string> settings;  // The other set-up calls, such as "SetIcon(move)".
 };
 
+// How a mission ended: by what its GetMissionState returned, MISSION_SUCCEEDED or MISSION_FAILED;
+// running until then, and for a world without a mission.
+enum class Outcome : std::uint8_t { running, succeeded, failed };
+
 // Scripts running against a world built from a map: the host functions they reach, the commands
 // and mission loaded from the content roots, and the loop that advances simulated time. Every
 // callback, state change and script error goes to the world's trace, except an OnTrigger call
@@ -144,6 +148,9 @@ public:
     const std::map<std::string, std::size_t>& executed() const;
     // Whether a callback or a load has failed.
     bool failed() const;
+    // How the mission ended. Once it has ended, run_until and frame run no tick: the original
+    // leaves the map for its mission summary.
+    Outcome outcome() const;
 
     // The world's state as scripts can observe it, as text: simulated time and the next numbers;
     // entities in spawn order with their components, class, facing, the vehicle a person sits in,
