@@ -502,7 +502,7 @@ E4mObject object(ByteReader& reader) {
         if (first == 1) result.burning.push_back(id);
     }
     reader.skip(2);
-    wide(reader);
+    result.blocks = wide(reader);
 
     type_data(reader, result);
     return result;

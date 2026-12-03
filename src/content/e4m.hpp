@@ -34,6 +34,10 @@ struct E4mObject {
     std::uint32_t flags = 0;
     // For a vehicle, the name of the person the editor encloses in it, or empty.
     std::string enclosed;
+    // The name of the person the object lies on, the editor's BlockedTarget, or empty: the record's
+    // last string before its type's data. 19 of the 20 persons that hold OF_BLOCKED are named so by
+    // a debris object, m01's Injured by its Plank (T08 item 3 (c)).
+    std::string blocks;
     // For persons, the traits dialog's injury: whether injured, health and life (1000 each on the
     // uninjured, health 0 on the injured), the injury reason, and the life lost per second while
     // injured and regained while treated (T08 item 3 (c)).
