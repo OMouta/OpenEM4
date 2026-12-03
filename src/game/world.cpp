@@ -1466,6 +1466,7 @@ void drain(World& world, Entity person, Traits& traits) {
     traits.life = life > 0 ? static_cast<float>(life) : 0.0f;
     if (traits.life > 0) return;
     traits.dead = true;
+    count_harm(world, person, true);
     note(world, "die " + label(world, person));
 }
 }
@@ -1506,6 +1507,13 @@ void let_go(World& world, Entity person, std::string_view why) {
 bool lies_on(const World& world, Entity object) {
     const Blocking* blocking = world.registry.try_get<Blocking>(object);
     return blocking && alive(world, blocking->person);
+}
+
+void count_harm(World& world, Entity person, bool death) {
+    touch_level(world);
+    const std::int32_t role = world.registry.get<Traits>(person).role;
+    const std::size_t index = role >= 1 && role <= 5 ? static_cast<std::size_t>(role) : 0;
+    ++(death ? world.level.deaths : world.level.injuries)[index];
 }
 
 void set_tool(World& world, Entity person, Tool tool, std::string_view how) {

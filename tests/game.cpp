@@ -6564,7 +6564,7 @@ object Count : CommandScript
 		gListBurning = l.GetNumBurningObjects();
 	}
 };
-object CountInjured : CommandScript { CountInjured() { SetValidTargets(ACTOR_FLOOR | ACTOR_OBJECT); } void PushActions(GameObject *Caller, Actor *Target, int childID) { gBurntHouses = Mission::GetCounter("Injured Persons"); } };
+object CountSmoke : CommandScript { CountSmoke() { SetValidTargets(ACTOR_FLOOR | ACTOR_OBJECT); } void PushActions(GameObject *Caller, Actor *Target, int childID) { gBurntHouses = Mission::GetCounter("Smoking Houses"); } };
 object InArea : CommandScript { InArea() { SetValidTargets(ACTOR_FLOOR | ACTOR_HOUSE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { gInside = Game::IsBurningObjectInVirtualObject("yard"); gOutside = Game::IsBurningObjectInVirtualObject("Elsewhere"); } };
 object Wreck : CommandScript { Wreck() { SetValidTargets(ACTOR_VEHICLE | ACTOR_OBJECT); } void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject o(Target); o.Explode(); } };
 object Smash : CommandScript { Smash() { SetValidTargets(ACTOR_VEHICLE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Vehicle v(Target); v.Destroy(); gDestroyed = v.IsDestroyed(); } };
@@ -6747,8 +6747,8 @@ TEST_CASE("Counters count burning and burnt houses, objects and vehicles; a list
     CHECK(global(capture, "gBurningHouses") == "gBurningHouses = int 0");
     CHECK(global(capture, "gInside") == "gInside = false");
     const std::size_t lines = world.trace.size();
-    issue_now(session, "CountInjured", "far", "far");
-    CHECK(with_word(lines_from(world, lines), "the counter 'Injured Persons' is not implemented").size() == 1);
+    issue_now(session, "CountSmoke", "far", "far");
+    CHECK(with_word(lines_from(world, lines), "no mission condition is named 'Smoking Houses'").size() == 1);
     issue_now(session, "LightNothing", "hut", "hut");
     CHECK(with_word(lines_from(world, lines), "#801 'hut' has no fire child named 'Cellar'").size() == 1);
 }

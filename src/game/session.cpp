@@ -17,6 +17,7 @@
 #include <functional>
 #include <initializer_list>
 #include <iterator>
+#include <numeric>
 #include <ranges>
 #include <stdexcept>
 #include <tuple>
@@ -2598,23 +2599,68 @@ void Session::State::register_host() {
         return fire_value({Entity{}, fires[static_cast<std::size_t>(i)], true});
     });
 
-    // The editor manual's mission conditions about fire (section 19): houses and objects burning
-    // now, those fully burnt (OBS_FULLBURNED), and vehicles destroyed, which it calls exploded.
-    // Houses are houses and open houses; objects are the other placed objects, not persons or
-    // vehicles. Names compare without case. The manual's other counters, of persons, are not
-    // implemented and fail the call (chosen without evidence, probe 35).
+    // The editor manual's mission conditions (section 19), by name compared without case. Houses
+    // are houses and open houses; objects the other placed objects, not persons or vehicles; squad
+    // vehicles those the player may select (squad); civilians, squads, gangsters, drowning persons
+    // and animals the persons of roles 1 to 5. The fire counters count houses and objects burning
+    // now, those fully burnt (OBS_FULLBURNED), and vehicles destroyed, which the manual calls
+    // exploded. Persons count wherever they are, in vehicles too, dead or alive; those injured "in
+    // the level" are injured and not dead now, those dead dead now. The totals of deaths and
+    // injuries count from the map's load (count_harm): a person the map places injured is no
+    // injury, and one who dies uninjured is an injury and a death. Nothing contaminates here, so
+    // the contaminated counters are 0. Which persons the original counts in vehicles, and from
+    // when it totals, is not established (probe 39).
     add("int Mission::GetCounter(const char*)", [this](HostCall& call) -> Value {
         const std::string name = lower(call.text(0));
         const auto house = [](Kind of) { return of == Kind::house || of == Kind::open_house; };
+        // Counters of persons now: by role, 0 for all; whole, injured and not dead, or dead.
+        enum class Now : std::uint8_t { all, injured, dead };
+        struct Persons {
+            std::string_view name;
+            std::int32_t role;
+            Now now;
+        };
+        constexpr Persons persons[]{
+            {"persons", 0, Now::all}, {"civils", 1, Now::all}, {"squads", 2, Now::all}, {"gangsters", 3, Now::all}, {"drowning", 4, Now::all}, {"animals", 5, Now::all},
+            {"injured civils", 1, Now::injured}, {"injured squads", 2, Now::injured}, {"injured gangsters", 3, Now::injured}, {"injured persons", 0, Now::injured},
+            {"dead civils", 1, Now::dead}, {"dead squads", 2, Now::dead}, {"dead gangsters", 3, Now::dead}, {"dead animals", 5, Now::dead}, {"dead persons", 0, Now::dead},
+        };
+        if (const auto found = std::ranges::find(persons, name, &Persons::name); found != std::end(persons)) {
+            std::int32_t count = 0;
+            for (const Entity entity : world.spawned) {
+                const Traits* traits = world.registry.try_get<Traits>(entity);
+                if (!traits || (found->role != 0 && traits->role != found->role)) continue;
+                count += found->now == Now::all || (found->now == Now::injured && traits->injured && !traits->dead) || (found->now == Now::dead && traits->dead);
+            }
+            return count;
+        }
+        constexpr std::pair<std::string_view, std::size_t> totals[]{{"civil", 1}, {"squad", 2}, {"gangster", 3}, {"animal", 5}, {"person", 0}};
+        for (const auto& [group, role] : totals) {
+            for (const bool deaths : {true, false}) {
+                if (name != std::string(group) + (deaths ? " deaths" : " injuries")) continue;
+                const std::array<std::uint32_t, 6>& counted = deaths ? world.level.deaths : world.level.injuries;
+                std::uint32_t count = counted[role];
+                if (role == 0) count = std::accumulate(counted.begin(), counted.end(), std::uint32_t{0});
+                return static_cast<std::int32_t>(count);
+            }
+        }
+        for (const char* contaminated : {"contaminated civils", "contaminated squads", "contaminated animals", "contaminated gangsters", "contaminated persons"}) {
+            if (name == contaminated) return std::int32_t{0};
+        }
+        constexpr std::string_view placed[]{"objects", "vehicles", "squad vehicles", "houses", "burning houses", "burnt houses", "burning objects", "burnt objects", "burnt vehicles"};
+        if (!std::ranges::contains(placed, name)) throw HostError("no mission condition is named '" + std::string(call.text(0)) + "'");
         std::int32_t count = 0;
         for (const Entity entity : world.spawned) {
             const Kind of = kind(entity);
-            if (name == "burning houses") count += house(of) && burns(world, entity);
+            if (name == "objects") count += of == Kind::object;
+            else if (name == "vehicles") count += of == Kind::vehicle;
+            else if (name == "squad vehicles") count += of == Kind::vehicle && squad(world.registry.get<Identity>(entity).prototype, of);
+            else if (name == "houses") count += house(of);
+            else if (name == "burning houses") count += house(of) && burns(world, entity);
             else if (name == "burnt houses") count += house(of) && burnt_state(world, entity) == 2;
             else if (name == "burning objects") count += of == Kind::object && burns(world, entity);
             else if (name == "burnt objects") count += of == Kind::object && burnt_state(world, entity) == 2;
-            else if (name == "burnt vehicles") count += of == Kind::vehicle && world.registry.all_of<Cabin>(entity) && world.registry.get<Cabin>(entity).destroyed;
-            else throw HostError("the counter '" + std::string(call.text(0)) + "' is not implemented: only those of burning and burnt houses, objects and vehicles are");
+            else count += of == Kind::vehicle && world.registry.all_of<Cabin>(entity) && world.registry.get<Cabin>(entity).destroyed;
         }
         return count;
     });
@@ -3823,6 +3869,9 @@ std::string Session::capture() const {
     if (level.cutscene) out += "cutscene running\n";
     if (level.rain != 0 || !level.rain_visible) out += "rain " + bits(level.rain) + (level.rain_visible ? " shown\n" : " hidden\n");
     if (level.update_on_pause) out += "mission updates on pause\n";
+    for (std::size_t i = 0; i < level.injuries.size(); ++i) {
+        if (level.injuries[i] != 0 || level.deaths[i] != 0) out += "harm role " + std::to_string(i) + " injuries " + std::to_string(level.injuries[i]) + " deaths " + std::to_string(level.deaths[i]) + "\n";
+    }
     out += "selection";
     for (const Entity entity : world.selection) out += " " + spawn_of(entity);
     out += world.objects_selectable ? "\n" : " objects not selectable\n";

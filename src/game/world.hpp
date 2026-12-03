@@ -417,6 +417,9 @@ struct Level {
     bool rain_visible = true;
     // Game::EnableUpdateMissionOnPause. A paused session runs nothing here, so nothing reads it yet.
     bool update_on_pause = false;
+    // Persons injured and dead since the map loaded, by the scripts' ROLE_ value, 0 for a person
+    // with none: what the mission conditions' deaths and injuries counters count (count_harm).
+    std::array<std::uint32_t, 6> injuries{}, deaths{};
 };
 
 struct Timer {
@@ -731,6 +734,9 @@ void release(World& world, Entity holder, std::string_view why);
 void let_go(World& world, Entity person, std::string_view why);
 // Whether an object lies on a person: it blocks it, and it is alive.
 bool lies_on(const World& world, Entity object);
+// Counts a person's injury or death by its role for the mission conditions' counters (Level).
+// Inside a callback the level is kept as it was first (touch_level).
+void count_harm(World& world, Entity person, bool death);
 // Inside a callback, keeps the level as it was before the callback first changed it, and counts a
 // change; outside one, does nothing.
 void touch_level(World& world);

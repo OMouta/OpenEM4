@@ -476,6 +476,7 @@ void injure(World& world, Entity person, std::string_view why) {
     hurt_now.injured = true;
     hurt_now.health = 0;
     if (hurt_now.drain <= 0) hurt_now.drain = world.fire_drain;
+    count_harm(world, person, false);
     note(world, "injure " + label(world, person) + " (" + std::string(why) + "), losing " + amount(hurt_now.drain) + " life a second");
 }
 
@@ -502,10 +503,12 @@ void kill(World& world, Entity person, std::string_view why) {
     touch(world, person);
     changed(world);
     Traits& traits = world.registry.get<Traits>(person);
+    if (!traits.injured) count_harm(world, person, false);
     traits.dead = true;
     traits.injured = true;
     traits.life = 0;
     traits.health = 0;
+    count_harm(world, person, true);
     note(world, "die " + label(world, person) + " (" + std::string(why) + ")");
 }
 
@@ -784,6 +787,7 @@ std::vector<FireEvent> fire_step(World& world) {
                 traits->injured = true;
                 traits->health = 0;
                 if (traits->drain <= 0) traits->drain = world.fire_drain;
+                count_harm(world, entity, false);
                 note(world, "injure " + label(world, entity) + " by fire, " + amount(beyond) + " a second beyond its resistance " + amount(resistance));
             }
             const double lost = beyond * dt;
@@ -791,6 +795,7 @@ std::vector<FireEvent> fire_step(World& world) {
             traits->life = life > 0 ? static_cast<float>(life) : 0.0f;
             if (traits->life <= 0) {
                 traits->dead = true;
+                count_harm(world, entity, true);
                 note(world, "die " + label(world, entity) + " by fire");
             }
             continue;
