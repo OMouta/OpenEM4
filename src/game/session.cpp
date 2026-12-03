@@ -3014,6 +3014,8 @@ void Session::State::register_host() {
         stop_timer(world, call.text(0));
         return {};
     });
+    add("bool Mission::TimerIsStarted(const char*)", [this](HostCall& call) -> Value { return std::ranges::contains(world.timers, call.text(0), &Timer::name); });
+
     // Pulling (World's pull). A person takes hold of an object that is no person or vehicle, as
     // Data's Pull walks it beside one first; StopPull lets go.
     add("void GameObject::PushActionPull(int, Actor*)", [this](HostCall& call) -> Value {
@@ -3031,6 +3033,84 @@ void Session::State::register_host() {
         return {};
     });
 
+    // Objectives, by name, compared with case as the HUD's texts are keys. Adding a name already
+    // added, or setting one never added, fails the call; one never added is not accomplished,
+    // and a mission without objectives has accomplished them all (chosen, probe 39).
+    const auto objective = [this](std::string_view name) {
+        return std::ranges::find(world.level.objectives, name, &Objective::name);
+    };
+    const auto add_objective = [this, objective](std::string_view name, std::string_view text, std::string_view done) {
+        if (objective(name) != world.level.objectives.end()) throw HostError("the objective '" + std::string(name) + "' was added already");
+        touch_level(world);
+        world.level.objectives.push_back({std::string(name), std::string(text), std::string(done), false});
+        note(world, "objective '" + std::string(name) + "' added, '" + std::string(text) + "', '" + std::string(done) + "'");
+    };
+    add("void Mission::AddObjective(const char*)", [add_objective](HostCall& call) -> Value {
+        add_objective(call.text(0), "", "");
+        return {};
+    });
+    add("void Mission::AddObjective(const char*, const char*, const char*)", [add_objective](HostCall& call) -> Value {
+        add_objective(call.text(0), call.text(1), call.text(2));
+        return {};
+    });
+    add("bool Mission::HasObjective(const char*)", [this, objective](HostCall& call) -> Value { return objective(call.text(0)) != world.level.objectives.end(); });
+    add("bool Mission::IsObjectiveAccomplished(const char*)", [this, objective](HostCall& call) -> Value {
+        const auto found = objective(call.text(0));
+        return found != world.level.objectives.end() && found->accomplished;
+    });
+    add("void Mission::SetObjectiveAccomplished(const char*, bool)", [this, objective](HostCall& call) -> Value {
+        const std::string name(call.text(0));
+        if (objective(name) == world.level.objectives.end()) throw HostError("no objective '" + name + "' was added");
+        touch_level(world);
+        objective(name)->accomplished = call.boolean(1);
+        note(world, "objective '" + name + (call.boolean(1) ? "' accomplished" : "' not accomplished"));
+        return {};
+    });
+    add("bool Mission::AllObjectivesAccomplished()", [this](HostCall&) -> Value { return std::ranges::all_of(world.level.objectives, &Objective::accomplished); });
+    // The map's own mission conditions, the editor's default logic, are not read: nothing of them
+    // speaks against the mission and nothing is left to fulfil (chosen, probe 39).
+    add("bool Mission::IsDefaultLogicPositive()", [](HostCall&) -> Value { return true; });
+    add("bool Mission::IsDefaultLogicNegative()", [](HostCall&) -> Value { return false; });
+    // A cutscene is kept as running, which scripts read back. The player's orders are not refused
+    // while it runs, nor is the camera moved; what the original holds back then is not known
+    // (probe 39).
+    add("void Mission::StartCutScene()", [this](HostCall&) -> Value {
+        touch_level(world);
+        world.level.cutscene = true;
+        note(world, "cutscene starts");
+        return {};
+    });
+    add("void Mission::EndCutScene()", [this](HostCall&) -> Value {
+        touch_level(world);
+        world.level.cutscene = false;
+        note(world, "cutscene ends");
+        return {};
+    });
+    add("bool Mission::IsCutSceneRunning()", [this](HostCall&) -> Value { return world.level.cutscene; });
+
+    // The rain, kept for scripts to read back: no map's weather is read, and nothing in this world
+    // depends on rain (probe 39).
+    add("float Weather::GetRainIntensity()", [this](HostCall&) -> Value { return world.level.rain; });
+    add("void Weather::SetRainIntensity(float)", [this](HostCall& call) -> Value {
+        const double rain = call.real(0);
+        if (!std::isfinite(rain)) throw HostError("a rain intensity of " + number(rain));
+        touch_level(world);
+        world.level.rain = static_cast<float>(rain);
+        note(world, "rain intensity " + number(rain));
+        return {};
+    });
+    add("void Weather::SetRainVisible(bool)", [this](HostCall& call) -> Value {
+        touch_level(world);
+        world.level.rain_visible = call.boolean(0);
+        note(world, call.boolean(0) ? "rain shown" : "rain hidden");
+        return {};
+    });
+    add("void Game::EnableUpdateMissionOnPause(bool)", [this](HostCall& call) -> Value {
+        touch_level(world);
+        world.level.update_on_pause = call.boolean(0);
+        note(world, std::string("mission updates on pause ") + (call.boolean(0) ? "on" : "off"));
+        return {};
+    });
 }
 
 Session::Session(std::vector<std::filesystem::path> roots, const content::E4mMap& map, std::string_view map_name, jobs::Scheduler* jobs)
@@ -3735,6 +3815,14 @@ std::string Session::capture() const {
         out += "timer " + std::to_string(timer->order) + " '" + timer->name + "' due " + std::to_string(timer->due_ms) + " period " + std::to_string(timer->period_ms) +
                (timer->repeat ? " interval\n" : " single\n");
     }
+    // The level, where it differs from a level just loaded.
+    const Level& level = world.level;
+    for (const Objective& objective : level.objectives) {
+        out += "objective '" + objective.name + "' '" + objective.text + "' '" + objective.done_text + (objective.accomplished ? "' accomplished\n" : "' open\n");
+    }
+    if (level.cutscene) out += "cutscene running\n";
+    if (level.rain != 0 || !level.rain_visible) out += "rain " + bits(level.rain) + (level.rain_visible ? " shown\n" : " hidden\n");
+    if (level.update_on_pause) out += "mission updates on pause\n";
     out += "selection";
     for (const Entity entity : world.selection) out += " " + spawn_of(entity);
     out += world.objects_selectable ? "\n" : " objects not selectable\n";

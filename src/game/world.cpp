@@ -45,6 +45,12 @@ void changed(World& world) {
     if (world.journal) ++world.journal->changes;
 }
 
+void touch_level(World& world) {
+    if (!world.journal) return;
+    if (!world.journal->level) world.journal->level = world.level;
+    ++world.journal->changes;
+}
+
 namespace {
 // Keeps a list of entities in spawn order.
 void insert_in_order(const Registry& registry, std::vector<Entity>& list, Entity entity) {
@@ -645,6 +651,7 @@ void clear(World& world) {
     world.fire_idle = true;
     world.next_hose = 1;
     world.fires = {};
+    world.level = {};
     ++world.generation;
 }
 
@@ -2180,6 +2187,7 @@ std::size_t rollback(World& world) {
     if (journal.triggers_active) {
         for (std::size_t i = 0; i < world.triggers.size(); ++i) world.triggers[i].active = (*journal.triggers_active)[i];
     }
+    if (journal.level) world.level = std::move(*journal.level);
     return journal.changes;
 }
 }

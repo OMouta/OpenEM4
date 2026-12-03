@@ -400,6 +400,25 @@ inline constexpr std::uint32_t trigger_objects = 1, trigger_vehicles = 2, trigge
 // The middle of that bracket is chosen, for every person.
 inline constexpr float trigger_person_radius = 35;
 
+// A mission's objective, as Mission::AddObjective names it with the texts the HUD shows for it.
+struct Objective {
+    std::string name, text, done_text;
+    bool accomplished = false;
+};
+
+// What scripts and the run set that belongs to the level rather than to an object.
+struct Level {
+    std::vector<Objective> objectives;  // In the order added.
+    // Whether a cutscene runs (Mission::StartCutScene and EndCutScene).
+    bool cutscene = false;
+    // The rain's intensity and whether it shows (Weather). No map is read for its weather, so it
+    // starts with no rain (chosen without evidence, probe 39).
+    float rain = 0;
+    bool rain_visible = true;
+    // Game::EnableUpdateMissionOnPause. A paused session runs nothing here, so nothing reads it yet.
+    bool update_on_pause = false;
+};
+
 struct Timer {
     std::string name;
     std::int64_t due_ms = 0;
@@ -448,6 +467,8 @@ struct Journal {
     std::optional<bool> objects_selectable;
     // Whether each trigger was switched on before the callback first switched one.
     std::optional<std::vector<bool>> triggers_active;
+    // The level before the callback first changed it.
+    std::optional<Level> level;
     std::size_t changes = 0;
 };
 
@@ -568,6 +589,7 @@ struct World {
     std::vector<Timer> timers;
     std::uint32_t next_action = 1;
     std::uint64_t next_timer = 1;
+    Level level;
     std::optional<Journal> journal;
     std::vector<std::string> trace;
     // Runs route jobs; the session sets it.
@@ -709,6 +731,9 @@ void release(World& world, Entity holder, std::string_view why);
 void let_go(World& world, Entity person, std::string_view why);
 // Whether an object lies on a person: it blocks it, and it is alive.
 bool lies_on(const World& world, Entity object);
+// Inside a callback, keeps the level as it was before the callback first changed it, and counts a
+// change; outside one, does nothing.
+void touch_level(World& world);
 // Whether a vehicle still encloses a person: its flags hold OF_PERSON_ENCLOSED and the person it
 // encloses is alive.
 bool encloses(const World& world, Entity vehicle);
