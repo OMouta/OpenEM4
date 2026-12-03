@@ -41,10 +41,12 @@ What works:
 - Mods load on top of the base game. The Los Angeles Mod's freeplay map draws.
 - The script runtime parses the game's scripts and runs command scripts against a simulated world.
 - Persons and vehicles follow streets and paths, units can be called and sent home, and fires burn and spread.
+- Mission 1 runs without a window from its start to success or failure, with orders given from the command line.
 
 What doesn't yet:
 
-- Mission scripts stop at the first engine function OpenEM4 hasn't implemented. Mission 1 stops in its `Start`.
+- Other missions stop when they reach an engine function OpenEM4 hasn't implemented.
+- Mission 1's church doesn't collapse: falling debris needs rigid-body physics, which the simulation doesn't have yet.
 - No HUD, mouse commands, audio or saves.
 - No installer or packaged builds. You build from source.
 
