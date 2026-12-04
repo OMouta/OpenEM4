@@ -504,6 +504,9 @@ struct Runtime::State {
             if (const auto* x = std::get_if<CharArray>(&v)) return String{x->chars};
             return is_zero_integer(v) ? Value(String{}) : refuse();
         case Of::object:
+            // An array of engine objects passes as a pointer to its first element, as mission 6
+            // passes a row of Path mTerroristPathLists[2][6] to a Path* parameter.
+            if (const auto* x = std::get_if<Array>(&v); x && objects_of(*x, to.type)) return Pointer{x->store, 0, false};
             if (const auto* x = std::get_if<Object>(&v)) {
                 if (x->handle.type == 0) return Object{to.type, {}};
                 if (derives(x->type, to.type)) return Object{to.type, x->handle};
@@ -535,6 +538,17 @@ struct Runtime::State {
             if (!x || x->store->layout != std::get<Record>(slot).store->layout) fail(Fault::script, where, [&] { return std::string() + "cannot assign " + spell_value(v) + " to " + spell_value(slot); });
             if (x->store != std::get<Record>(slot).store) copy_into(slot, v);
             return;
+        }
+        // A wrapper assigned an object of another class takes it through the host's constructor,
+        // as C++ converts through a constructor and as Person p = obj does: mission 14 assigns a
+        // GameObject* to a Person field.
+        if (const auto* to = std::get_if<Object>(&slot)) {
+            if (const auto* x = std::get_if<Object>(&v); x && x->handle.type != 0 && !derives(x->type, to->type)) {
+                std::vector<Operand> operands{Operand{v, {}}};
+                Value made = construct(Shape{.of = Of::object, .type = to->type}, operands, where);
+                place.get() = std::move(made);
+                return;
+            }
         }
         slot = convert(v, shape_of_slot(slot), where);
     }
@@ -571,6 +585,7 @@ struct Runtime::State {
         case Of::string: return chars_of(v) || std::holds_alternative<String>(v) || (!exact && is_zero_integer(v));
         case Of::object:
             if (const auto* x = std::get_if<Object>(&v)) return x->handle.type == 0 || x->type == shape.type || (!exact && derives(x->type, shape.type));
+            if (const auto* x = std::get_if<Array>(&v)) return !exact && objects_of(*x, shape.type);
             return !exact && is_zero_integer(v);
         case Of::record: {
             const auto* x = std::get_if<Record>(&v);
@@ -590,6 +605,13 @@ struct Runtime::State {
         }
         }
         return false;
+    }
+
+    // Whether an array holds engine objects of a class or one derived from it.
+    bool objects_of(const Array& array, TypeId type) {
+        if (array.store->slots.empty()) return false;
+        const auto* first = std::get_if<Object>(&array.store->slots[0]);
+        return first && derives(first->type, type);
     }
 
     OPENEM4_NOINLINE bool points_at(const Value& target, const Shape& shape) {
