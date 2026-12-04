@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 #include <numbers>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -161,7 +162,7 @@ SDL_GPUTexture* ModelView::solid_texture(const Uint8 (&rgba)[4]) {
     return texture;
 }
 
-void ModelView::apply(load::Item item) {
+std::size_t ModelView::apply(load::Item item) {
     if (auto* texture = std::get_if<load::Texture>(&item)) {
         SDL_GPUTextureCreateInfo info{};
         info.type = SDL_GPU_TEXTURETYPE_2D;
@@ -202,11 +203,12 @@ void ModelView::apply(load::Item item) {
         }
         models_.push_back(std::move(*model));
     } else if (const auto* placed = std::get_if<load::Place>(&item)) {
-        place(*placed);
+        return place(*placed);
     } else {
         applied_.finished = true;
         applied_.error = std::get<load::Finished>(item).error;
     }
+    return load::none;
 }
 
 ModelView::Uploaded ModelView::record_uploads(SDL_GPUCommandBuffer* commands) {
@@ -345,11 +347,16 @@ void ModelView::upload_poses(SDL_GPUCommandBuffer* commands, float seconds) {
     SDL_EndGPUCopyPass(copy);
 }
 
-void ModelView::place(const load::Place& place) {
+std::size_t ModelView::place(const load::Place& place) {
     const load::Model& source = models_.at(place.model);
-    if (source.parts.empty()) return;
+    if (source.parts.empty()) return load::none;
     const std::size_t instance = instances_.size();
-    instances_.push_back({.model = place.model, .world_from_model = place.world_from_model});
+    instances_.push_back({.model = place.model,
+                          .world_from_model = place.world_from_model,
+                          .parts = {placed_parts_.size(), 0},
+                          .layers = {placed_layers_.size(), 0},
+                          .lights = {placed_lights_.size(), 0},
+                          .blended = {blended_surfaces_.size(), 0}});
     for (std::size_t p = 0; p < source.parts.size(); ++p) {
         const load::Part& part = source.parts[p];
         const scene::Mat4 world_from_part = place.world_from_model * part.model_from_part;
@@ -384,6 +391,11 @@ void ModelView::place(const load::Place& place) {
             placed_lights_.push_back({.placed_part = placed_parts_.size() - 1, .light = i, .bounds = scene::light_bounds(part.lights[i].light, world_from_part)});
         }
     }
+    Instance& placed = instances_.back();
+    placed.parts.end = placed_parts_.size();
+    placed.layers.end = placed_layers_.size();
+    placed.lights.end = placed_lights_.size();
+    placed.blended.end = blended_surfaces_.size();
     // The terrain replaces whatever was framed before it, and nothing placed after it widens the frame.
     if (place.ground) {
         frame_low_ = {1e30f, 1e30f, 1e30f};
@@ -402,6 +414,59 @@ void ModelView::place(const load::Place& place) {
             frame_high_[axis] = std::max(frame_high_[axis], point[axis]);
         }
     }
+    return instance;
+}
+
+void ModelView::pose(std::size_t instance, const scene::Mat4& world_from_model, bool shown) {
+    Instance& placed = instances_.at(instance);
+    placed.hidden = !shown;
+    placed.world_from_model = world_from_model;
+    const load::Model& model = models_[placed.model];
+    for (std::size_t i = placed.parts.first; i < placed.parts.end; ++i) {
+        PlacedPart& part = placed_parts_[i];
+        part.world_from_part = world_from_model * model.parts[part.part].model_from_part;
+        part.bounds = scene::transformed(model.parts[part.part].bounds, part.world_from_part);
+    }
+    for (std::size_t i = placed.layers.first; i < placed.layers.end; ++i) {
+        PlacedLayer& layer = placed_layers_[i];
+        const PlacedPart& part = placed_parts_[layer.placed_part];
+        layer.bounds = scene::effect_layer_bounds(model.parts[part.part].effect->layers[layer.layer], part.world_from_part);
+    }
+    for (std::size_t i = placed.lights.first; i < placed.lights.end; ++i) {
+        PlacedLight& light = placed_lights_[i];
+        const PlacedPart& part = placed_parts_[light.placed_part];
+        light.bounds = scene::light_bounds(model.parts[part.part].lights[light.light].light, part.world_from_part);
+    }
+    for (std::size_t i = placed.blended.first; i < placed.blended.end; ++i) {
+        BlendedSurface& surface = blended_surfaces_[i];
+        const PlacedPart& part = placed_parts_[surface.placed_part];
+        surface.centre = part.world_from_part.transform_point(model.parts[part.part].groups[surface.group].centre);
+    }
+}
+
+scene::Box ModelView::shape(const PlacedPart& part) const {
+    return scene::transformed(models_[part.model].parts[part.part].shape, part.world_from_part);
+}
+
+scene::Box ModelView::bounds(std::size_t instance) const {
+    scene::Box box;
+    const Instance& placed = instances_.at(instance);
+    for (std::size_t i = placed.parts.first; i < placed.parts.end; ++i) box.merge(shape(placed_parts_[i]));
+    return box;
+}
+
+std::vector<std::size_t> ModelView::pick(const scene::Ray& ray) const {
+    std::vector<std::pair<float, std::size_t>> hits;  // Where the ray enters each part, and its instance.
+    for (const PlacedPart& part : placed_parts_) {
+        if (part.instance == ground_ || instances_[part.instance].hidden) continue;
+        if (const std::optional<float> entered = scene::enters(ray, shape(part))) hits.emplace_back(*entered, part.instance);
+    }
+    std::ranges::sort(hits);
+    std::vector<std::size_t> picked;
+    for (const auto& [entered, instance] : hits) {
+        if (std::ranges::find(picked, instance) == picked.end()) picked.push_back(instance);
+    }
+    return picked;
 }
 
 scene::OrbitCamera ModelView::framing_camera() const {
@@ -510,7 +575,7 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
     float farthest_squared = 0;  // From the eye to a corner of a part in view.
     for (std::size_t i = 0; i < placed_parts_.size(); ++i) {
         const PlacedPart& placed = placed_parts_[i];
-        if (placed.bounds.empty()) continue;
+        if (placed.bounds.empty() || instances_[placed.instance].hidden) continue;
         if (scene::outside(view, placed.bounds)) {
             ++drawn_.culled_parts;
             continue;
@@ -527,6 +592,7 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
     }
     std::size_t layer_count = 0;
     for (std::size_t i = 0; i < placed_layers_.size(); ++i) {
+        if (instances_[placed_parts_[placed_layers_[i].placed_part].instance].hidden) continue;
         if (scene::outside(view, placed_layers_[i].bounds)) {
             ++drawn_.culled_layers;
             continue;
@@ -538,6 +604,7 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
     light_visible_.assign(placed_lights_.size(), 0);
     for (std::size_t i = 0; i < placed_lights_.size(); ++i) {
         const PlacedPart& placed = placed_parts_[placed_lights_[i].placed_part];
+        if (instances_[placed.instance].hidden) continue;
         if (!scene::light_on(models_[placed.model].parts[placed.part].lights[placed_lights_[i].light].light, lights, seconds)) continue;
         if (scene::outside(view, placed_lights_[i].bounds)) {
             ++drawn_.culled_lights;

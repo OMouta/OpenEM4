@@ -3,6 +3,7 @@
 #include "model_view.hpp"
 #include <SDL3/SDL.h>
 #include <cstddef>
+#include <functional>
 
 // What a scene's load has done so far: the figures the viewer logs once it has loaded.
 struct LoadFigures {
@@ -18,7 +19,7 @@ struct LoadFigures {
 
 // A Dear ImGui panel over the viewer's frames, with frame times, the load's figures and what the
 // last frame drew. F1 shows or hides it. Without a window, as for a capture, it draws at the
-// target's size and takes no input.
+// target's size, and takes only the mouse events passed to take, as a scripted run gives them.
 class Overlay {
 public:
     Overlay(const Gpu& gpu, SDL_GPUTextureFormat color_format, SDL_Window* window);
@@ -32,14 +33,18 @@ public:
     // Whether held keys belong to Dear ImGui rather than the camera.
     bool wants_keyboard() const;
     bool visible() const { return visible_; }
-    // Builds the overlay and draws it over color, after the scene's render pass.
+    void set_visible(bool visible) { visible_ = visible; }
+    // Builds the overlay and draws it over color, after the scene's render pass. panel, if given,
+    // adds windows of the caller's own; drawn with one, the overlay takes input while F1 hides its
+    // figures, and must then be drawn every frame.
     void draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32 width, Uint32 height, const LoadFigures& load, const ModelView::DrawStats& drawn,
-              const ModelView::FrameTimes& times);
+              const ModelView::FrameTimes& times, const std::function<void()>& panel = {});
 
 private:
     SDL_GPUDevice* device_;
     SDL_Window* window_;
     bool visible_ = true;
+    bool panel_ = false;  // A panel has been drawn.
     // Intervals between frames and the scene's CPU time, gathered a second at a time.
     Uint64 last_frame_ = 0, span_start_ = 0, span_slowest_ = 0;
     std::size_t span_frames_ = 0;

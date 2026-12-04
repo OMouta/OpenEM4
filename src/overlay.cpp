@@ -33,8 +33,23 @@ bool Overlay::take(const SDL_Event& event) {
         }
         return true;
     }
-    if (!visible_) return false;
-    ImGui_ImplSDL3_ProcessEvent(&event);
+    if (!visible_ && !panel_) return false;
+    if (window_) {
+        ImGui_ImplSDL3_ProcessEvent(&event);
+    } else {
+        // Given straight to Dear ImGui: its SDL backend would capture the system's mouse while a
+        // button is held.
+        ImGuiIO& io = ImGui::GetIO();
+        if (event.type == SDL_EVENT_MOUSE_MOTION) io.AddMousePosEvent(event.motion.x, event.motion.y);
+        if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+            io.AddMousePosEvent(event.button.x, event.button.y);
+            if (event.button.button >= 1 && event.button.button <= 3) {
+                // SDL numbers the left, middle and right buttons 1 to 3; Dear ImGui left, right, middle from 0.
+                constexpr int buttons[]{0, 2, 1};
+                io.AddMouseButtonEvent(buttons[event.button.button - 1], event.type == SDL_EVENT_MOUSE_BUTTON_DOWN);
+            }
+        }
+    }
     switch (event.type) {
     case SDL_EVENT_MOUSE_MOTION:
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
@@ -52,7 +67,8 @@ bool Overlay::take(const SDL_Event& event) {
 bool Overlay::wants_keyboard() const { return visible_ && ImGui::GetIO().WantCaptureKeyboard; }
 
 void Overlay::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32 width, Uint32 height, const LoadFigures& load, const ModelView::DrawStats& drawn,
-                   const ModelView::FrameTimes& times) {
+                   const ModelView::FrameTimes& times, const std::function<void()>& panel) {
+    if (panel) panel_ = true;
     // The mean frame time and rate over a second, and the slowest frame in it. The first frame's
     // interval shows until a second has passed.
     const Uint64 now = SDL_GetTicksNS();
@@ -99,7 +115,7 @@ void Overlay::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32
     ImGui::SetNextWindowBgAlpha(0.7f);
     constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
                                        ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove;
-    if (ImGui::Begin("Overlay", nullptr, flags)) {
+    if (visible_ && ImGui::Begin("Overlay", nullptr, flags)) {
         constexpr double mib = 1 << 20;
         // The font is fixed-width, so fixed-width fields keep the columns, and the panel's size,
         // from moving as the numbers change.
@@ -135,7 +151,8 @@ void Overlay::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32
         ImGui::Text("Culled   %8zu parts    %8zu layers", drawn.culled_parts, drawn.culled_layers);
         ImGui::Text("                           %8zu lights", drawn.culled_lights);
     }
-    ImGui::End();
+    if (visible_) ImGui::End();
+    if (panel) panel();
     ImGui::Render();
 
     ImDrawData* data = ImGui::GetDrawData();

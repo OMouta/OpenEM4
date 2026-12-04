@@ -53,35 +53,6 @@ void capture_frame(const Gpu& gpu, const ViewerOptions& options, const std::func
     SDL_Log("Wrote %s", options.capture.c_str());
 }
 
-// Moves the camera with the held movement keys. A second of holding a key covers about the
-// distance from the eye to its target, so movement feels the same at any zoom. Returns whether
-// a key moved it.
-bool move_with_keys(scene::OrbitCamera& camera, float seconds) {
-    const bool* keys = SDL_GetKeyboardState(nullptr);
-    const auto held = [&](SDL_Scancode first, SDL_Scancode second) { return keys[first] || keys[second] ? 1.0f : 0.0f; };
-    const float forward = held(SDL_SCANCODE_W, SDL_SCANCODE_UP) - held(SDL_SCANCODE_S, SDL_SCANCODE_DOWN);
-    const float right = held(SDL_SCANCODE_D, SDL_SCANCODE_RIGHT) - held(SDL_SCANCODE_A, SDL_SCANCODE_LEFT);
-    const float speed = camera.distance * (held(SDL_SCANCODE_LSHIFT, SDL_SCANCODE_RSHIFT) > 0 ? 3.0f : 1.0f);
-    camera.move(forward * speed * seconds, right * speed * seconds);
-    return forward != 0 || right != 0;
-}
-
-// What one frame uploads at most: 4 MiB, unless a single resource is larger, created in 4 ms of
-// the main thread's time, plus the last resource begun and the frame's copies. On Direct3D 12 here
-// creating a buffer takes 0.4 ms and a texture 0.5, at most about 2, and a frame's transfer
-// buffer 0.45, so a frame's uploads stay near 5 ms: under a 144 Hz frame, and a third of a 60 Hz
-// one. The bytes bound its staging: each frame copies through one transfer buffer, alive while
-// the frame is recorded, runs, and until SDL frees it at a later submit or wait. With
-// Gpu::submit_frame's two frames in flight that is at most four frames' staging, 16 MiB.
-constexpr scene::UploadBudget upload_budget{.bytes = 4 << 20, .nanoseconds = 4'000'000};
-// What decoded resources may wait for upload at most, unless a single resource is larger: four
-// frames' worth. The loader waits when it gets this far ahead.
-constexpr std::size_t decoded_limit = 16 << 20;
-// What models decoded ahead of their turn to be queued may hold before decoders wait, plus the
-// model each decoder holds then. The queue already holds four frames' worth; this covers a model
-// slow to decode at the head, and loads took as long with it as with 16 MiB.
-constexpr std::size_t ahead_limit = 4 << 20;
-
 const SceneSource& scene_at(const ViewerOptions& options, std::size_t index) {
     return index == 0 ? options.scene : options.switches[index - 1].second;
 }
@@ -231,6 +202,16 @@ scene::OrbitCamera framed(const ModelView& view, const ViewerOptions& options) {
     if (options.distance) camera.distance = *options.distance;
     return camera;
 }
+}
+
+bool move_with_keys(scene::OrbitCamera& camera, float seconds) {
+    const bool* keys = SDL_GetKeyboardState(nullptr);
+    const auto held = [&](SDL_Scancode first, SDL_Scancode second) { return keys[first] || keys[second] ? 1.0f : 0.0f; };
+    const float forward = held(SDL_SCANCODE_W, SDL_SCANCODE_UP) - held(SDL_SCANCODE_S, SDL_SCANCODE_DOWN);
+    const float right = held(SDL_SCANCODE_D, SDL_SCANCODE_RIGHT) - held(SDL_SCANCODE_A, SDL_SCANCODE_LEFT);
+    const float speed = camera.distance * (held(SDL_SCANCODE_LSHIFT, SDL_SCANCODE_RSHIFT) > 0 ? 3.0f : 1.0f);
+    camera.move(forward * speed * seconds, right * speed * seconds);
+    return forward != 0 || right != 0;
 }
 
 void view_scene(const ViewerOptions& options) {

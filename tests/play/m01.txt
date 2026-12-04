@@ -1,0 +1,67 @@
+# Mission 01 played to its success with the mouse, as plan/TASKS.md's headless run in T09 plays it:
+# openem4 --play mod:Maps/m01.e4m --root <Data> --mission mod:Scripts/Game/Mission/1.script
+#     --script tests/play/m01.txt --for 300
+# A click on a unit selects it at the next tick boundary, so the panel lists its commands a tick later.
+
+# Three units called: a unit chosen in the panel, then the ground where it goes.
+0 button unit RW
+0 click -780 1080
+0 button unit RTW
+0 click -560 1260
+0 button unit RTW
+0 click -720 1040
+
+# The RW on its way, from the same view a second apart.
+11 look -3300 600
+11 capture m01-11s.png
+12 capture m01-12s.png
+
+# Each vehicle empties itself.
+38 click #96308
+38.05 button command EmptyCar
+38.05 click #96308
+38.1 click #96310
+38.15 button command EmptyCar
+38.15 click #96310
+38.2 click #96313
+38.25 button command EmptyCar
+38.25 click #96313
+
+# The firefighter pulls the plank off Injured; the doctors treat both injured.
+40 click #96309
+40.05 button command Pull
+40.05 click Plank
+40.1 click #96311
+40.15 button command Heal
+40.15 click Injured2
+51 click #96314
+51.05 button command Heal
+51.05 click Injured
+
+# The paramedics lift them and carry them into the ambulances, which the doctors board too.
+67 click #96312
+67.05 button command Lift
+67.05 click Injured2
+80 click #96315
+80.05 button command Lift
+80.05 click Injured
+100 click #96312
+100.05 button command EnterCar
+100.05 click #96310
+105 click #96315
+105.05 button command EnterCar
+105.05 click #96313
+115 click #96311
+115.05 button command EnterCar
+115.05 click #96310
+120 click #96314
+120.05 button command EnterCar
+120.05 click #96313
+
+# The ambulances drive home.
+130 click #96310
+130.05 button command GoHome
+130.05 click #96310
+135 click #96313
+135.05 button command GoHome
+135.05 click #96313

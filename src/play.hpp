@@ -1,0 +1,43 @@
+#pragma once
+#include "scene/math.hpp"
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <vector>
+
+struct PlayOptions {
+    std::string map;  // Logical path, such as mod:Maps/m01.e4m.
+    std::vector<std::filesystem::path> roots;
+    std::string mission;  // Logical path of the mission script to load, or empty.
+    int speed = 1;
+    std::size_t workers = 0;  // Threads that load and help frames; 0 for one fewer than the hardware threads.
+    bool vsync = true;
+    float yaw = 35, pitch = 55;
+    std::optional<scene::Vec3> target;
+    std::optional<float> distance;
+    // A scripted run, without a window: the file of input it gives, the simulated seconds it runs
+    // to, the frames a second of real time it pretends to draw, the size of its pictures, and
+    // whether it prints the state capture's digest last.
+    std::string script;
+    double seconds = 0;
+    double frames = 60;
+    std::uint32_t width = 1280, height = 800;
+    bool digest = false;
+};
+
+// Plays a map in a window: the session's ticks run in the frame loop at game speed, the scene
+// draws persons and vehicles where the world has them, and the mouse gives orders. Left click
+// selects a person or vehicle, a left drag selects those in its frame, and a right click on the
+// ground orders the selection there with MoveTo. A panel lists the commands of the first object
+// selected and the units that can be called; choosing one, the next left click gives its target.
+// Middle drag orbits, right drag slides the view, the wheel zooms and WASD or the arrow keys move.
+//
+// With a script, plays without a window: each line gives the simulated time it waits for, then
+// input as a player would give it, which goes through the same handling as the window's. Prints
+// the trace and the host functions run, as --run does.
+//
+// Every order given is logged as the --run option that gives it, and printed together at the end,
+// so that the run can be repeated headless. Returns 1 if a callback failed.
+int play(const PlayOptions& options);

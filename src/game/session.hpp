@@ -14,6 +14,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace game {
@@ -130,6 +131,9 @@ public:
     // Paused, it runs nothing. Real time beyond 250 ms in one frame is dropped: simulated time
     // falls behind, and every tick still runs whole. Returns the ticks run.
     std::size_t frame(std::chrono::nanoseconds elapsed, std::int64_t until_ms = std::numeric_limits<std::int64_t>::max());
+    // Simulated time frames have made due that no tick has run yet: the next tick runs once it
+    // reaches a step. For drawing between ticks.
+    std::chrono::nanoseconds owed() const;
     void set_paused(bool paused);
     bool paused() const;
     // Ticks per tick of real time, from 1. Game speed changes the rate only, never the tick. The
@@ -144,6 +148,9 @@ public:
     World& world();
     const std::vector<Load>& loads() const;
     const std::vector<Command>& commands() const;
+    // The IDs and prices of the vehicle units the vehicle browser offers on this map, in the order
+    // the unit files are read; call takes the ID.
+    std::vector<std::pair<std::string, std::int32_t>> offers() const;
     // Host functions run so far, by signature, with how many times.
     const std::map<std::string, std::size_t>& executed() const;
     // Whether a callback or a load has failed.

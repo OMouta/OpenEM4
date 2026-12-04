@@ -83,7 +83,7 @@ foreach(shader triangle model sprite)
   endforeach()
 endforeach()
 
-add_executable(openem4 src/main.cpp src/gpu.cpp src/loader.cpp src/model_view.cpp src/overlay.cpp src/triangle.cpp src/viewer.cpp ${shader_outputs})
+add_executable(openem4 src/main.cpp src/gpu.cpp src/loader.cpp src/model_view.cpp src/overlay.cpp src/play.cpp src/triangle.cpp src/viewer.cpp ${shader_outputs})
 set_target_properties(openem4 PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${output_dir}")
 target_include_directories(openem4 PRIVATE src)
 target_link_libraries(openem4 PRIVATE SDL3::SDL3 openem4_content imgui)
@@ -99,7 +99,7 @@ configure_file("${imgui_SOURCE_DIR}/LICENSE.txt" "${output_dir}/licenses/Dear Im
 add_library(openem4_content STATIC src/content/bytes.cpp src/content/dds.cpp src/content/e4m.cpp src/content/e4p.cpp src/content/effect.cpp
   src/content/eft.cpp src/content/files.cpp src/content/fire.cpp src/content/jpeg.cpp src/content/map.cpp src/content/packed.cpp src/content/prototype.cpp
   src/content/router.cpp src/content/terrain_rules.cpp src/content/tga.cpp src/content/units.cpp src/content/v3o.cpp src/content/vmo.cpp src/content/xml.cpp src/scene/animation.cpp src/scene/batch.cpp src/scene/light.cpp src/scene/material.cpp src/scene/mesh.cpp
-  src/scene/particles.cpp src/scene/sprite.cpp src/scene/visibility.cpp src/script/host.cpp src/script/lexer.cpp src/script/parser.cpp src/script/runtime.cpp
+  src/scene/particles.cpp src/scene/pick.cpp src/scene/sprite.cpp src/scene/visibility.cpp src/script/host.cpp src/script/lexer.cpp src/script/parser.cpp src/script/runtime.cpp
   src/game/collision.cpp src/game/fire.cpp src/game/navigation.cpp src/game/session.cpp src/game/walk.cpp src/game/world.cpp src/jobs/scheduler.cpp
   "${zlib_SOURCE_DIR}/adler32.c" "${zlib_SOURCE_DIR}/crc32.c" "${zlib_SOURCE_DIR}/inffast.c"
   "${zlib_SOURCE_DIR}/inflate.c" "${zlib_SOURCE_DIR}/inftrees.c" "${zlib_SOURCE_DIR}/zutil.c")
@@ -152,7 +152,7 @@ configure_file("${recast_dir}/License.txt" "${output_dir}/licenses/Recast Naviga
 configure_file("${joltphysics_SOURCE_DIR}/LICENSE" "${output_dir}/licenses/Jolt Physics.txt" COPYONLY)
 
 enable_testing()
-add_executable(openem4_tests tests/batch.cpp tests/camera.cpp tests/content.cpp tests/ecs.cpp tests/game.cpp tests/heap.cpp tests/jobs.cpp tests/loading.cpp tests/runtime.cpp tests/script.cpp
+add_executable(openem4_tests tests/batch.cpp tests/camera.cpp tests/content.cpp tests/ecs.cpp tests/game.cpp tests/heap.cpp tests/jobs.cpp tests/loading.cpp tests/pick.cpp tests/runtime.cpp tests/script.cpp
   tests/triangle.cpp tests/visibility.cpp)
 target_link_libraries(openem4_tests PRIVATE Catch2::Catch2WithMain openem4_content flecs entt)
 target_sources(openem4_tests PRIVATE tests/install.cpp)

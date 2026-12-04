@@ -64,6 +64,7 @@ struct Part {
     Animate animate;
     std::vector<scene::Vertex> posed;  // The vertices animate writes before they are uploaded.
     scene::Box bounds;                 // In the part's space, around every pose. Empty for an effect.
+    scene::Box shape;                  // In the part's space, around the pose it was built in.
     std::vector<Light> lights;
     // A particle effect has no mesh. Its layers' textures are none where no file was found.
     std::optional<content::Effect> effect;
@@ -81,6 +82,7 @@ struct Place {
     // The map's terrain. The camera frames it in place of the objects, which mods also park
     // far outside the map.
     bool ground = false;
+    std::size_t object = none;  // The map object placed, by its index in the map's objects.
 };
 
 // The last item of a load. A load that failed carries the error.
@@ -91,12 +93,23 @@ struct Finished {
 using Item = std::variant<Texture, Buffer, Model, Place, Finished>;
 using Queue = scene::LoadQueue<Item>;
 
+// How many textures, buffers and models a scene holds, which a load's numbers start from.
+struct Numbers {
+    std::size_t textures = 0, buffers = 0, models = 0;
+};
+
 struct Request {
     std::string prototype;  // Logical path of a prototype to show, or empty.
     std::string map;        // Logical path of a map to show, or empty.
     std::vector<std::filesystem::path> roots;
     std::string animation;  // Played instead of each object's default when set.
     std::vector<SDL_GPUTextureFormat> sampled;  // The block-compressed formats the GPU can sample.
+    // Without a prototype or map: prototypes to load as models, each playing its default
+    // animation and placed nowhere, for a scene that has loaded and goes on to show more. Model
+    // first.models + i is prototypes[i], empty where it does not load; textures and buffers are
+    // numbered after first's too, and none is shared with what the scene holds.
+    std::vector<std::string> prototypes;
+    Numbers first;
 };
 
 // The bytes of GPU data an item carries.
@@ -104,11 +117,11 @@ std::size_t upload_bytes(const Item& item);
 
 struct Load;
 
-// Loads a prototype with its children, or a map's terrain and every object whose prototype loads,
-// into the queue for generation, ending with Finished. Each texture file is read once, and one that
-// fails is reported once. Parts share buffers with every part drawn from the same model file in
-// the same pose, or playing the same animation the same way, and terrain tiles with the same
-// triangles share an index buffer.
+// Loads a prototype with its children, a map's terrain and every object whose prototype loads,
+// or the request's prototypes, into the queue for generation, ending with Finished. Each texture
+// file is read once, and one that fails is reported once. Parts share buffers with every part
+// drawn from the same model file in the same pose, or playing the same animation the same way,
+// and terrain tiles with the same triangles share an index buffer.
 //
 // One job queues items, the others decode models: each prototype with each animation the map
 // places it with, claimed in the order the map first places them. The items are those a single

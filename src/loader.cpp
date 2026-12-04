@@ -95,6 +95,7 @@ void add_part(Model& model, const scene::Mesh& mesh, std::size_t vertices, std::
             model.high[axis] = std::max(model.high[axis], point[axis]);
         }
     }
+    part.shape = part.bounds;
     part.bounds.merge(moves);
     part.vertices = vertices;
     part.indices = indices;
@@ -586,7 +587,7 @@ void Loader::add_map() {
             numbers.push_back(add(std::move(decoded)));
         }
         if (numbers[model_of[i]] == none) continue;
-        emit(Place{.model = numbers[model_of[i]], .world_from_model = scene::placement(object.position, object.rotation)});
+        emit(Place{.model = numbers[model_of[i]], .world_from_model = scene::placement(object.position, object.rotation), .object = i});
         ++placed;
     }
     SDL_Log("%s: placed %zu of %zu objects from %zu prototypes", request.map.c_str(), placed, map.map.objects.size(), prototypes.size());
@@ -602,11 +603,24 @@ void queue_scene(Load& load) {
         Load& load;
         ~Stop() { load.decoded.stop(); }
     } stop{load};
-    Loader loader{.load = load};
+    const Numbers& first = load.request.first;
+    Loader loader{.load = load, .textures = first.textures, .buffers = first.buffers, .models = first.models, .numbers = {}};
     std::string error;
     try {
         load.shared_animations = load_shared_animations(load.request.roots);
-        if (load.request.map.empty()) {
+        if (load.request.map.empty() && load.request.prototype.empty()) {
+            for (const std::string& prototype : load.request.prototypes) load.models.emplace_back(prototype, std::string());
+            load.decoded.start(load.models.size());
+            for (const std::string& prototype : load.request.prototypes) {
+                Decoded decoded = loader.take();
+                if (!decoded.error.empty()) SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Not drawing %s: %s", prototype.c_str(), decoded.error.c_str());
+                // An empty model keeps the numbers of the ones after it.
+                if (loader.add(std::move(decoded)) == none) {
+                    loader.emit(Model{});
+                    ++loader.models;
+                }
+            }
+        } else if (load.request.map.empty()) {
             load.models.emplace_back(load.request.prototype, load.request.animation);
             load.decoded.start(1);
             Decoded decoded = loader.take();
