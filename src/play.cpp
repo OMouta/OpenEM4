@@ -6,6 +6,7 @@
 #include "game/navigation.hpp"
 #include "game/session.hpp"
 #include "gpu.hpp"
+#include "hud.hpp"
 #include "imgui.h"
 #include "jobs/scheduler.hpp"
 #include "loader.hpp"
@@ -120,6 +121,7 @@ struct Play {
     game::Session& session;
     const content::E4mMap& map;
     Overlay& overlay;
+    UiPainter& painter;
     const game::Heights heights{map.height_columns, map.height_rows, map.heights};
 
     // Loading: the map, then the prototypes of objects the world makes, a load at a time.
@@ -163,8 +165,8 @@ struct Play {
     std::array<float, 4> panel_rect{};
 
     Play(const PlayOptions& options, Gpu& gpu, ModelView& view, jobs::Scheduler& scheduler, game::Session& session, const content::E4mMap& map,
-         Overlay& overlay)
-        : options(options), gpu(gpu), view(view), scheduler(scheduler), session(session), map(map), overlay(overlay) {
+         Overlay& overlay, UiPainter& painter)
+        : options(options), gpu(gpu), view(view), scheduler(scheduler), session(session), map(map), overlay(overlay), painter(painter) {
         for (const SDL_GPUTextureFormat format : {SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM, SDL_GPU_TEXTUREFORMAT_BC2_RGBA_UNORM, SDL_GPU_TEXTUREFORMAT_BC3_RGBA_UNORM}) {
             if (SDL_GPUTextureSupportsFormat(gpu.device, format, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_SAMPLER)) sampled.push_back(format);
         }
@@ -527,6 +529,23 @@ struct Play {
         if (!first && ImGui::GetItemRectMax().x + style.ItemSpacing.x + ImGui::CalcTextSize(label.c_str()).x + 2 * style.FramePadding.x <= right) ImGui::SameLine();
     }
 
+    // The mission's objectives by their game strings, in the font ingame_defs.xml's defFont names
+    // with its spacing of -60 tenths of a unit, open ones white and accomplished ones green, the
+    // colours basewindow.xml defines for them. Drawn at the top left until the objectives window is.
+    void objectives() {
+        const UiPainter::Font* font = painter.font("base:Fonts/arial_8_bold");
+        if (!font) return;
+        ImDrawList& list = *ImGui::GetBackgroundDrawList();
+        float y = 8;
+        for (const game::Objective& objective : world().level.objectives) {
+            const std::string* text = session.strings().find(objective.name);
+            for (const std::string& line : UiPainter::lines(*font, text ? *text : objective.name, -6, 400)) {
+                UiPainter::draw_text(list, *font, line, {8, y}, objective.accomplished ? IM_COL32(0x50, 0xFF, 0x50, 0xFF) : IM_COL32_WHITE, -6);
+                y += font->height;
+            }
+        }
+    }
+
     // A stopgap list of orders until the HUD is built from the game's own UI files: the time, pause
     // and speed, the selection, the commands of the first object selected and the units that can
     // be called. Drawn every frame inside the overlay's Dear ImGui frame.
@@ -582,6 +601,7 @@ struct Play {
             panel_rect = {at.x, at.y, at.x + size.x, at.y + size.y};
         }
         ImGui::End();
+        objectives();
 
         if (session.outcome() != game::Outcome::running) {
             ImGui::SetNextWindowPos({io.DisplaySize.x / 2, io.DisplaySize.y / 3}, ImGuiCond_Always, {0.5f, 0.5f});
@@ -913,7 +933,8 @@ int play(const PlayOptions& options) {
     // Its figures show on F1. Without a window it takes the script's input itself.
     Overlay overlay(gpu, color_format, scripted ? nullptr : gpu.window);
     overlay.set_visible(false);
-    Play state(options, gpu, view, scheduler, session, map, overlay);
+    UiPainter painter(gpu.device, options.roots);
+    Play state(options, gpu, view, scheduler, session, map, overlay, painter);
 
     if (scripted) {
         play_script(state);

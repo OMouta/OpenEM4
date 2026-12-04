@@ -1,5 +1,6 @@
 #include "content/error.hpp"
 #include "content/files.hpp"
+#include "content/font.hpp"
 #include "content/strings.hpp"
 #include "heap.hpp"
 #include <catch2/catch_test_macros.hpp>
@@ -10,6 +11,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <span>
 #include <string>
 #include <string_view>
@@ -144,4 +146,60 @@ TEST_CASE("The installed language files hold the strings counted in T09") {
     const content::GameStrings la_strings = content::load_game_strings(la, "en");
     REQUIRE(la_strings.texts.size() == 2657);
     REQUIRE(*la_strings.find("PcmdPSGGet") == "Get H&K PSG1 ($1000)");
+}
+
+namespace {
+// A font definition of the installed layout: code, left, top, right and bottom, 16 bits each.
+std::vector<std::byte> font_def(const std::vector<std::array<std::uint16_t, 5>>& glyphs) {
+    std::vector<std::byte> out;
+    for (const auto& glyph : glyphs) {
+        for (const std::uint16_t value : glyph) {
+            out.push_back(static_cast<std::byte>(value & 0xFF));
+            out.push_back(static_cast<std::byte>(value >> 8));
+        }
+    }
+    return out;
+}
+}
+
+TEST_CASE("A font definition reads as glyph cells by code, with the missing-glyph cell for other codes") {
+    const std::vector<std::byte> data = font_def({{0, 0, 0, 14, 20}, {32, 14, 0, 23, 20}, {65, 23, 0, 37, 20}, {255, 0, 20, 9, 40}});
+    const content::FontDef font = content::read_font_def(data);
+    REQUIRE(font.glyphs.size() == 4);
+    REQUIRE(font.find('A')->left == 23);
+    REQUIRE(font.find('A')->right == 37);
+    REQUIRE(font.find(255)->top == 20);
+    // A code the font lacks, as U+2026, gets glyph 0.
+    REQUIRE(font.find(0x2026)->code == 0);
+    REQUIRE(content::read_font_def(font_def({{65, 0, 0, 9, 20}})).find('B') == nullptr);
+
+    const auto error = [](const std::vector<std::byte>& bytes) { return error_from([&] { content::read_font_def(bytes); }); };
+    REQUIRE_THAT(error({}), ContainsSubstring("whole number"));
+    REQUIRE_THAT(error(std::vector<std::byte>(data.begin(), data.end() - 1)), ContainsSubstring("whole number"));
+    REQUIRE_THAT(error(font_def({{32, 0, 0, 9, 20}, {32, 9, 0, 18, 20}})), ContainsSubstring("does not follow a lower code"));
+    REQUIRE_THAT(error(font_def({{32, 9, 0, 8, 20}})), ContainsSubstring("ends before it starts"));
+    REQUIRE_THAT(error(font_def({{32, 0, 20, 9, 19}})), ContainsSubstring("ends before it starts"));
+    REQUIRE(sweep(data, heap_for(data, 64), [](std::span<const std::byte> bytes) { content::read_font_def(bytes); }) == "");
+}
+
+// Needs a lawful installation, as above.
+TEST_CASE("The installed fonts hold the glyphs counted in T09") {
+    const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
+    if (!data_directory) SKIP("OPENEM4_GAME_DATA is not set");
+    std::size_t fonts = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(std::filesystem::path(data_directory) / "Fonts")) {
+        if (entry.path().extension() != ".def") continue;
+        std::ifstream in(entry.path(), std::ios::binary);
+        std::vector<char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const content::FontDef font = content::read_font_def(std::as_bytes(std::span(bytes)));
+        ++fonts;
+        // Glyph 0 and every code from 32 to 255 but 127 to 159; default.def lacks 124 too.
+        REQUIRE(font.glyphs.front().code == 0);
+        REQUIRE(font.glyphs.back().code == 255);
+        REQUIRE(font.glyphs.size() == (entry.path().filename() == "default.def" ? 191u : 192u));
+        REQUIRE(font.find(127)->code == 0);
+        // Every cell of a font is as high as glyph 0's.
+        for (const content::Glyph& glyph : font.glyphs) REQUIRE(glyph.bottom - glyph.top == font.glyphs.front().bottom - font.glyphs.front().top);
+    }
+    REQUIRE(fonts == 21);
 }
