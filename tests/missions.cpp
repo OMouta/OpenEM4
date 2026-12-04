@@ -1,8 +1,10 @@
 #include "content/e4m.hpp"
 #include "game/session.hpp"
 #include <catch2/catch_test_macros.hpp>
+#include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -271,4 +273,76 @@ TEST_CASE("A mission asks the world what the campaign's missions ask, and a fail
     session.run_until(1000);
     CHECK(with_word(std::vector(world.trace.begin() + static_cast<std::ptrdiff_t>(before), world.trace.end()), "rollback") == std::vector<std::string>{"1.000 rollback 6 changes"});
     CHECK(game::compare_captures(capture, session.capture()) == "");
+}
+
+// Needs a lawful installation: set OPENEM4_GAME_DATA to the Data directory. Each campaign mission
+// runs for 60 s with no orders, after its constructor and Start, as far as it now gets: whether
+// Start returns, and the first call that fails and why the world does not answer it. Mission 01
+// has its own cases.
+TEST_CASE("Installed campaign missions run as far as the world answers their calls") {
+    const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
+    if (!data_directory) SKIP("OPENEM4_GAME_DATA is not set");
+    const std::vector<std::filesystem::path> roots{data_directory};
+    struct Expected {
+        const char* map;
+        const char* script;
+        bool starts;
+        std::string_view failure;  // Empty for a run of 60 s with no failed call.
+    };
+    const Expected missions[]{
+        {"m02", "2", true, {}},
+        {"m03", "3", true, {}},
+        {"m04", "4", true, {}},
+        // Trains on paths and the gangsters' AI.
+        {"m05", "5", false, "0.000 error mod:Scripts/Game/Mission/5.script:159:30: method 'Vehicle::PushActionUsePath(int, char[11], float)' is not registered"},
+        {"m06", "6", false, "0.000 error mod:Scripts/Game/Mission/6.script:262:47: method 'Person::SetShootFrequency(float)' is not registered"},
+        // A tanker's explosion is no fire child here.
+        {"m07", "7", false, "0.000 error mod:Scripts/Game/Mission/7.script:180:49: the fire object is null in 'FireObject::SetActive'"},
+        // The installed OnTimer and Start do not parse.
+        {"m08", "8", true, "1.000 error mod:Scripts/Game/Mission/8.script:998:29: 'Mission08::OnTimer' does not parse: expected a member name, found '!'"},
+        {"m09", "9", false, "0.000 error mod:Scripts/Game/Mission/9.script:317:29: 'Mission09::Start' does not parse: expected ';', found ')'"},
+        // Particle effects, rigid bodies and the gangsters' AI.
+        {"m10", "10", true, "2.000 error mod:Scripts/Game/Mission/10.script:893:86: method 'GameObject::HasParticleEffectEnded()' is not registered"},
+        {"m11", "11", false, "0.000 error mod:Scripts/Game/Mission/11.script:306:40: method 'GameObject::SetCollisionResponseByForces(float)' is not registered"},
+        {"m12", "12", true, "1.700 error mod:Scripts/Game/Mission/12.script:564:40: method 'Person::IsResorting()' is not registered"},
+        {"m13", "13", true, {}},
+        {"m14", "14", false, "0.000 error mod:Scripts/Game/Mission/14.script:221:36: method 'GameObject::SetPhysicsFriction(float)' is not registered"},
+        {"m15", "15", false, "0.000 error mod:Scripts/Game/Mission/15.script:156:47: method 'Vehicle::SetCollisionResponseByForces(float)' is not registered"},
+        {"m16", "16", true, {}},
+        // Objects other than persons and vehicles following paths.
+        {"m17", "17", false, "0.000 error mod:Scripts/Game/Mission/17.script:273:23: #7616 'Ice02' cannot follow a path in 'GameObject::SetObjectPath'"},
+        {"m18", "18", false, "0.000 error mod:Scripts/Game/Mission/18.script:332:41: method 'Person::SetShootAtPsychologist(bool)' is not registered"},
+        {"m19", "19", true, "1.000 error mod:Scripts/Game/Mission/19.script:825:37: method 'Person::PushActionInterruptAnim(int, const char*)' is not registered"},
+        {"m20", "20", false, "0.000 error mod:Scripts/Game/Mission/20.script:394:23: method 'GameObject::PushActionNOP(int)' is not registered"},
+        // A squad a vehicle carries outside its seats.
+        {"tutorial", "tutorial", false, "0.000 error mod:Scripts/Game/Mission/tutorial.script:477:22: method 'Vehicle::AddSquad(Person*)' is not registered"},
+        {"d01", "d01", false, "0.000 error mod:Scripts/Game/Mission/d01.script:362:32: EQUIP_DUMMYRIFLE is nothing this world has"},
+        {"d02", "d02", true, "60.000 error mod:Scripts/Game/Mission/d02.script:731:122: method 'Person::IsResorting()' is not registered"},
+        // An open house's doors.
+        {"d03", "d03", true, "0.700 error mod:Scripts/Game/Mission/d03.script:635:39: method 'OpenHouse::GetChildID(int)' is not registered"},
+    };
+    for (const Expected& mission : missions) {
+        DYNAMIC_SECTION("mission " << mission.script) {
+            const std::string map = "mod:Maps/" + std::string(mission.map) + ".e4m";
+            game::Session session(roots, content::read_e4m(content::read_file(content::find_logical(roots, map))), map);
+            session.load_mission("mod:Scripts/Game/Mission/" + std::string(mission.script) + ".script");
+            session.run_until(60000);
+            const std::vector<std::string>& trace = session.world().trace;
+            const auto start = std::ranges::find_if(trace, [](const std::string& line) { return line.find("::Start() [load") != std::string::npos; });
+            REQUIRE(start != trace.end());
+            const auto returned = std::ranges::find_if(start, trace.end(), [](const std::string& line) { return line.ends_with("::Start"); });
+            CHECK((returned != trace.end()) == mission.starts);
+            const auto failure = std::ranges::find_if(start, trace.end(), [](const std::string& line) { return line.find(" error ") == line.find(' '); });
+            if (mission.failure.empty()) {
+                CHECK(failure == trace.end());
+                CHECK_FALSE(session.failed());
+            } else {
+                REQUIRE(failure != trace.end());
+                CHECK(failure->starts_with(mission.failure));
+            }
+            // Mission 16's file holds the name GaperForest, but no object the map reader gives
+            // has it, so its own checks complain and it goes on.
+            if (std::string_view(mission.script) == "16") CHECK(with_word(trace, "script error 'M16: Gapers in forest not found!'").size() == 1);
+        }
+    }
 }
