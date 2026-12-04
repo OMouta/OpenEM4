@@ -4888,7 +4888,7 @@ TEST_CASE("Installed mission 01 constructs, its Start runs to the end, and Updat
                 "0.050 enter Mission01::Update() [load 1]",
                 "0.050 return Mission01::Update",
                 "0.050 enter Mission01::GetMissionState() [load 1]",
-                "0.050 objective 'TRANSPORT_INJURED' added, 'SUPERV_M01_OBJ03', 'SUPERV_OBJ_VICTIMS_TRANSPORTED'",
+                "0.050 objective 'TRANSPORT_INJURED' \"Remove all victims!\" added, 'SUPERV_M01_OBJ03', 'SUPERV_OBJ_VICTIMS_TRANSPORTED'",
                 "0.050 return Mission01::GetMissionState = 0",
                 "0.100 enter Mission01::GetMissionState() [load 1]",
                 "0.100 return Mission01::GetMissionState = 0",
@@ -4974,7 +4974,7 @@ TEST_CASE("Installed mission 01 fails once both injured persons have died untrea
     const game::World& world = session.world();
     CHECK(with_word(world.trace, "750.150 die #31142 'Injured2'").size() == 1);
     CHECK(with_word(world.trace, "800.150 die #1551 'Injured'").size() == 1);
-    CHECK(lines_from(world, world.trace.size() - 9) == std::vector<std::string>{
+    CHECK(lines_from(world, world.trace.size() - 10) == std::vector<std::string>{
               "800.150 enter Mission01::GetMissionState() [load 104]",
               "800.150 objective 'TRANSPORT_INJURED' accomplished",
               "800.150 present Audio::SetMusicLevel(0.600)",
@@ -4982,6 +4982,7 @@ TEST_CASE("Installed mission 01 fails once both injured persons have died untrea
               "800.150 mission failed at 800.150 s; no tick runs after it",
               "800.150 enter Mission01::GetFailReason() [load 104]",
               "800.150 return Mission01::GetFailReason = 'TOO_MANY_DIED'",
+              "800.150 fail reason 'TOO_MANY_DIED' \"Too many victims!\"",
               "800.150 enter Mission01::GetFailComment() [load 104]",
               "800.150 return Mission01::GetFailComment = 'SUPERV_M01_FAIL01'",
           });

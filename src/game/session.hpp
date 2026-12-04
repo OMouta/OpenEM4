@@ -1,5 +1,6 @@
 #pragma once
 #include "content/e4m.hpp"
+#include "content/strings.hpp"
 #include "game/world.hpp"
 #include "jobs/scheduler.hpp"
 #include "script/runtime.hpp"
@@ -165,6 +166,8 @@ public:
     // The IDs and prices of the vehicle units the vehicle browser offers on this map, in the order
     // the unit files are read; call takes the ID.
     std::vector<std::pair<std::string, std::int32_t>> offers() const;
+    // The game strings of the world's roots, which GetGameString and the HUD read.
+    const content::GameStrings& strings() const;
     // Host functions run so far, by signature, with how many times.
     const std::map<std::string, std::size_t>& executed() const;
     // The presentation calls of the world loaded, in the order made; an unload empties it. A

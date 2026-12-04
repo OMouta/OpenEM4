@@ -13,7 +13,7 @@ class Parser {
 public:
     explicit Parser(std::string text) : text_(std::move(text)) {}
 
-    XmlElement document() {
+    XmlElement document(bool end_tags_after_root) {
         space();
         if (text_.compare(at_, 5, "<?xml") == 0) {
             const std::size_t end = text_.find("?>", at_);
@@ -23,6 +23,13 @@ public:
         }
         XmlElement root = element(0);
         space();
+        while (end_tags_after_root && text_.compare(at_, 2, "</") == 0) {
+            at_ += 2;
+            name();
+            space();
+            expect('>');
+            space();
+        }
         if (at_ != text_.size()) fail("text follows the root element");
         return root;
     }
@@ -109,7 +116,7 @@ const std::string* XmlElement::attribute(std::string_view attribute_name) const 
     return nullptr;
 }
 
-XmlElement read_xml(std::span<const std::byte> data) {
+XmlElement read_xml(std::span<const std::byte> data, bool end_tags_after_root) {
     std::string text;
     const bool utf16 = data.size() >= 2 && data[0] == std::byte{0xFF} && data[1] == std::byte{0xFE};
     if (utf16 && data.size() % 2 != 0) throw Error("UTF-16 XML has an odd number of bytes");
@@ -119,6 +126,6 @@ XmlElement read_xml(std::span<const std::byte> data) {
         if (unit == 0 || unit == static_cast<unsigned char>(not_ascii)) throw Error("XML character " + std::to_string(text.size()) + " is a control character, which is not supported");
         text.push_back(unit > 0x7F ? not_ascii : static_cast<char>(unit));
     }
-    return Parser(std::move(text)).document();
+    return Parser(std::move(text)).document(end_tags_after_root);
 }
 }

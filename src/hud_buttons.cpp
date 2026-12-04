@@ -1,0 +1,49 @@
+#include "hud_buttons.hpp"
+#include "content/error.hpp"
+
+std::vector<HudButton> navigator_buttons(std::span<const content::UiPlaced> navigator, std::span<const std::string> commands) {
+    std::vector<HudButton> out;
+    if (const content::UiPlaced* pause = content::find(navigator, "btnSpeed0")) out.push_back({"pause", *pause});
+    for (std::size_t i = 0; i < std::size(hud_speeds); ++i) {
+        if (const content::UiPlaced* speed = content::find(navigator, "btnSpeed" + std::to_string(i + 1))) {
+            out.push_back({"speed " + std::to_string(hud_speeds[i]), *speed});
+        }
+    }
+    for (std::size_t i = 0; i < commands.size(); ++i) {
+        const content::UiPlaced* slot = content::find(navigator, "button" + std::to_string(i));
+        if (!slot) break;
+        out.push_back({"command " + commands[i], *slot});
+    }
+    return out;
+}
+
+std::vector<content::UiPlaced> browser_row(const content::UiPlaced& list, std::size_t row) {
+    const content::UiElement* element = list.element->child("element");
+    if (!element) throw content::Error("the vehicle list has no element");
+    const float top = list.element->number("contenttopedge") + static_cast<float>(row) * list.element->number("elementheight");
+    return content::place(*element, list.x, list.y + top);
+}
+
+std::size_t browser_rows(const content::UiPlaced& list) { return static_cast<std::size_t>(list.element->number("numdisplayelements")); }
+
+std::vector<HudButton> browser_buttons(std::span<const content::UiPlaced> browser, std::span<const std::string> units, std::size_t first) {
+    std::vector<HudButton> out;
+    const content::UiPlaced* list = content::find(browser, "listVehicles");
+    if (!list) return out;
+    for (std::size_t row = 0; row < browser_rows(*list) && first + row < units.size(); ++row) {
+        const std::vector<content::UiPlaced> element = browser_row(*list, row);
+        if (const content::UiPlaced* select = content::find(element, "btnSelect")) out.push_back({"unit " + units[first + row], *select});
+    }
+    for (const content::UiPlaced& placed : browser) {
+        if (placed.element->kind == "prev") out.push_back({"browser up", placed});
+        if (placed.element->kind == "next") out.push_back({"browser down", placed});
+    }
+    return out;
+}
+
+const HudButton* button_at(std::span<const HudButton> buttons, float x, float y) {
+    for (auto button = buttons.rbegin(); button != buttons.rend(); ++button) {
+        if (button->placed.contains(x, y)) return &*button;
+    }
+    return nullptr;
+}

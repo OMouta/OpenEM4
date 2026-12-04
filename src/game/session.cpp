@@ -2,6 +2,7 @@
 #include "content/e4p.hpp"
 #include "content/files.hpp"
 #include "content/router.hpp"
+#include "content/strings.hpp"
 #include "content/terrain_rules.hpp"
 #include "content/units.hpp"
 #include "content/xml.hpp"
@@ -372,6 +373,7 @@ struct Unloading {};
 struct Session::State {
     jobs::Scheduler serial{0};  // For route jobs when the session is given no scheduler.
     std::vector<std::filesystem::path> roots;
+    content::GameStrings strings;  // The roots' English language files.
     World world;
     Entity floor{};  // What a click on the ground targets.
     Heights heights;
@@ -1039,6 +1041,12 @@ struct Session::State {
 
     // The materials of the first root that holds Specs/materials.xml: Data's, BH's or MT's (LA Mod
     // and South Central ship none). A map loads without it, and then nothing burns.
+    // A game string's name for the trace, quoted, followed by its text if a language file has it.
+    std::string game_text(std::string_view name) const {
+        const std::string* text = strings.find(name);
+        return "'" + std::string(name) + "'" + (text ? " \"" + *text + "\"" : "");
+    }
+
     void read_materials() {
         std::filesystem::path file;
         try {
@@ -1375,8 +1383,15 @@ struct Session::State {
             note(world, "GetSuccessComment not called: the scoring it receives is not established");
             return;
         }
+        // The reason is a game string the summary shows; the comment names the supervisor's
+        // video and speech, and stays a name.
         for (const char* method : {"GetFailReason", "GetFailComment"}) {
-            if (loads[*mission].module->defines(mission_object, method)) callback(*mission, mission_object, method, {}, "");
+            if (!loads[*mission].module->defines(mission_object, method)) continue;
+            const std::optional<Value> result = callback(*mission, mission_object, method, {}, "");
+            const auto* reason = result ? std::get_if<script::String>(&*result) : nullptr;
+            if (method == std::string_view("GetFailReason") && reason && reason->chars && strings.find(reason->chars->text)) {
+                note(world, "fail reason " + game_text(reason->chars->text));
+            }
         }
     }
 
@@ -1671,6 +1686,8 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
     heights = {map.height_columns, map.height_rows, map.heights};
     read_vehicle_spec();
     read_materials();
+    // English: the installation's em4.cfg sets s_language to en, and Data/Lang holds no other.
+    strings = content::load_game_strings(roots, "en");
 
     // An object's commands are the map's list, or its prototype's when the map's is empty. In the
     // 12 placed objects of the base maps that have a list, the list replaces the prototype's;
@@ -3563,7 +3580,9 @@ void Session::State::register_host() {
         if (objective(name) != world.level.objectives.end()) throw HostError("the objective '" + std::string(name) + "' was added already");
         touch_level(world);
         world.level.objectives.push_back({std::string(name), std::string(text), std::string(done), false});
-        note(world, "objective '" + std::string(name) + "' added, '" + std::string(text) + "', '" + std::string(done) + "'");
+        // The name is the game string the objectives window shows (objectives.xml); the other
+        // two name the supervisor's videos in Lang/<language>/Supervisor, and stay names.
+        note(world, "objective " + game_text(name) + " added, '" + std::string(text) + "', '" + std::string(done) + "'");
     };
     add("void Mission::AddObjective(const char*)", [add_objective](HostCall& call) -> Value {
         add_objective(call.text(0), "", "");
@@ -4070,13 +4089,15 @@ void Session::State::register_mission_host() {
         return {};
     });
 
-    // A game string's text, as d03 names its objective. No language file is read, so the text
-    // is the string's name (chosen without evidence, probe 46).
+    // A game string's text, as d03 names its objective, in UTF-8 as the language file holds it,
+    // cut to the buffer in bytes. A name no language file defines gives the name (chosen without
+    // evidence, probe 46).
     add("void Game::GetGameString(const char*, char*, int)", [this](HostCall& call) -> Value {
         const std::string name(call.text(0));
         if (call.integer(2) <= 0) throw HostError("a game string into " + std::to_string(call.integer(2)) + " characters");
-        call.write(1, std::string_view(name).substr(0, static_cast<std::size_t>(call.integer(2) - 1)));
-        note(world, "game string '" + name + "'");
+        const std::string* text = strings.find(name);
+        call.write(1, std::string_view(text ? *text : name).substr(0, static_cast<std::size_t>(call.integer(2) - 1)));
+        note(world, "game string " + game_text(name));
         return {};
     });
 
@@ -4704,6 +4725,7 @@ std::vector<std::pair<std::string, std::int32_t>> Session::offers() const {
     }
     return offered;
 }
+const content::GameStrings& Session::strings() const { return state_->strings; }
 const std::map<std::string, std::size_t>& Session::executed() const { return state_->executed; }
 const std::vector<Presented>& Session::presented() const { return state_->presented; }
 bool Session::failed() const { return state_->failed; }
