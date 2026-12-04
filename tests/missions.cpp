@@ -301,13 +301,13 @@ TEST_CASE("Installed campaign missions run as far as the world answers their cal
         // The installed OnTimer and Start do not parse.
         {"m08", "8", true, "1.000 error mod:Scripts/Game/Mission/8.script:998:29: 'Mission08::OnTimer' does not parse: expected a member name, found '!'"},
         {"m09", "9", false, "0.000 error mod:Scripts/Game/Mission/9.script:317:29: 'Mission09::Start' does not parse: expected ';', found ')'"},
-        // Particle effects, rigid bodies and the gangsters' AI.
+        // Particle effects, objects' user data and actions, and the gangsters' AI.
         {"m10", "10", true, "2.000 error mod:Scripts/Game/Mission/10.script:893:86: method 'GameObject::HasParticleEffectEnded()' is not registered"},
-        {"m11", "11", false, "0.000 error mod:Scripts/Game/Mission/11.script:306:40: method 'GameObject::SetCollisionResponseByForces(float)' is not registered"},
+        {"m11", "11", false, "0.000 error mod:Scripts/Game/Mission/11.script:390:35: method 'GameObject::SetUserData(int)' is not registered"},
         {"m12", "12", true, "1.700 error mod:Scripts/Game/Mission/12.script:564:40: method 'Person::IsResorting()' is not registered"},
         {"m13", "13", true, {}},
-        {"m14", "14", false, "0.000 error mod:Scripts/Game/Mission/14.script:221:36: method 'GameObject::SetPhysicsFriction(float)' is not registered"},
-        {"m15", "15", false, "0.000 error mod:Scripts/Game/Mission/15.script:156:47: method 'Vehicle::SetCollisionResponseByForces(float)' is not registered"},
+        {"m14", "14", true, "0.050 error mod:Scripts/Game/Mission/14.script:482:32: method 'GameObject::HasAnyAction()' is not registered"},
+        {"m15", "15", false, "0.000 error mod:Scripts/Game/Mission/15.script:212:46: 'BEHAVIOUR_GANGSTER_CIVILARMED' is not declared or registered"},
         {"m16", "16", true, {}},
         // Objects other than persons and vehicles following paths.
         {"m17", "17", false, "0.000 error mod:Scripts/Game/Mission/17.script:273:23: #7616 'Ice02' cannot follow a path in 'GameObject::SetObjectPath'"},

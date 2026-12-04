@@ -2133,6 +2133,35 @@ Tests, authored (`tests/rigid.cpp`, a 3 by 3 yard): an unfrozen beam falls from 
 
 Still open: everything probe 28 measures, and with it whether the debris reach the barrel; debris hitting persons (`Person::Injure` from `OnCollision`, which mission 01 calls for its workers and which is not reached here); a frozen object woken by a hit; towing and other moving attachments; drawing falling bodies.
 
+**Item 2, Windows: rigid-body settings for missions 11, 14 and 15.** Scripts can now set the friction of a body, have it push away the falling bodies it touches, and choose what it meets; missions 11, 14 and 15 get past the calls that stopped their `Start`. Sources: the three missions' scripts and mission 18's commented call, item 2's count of the prototypes' physics objects above, and the strings of `Em4.exe`, which name `SetCollisionResponseByForces`, `SetPhysicsFriction` and `PhysicsStayFreezed` and say nothing more of them. Revision `4677942`, Windows 11, MSVC 19.50.35727 x64; not run on macOS. `ctest --preset native` passes, 253 of 280 cases with 27 skipped and 25,737 assertions; with both game variables set, 279 of 280 pass with 33,582 assertions, and the one skipped needs the right to make symbolic links. Two worker-timing cases in `tests/game.cpp` (lines 1700 and 3388) failed once while seven builds shared the machine and passed on every rerun.
+
+What the world does now:
+
+- `GameObject::SetPhysicsFriction(float)` replaces the friction of the body's geoms, in their unit: Jolt takes a hundredth of it, at most 1, as for a falling body's own. It acts where a falling body touches this one, and on this one once it falls. Mission 14 sets 9,000,000 in `Start` on `waggon_slide` and `loc`, which it later lets slide into the river: Jolt's 1.
+- `GameObject::SetCollisionResponseByForces(float)`, which the runtime also finds for a `Vehicle`: a falling body that touches the entity after a step is pushed away from the entity's origin, in x and y, with the value as an acceleration in m/s² through the next step, whether the entity moves or not. Mission 11 sets 5 on its plane, mission 14 50 on its waggons and mission 15 5 on its getaway car, each just before it moves them into other things; nothing falls near them in the first minute.
+- `GameObject::SetCollisionMode(int)`: `PHYSIC_COLLISION_ALL`; `NONE`, the body meets nothing, the ground included; `NORESPONSE`, it meets everything and its touches are told to `OnCollision`, but nothing is stopped or pushed by them; `NOWORLD`, it meets everything but the ground. `NOEXTERNALBODIES`, `NOINTERNALBODIES` and `NOTRACELINE` fail with an error, as what they leave out is not established. The values are this host's own, in Appendix B's order. Mission 11 sets `NONE` on its hidden plane in `Start`.
+- The three refuse an entity without a body and are traced (`friction`, `response by forces`, `collision mode`). Persons and vehicles take them on their kinematic bodies. They reach Jolt only at the next step, so the settings of a callback that fails are undone and never reach it. The capture writes `body friction ... response ... mode ...` for each entity a script gave any.
+- Debris hitting persons: a falling body that meets a person is told to `OnCollision` as with any object, and `Person::Injure` called there injures the person, as mission 01 does for its workers. This held before; an authored test now covers it. In mission 01 neither debris reaches a person.
+
+Missions, each with the T09 command line `--for 60`:
+
+- 11: `Start` stops at line 390 on `GameObject::SetUserData(int)`, which marks the terminal's objects so that vehicles' autotargeting skips them (`SetIgnoreUserData`). Not rigid bodies and in no other stream, so left failing. The plane's settings are undone with `Start`.
+- 14: `Start` returns. At 0.050 `Update` calls `GameObject::HasAnyAction()` on the swaying waggon `waggon_fall`: an object's actions, the actions and paths stream.
+- 15: `Start` sets the car's response and stops at line 212 on `BEHAVIOUR_GANGSTER_CIVILARMED`: the gangsters' AI.
+
+Digests, unframed on the default workers, against a build of `0159aa5`. Mission 01's success run, `--for 152.2 --digest`, keeps `5d3e2a202d5d8d0e` of 155,879 bytes, and its failure run, `--for 800.15`, `574484b8e0a2078a` of 155,186; their traces are the same but for the timing lines. `m15 medical handoff` goes from `1b6d910de9009615` (333,447 bytes) to `765b92453a50508b` (333,465): mission 15's `Start` now sets the car's response, stops two particle effects and stops at `BEHAVIOUR_GANGSTER_CIVILARMED`, undoing 4 changes where it undid 3. The rest of its trace is the same but for the host call counts. No other recorded scenario loads mission 11, 14 or 15; they were not run.
+
+Tests, authored (`tests/rigid.cpp`): a box given mission 14's friction slides less far under the same push; a beam landing off-centre on a crate that responds by forces is pushed off it onto the ground, and rests on it otherwise, with a person taking the setting too; each implemented mode (a body through the ground, through the crate with the touch told, onto the crate but through the ground, back to all) and the error of the others; the refusal without a body and a failed callback undoing all three, capture included; a falling beam meeting a person, whose `OnCollision` injures it; the settings in one trace and capture at three frame rates, both speeds and 0, 1 and 16 workers. Installed: the three missions' rows as above.
+
+Chosen without evidence, each in a code comment and in probe 28: `SetPhysicsFriction` in the geoms' unit; the response as an acceleration, away from the origin in x and y, on falling bodies only, whether the entity moves or not; what each mode leaves out, and no mode changing what movers halt for.
+
+Still open:
+
+- A frozen object woken by a hit. The content gives each prototype's `Enabled` and `freezed`, and the object dialog `PhysicsStayFreezed`, whose place in the map is still not found. The scripts wake what they want moved themselves: mission 01 pushes the barrel with `ApplyForce`, and missions 11 and 14 call `EnablePhysicsSimulation` on what their plane and waggon hit. Nothing says a hit alone wakes one, so a frozen object stays frozen.
+- What else a response by forces does. Missions 11 and 14 expect `OnCollision` to hear of their plane and sliding waggon, moved by actions with a response set and not simulated, meeting persons, vehicles and objects: 11 kills and explodes what its plane hits, 14 sets falling what its waggon hits. Here such a body touches only falling bodies, so neither is told. Objects moving by actions are the actions stream's; probe 28 now asks for it.
+- `ApplyForce` with a float: none of the three missions calls it.
+- `PHYSIC_COLLISION_NOEXTERNALBODIES`, `NOINTERNALBODIES` and `NOTRACELINE`; and `EnablePhysicsSimulation`, `IsPhysicsSimulationEnabled`, `IsPhysicsFreezed`, `FreezePhysics`, `IsPhysicsObjectFloating`, `ActivateOBBCollision` and `OnPhysicsEvent`, which missions 11 and 14 reach only later.
+
 - [ ] Load authored civilian paths, emergency streets, spawns, virtual objects and access rules. Verify one-way endpoint deletion, looping, blocked streets, intersections, station aprons and class-specific access. Combine Recast & Detour walkable navigation with EM4 road routing.
 - [ ] Integrate Jolt where physical interaction affects supported scenarios. Compare obstacle contact, vehicle stopping position, moving attachments and collision-trigger timing to the reference.
 - [ ] Implement selection, dispatch, personnel roles, equipment, vehicle entry/exit and occupancy. Complete a rescue, a medical handoff and a police arrest/transport. Record state and costs before and after cancellation.
@@ -2193,7 +2222,7 @@ Chosen without evidence, each in a code comment:
 - Probe 41: where a fleeing person joins its path, at what speed, what happens to its actions, and a person without an escape path.
 - Here, not in the original: `OnAbortAction` for a move `ACTION_NEWLIST` replaces, and `OnPostAction` for an action `ACTION_REPLACEFIRST` replaces, are delivered at the next tick with the rest rather than inside the push (probes 9 and 14).
 
-**The campaign's other missions, headless, Windows.** Each mission of Data's `Specs/campaign.xml` now loads with its map and runs its constructor, its `Start` and then 60 simulated seconds of `Update` and `GetMissionState` with no orders, as far as the world answers its calls. Six run the whole minute with no failed call; seven more finish `Start` and stop later. A call that needs a system the world does not have still fails, and the table names the first. Sources: the installed scripts and maps, the prototypes they name, and the host API catalogue of inventory Appendix C. Revision `3e11522` with the working tree's changes, Windows 11, MSVC 19.52 x64; not run on macOS.
+**The campaign's other missions, headless, Windows.** Each mission of Data's `Specs/campaign.xml` now loads with its map and runs its constructor, its `Start` and then 60 simulated seconds of `Update` and `GetMissionState` with no orders, as far as the world answers its calls. Six run the whole minute with no failed call; eight more finish `Start` and stop later. A call that needs a system the world does not have still fails, and the table names the first. Sources: the installed scripts and maps, the prototypes they name, and the host API catalogue of inventory Appendix C. Revision `3e11522` with the working tree's changes, Windows 11, MSVC 19.52 x64; not run on macOS.
 
 Each row: `openem4 --run mod:Maps/<map>.e4m --root game/Data --mission mod:Scripts/Game/Mission/<script>.script --for 60`.
 
@@ -2209,11 +2238,11 @@ Each row: `openem4 --run mod:Maps/<map>.e4m --root game/Data --mission mod:Scrip
 | 8 | `m08` | `8` | yes | no | At 1.000, `OnTimer` does not parse: the installed `v.!IsCivilCar()` |
 | 9 | `m09` | `9` | no | no | `Start` does not parse: the installed `(OpenHouse*)obj);` |
 | 10 | `m10` | `10` | yes | no | At 2.000, `GameObject::HasParticleEffectEnded`: particle effects |
-| 11 | `m11` | `11` | no | no | `GameObject::SetCollisionResponseByForces`: rigid bodies |
+| 11 | `m11` | `11` | no | no | `GameObject::SetUserData(int)` on the terminal's objects: user data that vehicles' autotargeting skips (`SetIgnoreUserData`) |
 | 12 | `m12` | `12` | yes | no | At 1.700, `Person::IsResorting`: the gangsters' AI |
 | 13 | `m13` | `13` | yes | yes | |
-| 14 | `m14` | `14` | no | no | `GameObject::SetPhysicsFriction`: rigid bodies |
-| 15 | `m15` | `15` | no | no | `Vehicle::SetCollisionResponseByForces`: rigid bodies |
+| 14 | `m14` | `14` | yes | no | At 0.050, `GameObject::HasAnyAction()` on the swaying waggon `waggon_fall`: an object's actions |
+| 15 | `m15` | `15` | no | no | `BEHAVIOUR_GANGSTER_CIVILARMED`: the gangsters' AI |
 | 16 | `m16` | `16` | yes | yes | Its own checks log `M16: Gapers in forest not found!` and `Camp trees for hint not found!`: the map file holds the name `GaperForest`, but no object the map reader gives has it |
 | 17 | `m17` | `17` | no | no | `GameObject::SetObjectPath` on `Ice02`, an object: only persons and vehicles follow paths |
 | 18 | `m18` | `18` | no | no | `Person::SetShootAtPsychologist`: the gangsters' AI |

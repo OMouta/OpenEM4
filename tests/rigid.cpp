@@ -171,6 +171,68 @@ object Site : MissionScript
 };
 )";
 
+// The site with one of its objects placed elsewhere.
+content::E4mMap moved(std::string_view name, std::array<float, 3> position) {
+    content::E4mMap map = site();
+    for (content::E4mObject& object : map.objects) {
+        if (object.name == name) object.position = position;
+    }
+    return map;
+}
+
+// A mission whose timers give bodies settings at 0.5 s (set), drop the beam and the spare and push
+// the box at 1 s as collapse does, and at 2 s give more (again) and fail on the walker.
+std::string with_settings(std::string_view set, std::string_view again = {}) {
+    return std::string(R"(
+object Site : MissionScript
+{
+	GameObject mBeam;
+	GameObject mCrate;
+	GameObject mBox;
+	GameObject mSpare;
+	GameObject mWalker;
+	Site() {}
+	void Start()
+	{
+		GameObjectList beams = Game::GetGameObjects("beam");
+		mBeam = *beams.GetObject(0);
+		GameObjectList crates = Game::GetGameObjects("crate");
+		mCrate = *crates.GetObject(0);
+		GameObjectList boxes = Game::GetGameObjects("box");
+		mBox = *boxes.GetObject(0);
+		GameObjectList spares = Game::GetGameObjects("spare");
+		mSpare = *spares.GetObject(0);
+		GameObjectList walkers = Game::GetGameObjects("walker");
+		mWalker = *walkers.GetObject(0);
+		Mission::StartSingleTimer("set", 0.5f);
+		Mission::StartSingleTimer("drop", 1.f);
+		Mission::StartSingleTimer("fail", 2.f);
+	}
+	void OnTimer(const char *timer, float time)
+	{
+		if (timer == "set")
+		{
+)") + std::string(set) + R"(
+		}
+		if (timer == "drop")
+		{
+			mBeam.UnfreezePhysics();
+			mSpare.UnfreezePhysics();
+			Vector at = mBox.GetPosition();
+			at.z += 50.f;
+			mBox.ApplyForce(0, at, Vector(400.f, 0, 0));
+		}
+		if (timer == "fail")
+		{
+)" + std::string(again) + R"(
+			mWalker.UnfreezePhysics();
+		}
+	}
+	void OnCollision(GameObject *a, GameObject *b) {}
+};
+)";
+}
+
 std::vector<std::string> with_word(const std::vector<std::string>& lines, std::string_view word) {
     std::vector<std::string> kept;
     for (const std::string& line : lines) {
@@ -301,35 +363,187 @@ object Site : MissionScript
     CHECK_FALSE(session.world().registry.all_of<game::Falling>(session.find_object("box")));
 }
 
+TEST_CASE("SetPhysicsFriction holds a pushed box back, in the unit of its prototype's friction") {
+    const Root root("openem4-rigid-friction");
+    const auto pushed = [&](std::string_view set) {
+        prepare(root, with_settings(set));
+        game::Session session({root.path}, site(), "site");
+        session.load_mission("mod:Scripts/Game/Mission/site.script");
+        session.run_until(1000);
+        if (!set.empty()) {
+            CHECK(with_word(session.world().trace, " friction ") == std::vector<std::string>{"0.500 friction 9000000.000 of #204 'box'"});
+            CHECK(session.capture().find("\n  body friction 4b095440 response 00000000 mode 0\n") != std::string::npos);
+        }
+        session.run_until(6000);
+        CHECK(with_word(session.world().trace, "rest #204 'box'").size() == 1);
+        return position(session, "box")[0] - 600;
+    };
+    // The prototype's 30 against mission 14's 9,000,000: a friction of 0.3 against 1.
+    const float plain = pushed("");
+    const float held = pushed("mBox.SetPhysicsFriction(9000000.f);");
+    CHECK(plain > 20);
+    CHECK(held > 0);
+    CHECK(held < plain * 0.75f);
+}
+
+TEST_CASE("An object that responds by forces pushes a falling body that touches it away; a person takes the setting too") {
+    const Root root("openem4-rigid-response");
+    // The beam falls onto the crate's top 60 units from its middle.
+    const auto beam_after = [&](std::string_view set) {
+        prepare(root, with_settings(set));
+        game::Session session({root.path}, moved("beam", {60, 0, -282}), "site");
+        session.load_mission("mod:Scripts/Game/Mission/site.script");
+        session.run_until(8000);
+        return std::pair{position(session, "beam"), session.world().trace};
+    };
+    const auto [resting, plain_trace] = beam_after("");
+    CHECK(std::abs(resting[0] - 60) < 1);
+    CHECK(resting[2] > -684);
+    CHECK(resting[2] < -680);
+    const auto [pushed, trace] = beam_after("mCrate.SetCollisionResponseByForces(50.f);\nmWalker.SetCollisionResponseByForces(5.f);");
+    CHECK(with_word(trace, "response by forces") == std::vector<std::string>{"0.500 response by forces 50.000 of #202 'crate'", "0.500 response by forces 5.000 of #206 'walker'"});
+    // Off the crate, whose half width is 100, and down on the ground, however it turned as it fell.
+    CHECK(pushed[0] > 100);
+    CHECK(std::abs(pushed[1]) < 10);
+    CHECK(pushed[2] < -740);
+    CHECK(pushed[2] > -790);
+}
+
+TEST_CASE("SetCollisionMode keeps a body from meeting anything, from being stopped by what it meets, or from meeting the ground") {
+    const Root root("openem4-rigid-modes");
+    const auto run = [&](std::string_view set) {
+        prepare(root, with_settings(set));
+        game::Session session({root.path}, site(), "site");
+        session.load_mission("mod:Scripts/Game/Mission/site.script");
+        session.run_until(4000);
+        return std::pair{std::array{position(session, "beam"), position(session, "spare")}, session.world().trace};
+    };
+    SECTION("none") {
+        const auto [at, trace] = run("mSpare.SetCollisionMode(PHYSIC_COLLISION_NONE);");
+        CHECK(with_word(trace, "collision mode") == std::vector<std::string>{"0.500 collision mode none of #203 'spare'"});
+        CHECK(at[1][2] < -1000);
+        CHECK(with_word(trace, "#203 'spare' and").empty());
+    }
+    SECTION("no response") {
+        // Through the crate and the ground, the crate's touch still told.
+        const auto [at, trace] = run("mBeam.SetCollisionMode(PHYSIC_COLLISION_NORESPONSE);");
+        CHECK(at[0][2] < -1000);
+        CHECK(with_word(trace, " enter Site::OnCollision(").size() == 1);
+        CHECK(with_word(trace, " touch #201 'beam' and #202 'crate'").size() == 1);
+    }
+    SECTION("no world") {
+        // The beam lands on the crate; the spare, with only the ground below, falls through it.
+        const auto [at, trace] = run("mBeam.SetCollisionMode(PHYSIC_COLLISION_NOWORLD);\nmSpare.SetCollisionMode(PHYSIC_COLLISION_NOWORLD);");
+        CHECK(at[0][2] > -684);
+        CHECK(at[0][2] < -680);
+        CHECK(at[1][2] < -1000);
+    }
+    SECTION("all, after none") {
+        const auto [at, trace] = run("mSpare.SetCollisionMode(PHYSIC_COLLISION_NONE);\nmSpare.SetCollisionMode(PHYSIC_COLLISION_ALL);");
+        CHECK(std::abs(at[1][2] + 782) < 2);
+    }
+    SECTION("modes not established fail") {
+        const auto [at, trace] = run("mBox.SetCollisionMode(PHYSIC_COLLISION_NOTRACELINE);");
+        const std::vector<std::string> errors = with_word(trace, "0.500 error mod:");
+        REQUIRE(errors.size() == 1);
+        CHECK(errors[0].ends_with("PHYSIC_COLLISION_NOTRACELINE is not implemented: what it leaves out is not established in 'GameObject::SetCollisionMode'"));
+    }
+}
+
+TEST_CASE("Body settings fail on an object without a body, and a failed callback undoes them") {
+    const Root root("openem4-rigid-settings-undo");
+    prepare(root, with_settings("GameObjectList signs = Game::GetGameObjects(\"sign\");\nsigns.GetObject(0)->SetPhysicsFriction(1.f);",
+                                "mCrate.SetCollisionResponseByForces(50.f);\nmBox.SetPhysicsFriction(9000000.f);\nmSpare.SetCollisionMode(PHYSIC_COLLISION_NONE);"));
+    game::Session session({root.path}, site(), "site");
+    session.load_mission("mod:Scripts/Game/Mission/site.script");
+    session.run_until(1950);
+    const std::string before = session.capture();
+    session.run_until(2000);
+    const std::vector<std::string>& trace = session.world().trace;
+    const std::vector<std::string> errors = with_word(trace, " error mod:");
+    REQUIRE(errors.size() == 2);
+    CHECK(errors[0].ends_with("#205 'sign' has no body: its prototype has no physics shape, or the map no navigation in 'GameObject::SetPhysicsFriction'"));
+    CHECK(errors[1].starts_with("2.000 error "));
+    CHECK(with_word(trace, "2.000 rollback") == std::vector<std::string>{"2.000 rollback 3 changes"});
+    const std::string after = session.capture();
+    CHECK(after.find("  body ") == std::string::npos);
+    // The spare lands as if nothing had been set.
+    session.run_until(4000);
+    CHECK(std::abs(position(session, "spare")[2] + 782) < 2);
+    CHECK(before.find("  body ") == std::string::npos);
+}
+
+TEST_CASE("A falling object that hits a person is told to OnCollision, which may injure it") {
+    const Root root("openem4-rigid-person");
+    prepare(root, R"(
+object Site : MissionScript
+{
+	Site() {}
+	void Start() { Mission::StartSingleTimer("drop", 1.f); }
+	void OnTimer(const char *timer, float time)
+	{
+		GameObjectList beams = Game::GetGameObjects("beam");
+		beams.GetObject(0)->UnfreezePhysics();
+	}
+	void OnCollision(GameObject *a, GameObject *b)
+	{
+		if (b->GetType() == ACTOR_PERSON)
+		{
+			Person p(b);
+			if (!p.IsInjured())
+				p.Injure(INJUREREASON_UNKNOWN, true);
+		}
+	}
+};
+)");
+    // Mission 01's OnCollision injures a worker the debris hit, as this one does.
+    game::Session session({root.path}, moved("beam", {-1000, 0, -282}), "site");
+    session.load_mission("mod:Scripts/Game/Mission/site.script");
+    session.run_until(6000);
+    const std::vector<std::string>& trace = session.world().trace;
+    const std::vector<std::string> told = with_word(trace, " enter Site::OnCollision(");
+    REQUIRE(told.size() == 1);
+    CHECK(told[0].ends_with(" enter Site::OnCollision(#201 'beam', #206 'walker') [load 1]"));
+    CHECK(session.world().registry.get<game::Traits>(session.find_object("walker")).injured);
+    CHECK_FALSE(session.failed());
+}
+
 TEST_CASE("Falling and pushed objects give the same trace and capture at any frame rate, game speed and worker count") {
     using std::chrono::nanoseconds;
     const Root root("openem4-rigid-rates");
-    prepare(root, collapse);
     struct Result {
         std::vector<std::string> trace;
         std::string capture;
         bool operator==(const Result&) const = default;
     };
-    const auto run = [&](const std::function<void(game::Session&)>& drive, jobs::Scheduler* scheduler = nullptr) {
-        game::Session session({root.path}, site(), "site", scheduler);
-        session.load_mission("mod:Scripts/Game/Mission/site.script");
-        drive(session);
-        REQUIRE(session.world().now_ms == 4000);
-        return Result{session.world().trace, session.capture()};
+    // The collapse, and the beam pushed off the crate by its response, with the other settings.
+    const std::pair<std::string, content::E4mMap> cases[]{
+        {std::string(collapse), site()},
+        {with_settings("mCrate.SetCollisionResponseByForces(50.f);\nmBox.SetPhysicsFriction(9000000.f);\nmSpare.SetCollisionMode(PHYSIC_COLLISION_NOWORLD);"), moved("beam", {60, 0, -282})},
     };
-    const Result reference = run([](game::Session& session) { session.run_until(4000); });
-    REQUIRE(reference.capture.find("  falling turned ") != std::string::npos);
-    for (const std::size_t workers : {std::size_t{0}, std::size_t{1}, std::size_t{16}}) {
-        jobs::Scheduler scheduler(workers);
-        for (const int speed : {1, 2}) {
-            for (const nanoseconds interval : {nanoseconds(33'333'333), nanoseconds(6'944'444), nanoseconds(117'000'000)}) {
-                INFO(workers << " workers at speed " << speed << ", frames of " << interval.count() << " ns");
-                CHECK(run(
-                          [&](game::Session& session) {
-                              session.set_speed(speed);
-                              while (session.world().now_ms < 4000) session.frame(interval, 4000);
-                          },
-                          &scheduler) == reference);
+    for (const auto& [mission, map] : cases) {
+        prepare(root, mission);
+        const auto run = [&](const std::function<void(game::Session&)>& drive, jobs::Scheduler* scheduler = nullptr) {
+            game::Session session({root.path}, map, "site", scheduler);
+            session.load_mission("mod:Scripts/Game/Mission/site.script");
+            drive(session);
+            REQUIRE(session.world().now_ms == 4000);
+            return Result{session.world().trace, session.capture()};
+        };
+        const Result reference = run([](game::Session& session) { session.run_until(4000); });
+        REQUIRE(reference.capture.find("  falling turned ") != std::string::npos);
+        for (const std::size_t workers : {std::size_t{0}, std::size_t{1}, std::size_t{16}}) {
+            jobs::Scheduler scheduler(workers);
+            for (const int speed : {1, 2}) {
+                for (const nanoseconds interval : {nanoseconds(33'333'333), nanoseconds(6'944'444), nanoseconds(117'000'000)}) {
+                    INFO(workers << " workers at speed " << speed << ", frames of " << interval.count() << " ns");
+                    CHECK(run(
+                              [&](game::Session& session) {
+                                  session.set_speed(speed);
+                                  while (session.world().now_ms < 4000) session.frame(interval, 4000);
+                              },
+                              &scheduler) == reference);
+                }
             }
         }
     }

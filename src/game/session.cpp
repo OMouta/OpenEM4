@@ -51,6 +51,14 @@ void enumeration(script::Host& host, std::initializer_list<std::string_view> nam
 constexpr std::string_view actor_names[]{"ACTOR_FLOOR", "ACTOR_OBJECT", "ACTOR_HOUSE", "ACTOR_OPEN_HOUSE", "ACTOR_VEHICLE", "ACTOR_PERSON", "ACTOR_PATH", "ACTOR_SPAWNPOINT", "ACTOR_VIRTUAL"};
 std::int32_t actor_flag(Kind kind) { return std::int32_t{1} << static_cast<int>(kind); }
 
+// SetCollisionMode's values, this host's own in inventory Appendix B's order, as scripts use only
+// the names, and the modes of those implemented.
+constexpr std::pair<std::string_view, std::optional<CollisionMode>> collision_modes[]{
+    {"PHYSIC_COLLISION_ALL", CollisionMode::all},   {"PHYSIC_COLLISION_NOEXTERNALBODIES", std::nullopt}, {"PHYSIC_COLLISION_NOINTERNALBODIES", std::nullopt},
+    {"PHYSIC_COLLISION_NONE", CollisionMode::none}, {"PHYSIC_COLLISION_NORESPONSE", CollisionMode::no_response}, {"PHYSIC_COLLISION_NOTRACELINE", std::nullopt},
+    {"PHYSIC_COLLISION_NOWORLD", CollisionMode::no_world},
+};
+
 enum MoveMode : std::int32_t { MOVE_ABORT, MOVE_HOUSE_TO_HOUSE, MOVE_HOUSE_TO_POSITION, MOVE_INTO_HOUSE, MOVE_TO_POSITION };
 
 // Callbacks the engine evidently calls on a mission by name (inventory section 3). The world
@@ -2010,6 +2018,7 @@ void Session::State::register_host() {
     // What OnCheckMoveCollision returns, this host's own values: scripts use only the names.
     host.add_enum("MoveCollCheck");
     enumeration(host, {"MCC_HALT_CONTINUE", "MCC_IGNORE_CONTINUE", "MCC_HALT_DONE"}, 0);
+    for (std::size_t i = 0; i < std::size(collision_modes); ++i) host.add_constant(collision_modes[i].first, static_cast<std::int32_t>(i));
     // GetObjectType's values, this host's own: scripts compare them only by name.
     enumeration(host, {"TYPE_OBJECT", "TYPE_HOUSE", "TYPE_OPEN_HOUSE", "TYPE_VEHICLE", "TYPE_PERSON"}, 1);
     // What GetMissionState and the action callbacks return, with the values the first probe run
@@ -3494,6 +3503,33 @@ void Session::State::register_host() {
         apply_force(world, entity, point_of(call.arguments[1]), point_of(call.arguments[2]));
         return {};
     });
+    // Settings of a body (rigid.hpp), for objects, persons and vehicles alike. Mission 14 gives
+    // its waggons a friction of 9,000,000 before they may slide, missions 14 and 15 set a response
+    // by forces on what they then move into others, and mission 11 on its plane.
+    const auto settled_at = [this](const HostCall& call) {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+        if (const std::optional<std::string> refusal = settings_refusal(world, entity)) throw HostError(*refusal);
+        return entity;
+    };
+    add("void GameObject::SetPhysicsFriction(float)", [this, settled_at](HostCall& call) -> Value {
+        set_friction(world, settled_at(call), static_cast<float>(call.real(0)));
+        return {};
+    });
+    add("void GameObject::SetCollisionResponseByForces(float)", [this, settled_at](HostCall& call) -> Value {
+        set_response(world, settled_at(call), static_cast<float>(call.real(0)));
+        return {};
+    });
+    // PHYSIC_COLLISION_NOEXTERNALBODIES, NOINTERNALBODIES and NOTRACELINE fail: which bodies are
+    // external or internal to an object, and which trace lines exist, is not established (probe 28).
+    add("void GameObject::SetCollisionMode(int)", [this, settled_at](HostCall& call) -> Value {
+        const Entity entity = settled_at(call);
+        const std::int32_t value = call.integer(0);
+        if (value < 0 || value >= static_cast<std::int32_t>(std::size(collision_modes))) throw HostError(std::to_string(value) + " is no PHYSIC_COLLISION_ value");
+        const auto& [name, mode] = collision_modes[value];
+        if (!mode) throw HostError(std::string(name) + " is not implemented: what it leaves out is not established");
+        set_collision_mode(world, entity, *mode);
+        return {};
+    });
     // Presentation without a window, traced as the others are (below).
     add("void GameObject::StartParticleEffect()", [this](HostCall& call) -> Value {
         note(world, "present GameObject::StartParticleEffect() on " + label(world, placed_at(std::get<script::Object>(call.self).handle, "the object")));
@@ -4789,6 +4825,10 @@ std::string Session::capture() const {
             const std::array<float, 4>& turn = falling->rotation;
             out += falling->started ? "  falling turned " + bits(turn[0]) + " " + bits(turn[1]) + " " + bits(turn[2]) + " " + bits(turn[3]) + (falling->resting ? " resting\n" : "\n")
                                     : std::string("  falling from the next step\n");
+        }
+        if (const auto* settings = registry.try_get<BodySettings>(entity)) {
+            out += "  body friction " + (settings->friction ? bits(*settings->friction) : std::string("prototype")) + " response " + bits(settings->response) + " mode " +
+                   std::to_string(static_cast<int>(settings->mode)) + "\n";
         }
         if (cabin && std::ranges::any_of(cabin->hoses, [](const std::optional<Entity>& person) { return person.has_value(); })) {
             out += "  connectors";
