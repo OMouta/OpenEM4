@@ -167,7 +167,7 @@ add_library(openem4_audio STATIC src/audio/formats.cpp src/audio/player.cpp)
 target_link_libraries(openem4_audio PUBLIC openem4_content PRIVATE miniaudio)
 
 enable_testing()
-add_executable(openem4_tests tests/batch.cpp tests/camera.cpp tests/content.cpp tests/ecs.cpp tests/game.cpp tests/heap.cpp tests/jobs.cpp tests/loading.cpp tests/pick.cpp tests/rigid.cpp tests/runtime.cpp tests/script.cpp
+add_executable(openem4_tests tests/batch.cpp tests/camera.cpp tests/content.cpp tests/ecs.cpp tests/game.cpp tests/heap.cpp tests/jobs.cpp tests/loading.cpp tests/missions.cpp tests/pick.cpp tests/rigid.cpp tests/runtime.cpp tests/script.cpp
   tests/triangle.cpp tests/visibility.cpp)
 target_link_libraries(openem4_tests PRIVATE Catch2::Catch2WithMain openem4_content flecs entt)
 target_sources(openem4_tests PRIVATE tests/install.cpp)
