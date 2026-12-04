@@ -4032,6 +4032,7 @@ std::size_t Session::frame(std::chrono::nanoseconds elapsed, std::int64_t until_
     return ticks;
 }
 
+std::chrono::nanoseconds Session::owed() const { return state_->owed; }
 void Session::set_paused(bool paused) { state_->paused = paused; }
 bool Session::paused() const { return state_->paused; }
 
@@ -4050,6 +4051,14 @@ Entity Session::find_object(std::string_view name) const {
 World& Session::world() { return state_->world; }
 const std::vector<Load>& Session::loads() const { return state_->loads; }
 const std::vector<Command>& Session::commands() const { return state_->commands; }
+std::vector<std::pair<std::string, std::int32_t>> Session::offers() const {
+    std::vector<std::pair<std::string, std::int32_t>> offered;
+    for (const State::UnitFile& file : state_->units) {
+        const content::UnitOffer* offer = file.vehicle ? state_->offer_of(file.unit) : nullptr;
+        if (offer && !offer->hidden) offered.emplace_back(file.unit.id, offer->price);
+    }
+    return offered;
+}
 const std::map<std::string, std::size_t>& Session::executed() const { return state_->executed; }
 bool Session::failed() const { return state_->failed; }
 Outcome Session::outcome() const { return state_->outcome; }

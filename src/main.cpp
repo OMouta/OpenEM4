@@ -2,6 +2,7 @@
 #include "content/files.hpp"
 #include "game/session.hpp"
 #include "jobs/scheduler.hpp"
+#include "play.hpp"
 #include "script/syntax.hpp"
 #include "triangle.hpp"
 #include "viewer.hpp"
@@ -87,7 +88,24 @@ constexpr const char* usage =
     "      Without it, ticks run back to back. --workers runs route jobs on n threads, or with 0 on\n"
     "      the simulation's thread; by default one fewer than the processor's hardware threads.\n"
     "      Triggers test the shape of a person or vehicle, on a map with navigation; --triggers\n"
-    "      origin tests its origin instead. --digest prints the state capture's digest last.";
+    "      origin tests its origin instead. --digest prints the state capture's digest last.\n"
+    "  openem4 --play <map> --root <dir> [--root <dir>...] [--mission <logical>] [--speed <n>] [--workers <n>]\n"
+    "          [--yaw <degrees>] [--pitch <degrees>] [--target <x> <y> <z>] [--distance <units>] [--no-vsync]\n"
+    "          [--script <file> --for <seconds> [--frames <per second>] [--size <width> <height>] [--digest]]\n"
+    "      Play a map such as mod:Maps/m01.e4m in a window, with every command script and the\n"
+    "      mission, if given, loaded as --run loads them. Time runs at game speed --speed, 1 by\n"
+    "      default, from the first frame after the map has loaded. Left click selects a person or\n"
+    "      vehicle, a left drag those in its frame, and a right click on the ground orders the\n"
+    "      selection there with MoveTo. The panel pauses, sets the speed, and lists the commands of\n"
+    "      the first object selected and the units that can be called; after choosing one, left\n"
+    "      click its target. Middle drag orbits, right drag slides the view, the wheel zooms, and\n"
+    "      WASD or the arrow keys move. F1 shows the debug overlay. On exit, print every order given\n"
+    "      as the --run options that give it.\n"
+    "      --script plays without a window, giving the input the file lists at its simulated times\n"
+    "      (src/play.cpp describes its lines) while drawing --frames frames a second of pretended\n"
+    "      real time, 60 by default, at --size, 1280 by 800, until --for seconds or the mission's\n"
+    "      end. Then print what --run prints but the costs, the orders, and with --digest the\n"
+    "      state capture's digest.";
 
 // Prints each candidate as selected, found or missing. Returns 1 if none exists.
 int print_lookup(const std::vector<std::string_view>& args) {
@@ -451,6 +469,64 @@ ViewerOptions parse_viewer_options(const std::vector<std::string_view>& args) {
     }
     return options;
 }
+
+PlayOptions parse_play_options(const std::vector<std::string_view>& args) {
+    PlayOptions options;
+    options.map = args[1];
+    bool sized = false;
+    for (std::size_t i = 2; i < args.size(); ++i) {
+        const std::string_view name = args[i];
+        const auto text = [&]() -> std::string {
+            if (++i >= args.size()) throw std::runtime_error(std::string(name) + " needs a value\n" + usage);
+            return std::string(args[i]);
+        };
+        const auto number = [&] { return static_cast<float>(std::atof(text().c_str())); };
+        if (name == "--root") {
+            options.roots.emplace_back(text());
+        } else if (name == "--mission") {
+            options.mission = text();
+        } else if (name == "--speed") {
+            options.speed = std::atoi(text().c_str());
+        } else if (name == "--workers") {
+            const long long workers = std::atoll(text().c_str());
+            if (workers < 1 || workers > 256) throw std::runtime_error("--workers takes 1 to 256\n" + std::string(usage));
+            options.workers = static_cast<std::size_t>(workers);
+        } else if (name == "--yaw") {
+            options.yaw = number();
+        } else if (name == "--pitch") {
+            options.pitch = number();
+        } else if (name == "--target") {
+            scene::Vec3 target;
+            for (float& axis : target) axis = number();
+            options.target = target;
+        } else if (name == "--distance") {
+            options.distance = number();
+        } else if (name == "--no-vsync") {
+            options.vsync = false;
+        } else if (name == "--script") {
+            options.script = text();
+        } else if (name == "--for") {
+            options.seconds = std::atof(text().c_str());
+        } else if (name == "--frames") {
+            options.frames = std::atof(text().c_str());
+            if (!(options.frames >= 1 && options.frames <= 1000)) throw std::runtime_error("--frames takes 1 to 1000 frames a second\n" + std::string(usage));
+        } else if (name == "--size") {
+            options.width = static_cast<std::uint32_t>(std::atoi(text().c_str()));
+            options.height = static_cast<std::uint32_t>(std::atoi(text().c_str()));
+            sized = true;
+        } else if (name == "--digest") {
+            options.digest = true;
+        } else {
+            throw std::runtime_error("Unknown argument " + std::string(name) + "\n" + usage);
+        }
+    }
+    const bool sane_size = options.width >= 16 && options.width <= 8192 && options.height >= 16 && options.height <= 8192;
+    const bool scripted = !options.script.empty();
+    if (options.roots.empty() || options.speed < 1 || !sane_size || scripted != (options.seconds > 0) || (!scripted && (sized || options.digest))) {
+        throw std::runtime_error(usage);
+    }
+    return options;
+}
 }
 
 int main(int argc, char** argv) {
@@ -466,6 +542,8 @@ int main(int argc, char** argv) {
             print_script(std::string(args[1]));
         } else if (args.size() >= 2 && args[0] == "--run") {
             return run_scenario(args);
+        } else if (args.size() >= 2 && args[0] == "--play") {
+            return play(parse_play_options(args));
         } else {
             view_scene(parse_viewer_options(args));
         }

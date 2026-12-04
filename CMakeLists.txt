@@ -83,7 +83,7 @@ foreach(shader triangle model sprite)
   endforeach()
 endforeach()
 
-add_executable(openem4 src/main.cpp src/gpu.cpp src/loader.cpp src/model_view.cpp src/overlay.cpp src/triangle.cpp src/viewer.cpp ${shader_outputs})
+add_executable(openem4 src/main.cpp src/gpu.cpp src/loader.cpp src/model_view.cpp src/overlay.cpp src/play.cpp src/triangle.cpp src/viewer.cpp ${shader_outputs})
 set_target_properties(openem4 PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${output_dir}")
 target_include_directories(openem4 PRIVATE src)
 target_link_libraries(openem4 PRIVATE SDL3::SDL3 openem4_content imgui)
