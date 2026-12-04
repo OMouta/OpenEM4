@@ -8,13 +8,15 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <vector>
 
 // The bodies Jolt Physics holds for one world's objects: a static body for each placed or created
-// object with a physics shape, a kinematic one for each person and vehicle. The simulation asks
-// them one question, how far a mover can go along its way before it meets another mover. Nothing
-// here is simulated: no body falls, turns or is pushed. T08 in plan/TASKS.md gives the evidence
-// for each choice marked here.
+// object with a physics shape, a kinematic one for each person and vehicle, and the map's ground.
+// The simulation asks them how far a mover can go along its way before it meets another mover.
+// An object's body can be made to fall: it is then dynamic, Jolt moves it at each step, and the
+// pairs of bodies that begin to touch are reported. T08 in plan/TASKS.md gives the evidence for
+// each choice marked here.
 namespace game {
 // Jolt's tolerances are tuned for metres; a map unit is about 1.6 cm (a placed person's stored
 // height is a median 110 units). 1/64 is a power of two, so converting between map units and Jolt's
@@ -22,10 +24,19 @@ namespace game {
 inline constexpr float metres_per_unit = 1.0f / 64;
 
 // A body's shape in model space and map units: boxes, or without any an upright cylinder standing
-// on the origin.
+// on the origin; and what its prototype gives it to fall with.
 struct BodyShape {
     std::vector<content::RouterBox> boxes;
     float radius = 0, height = 0;
+    content::PhysicsMaterial material;
+};
+
+// Where a falling body is: its origin in map units, its rotation as a quaternion (x, y, z, w), and
+// whether Jolt has put it to sleep, at rest.
+struct Pose {
+    Vec3 position{};
+    std::array<float, 4> rotation{0, 0, 0, 1};
+    bool resting = false;
 };
 
 // The direction a vehicle faces in x and y, a unit vector. Bodies are upright: a vehicle's turns
@@ -54,10 +65,23 @@ public:
     // facing. Returns the body's identifier. Throws std::runtime_error when Jolt has no room.
     std::uint32_t add(std::uint64_t entity, std::uint32_t shape, bool mover, Vec3 position, const std::array<float, 9>& rotation, Facing facing);
     void remove(std::uint32_t body);
+    // Puts a body at a position, a static or kinematic one turned to facing. A falling body keeps
+    // its rotation and speed.
     void move(std::uint32_t body, Vec3 position, Facing facing);
-    // Brings Jolt's broad phase up to date after bodies have moved; called once a tick. With no
-    // dynamic body nothing is integrated.
-    void step(float seconds);
+    // The map's ground as a static body that falling bodies land on; no sweep meets it. The grid
+    // must be square. Throws std::runtime_error otherwise or if Jolt refuses it.
+    void ground(const Heights& heights);
+    // Makes an object's static body of a shape fall: a dynamic body of that shape where it
+    // stands, for the same entity. Returns the new body's identifier; the old one is gone.
+    std::uint32_t fall(std::uint32_t body, std::uint32_t shape);
+    // Adds a force to a falling body at a point, both in map coordinates, for the next step only.
+    void push(std::uint32_t body, Vec3 point, Vec3 force);
+    Pose pose(std::uint32_t body) const;
+    // Brings Jolt's broad phase up to date after bodies have moved and moves the falling bodies;
+    // called once a tick. Returns the entities of each pair of bodies, one of them falling, that
+    // touch now and did not after the last step, the ground left out, in the order of their
+    // bodies' identifiers. A pair whose bodies both sleep still touches.
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> step(float seconds);
 
     // The movers whose shapes the shape of body, turned to facing, would meet if moved from where
     // it stands by way, a vector in map units: the entity of each and how far along way the shapes

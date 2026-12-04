@@ -5,6 +5,7 @@
 #include "content/terrain_rules.hpp"
 #include "content/units.hpp"
 #include "content/xml.hpp"
+#include "game/rigid.hpp"
 #include "game/walk.hpp"
 #include <algorithm>
 #include <bit>
@@ -55,12 +56,12 @@ enum MoveMode : std::int32_t { MOVE_ABORT, MOVE_HOUSE_TO_HOUSE, MOVE_HOUSE_TO_PO
 // Callbacks the engine evidently calls on a mission by name (inventory section 3). The world
 // calls the constructor, Start, OnTimer, OnTrigger, OnSquadVehicleArrived, OnSquadArrived,
 // OnMissionLeft, OnStartBurning, OnStopBurning, OnExplode, OnObjectFullburned,
-// OnCheckMoveCollision, OnPreAction, OnPostAction, OnAbortAction, Update, GetMissionState,
-// GetFailReason and GetFailComment; a trace lists the others a mission defines.
+// OnCheckMoveCollision, OnCollision, OnPreAction, OnPostAction, OnAbortAction, Update,
+// GetMissionState, GetFailReason and GetFailComment; a trace lists the others a mission defines.
 constexpr std::string_view mission_callbacks[]{
     "GetSuccessComment", "SerializeTo", "SerializeFrom", "OnPathFinished", "OnCameraTransitionFinished",
     "OnPostCommand", "OnCheckCommand", "OnPreCommand", "OnPhysicsEvent",
-    "GetRating", "OnHit", "OnCollision", "OnPersonInjured", "OnPersonKilled", "OnHalt", "OnRedirectVehicle",
+    "GetRating", "OnHit", "OnPersonInjured", "OnPersonKilled", "OnHalt", "OnRedirectVehicle",
     "OnActionTag", "OnCountDownEnded", "OnJumpToEntryPoint", "OnLoadSavegame", "OnUnitSelected", "OnVehicleBrowserOpened",
     "OnVehicleBrowserClicked", "OnHeliHasReachedFollowTarget", "OnDummyRifleShoot", "OnCheckSendToTarget",
     "OnClickedElement", "OnKey0", "OnKey8",
@@ -390,6 +391,7 @@ struct Session::State {
         std::shared_ptr<const std::vector<Door>> doors, connectors;
         std::optional<content::MoverClass> mover;
         std::vector<content::RouterBox> boxes, physics;
+        content::PhysicsMaterial physics_material;  // What its body falls with.
         // Its fire children, and the Material a person or vehicle feels heat by.
         std::vector<content::FireChild> fires;
         std::string material;
@@ -919,6 +921,7 @@ struct Session::State {
                 }
                 try {
                     read.physics = content::physics_boxes(file);
+                    read.physics_material = content::physics_material(file);
                 } catch (const content::Error& error) {
                     read.physics_error = error.what();
                 }
@@ -1066,7 +1069,7 @@ struct Session::State {
         // A file that cannot be read is told of once already, as giving no commands or class.
         if (!read.physics_error.empty() && read.error.empty() && !read.told_physics) note(world, "prototype " + logical + " gives no physics boxes: " + read.physics_error);
         read.told_physics = true;
-        if (!read.shape && !read.physics.empty()) read.shape = world.collision->shape({read.physics, 0, 0});
+        if (!read.shape && !read.physics.empty()) read.shape = world.collision->shape({read.physics, 0, 0, read.physics_material});
         if (read.shape || kind != Kind::vehicle) return read.shape;
         if (!vehicle_shape) vehicle_shape = world.collision->shape({{}, vehicle_agent.radius, vehicle_agent.height});
         return vehicle_shape;
@@ -1120,6 +1123,19 @@ struct Session::State {
                 note(world, "duplicate " + instance.name + " [load " + std::to_string(load + 1) + "]: " + commands[found->second].name + " [load " +
                                 std::to_string(commands[found->second].load + 1) + "] keeps the name");
             }
+        }
+    }
+
+    // OnCollision(GameObject*, GameObject*), as 8 installed missions define it, for each pair of
+    // objects that began to touch in this tick's physics step, one of them falling, in the order
+    // step_bodies gives, after OnCheckMoveCollision. Once a pair begins to touch, not while it
+    // touches; the falling object first; the ground is no object and is not told of (all chosen
+    // without evidence, probe 28).
+    void tell_collisions(const std::vector<std::pair<Entity, Entity>>& pairs) {
+        if (!mission || !loads[*mission].module->defines(mission_object, "OnCollision")) return;
+        for (const auto& [a, b] : pairs) {
+            if (!alive(world, a) || !alive(world, b)) continue;
+            callback(*mission, mission_object, "OnCollision", {handle_of(a), handle_of(b)}, label(world, a) + ", " + label(world, b));
         }
     }
 
@@ -1791,6 +1807,7 @@ void Session::State::build_navigation(const content::E4mMap& map, const std::vec
 
 void Session::State::build_collision(const std::vector<std::pair<Entity, const content::E4mObject*>>& placed) {
     world.collision = std::make_unique<Collision>();
+    world.collision->ground(world.navigation->heights);
     std::size_t objects = 0, movers = 0;
     for (const auto& [entity, object] : placed) {
         const Kind of = kind(entity);
@@ -3375,11 +3392,29 @@ void Session::State::register_host() {
         set_highlighted(world, placed_at(std::get<script::Object>(call.self).handle, "the object"), call.boolean(0));
         return {};
     });
-    // No object's physics is simulated (T08 item 2), so nothing can be set falling: mission 01's
-    // debris collapse needs rigid bodies, and what they hit (probe 28).
-    add("void GameObject::UnfreezePhysics()", [this](HostCall& call) -> Value {
-        throw HostError("UnfreezePhysics on " + label(world, placed_at(std::get<script::Object>(call.self).handle, "the object")) +
-                        " is not implemented: this world simulates no rigid bodies");
+    // Falling objects (rigid.hpp). Mission 01's collapse unfreezes two pieces of its church and
+    // pushes the barrel when one hits it. ApplyForce's first value names a body of the object's
+    // physics object, as mission 18 passes 3 and 13 for a person's ragdoll; an object's body here
+    // is one, 0. The form with a float is not registered.
+    const auto falling_at = [this](const HostCall& call) {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+        if (const std::optional<std::string> refusal = fall_refusal(world, entity)) throw HostError(*refusal);
+        return entity;
+    };
+    add("void GameObject::UnfreezePhysics()", [this, falling_at](HostCall& call) -> Value {
+        unfreeze(world, falling_at(call));
+        return {};
+    });
+    add("void GameObject::ApplyForce(int, Vector, Vector)", [this, falling_at](HostCall& call) -> Value {
+        const Entity entity = falling_at(call);
+        if (call.integer(0) != 0) throw HostError("body " + std::to_string(call.integer(0)) + " of " + label(world, entity) + ", which has one body, 0");
+        apply_force(world, entity, point_of(call.arguments[1]), point_of(call.arguments[2]));
+        return {};
+    });
+    // Presentation without a window, traced as the others are (below).
+    add("void GameObject::StartParticleEffect()", [this](HostCall& call) -> Value {
+        note(world, "present GameObject::StartParticleEffect() on " + label(world, placed_at(std::get<script::Object>(call.self).handle, "the object")));
+        return {};
     });
 
     // Pulling (World's pull). A person takes hold of an object that is no person or vehicle, as
@@ -3862,12 +3897,13 @@ void Session::State::tick() {
     std::erase_if(trigger_calls, [&](const auto& call) { return call.second.at_ms < world.now_ms - world.step_ms; });
     check_triggers(world, [this](const std::string& trigger, Entity entity) { on_trigger(trigger, entity); });
     advance(world);
-    // Jolt's broad phase catches up with the bodies that moved. No body is dynamic, so the step
-    // changes nothing a script can observe.
-    if (world.collision) world.collision->step(static_cast<float>(world.step_ms) / 1000);
+    // Jolt's broad phase catches up with the bodies that moved, and falling objects fall: the
+    // only place Jolt steps, so that it steps once a tick of 50 ms whatever the frames.
+    const std::vector<std::pair<Entity, Entity>> collisions = world.collision ? step_bodies(world) : std::vector<std::pair<Entity, Entity>>{};
     // A route job running in serial mode, on this thread, may have asked for an unload.
     checkpoint();
     ask_contacts();
+    tell_collisions(collisions);
     leave();
     tell_actions();
     const auto fire_start = std::chrono::steady_clock::now();
@@ -4165,6 +4201,11 @@ std::string Session::capture() const {
             for (const FireObject& object : fire->objects) write_fire(out, "  fire " + std::to_string(object.id), object);
         }
         if (const auto* heat = registry.try_get<Heat>(entity); heat && heat->energy != 0) out += "  heat energy " + bits(heat->energy) + "\n";
+        if (const auto* falling = registry.try_get<Falling>(entity)) {
+            const std::array<float, 4>& turn = falling->rotation;
+            out += falling->started ? "  falling turned " + bits(turn[0]) + " " + bits(turn[1]) + " " + bits(turn[2]) + " " + bits(turn[3]) + (falling->resting ? " resting\n" : "\n")
+                                    : std::string("  falling from the next step\n");
+        }
         if (cabin && std::ranges::any_of(cabin->hoses, [](const std::optional<Entity>& person) { return person.has_value(); })) {
             out += "  connectors";
             for (const std::optional<Entity>& person : cabin->hoses) out += person ? " " + spawn_of(*person) : std::string(" free");
@@ -4238,6 +4279,7 @@ std::string Session::capture() const {
                    (terrain < 0 ? std::string("none") : "'" + world.navigation->rules[static_cast<std::size_t>(terrain)].name + "'") + "\n";
         }
     }
+    for (const Force& force : world.forces) out += "force on " + spawn_of(force.entity) + " at " + bits(force.point) + " of " + bits(force.force) + "\n";
     for (const auto& [name, fire] : world.loose_fires) write_fire(out, "fire object " + std::to_string(fire.id) + " '" + name + "'", fire);
     for (std::size_t i = 0; i < world.triggers.size(); ++i) {
         out += "trigger " + std::to_string(i) + " '" + world.triggers[i].name + (world.triggers[i].active ? "' inside" : "' off inside");

@@ -40,4 +40,12 @@ std::vector<RouterBox> router_boxes(const E4pFile& prototype);
 // object collides with. None for a physics object that names another file, as persons' do. Throws
 // Error for a geom of another class or a missing number.
 std::vector<RouterBox> physics_boxes(const E4pFile& prototype);
+
+// What the geoms of a prototype's physics object give a body that falls: the sum of their mass,
+// and the friction and bounce of the first. Zero for a physics object that names another file or
+// has no geom, and for a number a geom lacks.
+struct PhysicsMaterial {
+    float mass = 0, friction = 0, bounce = 0;
+};
+PhysicsMaterial physics_material(const E4pFile& prototype);
 }

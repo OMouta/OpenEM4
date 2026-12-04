@@ -41,6 +41,7 @@ void touch(World& world, Entity entity) {
     if (const auto* pulled = registry.try_get<Pulled>(entity)) saved.pulled = *pulled;
     if (const auto* escape = registry.try_get<EscapePath>(entity)) saved.escape = *escape;
     if (const auto* path = registry.try_get<PathFollow>(entity)) saved.path = *path;
+    if (const auto* falling = registry.try_get<Falling>(entity)) saved.falling = *falling;
     world.journal->entities.emplace(entity, std::move(saved));
 }
 
@@ -666,6 +667,7 @@ void clear(World& world) {
     world.level = {};
     world.tell_actions = false;
     std::vector<ActionEvent>().swap(world.action_events);
+    std::vector<Force>().swap(world.forces);
     ++world.generation;
 }
 
@@ -2190,7 +2192,7 @@ void begin(World& world) {
     // No host function begins a callback from inside another: a command a script issues there
     // runs as part of the callback issuing it, under its journal. So journals do not nest.
     if (world.journal) throw std::logic_error("a callback began while another's changes were being recorded");
-    world.journal = Journal{.entities = {}, .timers = world.timers, .created = {}, .deleted = {}, .terrains = {}, .action_events = world.action_events.size(), .changes = 0};
+    world.journal = Journal{.entities = {}, .timers = world.timers, .created = {}, .deleted = {}, .terrains = {}, .action_events = world.action_events.size(), .forces = world.forces.size(), .changes = 0};
 }
 
 void commit(World& world) {
@@ -2247,6 +2249,8 @@ std::size_t rollback(World& world) {
         else registry.remove<EscapePath>(entity);
         if (saved.path) registry.emplace_or_replace<PathFollow>(entity, *saved.path);
         else registry.remove<PathFollow>(entity);
+        if (saved.falling) registry.emplace_or_replace<Falling>(entity, *saved.falling);
+        else registry.remove<Falling>(entity);
         // A body goes back with its object, as SetPosition or getting out moved it.
         if (world.collision && registry.all_of<Body>(entity)) carry(world, entity);
     }
@@ -2278,6 +2282,7 @@ std::size_t rollback(World& world) {
     if (journal.level) world.level = std::move(*journal.level);
     // What the callback set off is not heard of: actions it started, ended or removed are as before.
     world.action_events.resize(std::min(world.action_events.size(), journal.action_events));
+    world.forces.resize(std::min(world.forces.size(), journal.forces));
     return journal.changes;
 }
 }

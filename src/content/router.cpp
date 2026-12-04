@@ -163,4 +163,29 @@ std::vector<RouterBox> physics_boxes(const E4pFile& prototype) {
     }
     return boxes;
 }
+
+PhysicsMaterial physics_material(const E4pFile& prototype) {
+    const std::optional<Physics> physics = physics_of(prototype);
+    if (!physics) return {};
+    // Every installed geom has the three numbers; one a geom lacks counts as 0.
+    const auto value = [](const E4pElement& geom, std::string_view name) -> float {
+        if (const E4pValue* stored = geom.attribute(name)) {
+            if (const auto* integer = std::get_if<std::int32_t>(stored)) return static_cast<float>(*integer);
+            if (const auto* real = std::get_if<float>(stored)) return *real;
+        }
+        return 0;
+    };
+    PhysicsMaterial material;
+    bool first = true;
+    for (const E4pElement* body : physics->bodies) {
+        for (const E4pElement* geom : children_named(*body, "Geom")) {
+            material.mass += value(*geom, "mass");
+            if (!first) continue;
+            material.friction = value(*geom, "friction");
+            material.bounce = value(*geom, "bounce");
+            first = false;
+        }
+    }
+    return material;
+}
 }
