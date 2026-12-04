@@ -2167,6 +2167,63 @@ Chosen without evidence, each in a code comment:
 - Probe 41: where a fleeing person joins its path, at what speed, what happens to its actions, and a person without an escape path.
 - Here, not in the original: `OnAbortAction` for a move `ACTION_NEWLIST` replaces, and `OnPostAction` for an action `ACTION_REPLACEFIRST` replaces, are delivered at the next tick with the rest rather than inside the push (probes 9 and 14).
 
+**The campaign's other missions, headless, Windows.** Each mission of Data's `Specs/campaign.xml` now loads with its map and runs its constructor, its `Start` and then 60 simulated seconds of `Update` and `GetMissionState` with no orders, as far as the world answers its calls. Six run the whole minute with no failed call; seven more finish `Start` and stop later. A call that needs a system the world does not have still fails, and the table names the first. Sources: the installed scripts and maps, the prototypes they name, and the host API catalogue of inventory Appendix C. Revision `3e11522` with the working tree's changes, Windows 11, MSVC 19.52 x64; not run on macOS.
+
+Each row: `openem4 --run mod:Maps/<map>.e4m --root game/Data --mission mod:Scripts/Game/Mission/<script>.script --for 60`.
+
+| Mission | Map | Script | `Start` returns | 60 s with no failed call | First failed call, and why it stays |
+|---|---|---|---|---|---|
+| 1 | `m01` | `1` | yes | yes | Its `Collapse` timer, reached only with orders, fails at `UnfreezePhysics` (item 1) |
+| 2 | `m02` | `2` | yes | yes | |
+| 3 | `m03` | `3` | yes | yes | |
+| 4 | `m04` | `4` | yes | yes | |
+| 5 | `m05` | `5` | no | no | `Vehicle::PushActionUsePath`: trains driving paths with their waggons |
+| 6 | `m06` | `6` | no | no | `Person::SetShootFrequency`: the gangsters' AI |
+| 7 | `m07` | `7` | no | no | `FireObject::SetActive` on the null `GetFireChild("explosion")` of `tanker1`: its prototype's `Explosion` (an emitter and a wreck) is no fire child here, and what the original returns is not established |
+| 8 | `m08` | `8` | yes | no | At 1.000, `OnTimer` does not parse: the installed `v.!IsCivilCar()` |
+| 9 | `m09` | `9` | no | no | `Start` does not parse: the installed `(OpenHouse*)obj);` |
+| 10 | `m10` | `10` | yes | no | At 2.000, `GameObject::HasParticleEffectEnded`: particle effects |
+| 11 | `m11` | `11` | no | no | `GameObject::SetCollisionResponseByForces`: rigid bodies |
+| 12 | `m12` | `12` | yes | no | At 1.700, `Person::IsResorting`: the gangsters' AI |
+| 13 | `m13` | `13` | yes | yes | |
+| 14 | `m14` | `14` | no | no | `GameObject::SetPhysicsFriction`: rigid bodies |
+| 15 | `m15` | `15` | no | no | `Vehicle::SetCollisionResponseByForces`: rigid bodies |
+| 16 | `m16` | `16` | yes | yes | Its own checks log `M16: Gapers in forest not found!` and `Camp trees for hint not found!`: the map file holds the name `GaperForest`, but no object the map reader gives has it |
+| 17 | `m17` | `17` | no | no | `GameObject::SetObjectPath` on `Ice02`, an object: only persons and vehicles follow paths |
+| 18 | `m18` | `18` | no | no | `Person::SetShootAtPsychologist`: the gangsters' AI |
+| 19 | `m19` | `19` | yes | no | At 1.000, `Person::PushActionInterruptAnim`: an animation action the world lacks |
+| 20 | `m20` | `20` | no | no | `GameObject::PushActionNOP`: an action the world lacks |
+| Tutorial | `tutorial` | `tutorial` | no | no | `Vehicle::AddSquad`: the transport aid carries its squad with no seat for it |
+| d01 | `d01` | `d01` | no | no | `Person::SetEquipment(EQUIP_DUMMYRIFLE)`: no dummy rifle; the file also holds a declaration that does not load and an `OnTrigger` that does not parse |
+| d02 | `d02` | `d02` | yes | no | At 60.000, `Person::IsResorting`: the gangsters' AI |
+| d03 | `d03` | `d03` | yes | no | At 0.700, `OpenHouse::GetChildID`: an open house's parts and doors |
+
+Registered, 123 signatures; inventory section 9 lists them. In order of how many missions each unblocked:
+
+- Wrappers and names. `OpenHouse(Actor*)`, with `OpenHouse` now a `GameObject`; `HasNamePrefix`, `GetName`, and `HasName` now for virtual objects, paths and triggers as well as objects (mission 8 asks a virtual object); `Path(Actor*)` and `Path::IsValid`; `VehicleList(const char*)`; `OpenHouseList` with `GetNumOpenHouses` and `GetOpenHouse`; `Game::GetActors(int)` and `ActorList(int)`, which list virtual objects and paths in the map's order and then objects of the type in spawn order; `Game::GetGameObjects(int)` with `TYPE_PERSON` or `ACTOR_PERSON`.
+- Objects. `SetFlag` and `ClearFlag`: where the flag's bit is established it changes, otherwise it is kept for `IsFlagSet` alone (probe 32). `EnableCommand`; `SetObjectPath` for persons and vehicles; `SetPosition(GameObject*)`; `ClearActions`; `SetCommandable`; `Person::SetEnteredHouseID`, `SetLife`, `SetHealth` and `IsEngineer`; `Vehicle::SetSmoking`, `IsSmoking` and `SetSmokeLevelDuration`. `SetRotation(GameObject*)` now copies the facing the map placed an object with, where before it failed for an object that had not turned (missions 10 and 13).
+- The level. `Game::GetTime(int&, int&, int&)` from the map's time of day, `Game::GetTime()`, `SetTimeSpeed`; fog, storm, snow and flash intensities and visibility; `Mission::SetCounter` and `IncCounter`; `RemoveObjective`; `StartCountDown`, whose end calls `OnCountDownEnded` after the tick's timers; `Math::rand` and `RANDMAX`. All are in the capture and undone with a failed callback.
+- Queries. `Game::CollectObstaclesOnTrigger` (by `in_trigger`) and `CollectObstaclesOnVirtualObject` (by `covers`), objects outside vehicles in spawn order; `GetNumInjuredPersonNotOnTransport`.
+- Text. `GetGameString` gives the string's name, as no language file is read; `snprintf`; `System::Log` takes printf arguments, replacing the one-string form; `System::Print`; `System::Error` is traced and the script goes on.
+- Objectives. `SetObjectiveAccomplished` on an objective never added is traced and changes nothing: mission 3 calls it on every tick until someone is hurt, before it adds the objective, so the original cannot fail there. The authored test that failed a callback through it now fails through a second `AddObjective`.
+- Traced only, as mission 01's presentation: particle strength and stop, special and head lights, animations, 3D samples (numbered), their volume, position and stop, the soundtrack with a volume, the helicopter's sound (0), the countdown's and fog's colours, multiple selection, the navigator's counter, the camera's freedom and map bounds, and 37 `ScriptInterface` calls of the tutorial and HUD, whose 8 questions answer that nothing is open or selected.
+- The runtime passes a row of an array of objects to a pointer parameter (mission 6) and converts an object assigned to a variable of another class through its constructor (mission 14).
+
+Left failing on purpose: the gangsters' AI setters and questions, rigid-body settings, trains on paths, `PushActionNOP` and `PushActionInterruptAnim`, objects following paths, the dummy rifle, a vehicle's squad outside its seats, open house parts, particle effects, and `UnfreezePhysics`, `ApplyForce`, `OnCollision` and `StartParticleEffect`.
+
+Tests, authored: one mission and one order on a yard with a trigger, a virtual object, two paths, a van and an open house, covering the lists by type, names, collects, counters, objectives never added, `Math::rand`, `snprintf`, game strings, flags, commands, house IDs, life and health, smoke, the day clock and its speed, weather, the countdown and its callback, `System::Error`, presentation, the runtime's array and assignment, and an order that changes the level and objects and fails, undone to the capture. Installed content: each campaign mission but 1 run for 60 s, its `Start` and first failed call checked as the table gives them. The construction count of Data's mission objects goes from 20 of 25 to 25 of 25, and 24 of 25 files load without error (d01's does not).
+
+`ctest --preset native` passes 226 of 249 cases with 23 skipped and 25,198 assertions without the game; with `OPENEM4_GAME_DATA` and `OPENEM4_LA_MOD` set, 248 of 249 pass with 32,722 assertions, the one skipped needing symbolic links. The installed missions case takes about 100 s.
+
+Digests, unframed on the default workers, against a build of `3e11522`: of the 29 scenarios recorded under T07 and T08 (19 with Data alone, 10 with LA Mod), 28 keep their digests and capture sizes. `m15 medical handoff` goes from `d7daa00a5bb93187` (333,431 bytes) to `1b6d910de9009615` (333,447 bytes): mission 15's `Start` now runs past `Game::GetActors(int)`, logs its two window paths, sets three of `castle_west`'s fire objects to 3,500 and stops at `Vehicle::SetCollisionResponseByForces`, which undoes the three. The rest of its trace is the same; the captures were not compared line by line.
+
+Chosen without evidence, each in a code comment:
+
+- Probe 42 (new): the day clock running at 1 until a script sets it, and `Game::GetTime()` as simulated seconds; the counters a script sets and adds to; `System::Error` going on; game strings as their names; life and health set to none killing or injuring, and a dead person left; a house ID, commandability and smoke kept and read by nothing else; lists by type in that order; a virtual object's position at the middle of its box; the collect calls replacing the list and answering whether it holds any, and every kind without types; the injured count's argument unread; `Math::rand` as Microsoft's C runtime, seeded 1 at each load.
+- Probe 39: `SetObjectiveAccomplished` and `RemoveObjective` on an objective never added change nothing.
+- Probe 38: `GetGameObjects(int)` taking `TYPE_PERSON` and `ACTOR_PERSON` alike.
+- Probe 32: flags whose bit is not established kept for `IsFlagSet`.
+
 The T09 checkbox stays open: the mission's event order and score are not compared with the original's, and its collapse needs rigid bodies.
 
 - [ ] Connect mission triggers, objectives, budgets, timers, scoring, success/failure and transitions. Complete a reference mission and deliberately fail it. Compare event order and final score.
