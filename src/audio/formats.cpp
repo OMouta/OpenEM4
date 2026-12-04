@@ -3,7 +3,8 @@
 #include "content/error.hpp"
 #include "content/xml.hpp"
 #include <algorithm>
-#include <charconv>
+#include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <new>
 #include <string_view>
@@ -36,9 +37,11 @@ void* reallocate(void* memory, std::size_t size, void* user) {
 float number(const content::XmlElement& element, std::string_view name) {
     const std::string* text = element.attribute(name);
     if (!text) throw content::Error("<" + element.name + "> has no " + std::string(name));
-    float value = 0;
-    const auto [end, error] = std::from_chars(text->data(), text->data() + text->size(), value);
-    if (error != std::errc() || end != text->data() + text->size()) throw content::Error(std::string(name) + " '" + *text + "' is not a number");
+    // std::from_chars for float is missing from Apple's libc++. strtof reads the C locale's
+    // decimal point; the program never sets another locale.
+    char* end = nullptr;
+    const float value = std::strtof(text->c_str(), &end);
+    if (text->empty() || end != text->c_str() + text->size() || !std::isfinite(value)) throw content::Error(std::string(name) + " '" + *text + "' is not a number");
     return value;
 }
 
