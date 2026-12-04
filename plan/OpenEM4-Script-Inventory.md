@@ -669,6 +669,56 @@ Run once in full. An earlier run gave the same lines for its first 9 s and then 
 
 **Not reached by this run.** Probes 1, 3, 4, 13, 18 to 21, 24, 26, 28, 29, 31 and 32, Probes B and C, and everything listed as not tested above: pause, clicks and selection, save and load, the editor comparisons, hoses, towing, carrying, and called units with their seats and budgets.
 
+### Second probe run
+
+Authored 4 December 2026, not yet run. `tools/probe/install.ps1` (run 2, its default) writes the mod `OpenEM4 Probe` as Data's campaign with two missions replaced:
+
+- `MISSION01` (order 0) runs `probe2a.script` on m01. It drives itself for 135 s and ends in success.
+- `MISSION02` (order 1) runs `probe2b.script` on m07, mission 7's map. It drives itself for 10 s and fails on purpose.
+
+`install.ps1 -Run 1` installs the first run's `probe.script` as before. Both missions follow the first run's pattern: a 0.5 s timer runs one step per firing, a 50 ms timer samples positions, and every line starts `PRB <probe>` with the `Update` count as its time. Every call is one the first run showed to work in the original or one an installed script makes the same way. Each call OpenEM4 lacks has a step of its own, since OpenEM4 undoes a failed callback.
+
+**Owner's steps** (about 6 minutes):
+
+1. `pwsh tools/probe/install.ps1 -Game "<game folder>"`, then start the game and load the mod `OpenEM4 Probe`.
+2. Start a new campaign. Mission 1 runs by itself for 2 min 15 s and ends in success. Do not click on the map. If an error dialog opens, click Ignore.
+3. Click through the result screens and start the next mission. It loads mission 7's map, runs by itself for about 11 s and fails on purpose. If a dialog opens near its end, click Ignore (or OK).
+4. Quit the game and send `logfile.txt` from the game's folder.
+
+**Comparing.** `pwsh tools/probe/prb.ps1 -Log <logfile.txt>` writes `probe2a.orig.prb` and `probe2b.orig.prb` beside the log, one per mission, with `ERR <message>` for each script error. `git diff --no-index tools/probe/probe2a.prb <folder>/probe2a.orig.prb` then shows every line where OpenEM4's prediction differs. `prb.ps1 -Predict -Exe <openem4> -Data <Data>` regenerates the predictions; `probe2a.origin.prb` holds the P17 lines under `--triggers origin`.
+
+**Sorting.** Probes 17 to 46 fall in three groups:
+
+- (a) Timers alone on mission 01's map and objects: 22 (in part), 28, 37 to 39, 41 and 46.
+- (b) Player orders the scripts can give themselves: 17, 33, 34 and 40, through `Game::ExecuteCommand` of Data's commands, `PushAction*` and `SetPosition` steps instead of driving.
+- (c) An editor, an authored map, prototypes or materials, called units with seats, the player's clicks, or sound recorded by loopback: everything else.
+
+**Per probe.** "A" and "B" name the mission; the tag is what the lines start with.
+
+| Probe | This run | Still needs |
+|---|---|---|
+| 17 | A, `P17`: a firefighter set 5 units further each step across `move_plank`'s west edge at y 1050, a civil car and an RTW 10 units each step across `target_church` in the east lane, with `OnTrigger`'s position; A, `P38`: a hidden car and person set inside. Shape rule in `probe2a.prb`, origin rule in `probe2a.origin.prb`. | Flat map with a square trigger, shallow angle, corner, kinds saved in the editor, slope, raised trigger, `DeactivateTrigger` while inside, squad kinds. |
+| 18 to 21 | Not scripted. | Authored junctions and the editor's router tests (18), terrain areas (19), m13's bridges and the freeplay street (20), the editor's path byte and placed path vehicles (21). |
+| 22 | A, `P46 actors`: names, order and `GetType` of `GetActors(ACTOR_PATH)` and `ActorList(ACTOR_VIRTUAL)`, then `GetID` and `GetPosition` of each in steps of their own. | One name shared by a virtual object, a person and a path, on an authored map. |
+| 23 to 26 | Not scripted. | Closed areas and gates (23), the editor's physics view and router boxes (24), authored walls, slopes and pens (25), yards and fences (26). |
+| 27 | Not scripted. The first run never got a probe mover into `OnCheckMoveCollision`. | Flat authored map with one street. |
+| 28 | A, `P28`: mission 01's collapse at 3 s with `UnfreezePhysics` on both `Debris`, every `OnCollision` (null arguments as -1, repeats kept), both debris and the `Barrel` every 50 ms; the barrel pushed with mission 01's `ApplyForce` at 18 s if no debris hit it, then raised 500 units and unfrozen at 35 s; `IsPhysicsFreezed` before and after. The heap is not lit by the script, so whether it catches from the barrel shows. | Editor saves of the physics switches, a flat map, a crate onto a frozen barrel. |
+| 29 to 32 | Not scripted. | A tow truck, stretcher team and ladder (29), seats, which created vehicles lack (30), called units and clicks (31), editor flag and equipment saves and a called RW with tools (32). |
+| 33 | A, `P33`: an injured civilian at life 30 left to die; one treated by a doctor (`Heal` through `ExecuteCommand`) who is ordered away half-way; one lifted by a paramedic team during treatment. | m15 with mission 15's life, drain and gain. |
+| 34 | A, `P34`: an arrest whose officer is ordered away a tick after its first `OnPreAction`; an arrested person walked about, then its officer deleted; the lift of probe 33. | m03's `dealer1`, an STW to load into, an RTW with seats. |
+| 35, 36 | Not scripted. | Authored materials, prototypes and a flat map. |
+| 37 | A, `P37`: `Explode` with `OnExplode` returning false; `SetEnergy(0)` and above the maximum; `Injure(ENERGY, 250.0f)`, `(UNKNOWN, true)` and `(UNKNOWN, false)`. B, `P37`: `GetNumFireChilds` and each child of `tanker1` and `tanker3`, mission 7's `GetFireChild("explosion").SetActive(false)` on both, and last `GetMaxMaterialTemperature` on that child. | The authored prototype and fire objects, `SetResistance`, counters with houses burning, a fire child on a turning vehicle. |
+| 38 | A, `P38`: `GetGameObjects(TYPE_PERSON)` against `ACTOR_PERSON`; `SetRotation` with nine values and from the barrel, each followed by `GetRotation`; a person 500 units up, then `UpdatePlacement`; `FindFreePosition` at 10, 100 and 1,000 beside a car; `Hide`. | Editor equipment saves, selection and clicks, `PutInBase`, `PickUp` and `Drop`. |
+| 39 | A, `P39`: callback order over 8 ticks with a timer and an order due (`P39 ord`); what runs after `MISSION_SUCCEEDED` (A) and `MISSION_FAILED` (B), the comments and `MissionScoring`; `ACTION_SKIP` from `OnPreAction` and `OnAbortAction`; the 18 installed counter names at load and after injuries; objective rules; default logic; map persons' `IsIdle`; `ExistsFreeVehicle`; `GetFirefighters`; `VehicleList` with two types; orders during a cutscene; rain at load; area lights. | Pause (the player's), persons in vehicles (seats), a coroner. |
+| 40 | A, `P40`: `Pull` on the Plank through `ExecuteCommand` from 400, 150 and 50 units; the second puller ordered away; the first walked off after; the Plank deleted during the third pull; `PushActionPull` on a car and on a person; `PushActionStopPulling` with nothing pulled; `Injured`'s `OF_BLOCKED`. | An object another person pulls. |
+| 41 | A, `P41`: `worker01` fleeing 3 s after the collapse as mission 01 has it; `worker02` with a queued move and wait, on `run_worker02`; one 1,000 units from the path; one without an escape path; one at the path's start whose fleeing is switched off half-way; `run_worker01` kept with `SetOnFinishDeleteObject(false)`. | Nothing in scope. |
+| 42 to 45 | Not scripted. | Authored soundtracks and sounds recorded by loopback. |
+| 46 | A and B, `P46`: `GetTime` both ways every 0.5 s through `SetTimeSpeed(0)`, `(60)` and `(1)`; `Math::rand` at two loads; counters a script sets; countdowns of 5, again half-way, and 0; `System::Error` (B); `GetGameString`; `SetLife` and `SetHealth`; `SetEnteredHouseID(7)`; `SetCommandable(false)`; smoke at durations 1 and 100 until the mission ends, about 2 minutes; the collect calls; `GetNumInjuredPersonNotOnTransport()`. | A restart (the player's); the `(true)` and `(false)` forms, which no installed script uses; injured persons carried and in an RTW. |
+
+**What the predictions already show.** OpenEM4 fails these calls, so the original's lines at the same places decide them: `IsPhysicsFreezed`, `Vehicle::GetRotation`, `GetNumInjuredPersonNotOnTransport()` without its bool, `Injure` with an amount, `SetEnergy` above the maximum, `IsFlagSet(OF_PULLABLE)`, `PushActionPull` on a person or vehicle, `ExistsFreeVehicle` with other values than 0, 0, `GetCounter` on an unknown name, a second `AddObjective` of one name, `GetID` and `GetPosition` of virtual and path actors, and anything on a null fire child. `tanker1` and `tanker3` have no fire children in OpenEM4. One prediction contradicts the first run: OpenEM4 gives `GetType` 64 for the path actors and 256 for the virtual ones, where the first run logged 256 for `run_worker01` and 64 for `traffic_1_1`.
+
+**Risks.** A script error may open a dialog or, as once in the first run, close the game. The steps that can fail in the original are those above, kept in steps of their own. Mission B calls `System::Error` at 8 s and the null fire child at 9 s, last, so a closed game loses only its end lines. Whether `MISSION02` loads m07 from Data through `mod:` and plays after mission A's success is not established.
+
 ## 9. Headless scenarios and host coverage
 
 T06 items 4 and 5. `openem4 --run` runs scripts on the world in `src/game` and prints its trace, then each host function run with its count; T06 in [the task list](TASKS.md) describes the world. Each scenario below loads every command file of its roots, as the trace in section 6 shows the original did. "Named, unregistered" lists the engine functions of section 4's catalogue that the files whose callbacks ran name and this host does not register; the base class constructors are left out.
