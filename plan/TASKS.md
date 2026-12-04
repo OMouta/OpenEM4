@@ -2204,8 +2204,8 @@ Each row: `openem4 --run mod:Maps/<map>.e4m --root game/Data --mission mod:Scrip
 | 5 | `m05` | `5` | no | no | `Vehicle::PushActionUsePath`: trains driving paths with their waggons |
 | 6 | `m06` | `6` | no | no | `Person::SetShootFrequency`: the gangsters' AI |
 | 7 | `m07` | `7` | no | no | `FireObject::SetActive` on the null `GetFireChild("explosion")` of `tanker1`: its prototype's `Explosion` (an emitter and a wreck) is no fire child here, and what the original returns is not established |
-| 8 | `m08` | `8` | yes | no | At 1.000, `OnTimer` does not parse: the installed `v.!IsCivilCar()` |
-| 9 | `m09` | `9` | no | no | `Start` does not parse: the installed `(OpenHouse*)obj);` |
+| 8 | `m08` | `8` | yes | no | At 1.000, `Audio::PlaySample3D` with two arguments, where the sound stream registers three |
+| 9 | `m09` | `9` | yes | yes | Its own checks log `M09: Couldn't find window` and `Couldn't find broken window`: the map file holds neither name |
 | 10 | `m10` | `10` | yes | no | At 2.000, `GameObject::HasParticleEffectEnded`: particle effects |
 | 11 | `m11` | `11` | no | no | `GameObject::SetCollisionResponseByForces`: rigid bodies |
 | 12 | `m12` | `12` | yes | no | At 1.700, `Person::IsResorting`: the gangsters' AI |
@@ -2218,7 +2218,7 @@ Each row: `openem4 --run mod:Maps/<map>.e4m --root game/Data --mission mod:Scrip
 | 19 | `m19` | `19` | yes | no | At 1.000, `Person::PushActionInterruptAnim`: an animation action the world lacks |
 | 20 | `m20` | `20` | no | no | `GameObject::PushActionNOP`: an action the world lacks |
 | Tutorial | `tutorial` | `tutorial` | no | no | `Vehicle::AddSquad`: the transport aid carries its squad with no seat for it |
-| d01 | `d01` | `d01` | no | no | `Person::SetEquipment(EQUIP_DUMMYRIFLE)`: no dummy rifle; the file also holds a declaration that does not load and an `OnTrigger` that does not parse |
+| d01 | `d01` | `d01` | no | no | `Person::SetDisableGangsterSymbol(bool)`: the gangsters' symbols |
 | d02 | `d02` | `d02` | yes | no | At 60.000, `Person::IsResorting`: the gangsters' AI |
 | d03 | `d03` | `d03` | yes | no | At 0.700, `OpenHouse::GetChildID`: an open house's parts and doors |
 
@@ -2249,6 +2249,29 @@ Chosen without evidence, each in a code comment:
 - Probe 32: flags whose bit is not established kept for `IsFlagSet`.
 
 The T09 checkbox stays open: the mission's event order and score are not compared with the original's, and where its debris land is not established (probe 28).
+
+**The script front end for missions 8, 9 and d01, headless, Windows.** Three installed mission files held text the front end refused, and the original runs those missions. Each is now read in the one form the file writes, and the same mistake anywhere else still fails as before. Sources: the installed scripts, inventory sections 2 and 7, and Data's prototypes; the first probe run did not test syntax errors (probe 11). Revision `0159aa5` with this block's commits, Windows 11, MSVC 19.50 x64; not run on macOS.
+
+- Mission 8's `OnTimer`: `v.!IsCivilCar()` reads as `!v.IsCivilCar()`. A `!` right after `.` or `->` and before a name negates the rest of that postfix chain.
+- Mission 9's `Start`: `mHotel = (OpenHouse*)obj);` reads without its last `)`. A `)` is skipped only where it stands directly before the `;` that ends an expression statement; one too many in a condition, as in LA's, BH's, MT's and SC's commands, still costs the body.
+- Mission d01's `OnTrigger`: `const char NAME_TRIGGER_HALFWAY:` inside the switch reads as the declaration it spells, with `:` for `;`, and not as a label. It follows a `break`, so the block after it is never reached and a trigger named `halfway` matches no case: `mHalfPassed` stays false and hint 9 can show. A label would not match either, since the name it gives is a `char`.
+- Mission d01's global `const char NAME_TRIGGER_HALFWAY = "halfway";`: a `char` initialized from a string literal holds the string, as `const char NAME[]` would. Nothing that runs reads it.
+- Mission 9's `reinterpret_cast<char*>(Data_->Parameters[4].pValue)`: a `char*` may hold a pointer to one `char` the host lends, and `*activate = (char)1` writes it. A pointer to anything else is refused as before. No action the world has passes that parameter, so nothing lends it yet.
+- `EQUIP_DUMMYRIFLE` names a tool, the dummy rifle (Data's `Prototypes/Objects/Equipment/dummyrifle.e4p`, beside `rifle.e4p`), as `EQUIP_PISTOL` and `EQUIP_RIFLE` do: `SetEquipment` takes it, `GetEquipment` gives it back, and no vehicle or object hands it out. The capture writes it as tool 11.
+
+Each row: `openem4 --run mod:Maps/<map>.e4m --root game/Data --mission mod:Scripts/Game/Mission/<script>.script --for 60`. Mission 8 returns from `Start` and stops at 1.000 in `OnTimer` on `Audio::PlaySample3D` called with two arguments. Mission 9 returns from `Start` and runs the minute with no failed call. d01 sets its gunners' dummy rifles and stops in `Start` on `Person::SetDisableGangsterSymbol(bool)`. Both stops belong to other work (sound; the gangsters) and are left failing.
+
+Over all 631 installed scripts, `--parse-script` prints the same as the starting revision except for those three bodies, which now parse: 18 bodies do not parse, from 21. Data's row of T06 item 3's table goes to 1,146 functions and 2 bodies (2 files), and Data's 24 rewrites to 726 functions and 1 body. Data's 25 mission files all load without error, from 24.
+
+Tests: an authored parse of the three forms and of four near misses that still fail (`v.!(x)`, `if (a) && b)`, `return x);`, `const char B:` outside a switch); an authored run of a negated method call, a `)` too many, the switch with its declaration called with both names, the `char` global, and a `char` written through a lent `ActionCallback` parameter, with a `float` behind the same cast refused. Installed content: the counts above, and the three missions' rows of the campaign case.
+
+`ctest --preset native` passes 250 of 277 cases with 27 skipped and 25,685 assertions without the game; with `OPENEM4_GAME_DATA` and `OPENEM4_LA_MOD` set, 276 of 277 pass with 33,530 assertions, the one skipped needing symbolic links. Three of five runs without the game failed while other builds loaded the machine, one with a crash in `openem4_tests` and two with `A fire spreads along a row of materials ...` giving another capture on 1 and 2 workers; that case passed five times alone and the suite passed on the other two runs. It touches no code of this block and was not investigated.
+
+Digests: no recorded scenario loads missions 8, 9 or d01, and no other script parses differently, so none should change. `Data freeplay rescue`, the scenario that exercises equipment, gives `a2201cee98dba084` of 876,207 bytes, unframed on the default workers, with this block's changes and without them at `0159aa5`; it differs from the `1474cefb935411a4` of 876,197 bytes recorded under T08 item 4 from before this block. The other scenarios were not rerun.
+
+Chosen without evidence, each in a code comment, as probe 47 (new) in inventory section 8: the four readings above, and the `char` global holding its string.
+
+Open: what the original does with each of the four (probe 47); which action passes mission 9's `char*` parameter, and what it does with the byte written.
 
 **Item 3, Windows: mission 01 played with the mouse.** `openem4 --play <map> --root <dir> [--mission <script>]` opens a window on the map and runs the session inside the frame loop: 50 ms ticks at game speed 1, 2 or 4, with pause, drawn at whatever rate the display gives. Persons and vehicles are drawn where the world has them, between the last two ticks. Objects the world creates, such as called units, load as they appear; deleted and hidden objects and those inside a vehicle are not drawn. Left click selects a person or vehicle, a left drag selects those whose origins fall in its frame, and a right click on the ground orders the selection there with the installed `MoveTo`. A stopgap panel in the Dear ImGui overlay shows the time and money, pause and speed, the selection, the first selected object's commands and the units the map offers; a command or unit chosen there takes the next left click as its target. The outcome shows when the mission ends. Every order is given at the next tick boundary through the session calls `--run` makes, logged as the `--run` option that gives it and printed on exit after `replay:`. Sources: the session's interface and the viewer; nothing of the original's input handling.
 
