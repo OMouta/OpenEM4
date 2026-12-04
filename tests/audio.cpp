@@ -102,6 +102,56 @@ constexpr std::string_view soundtracks_text = R"(<soundtracks>
 </soundtracks>
 )";
 
+// The layout of Data's Specs/audiocommands.xml and Specs/audioscreams.xml, which are UTF-16.
+constexpr std::string_view answers_text = R"(<xml>
+	<command name="Walk" comment="Aktion für die Tests">
+		<sample file="yes01.wav"/>
+		<sample file="yes02.wav"/>
+	</command>
+	<command name="Select" comment="">
+		<sample file="here.wav"/>
+	</command>
+	<command name="Spawn" comment=""><sample file="sent.wav"/></command>
+	<command name="VehicleArrived" comment=""><sample file="arrived.wav"/></command>
+</xml>
+)";
+constexpr std::string_view screams_text = R"(<xml>
+	<reason name="injured"><sample file="injured01.wav"/></reason>
+	<reason name="death"><sample file="death01.wav"/></reason>
+	<reason name="treated"><sample file="treated01.wav"/></reason>
+	<reason name="carried"><sample file="carried01.wav"/></reason>
+	<reason name="flee"><sample file="flee01.wav"/></reason>
+</xml>
+)";
+
+std::vector<std::byte> utf16(std::string_view text) {
+    std::vector<std::byte> out{std::byte{0xFF}, std::byte{0xFE}};
+    for (const char c : text) out.insert(out.end(), {static_cast<std::byte>(c), std::byte{0}});
+    return out;
+}
+
+// A person's prototype file holding only its Gender, Voice and Role, in the layout tests/game.cpp
+// writes; Role 2, a squad member, makes it selectable.
+std::vector<std::byte> person_file(std::string_view logical, std::int32_t gender, std::int32_t voice, std::int32_t role) {
+    std::vector<std::byte> out;
+    const auto text = [&](std::string_view value) {
+        put32(out, static_cast<std::uint32_t>(value.size()));
+        for (const char c : value) out.insert(out.end(), {static_cast<std::byte>(c), std::byte{0}});
+    };
+    text(logical);
+    put32(out, 1);
+    put32(out, 1);
+    text("Prototype");
+    put32(out, 0);
+    put32(out, 3);
+    for (const auto& [name, value] : {std::pair{"Gender", gender}, std::pair{"Voice", voice}, std::pair{"Role", role}}) {
+        text(name);
+        put32(out, 1);
+        put32(out, static_cast<std::uint32_t>(value));
+    }
+    return out;
+}
+
 struct Root {
     std::filesystem::path path;
     explicit Root(std::string_view name) : path(std::filesystem::temp_directory_path() / name) { std::filesystem::remove_all(path); }
@@ -202,6 +252,23 @@ TEST_CASE("Sound readers fail with content::Error within a heap bound on truncat
     const std::vector<std::byte> frames = audio::mpeg_audio(stream);
     CHECK(sweep(frames, decoder_heap + 8 * 4096, [](std::span<const std::byte> data) { audio::decode(data, 4096); }) == "");
     CHECK(sweep(bytes_of(soundtracks_text), heap_for(bytes_of(soundtracks_text), 64), [](std::span<const std::byte> data) { audio::read_soundtracks(data); }) == "");
+    const std::vector<std::byte> answers = utf16(answers_text);
+    CHECK(sweep(answers, heap_for(answers, 64), [](std::span<const std::byte> data) { audio::read_voiced(data, "command"); }) == "");
+}
+
+TEST_CASE("Authored lists of the units' answers and the screams read back, and other lists fail with content::Error") {
+    const std::vector<audio::Voiced> answers = audio::read_voiced(utf16(answers_text), "command");
+    REQUIRE(answers.size() == 4);
+    CHECK(answers[0].name == "Walk");
+    CHECK(answers[0].files == std::vector<std::string>{"yes01.wav", "yes02.wav"});
+    CHECK(answers[3].files == std::vector<std::string>{"arrived.wav"});
+    const std::vector<audio::Voiced> screams = audio::read_voiced(bytes_of(screams_text), "reason");
+    REQUIRE(screams.size() == 5);
+    CHECK(screams[1].name == "death");
+    CHECK_THROWS_AS(audio::read_voiced(bytes_of(screams_text), "command"), content::Error);
+    CHECK_THROWS_AS(audio::read_voiced(bytes_of("<xml><command name=\"Walk\"><take file=\"a.wav\"/></command></xml>"), "command"), content::Error);
+    CHECK_THROWS_AS(audio::read_voiced(bytes_of("<xml><command><sample file=\"a.wav\"/></command></xml>"), "command"), content::Error);
+    CHECK_THROWS_AS(audio::read_voiced(bytes_of(soundtracks_text), "command"), content::Error);
 }
 
 TEST_CASE("A sample a mission plays starts at its call's simulated time, and a session keeps its presentation calls until it unloads") {
@@ -447,6 +514,83 @@ TEST_CASE("Pausing the session pauses its sound where it was, music and samples 
     CHECK(std::abs(rms(mix(player, 10), 0, 10 * frames_per_tick) - 0.1f / std::sqrt(2.f)) < 0.01f);
 }
 
+// The answers and briefings in the language's folder and the screams in the root's, as Data
+// keeps them; the patient's voice, a woman's 2, has no folder and speaks from woman/0.
+TEST_CASE("The engine's own sounds start on the frame of their events: the briefing, a unit's answers to selection and orders, and screams as a person is harmed") {
+    const Root root("openem4-audio-engine");
+    prepare_sounds(root);
+    root.write("Specs/audiocommands.xml", utf16(answers_text));
+    root.write("Specs/audioscreams.xml", utf16(screams_text));
+    root.write("Specs/campaign.xml", bytes_of("<campaign><mission name=\"STREET\" index=\"7\" budget=\"2000\" map=\"mod:Maps/street.e4m\" /></campaign>"));
+    root.write("Prototypes/walker.e4p", person_file("mod:Prototypes/walker.e4p", 0, 0, 2));
+    root.write("Prototypes/patient.e4p", person_file("mod:Prototypes/patient.e4p", 1, 2, 1));
+    for (const char* file : {"here.wav", "yes01.wav", "yes02.wav"}) root.write(std::string("Lang/en/Audio/FX/voices/man/0/") + file, wav(rate, rate / 10, 0.5f));
+    for (const char* file : {"injured01.wav", "death01.wav", "treated01.wav", "carried01.wav"}) root.write(std::string("Audio/FX/voices/woman/0/") + file, wav(rate, rate / 10, 0.5f));
+    root.write("Audio/FX/voices/man/0/flee01.wav", wav(rate, rate / 10, 0.5f));
+    root.write("Lang/en/Audio/FX/Voices/Mission/ID_07.wav", wav(rate, rate / 10, 0.5f));
+    root.write("Scripts/Game/Command/walk.script", bytes_of(R"(
+object Walk : CommandScript
+{
+	Walk() { SetValidTargets(ACTOR_FLOOR); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionWait(ACTION_NEWLIST, 0.1f); }
+};
+)"));
+    root.write("Scripts/Game/Mission/street.script", bytes_of(R"(
+object Street : MissionScript
+{
+	Street() {}
+	void Start() { Mission::StartSingleTimer("Hurt", 2.f); }
+	void OnTimer(const char *timer, float time)
+	{
+		GameObjectList list = Game::GetGameObjects("patient");
+		Person p(list.GetObject(0));
+		p.Injure(INJUREREASON_FIRE);
+	}
+	void Update() {}
+};
+)"));
+    game::Session session({root.path}, street({{16, "walker"}, {16, "patient"}}), "mod:Maps/street.e4m");
+    session.load_commands();
+    session.load_mission("mod:Scripts/Game/Mission/street.script");
+    session.select({"walker"}, 500);
+    session.issue("Walk", "walker", 600, 500, 1000);
+    session.issue("Walk", "walker", 600, 500, 1500);
+    game::World& world = session.world();
+    const game::Entity walker = session.find_object("walker"), patient = session.find_object("patient");
+    audio::Player player({root.path});
+    player.set_listener({500, 500, -782}, {0, 1, 0});
+    // Carried, treated, dead and fleeing as the world's lift, heal, death and SetFleeing leave a
+    // person, each set before the tick it is heard at.
+    play(session, player, 81, [&](int tick) {
+        if (tick == 50) game::hold(world, walker, patient, false, "the test");
+        if (tick == 60) world.registry.get<game::Traits>(patient).classified = true;
+        if (tick == 70) game::kill(world, patient, "the test");
+        if (tick == 80) world.registry.emplace<game::EscapePath>(walker, game::EscapePath{0, true});
+    });
+    INFO("diagnostics: " << Catch::Detail::stringify(player.diagnostics()));
+    CHECK_FALSE(session.failed());
+    CHECK(player.diagnostics().empty());
+    std::vector<std::string> sounds;
+    for (const audio::Started& started : player.started()) sounds.push_back(std::to_string(started.frame * 1000 / rate) + " " + started.file);
+    CHECK(sounds == std::vector<std::string>{
+                        "0 mod:Lang/en/Audio/FX/Voices/Mission/ID_07.wav",
+                        "500 mod:Lang/en/Audio/FX/voices/man/0/here.wav",
+                        "1000 mod:Lang/en/Audio/FX/voices/man/0/yes01.wav",
+                        "1500 mod:Lang/en/Audio/FX/voices/man/0/yes02.wav",
+                        "2000 mod:Audio/FX/voices/woman/0/injured01.wav",
+                        "2500 mod:Audio/FX/voices/woman/0/carried01.wav",
+                        "3000 mod:Audio/FX/voices/woman/0/treated01.wav",
+                        "3500 mod:Audio/FX/voices/woman/0/death01.wav",
+                        "4000 mod:Audio/FX/voices/man/0/flee01.wav",
+                    });
+    // A scream is placed at the person and follows it; an answer is heard wherever the camera is.
+    const game::Presented& scream = *std::ranges::find(session.presented(), std::string("scream"), &game::Presented::call);
+    CHECK(scream.object == patient);
+    CHECK(std::get<game::Vec3>(scream.arguments.at(3)) == game::Vec3{500, 500, -782});
+    CHECK(player.started()[2].bus == audio::Bus::sound);
+    CHECK(player.started()[4].bus == audio::Bus::spatial);
+}
+
 TEST_CASE("Sounds with a position fall with distance and pan to their side; the volume controls and a script's volume scale them") {
     const Root root("openem4-audio-space");
     prepare_sounds(root);
@@ -567,11 +711,20 @@ struct Mission01 {
         }
         return shown;
     }
-    // The sounds started but the ambient ones, as "<ms of the frame> <file>".
+    // The sounds started but the ambient ones and the voices the engine plays, as "<ms of the
+    // frame> <file>".
     std::vector<std::string> sounds() const {
         std::vector<std::string> shown;
         for (const audio::Started& started : player.started()) {
-            if (started.bus != audio::Bus::spatial) shown.push_back(std::to_string(started.frame * 1000 / rate) + " " + started.file);
+            if (started.bus != audio::Bus::spatial && !started.file.contains("oices/")) shown.push_back(std::to_string(started.frame * 1000 / rate) + " " + started.file);
+        }
+        return shown;
+    }
+    // The voices the engine plays, the same way.
+    std::vector<std::string> voices() const {
+        std::vector<std::string> shown;
+        for (const audio::Started& started : player.started()) {
+            if (started.file.contains("oices/")) shown.push_back(std::to_string(started.frame * 1000 / rate) + " " + started.file);
         }
         return shown;
     }
@@ -612,6 +765,33 @@ TEST_CASE("Installed mission 01 plays its soundtrack and levels at the times its
     CHECK(run.player.diagnostics().empty());
     // The won piece sounds in the last tick mixed.
     CHECK(rms(run.block, 0, frames_per_tick) > 0);
+    // The engine's voices: the briefing as the mission starts, each called unit's crew as it is
+    // sent and as it arrives 5 s later, and the units answering the orders that start before the
+    // patients are treated, in the voices of their prototypes and of each vehicle's first
+    // passenger. Then the patients scream as they are treated and carried, and a worker as it
+    // flees the collapse, at times the actions decide.
+    const std::vector<std::string> voices = run.voices();
+    const std::string lang = "mod:Lang/en/Audio/FX/voices/";
+    REQUIRE(voices.size() >= 12);
+    CHECK(std::vector(voices.begin(), voices.begin() + 12) == std::vector<std::string>{
+                                                                 "0 mod:Lang/en/Audio/FX/Voices/Mission/ID_01.wav",
+                                                                 "0 " + lang + "man/2/COMMAND_05.wav",
+                                                                 "0 " + lang + "man/0/COMMAND_06.wav",
+                                                                 "0 " + lang + "man/0/COMMAND_05.wav",
+                                                                 "5000 " + lang + "man/2/COMMAND_15.wav",
+                                                                 "5000 " + lang + "man/0/COMMAND_15.wav",
+                                                                 "5000 " + lang + "man/0/COMMAND_15.wav",
+                                                                 "38000 " + lang + "man/0/COMMAND_29.wav",
+                                                                 "38000 " + lang + "woman/0/COMMAND_11.wav",
+                                                                 "38000 " + lang + "woman/0/COMMAND_17.wav",
+                                                                 "40000 " + lang + "man/2/COMMAND_07.wav",
+                                                                 "40000 " + lang + "man/0/COMMAND_04.wav",
+                                                             });
+    const auto count = [&](std::string_view file) { return std::ranges::count_if(voices, [&](const std::string& voice) { return voice.contains(file); }); };
+    CHECK(count("/COMMAND_") == 20);
+    CHECK(count("/treated0") == 2);
+    CHECK(count("/carried0") == 2);
+    CHECK(count("/flee0") == 1);
 }
 
 // Needs a lawful installation. In the original the collapse sets the heap burning, and the

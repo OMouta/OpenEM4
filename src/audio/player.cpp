@@ -3,9 +3,11 @@
 #include "audio/formats.hpp"
 #include "content/files.hpp"
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <deque>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <type_traits>
@@ -146,6 +148,8 @@ struct Player::State {
     std::optional<std::size_t> previous, queued;
     std::unique_ptr<Voice> music, fading;
 
+    std::optional<std::vector<Voiced>> answers, screams;
+    std::map<std::string, std::size_t> turns;  // The sample a command or reason gives next.
     bool paused = false;
 
     std::uint64_t generation = 0;
@@ -217,9 +221,9 @@ struct Player::State {
         return nullptr;
     }
 
-    void play_sample(const std::string& logical, std::int32_t number, std::optional<game::Vec3> at, bool loop) {
+    Voice* play_sample(const std::string& logical, std::int32_t number, std::optional<game::Vec3> at, bool loop) {
         std::unique_ptr<Voice> voice = open(logical, at ? Bus::spatial : Bus::sound, at.has_value());
-        if (!voice) return;
+        if (!voice) return nullptr;
         voice->number = number;
         ma_sound_set_looping(&voice->sound, loop);
         if (at) set_position(voice->sound, *at);
@@ -227,12 +231,64 @@ struct Player::State {
             const auto oldest = std::ranges::find_if(samples, [](const auto& v) { return !ma_sound_is_looping(&v->sound); });
             if (oldest == samples.end()) {
                 diagnose(logical + ": not played, " + std::to_string(max_samples) + " repeating samples play");
-                return;
+                return nullptr;
             }
             samples.erase(oldest);
         }
         start(*voice);
-        samples.push_back(std::move(voice));
+        return samples.emplace_back(std::move(voice)).get();
+    }
+
+    // A voice's file: the language's, where Data keeps its units' answers and the mission
+    // briefings, else the root's own, where Data keeps its screams and LA Mod its answers; none if
+    // neither exists. The executable names the briefings "mod:/Audio/FX/Voices/Mission/ID_%.2d.wav"
+    // and Data has them only in Lang/<language>, so the original looks there too (how is not
+    // known, probe 51).
+    std::optional<std::string> voice_file(const std::string& path) {
+        for (std::string logical : {"mod:Lang/" + options.language + "/" + path, "mod:" + path}) {
+            try {
+                if (!content::trace_logical(roots, logical).selected.empty()) return logical;
+            } catch (const content::Error&) {
+            }
+        }
+        return {};
+    }
+
+    // Specs/audiocommands.xml or Specs/audioscreams.xml, read once.
+    const std::vector<Voiced>& voiced(std::optional<std::vector<Voiced>>& list, const char* logical, std::string_view element) {
+        if (!list) {
+            try {
+                list = content::read_logical(roots, logical, [&](std::vector<std::byte> bytes) { return read_voiced(bytes, element); });
+            } catch (const content::Error& error) {
+                diagnose(error.what());
+                list.emplace();
+            }
+        }
+        return *list;
+    }
+
+    // The sample a command or reason lists, from the voice the call names, or none if the list
+    // names none or the person has no voice. Its samples take turns: which the original picks is
+    // not known (probe 51).
+    //
+    // A voice is a folder of Audio/FX/voices by the person's prototype's Gender, 0 to 2 for
+    // man, woman and child, and its Voice, from 0. Data has man/0 to 2, woman/0 and child/0; a
+    // Voice of -1, or one without a folder, speaks from folder 0, as the executable holds
+    // "mod:Audio/FX/voices/man/0/flee01.wav" and its woman/0 twin, and an animal, Gender 3, is
+    // silent (chosen without evidence, probe 51).
+    std::optional<std::string> spoken(const std::vector<Voiced>& list, const game::Presented& call) {
+        const std::string name = game::lower(text_of(call, 0));
+        const auto found = std::ranges::find_if(list, [&](const Voiced& v) { return game::lower(v.name) == name; });
+        const std::int32_t gender = integer_of(call, 1), voice = integer_of(call, 2);
+        if (found == list.end() || found->files.empty() || gender < 0 || gender > 2) return {};
+        std::size_t& turn = turns[name];
+        const std::string& file = found->files[turn++ % found->files.size()];
+        const std::string kind = std::array{"man", "woman", "child"}[static_cast<std::size_t>(gender)];
+        for (const std::int32_t folder : {std::max(voice, 0), 0}) {
+            if (auto logical = voice_file("Audio/FX/voices/" + kind + "/" + std::to_string(folder) + "/" + file)) return logical;
+        }
+        diagnose("no " + kind + " voice has " + file);
+        return {};
     }
 
     void play_comment() {
@@ -374,6 +430,18 @@ struct Player::State {
             // One comment speaks at a time; the next waits for it (chosen, probe 45).
             comments.push_back(text_of(call, 0));
             play_comment();
+        } else if (name == "acknowledge") {
+            // Heard wherever the camera is, as a radio answer (chosen, probe 51).
+            if (const auto file = spoken(voiced(answers, "mod:Specs/audiocommands.xml", "command"), call)) play_sample(*file, 0, {}, false);
+        } else if (name == "scream") {
+            if (const auto file = spoken(voiced(screams, "mod:Specs/audioscreams.xml", "reason"), call)) {
+                if (Voice* voice = play_sample(*file, 0, point_of(call, 3), false)) voice->owner = call.object;
+            }
+        } else if (name == "briefing") {
+            const std::int32_t mission = integer_of(call, 0);
+            const std::string file = std::string("Audio/FX/Voices/Mission/ID_") + (mission < 10 ? "0" : "") + std::to_string(mission) + ".wav";
+            if (const auto logical = voice_file(file)) play_sample(*logical, 0, {}, false);
+            else diagnose("'mod:" + file + "' not found, nor in Lang/" + options.language);
         }
     }
 

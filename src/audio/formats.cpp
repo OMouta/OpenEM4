@@ -88,6 +88,32 @@ std::vector<Soundtrack> read_soundtracks(std::span<const std::byte> data) {
     return soundtracks;
 }
 
+std::vector<Voiced> read_voiced(std::span<const std::byte> data, std::string_view element) {
+    // Data's comments are German, which read_xml does not take; any character beyond ASCII is
+    // read as '?', so that a name or file holding one matches nothing.
+    std::vector<std::byte> ascii(data.begin(), data.end());
+    const bool utf16 = ascii.size() >= 2 && ascii[0] == std::byte{0xFF} && ascii[1] == std::byte{0xFE};
+    for (std::size_t i = utf16 ? 2 : 0; i < ascii.size(); i += utf16 ? 2 : 1) {
+        const bool wide = utf16 && i + 1 < ascii.size() && ascii[i + 1] != std::byte{0};
+        if (wide || std::to_integer<unsigned>(ascii[i]) > 0x7F) {
+            ascii[i] = std::byte{'?'};
+            if (utf16 && i + 1 < ascii.size()) ascii[i + 1] = std::byte{0};
+        }
+    }
+    const content::XmlElement root = content::read_xml(ascii);
+    if (root.name != "xml") throw content::Error("the root is <" + root.name + ">, not <xml>");
+    std::vector<Voiced> voiced;
+    for (const content::XmlElement& entry : root.children) {
+        if (entry.name != element) throw content::Error("<" + entry.name + "> in <xml>");
+        Voiced& one = voiced.emplace_back(Voiced{.name = text(entry, "name")});
+        for (const content::XmlElement& sample : entry.children) {
+            if (sample.name != "sample") throw content::Error("<" + sample.name + "> in <" + entry.name + ">");
+            one.files.push_back(text(sample, "file"));
+        }
+    }
+    return voiced;
+}
+
 std::vector<std::byte> mpeg_audio(std::span<const std::byte> data) {
     const auto byte = [&](std::size_t at) {
         if (at >= data.size()) throw content::Error("the stream ends inside a header at byte " + std::to_string(data.size()));
