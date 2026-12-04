@@ -1,0 +1,62 @@
+PRB P17 z1 96348 z2 96349
+PRB P17 step 1799 z1 -12000 seen 0 z2 -18000 seen 0
+PRB P17 step 1809 z1 -11950 seen 0 z2 -17900 seen 0
+PRB P17 step 1819 z1 -11900 seen 0 z2 -17800 seen 0
+PRB P17 step 1829 z1 -11850 seen 0 z2 -17700 seen 0
+PRB P17 step 1839 z1 -11800 seen 0 z2 -17600 seen 0
+PRB P17 step 1849 z1 -11750 seen 0 z2 -17500 seen 0
+PRB P17 step 1859 z1 -11700 seen 0 z2 -17400 seen 0
+PRB P17 step 1869 z1 -11650 seen 0 z2 -17300 seen 0
+PRB P17 step 1879 z1 -11600 seen 0 z2 -17200 seen 0
+PRB P17 step 1889 z1 -11550 seen 0 z2 -17100 seen 0
+PRB P17 step 1899 z1 -11500 seen 0 z2 -17000 seen 0
+PRB P17 step 1909 z1 -11450 seen 0 z2 -16900 seen 0
+PRB P17 step 1919 z1 -11400 seen 0 z2 -16800 seen 0
+PRB P17 step 1929 z1 -11350 seen 0 z2 -16700 seen 0
+PRB P17 step 1939 z1 -11300 seen 0 z2 -16600 seen 0
+PRB P17 step 1949 z1 -11250 seen 0 z2 -16500 seen 0
+PRB P17 step 1959 z1 -11200 seen 0 z2 -16400 seen 0
+PRB P17 step 1969 z1 -11150 seen 0 z2 -16300 seen 0
+PRB P17 step 1979 z1 -11100 seen 0 z2 -16200 seen 0
+PRB P17 step 1989 z1 -11050 seen 0 z2 -16100 seen 10
+PRB P17 step 1999 z1 -11000 seen 0 z2 -16000 seen 10
+PRB P17 step 2009 z1 -10950 seen 0 z2 -15900 seen 10
+PRB P17 step 2019 z1 -10900 seen 0 z2 -15800 seen 10
+PRB P17 step 2029 z1 -10850 seen 0 z2 -15700 seen 10
+PRB P17 step 2039 z1 -10800 seen 10 z2 -15600 seen 10
+PRB P17 step 2049 z1 -10750 seen 10 z2 -15500 seen 10
+PRB P17 step 2059 z1 -10700 seen 10 z2 -15400 seen 10
+PRB P17 step 2069 z1 -10650 seen 10 z2 -15300 seen 10
+PRB P17 step 2079 z1 -10600 seen 10 z2 -15200 seen 10
+PRB P17 step 2089 z1 -10550 seen 10 z2 -15100 seen 10
+PRB P17 z3 96350
+PRB P17 rtw 2119 z3 -18500 seen 0
+PRB P17 rtw 2129 z3 -18400 seen 0
+PRB P17 rtw 2139 z3 -18300 seen 0
+PRB P17 rtw 2149 z3 -18200 seen 0
+PRB P17 rtw 2159 z3 -18100 seen 0
+PRB P17 rtw 2169 z3 -18000 seen 0
+PRB P17 rtw 2179 z3 -17900 seen 0
+PRB P17 rtw 2189 z3 -17800 seen 0
+PRB P17 rtw 2199 z3 -17700 seen 0
+PRB P17 rtw 2209 z3 -17600 seen 0
+PRB P17 rtw 2219 z3 -17500 seen 0
+PRB P17 rtw 2229 z3 -17400 seen 0
+PRB P17 rtw 2239 z3 -17300 seen 0
+PRB P17 rtw 2249 z3 -17200 seen 0
+PRB P17 rtw 2259 z3 -17100 seen 0
+PRB P17 rtw 2269 z3 -17000 seen 0
+PRB P17 rtw 2279 z3 -16900 seen 0
+PRB P17 rtw 2289 z3 -16800 seen 0
+PRB P17 rtw 2299 z3 -16700 seen 0
+PRB P17 rtw 2309 z3 -16600 seen 0
+PRB P17 rtw 2319 z3 -16500 seen 0
+PRB P17 rtw 2329 z3 -16400 seen 0
+PRB P17 rtw 2339 z3 -16300 seen 0
+PRB P17 rtw 2349 z3 -16200 seen 0
+PRB P17 rtw 2359 z3 -16100 seen 10
+PRB P17 rtw 2369 z3 -16000 seen 10
+PRB P17 rtw 2379 z3 -15900 seen 10
+PRB P17 rtw 2389 z3 -15800 seen 10
+PRB P17 rtw 2399 z3 -15700 seen 10
+PRB P17 rtw 2409 z3 -15600 seen 10

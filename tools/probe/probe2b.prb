@@ -1,0 +1,21 @@
+PRB START B version 2 upd 0
+PRB P46 rand 41 18467 6334 26500 19169 15724 11478 29358 26962 24464
+PRB P46 time at start 16 0 0
+PRB P37 tankers 1 1
+PRB START B done
+PRB P37 tanker1 id 256 childs 0 active 0 burning 0
+PRB P37 tanker3 id 262 childs 0 active 0 burning 0
+PRB P37 tanker1 explosion SetActive before
+ERR the fire object is null in 'FireObject::SetActive'
+PRB P37 tanker3 explosion SetActive before
+ERR the fire object is null in 'FireObject::SetActive'
+PRB P37 tanker1 id 256 childs 0 active 0 burning 0
+PRB P46 error before
+PRB P46 error after
+PRB P37 RISK explosion max before
+ERR the fire object is null in 'FireObject::GetMaxMaterialTemperature'
+PRB END B 199
+PRB P39 after 200 Update
+PRB P39 after 200 GetMissionState
+PRB P39 GetFailReason 200
+PRB P39 GetFailComment 200

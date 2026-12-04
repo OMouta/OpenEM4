@@ -42,6 +42,8 @@ Partial evidence: [Windows reference machine, scenario definitions and first mis
 
 Probe run: [inventory section 8, first probe run](OpenEM4-Script-Inventory.md#first-probe-run). On 2 December 2026 the mod that `tools/probe/install.ps1` writes ran a mission that drives itself on m01 for 210 s on the reference executable, and logged 37,907 lines. It answers parts of probes 2, 5 to 12, 14 to 17, 22, 23, 25, 27, 30, 33, 34 and 37 and Probe A. It ran once, without tracing, so no box is ticked for it.
 
+Second probe run: [authored, not yet run](OpenEM4-Script-Inventory.md#second-probe-run). Two self-driving missions, `probe2a.script` on m01 and `probe2b.script` on m07, cover parts of probes 17, 22, 28, 33, 34 and 37 to 41 and 46. OpenEM4's predicted lines are in `tools/probe/probe2a.prb` and `probe2b.prb`; `tools/probe/prb.ps1` compares them with the original's log.
+
 The run contradicted these choices recorded under T06 to T08. On 3 December 2026 the code changed to match all but the second, with tests in `tests/runtime.cpp` and `tests/game.cpp`. The statements under T06 to T08 still read as they did, and this list replaces them where they differ.
 
 - T06: a function that ends without `return` fails. The original gives 0 and logs nothing. It now gives the zero of its return type.
