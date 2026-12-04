@@ -2177,6 +2177,55 @@ The T09 checkbox stays open: the mission's event order and score are not compare
 
 ## T10. Support installation, profiles and representative mods · Spec sections 3–6, 13, 15
 
+**Item 1, Windows: finding the game, telling its edition and choosing a profile, headless.** `src/install` finds installations, checks one, lists its profiles and remembers the choice in a per-user settings file. Commands that took `--root` now play the chosen profile without it. Nothing is written inside an installation or Steam's folders; the registry is only read.
+
+- Finding. On Windows, Steam's folder from the registry (`HKCU\Software\Valve\Steam` `SteamPath`, then `HKLM\SOFTWARE\WOW6432Node\Valve\Steam` `InstallPath`), each library its `steamapps/libraryfolders.vdf` lists (numbered blocks with a `path`, or the older numbered paths), and in each library `steamapps/appmanifest_757210.acf`, whose `installdir` names the folder under `steamapps/common`. On every platform, then, a `game` folder in the current directory, where `tools/fetch_game.py` puts one. macOS has no Steam search: Steam does not install this game there. No other edition's location is searched, since none has been inspected. Steam's files are read by a small KeyValues reader: quoted and bare strings, `\\`, `\"`, `\n` and `\t`, blocks and `//` comments, at most 4 MiB, strings of 64 KiB and 16 levels.
+- Checking. `Em4.exe`'s size and SHA-256 against the two the [installation study](OpenEM4-Local-Installation-Study.md) records: Steam's, 7,080,080 bytes, `dc33176d…`, and the reference installation's modified one, 6,930,432 bytes, `58be7081…`, whose Data the manifest beside it says is build 2745187. The language folders in `Data/Lang`: `en` alone. The files the engine reads by a fixed name whatever it loads, `base:Specs/campaign.xml`, `freeplaybase.xml`, `fp_params_endless.xml`, `materials.xml`, `terrain.xml`, `vehicles.xml` and `base:Models/Persons/adult_anim.vmo`, through the resolver, and the folder `base:Scripts/Game/Command/`. Every problem found is listed, a missing file by its logical name and an unknown executable by its size and hash; an installation with any is unsupported. Steam's manifest beside the folder, when there is one, is reported with it: app, build and language.
+- Profiles. `base` has Data as its root. Each folder in `Mods` is a profile of its folder name, with that folder then Data as roots, as the commands gave them by hand; a name matches ignoring ASCII case. Its title is the `name` of `e4mod.info`'s `mod` element, read with the XML reader.
+- Per-user files. The folder is SDL's `SDL_GetPrefPath("", "OpenEM4")` (`%APPDATA%\OpenEM4\` on Windows, `~/Library/Application Support/OpenEM4/` on macOS), or `OPENEM4_USER_DIR` when set. `settings.txt`, `logs`, `cache` and `saves` are in it; only the settings file is written so far. It holds `game=` and `profile=` lines, written to `settings.txt.new` and renamed over the old file. A settings file that cannot be read, or holds anything else, is reported and left as it is, and the choice is not remembered; a folder that cannot be written is a warning and the run goes on.
+- Choosing. The installation is the one `--game` names, otherwise the one the settings remember, otherwise the one supported installation found; none or several found is an error listing them. The profile is the one `--profile` names, otherwise the one remembered for that installation, otherwise `base`. A `--game` or `--profile` given is remembered. An unsupported or missing installation, or a profile it lacks, is an error naming what there is.
+- Command line. `openem4 --installations [--game <folder>] [--profile <name>]` prints the per-user paths, each installation found with its edition, Steam record, language, profiles and problems, and the profile chosen; exit 1 if none can be. `--resolve`, `--run`, `--prototype` and `--map`, with each `--switch-after` scene, take the chosen profile's roots when given no `--root`. `--root` given wins.
+- Tests, authored in a temporary folder: SHA-256 against FIPS 180-4's four examples; the KeyValues reader and its rejections; a Steam folder whose `libraryfolders.vdf` lists itself and a second library holding the manifest and the game; a manifest naming a missing folder or a path, and a damaged library list; a manual tree with two mods, one titled in a UTF-16 `e4mod.info` and one without; an unknown executable, a missing file, an unseen language, no `Em4.exe`, Data chosen in place of its parent; a read-only installation, inspected without a change to its listing; settings round trip with non-ASCII names and six corrupt files; choosing, remembering and replacing a profile, none or two installations found, a remembered installation gone unsupported, a corrupt settings file and a read-only user folder. On Windows a folder is made read-only with an access list, since Windows ignores the read-only attribute on folders. The test of this machine's installation, run when `OPENEM4_GAME_DATA` is set, requires it supported in English with `base` first, the profile of `OPENEM4_LA_MOD` with its title and roots and, where it sits in a Steam library on Windows, found through Steam. Tests are given their own user folder and never touch the real one.
+
+On this machine, with `OPENEM4_USER_DIR` set to a scratch folder:
+
+```
+$ openem4 --installations
+settings <user>/settings.txt
+logs <user>/logs
+cache <user>/cache
+saves <user>/saves
+D:/SteamLibrary/steamapps/common/EMERGENCY 4 Deluxe
+  edition Steam Deluxe, build 2745187, with a modified Em4.exe (Em4.exe, 6930432 bytes, SHA-256 58be708110c4ff07f59833a040726e4a9f6cb2b804f8e14040b06cde1893b536)
+  Steam app 757210, build 2745187, language english
+  language en
+  profile base: Data
+  profile Beaverhead County Modification V1.5, "Beaverhead County Modification Version 1.5": Mods/Beaverhead County Modification V1.5 then Data
+  profile LA - South Central, "South Central LA Mod V1": Mods/LA - South Central then Data
+  profile LA - South Central - Copy, "[EDITED] South Central LA Mod V1": Mods/LA - South Central - Copy then Data
+  profile Los Angeles Mod v2.1, "Los Angeles Mod v2.1": Mods/Los Angeles Mod v2.1 then Data
+  profile Montana Mod 2.5 Public, "Montana Mod 2.5": Mods/Montana Mod 2.5 Public then Data
+  profile OpenEM4 Probe, "OpenEM4 Probe": Mods/OpenEM4 Probe then Data
+chosen profile base of D:/SteamLibrary/steamapps/common/EMERGENCY 4 Deluxe
+```
+
+The same runs with a profile and with roots by hand give the same digests: `--run mod:Maps/m01.e4m --for 5 --digest --profile base` and with `--root <game>/Data` both print `digest f5f0a943e584aa05 of 153225 bytes at 5.000 s`; `--run mod:Maps/freeplay.e4m --for 2 --digest --profile "Los Angeles Mod v2.1"` and with the two `--root`s both `f7487ca408a7de12 of 959455 bytes`. `--resolve mod:Maps/freeplay.e4m --profile "los angeles mod v2.1"` selects the mod's map with Data's found after it, writes `game=D:/SteamLibrary/steamapps/common/EMERGENCY 4 Deluxe` and `profile=Los Angeles Mod v2.1`, and the next `--resolve` without either gives the same. A `--capture` of the ambulance prototype without `--root` plays `base`.
+
+Failures tried on the command line: an authored tree with a 14-byte `Em4.exe`, `Lang/en`, an empty `Specs` and a mod without `e4mod.info` lists `edition unknown (Em4.exe, 14 bytes, SHA-256 97d3957d…)`, the eight missing logical names and `profile Two: Mods/Two then Data (no e4mod.info)`, and exits 1 with `nothing chosen: … is not supported: …`. `--game` naming the installation's Data says `there is no Data folder; this looks like Data itself, so choose the folder that holds it`. A settings file with a line `volume=11` gives `WARNING: The settings file … cannot be used: line 2 is not a setting; it is left as it is` and `WARNING: The choice is not remembered`, and the file is unchanged. A user folder denied writing with `icacls` gives `WARNING: Cannot write …/settings.txt.new; the choice is not remembered`, and the command still exits 0. `--profile Nope` exits 1 listing the seven profiles.
+
+Tests: 254 test cases without the game, 231 passed and 23 skipped. With `OPENEM4_GAME_DATA` and `OPENEM4_LA_MOD`, 252 passed, 1 skipped (symbolic links need a privilege here) and 1 failed: `tests/game.cpp:5131` counts 24 Data mission objects constructing and 23 files loading where it expects 20 and 19, a count this work does not reach. The seven tests of `tests/install.cpp` pass with the game and six pass, one skipped, without.
+
+Chosen without evidence, each in a code comment or here:
+
+- The base profile's name `base`, after the `base:` prefix; a mod folder of that name is left out with a note.
+- A folder in `Mods` without `e4mod.info` is still a profile, noted: whether the original lists one is not known.
+- The required files: those the engine reads by a fixed name today, not a list of what the original requires.
+- The per-user folder: SDL's preference folder with no organisation, Roaming application data on Windows. Logs and caches would sit better in local application data and `~/Library/Caches`; SDL gives neither.
+- The settings file's name and format, and that an installation remembered but no longer supported is an error, not a fall back to another found.
+- `OPENEM4_USER_DIR`, for tests and for a copy kept on a removable drive.
+
+Open: the first-launch window and folder picker; the data tree on macOS, where only `game/` and `--game` are candidates and the code compiles but has not run; every edition and language not at hand (Steam Deluxe German, Spanish, French and Italian, retail Deluxe, European retail, both *911: First Responders*), which report as unsupported until their executables and `Data/Lang` are recorded; writing logs, caches and saves into their folders.
+
 - [ ] Implement first-run discovery and manual selection, edition/language validation, profile switching and per-user settings, logs, caches and saves. Try a missing file, unsupported edition, read-only folder and a lawful data tree transferred to macOS.
 - [ ] Key generated assets by source/dependency digests, importer version, options and target representation. Verify invalidation on mod override, bounded eviction and recovery from interrupted or concurrent writes.
 - [ ] Support required mod packages and extracted trees within the resolver's safety rules. Distinguish installers from runtime hooks. Reject unsupported native dependencies with an actionable diagnostic.
