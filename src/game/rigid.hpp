@@ -22,8 +22,25 @@ void unfreeze(World& world, Entity entity);
 // the next step, traced. An object that is not falling is set falling first (chosen without
 // evidence, probe 28). The object must pass fall_refusal.
 void apply_force(World& world, Entity entity, Vec3 point, Vec3 force);
+// Why an entity's body cannot be given settings, or nothing: it needs a body, on a map with a
+// collision world. Persons and vehicles have theirs.
+std::optional<std::string> settings_refusal(const World& world, Entity entity);
+// Settings of an entity's body (BodySettings), traced, which Jolt takes at the next step: in a
+// callback that fails they are undone and never reach it. The entity must pass settings_refusal.
+//
+// The friction replaces its prototype's geoms', in their unit (collision.cpp's jolt_friction);
+// it acts where the body touches a falling one, and on the body itself once it falls.
+void set_friction(World& world, Entity entity, float friction);
+// A falling body that touched it after a step is pushed away from its origin, across the ground,
+// by an acceleration of response metres a second squared through the next step, whether it moves
+// or not; 0 pushes nothing. Mission 15's getaway car takes 5, mission 14's sliding waggons 50
+// (chosen without evidence, probe 28).
+void set_response(World& world, Entity entity, float response);
+// What the body meets in Jolt's steps (CollisionMode). No sweep of a mover looks at it.
+void set_collision_mode(World& world, Entity entity, CollisionMode mode);
 // One tick's physics, called once a tick on a map with a collision world: the bodies of objects
-// set falling turn dynamic and take the forces applied, Jolt steps, and each falling object moves
+// set falling turn dynamic, all bodies take their settings, falling bodies take the forces
+// applied and the pushes of what they touch, Jolt steps, and each falling object moves
 // to its body. An object whose body comes to rest is traced. Returns the pairs of objects that
 // began to touch, each traced, the falling one first, or of two falling ones the earlier spawned;
 // in the order of the first, then the second, by spawn. A pair with a deleted object is left out.

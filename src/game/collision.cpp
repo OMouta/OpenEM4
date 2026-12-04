@@ -59,15 +59,31 @@ constexpr std::uint64_t ground_entity = ~std::uint64_t{0};
 
 using BodyPair = std::pair<std::uint32_t, std::uint32_t>;
 
-// The pairs of bodies Jolt finds touching during a step, as their identifiers, the lesser first.
+// The pairs of bodies Jolt finds touching during a step, as their identifiers, the lesser first;
+// and the collision modes that keep bodies from meeting or from being stopped by what they meet.
 class Touches final : public JPH::ContactListener {
 public:
-    void OnContactAdded(const JPH::Body& a, const JPH::Body& b, const JPH::ContactManifold&, JPH::ContactSettings&) override { add(a, b); }
-    void OnContactPersisted(const JPH::Body& a, const JPH::Body& b, const JPH::ContactManifold&, JPH::ContactSettings&) override { add(a, b); }
+    JPH::ValidateResult OnContactValidate(const JPH::Body& a, const JPH::Body& b, JPH::RVec3Arg, const JPH::CollideShapeResult&) override {
+        const CollisionMode x = mode(a), y = mode(b);
+        const bool ground = a.GetUserData() == ground_entity || b.GetUserData() == ground_entity;
+        if (x == CollisionMode::none || y == CollisionMode::none || (ground && (x == CollisionMode::no_world || y == CollisionMode::no_world))) {
+            return JPH::ValidateResult::RejectAllContactsForThisBodyPair;
+        }
+        return JPH::ValidateResult::AcceptAllContactsForThisBodyPair;
+    }
+    void OnContactAdded(const JPH::Body& a, const JPH::Body& b, const JPH::ContactManifold&, JPH::ContactSettings& settings) override { add(a, b, settings); }
+    void OnContactPersisted(const JPH::Body& a, const JPH::Body& b, const JPH::ContactManifold&, JPH::ContactSettings& settings) override { add(a, b, settings); }
     std::set<BodyPair> pairs;
+    std::map<std::uint32_t, CollisionMode> modes;  // Read only while Jolt steps.
 
 private:
-    void add(const JPH::Body& a, const JPH::Body& b) {
+    CollisionMode mode(const JPH::Body& body) const {
+        const auto found = modes.find(body.GetID().GetIndexAndSequenceNumber());
+        return found == modes.end() ? CollisionMode::all : found->second;
+    }
+    void add(const JPH::Body& a, const JPH::Body& b, JPH::ContactSettings& settings) {
+        // A touch without response is reported and stops nothing, as a sensor's.
+        if (mode(a) == CollisionMode::no_response || mode(b) == CollisionMode::no_response) settings.mIsSensor = true;
         const std::uint32_t x = a.GetID().GetIndexAndSequenceNumber(), y = b.GetID().GetIndexAndSequenceNumber();
         const std::scoped_lock lock(mutex_);
         pairs.emplace(std::min(x, y), std::max(x, y));
@@ -120,6 +136,11 @@ JPH::Quat rotation_of(Facing facing) {
     if (facing[1] < 0) sine = -sine;
     return JPH::Quat(0, 0, sine, cosine).Normalized();
 }
+
+// The prototypes' geoms give a friction (30 on the debris of mission 01, 100 on its barrel) that
+// is no coefficient Jolt knows, and mission 14 sets 9,000,000 on waggons that must not slide; a
+// hundredth of it, at most 1, is taken (chosen without evidence, probe 28).
+float jolt_friction(float friction) { return std::clamp(friction / 100, 0.0f, 1.0f); }
 
 JPH::RefConst<JPH::Shape> made(const JPH::ShapeSettings& settings) {
     const JPH::ShapeSettings::ShapeResult result = settings.Create();
@@ -265,12 +286,10 @@ std::uint32_t Collision::fall(std::uint32_t body, std::uint32_t shape) {
     settings.mUserData = bodies.GetUserData(old);
     // Thin debris falls far in a 50 ms step; a cast keeps it from passing through what it meets.
     settings.mMotionQuality = JPH::EMotionQuality::LinearCast;
-    // The prototypes' geoms give a mass, a friction and a bounce. The mass is taken as kilograms
-    // and the bounce as restitution; the friction (30 on the debris of mission 01, 100 on its
-    // barrel) is no coefficient Jolt knows, so a hundredth of it, at most 1, is taken. Without a
-    // mass Jolt's density of 1,000 kg per cubic metre gives one (all chosen without evidence,
-    // probe 28).
-    settings.mFriction = std::clamp(material.friction / 100, 0.0f, 1.0f);
+    // The prototypes' geoms give a mass, a friction (jolt_friction) and a bounce. The mass is
+    // taken as kilograms and the bounce as restitution. Without a mass Jolt's density of 1,000 kg
+    // per cubic metre gives one (all chosen without evidence, probe 28).
+    settings.mFriction = jolt_friction(material.friction);
     settings.mRestitution = std::clamp(material.bounce, 0.0f, 1.0f);
     if (material.mass > 0) {
         settings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
@@ -288,6 +307,22 @@ void Collision::push(std::uint32_t body, Vec3 point, Vec3 force) {
     const Timed timed{state_->cost};
     state_->system.GetBodyInterfaceNoLock().AddForce(JPH::BodyID(body), JPH::Vec3(force[0], force[1], force[2]), metres(point), JPH::EActivation::Activate);
 }
+
+void Collision::shove(std::uint32_t body, Vec3 from, float speed) {
+    const Timed timed{state_->cost};
+    JPH::BodyInterface& bodies = state_->system.GetBodyInterfaceNoLock();
+    const JPH::Vec3 away = JPH::Vec3(bodies.GetPosition(JPH::BodyID(body))) - metres(from);
+    const JPH::Vec3 across(away.GetX(), away.GetY(), 0);
+    if (across.IsNearZero()) return;
+    bodies.AddLinearVelocity(JPH::BodyID(body), across.Normalized() * speed);
+}
+
+void Collision::set_friction(std::uint32_t body, float friction) {
+    const Timed timed{state_->cost};
+    state_->system.GetBodyInterfaceNoLock().SetFriction(JPH::BodyID(body), jolt_friction(friction));
+}
+
+void Collision::set_modes(std::map<std::uint32_t, CollisionMode> modes) { state_->touches.modes = std::move(modes); }
 
 Pose Collision::pose(std::uint32_t body) const {
     const JPH::BodyInterface& bodies = state_->system.GetBodyInterfaceNoLock();
@@ -327,6 +362,18 @@ std::vector<std::pair<std::uint64_t, std::uint64_t>> Collision::step(float secon
     ++state_->cost.steps;
     state_->cost.worst_step = std::max<std::chrono::nanoseconds>(state_->cost.worst_step, std::chrono::steady_clock::now() - start);
     return began;
+}
+
+std::vector<std::pair<std::uint64_t, std::uint64_t>> Collision::touching() const {
+    const JPH::BodyInterface& bodies = state_->system.GetBodyInterfaceNoLock();
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> pairs;
+    for (const BodyPair& pair : state_->touching) {
+        const JPH::BodyID a(pair.first), b(pair.second);
+        if (!bodies.IsAdded(a) || !bodies.IsAdded(b)) continue;
+        const std::uint64_t x = bodies.GetUserData(a), y = bodies.GetUserData(b);
+        if (x != ground_entity && y != ground_entity) pairs.emplace_back(x, y);
+    }
+    return pairs;
 }
 
 std::vector<Collision::Hit> Collision::sweep(std::uint32_t body, Facing facing, const std::array<double, 3>& way, const std::function<bool(std::uint64_t entity)>& counts) {

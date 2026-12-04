@@ -267,6 +267,14 @@ struct Falling {
     std::array<float, 4> rotation{0, 0, 0, 1};
     bool resting = false;
 };
+// What scripts set for an entity's body (rigid.hpp states the rules), which Jolt takes at the next
+// step: the friction it has instead of its prototype's, how hard it pushes away the falling bodies
+// it touches (SetCollisionResponseByForces, 0 for not at all), and what it meets.
+struct BodySettings {
+    std::optional<float> friction;
+    float response = 0;
+    CollisionMode mode = CollisionMode::all;
+};
 // A force a script applied to an object, in map coordinates, which its body takes at the next step.
 struct Force {
     Entity entity{};
@@ -522,6 +530,7 @@ struct Saved {
     std::optional<EscapePath> escape;
     std::optional<PathFollow> path;
     std::optional<Falling> falling;
+    std::optional<BodySettings> body_settings;
 };
 
 // What a script callback changed, so that a callback that fails can be undone. Spawn, action and

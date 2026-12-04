@@ -1,6 +1,8 @@
 #include "game/rigid.hpp"
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
+#include <map>
 
 namespace game {
 namespace {
@@ -12,6 +14,18 @@ std::vector<Entity> falling_objects(const World& world) {
     std::vector<Entity> found(view.begin(), view.end());
     std::ranges::sort(found, {}, [&](Entity entity) { return spawn_of(world, entity); });
     return found;
+}
+
+std::string number(float value) {
+    char text[64];
+    std::snprintf(text, sizeof text, "%.3f", value);
+    return text;
+}
+
+BodySettings& settings_of(World& world, Entity entity) {
+    touch(world, entity);
+    changed(world);
+    return world.registry.get_or_emplace<BodySettings>(entity);
 }
 }
 
@@ -37,6 +51,27 @@ void apply_force(World& world, Entity entity, Vec3 point, Vec3 force) {
     note(world, "force " + text(force) + " on " + label(world, entity) + " at " + text(point));
 }
 
+std::optional<std::string> settings_refusal(const World& world, Entity entity) {
+    if (!world.collision || !world.registry.all_of<Body>(entity)) return label(world, entity) + " has no body: its prototype has no physics shape, or the map no navigation";
+    return std::nullopt;
+}
+
+void set_friction(World& world, Entity entity, float friction) {
+    settings_of(world, entity).friction = friction;
+    note(world, "friction " + number(friction) + " of " + label(world, entity));
+}
+
+void set_response(World& world, Entity entity, float response) {
+    settings_of(world, entity).response = response;
+    note(world, "response by forces " + number(response) + " of " + label(world, entity));
+}
+
+void set_collision_mode(World& world, Entity entity, CollisionMode mode) {
+    settings_of(world, entity).mode = mode;
+    constexpr const char* names[]{"all", "none", "no response", "no world"};
+    note(world, "collision mode " + std::string(names[static_cast<int>(mode)]) + " of " + label(world, entity));
+}
+
 std::vector<std::pair<Entity, Entity>> step_bodies(World& world) {
     Registry& registry = world.registry;
     const std::vector<Entity> falling = falling_objects(world);
@@ -46,6 +81,25 @@ std::vector<std::pair<Entity, Entity>> step_bodies(World& world) {
         Body& body = registry.get<Body>(entity);
         body.id = world.collision->fall(body.id, body.shape);
         state.started = true;
+    }
+    // What scripts set reaches Jolt only here, after the callbacks that might have been undone.
+    std::map<std::uint32_t, CollisionMode> modes;
+    for (const auto [entity, settings, body] : registry.view<BodySettings, Body>().each()) {
+        if (settings.friction) world.collision->set_friction(body.id, *settings.friction);
+        if (settings.mode != CollisionMode::all) modes.emplace(body.id, settings.mode);
+    }
+    world.collision->set_modes(std::move(modes));
+    const float seconds = static_cast<float>(world.step_ms) / 1000;
+    for (const auto& [x, y] : world.collision->touching()) {
+        const auto a = static_cast<Entity>(x), b = static_cast<Entity>(y);
+        if (!alive(world, a) || !alive(world, b)) continue;
+        for (const auto& [from, pushed] : {std::pair{a, b}, std::pair{b, a}}) {
+            const BodySettings* settings = registry.try_get<BodySettings>(from);
+            const Falling* state = registry.try_get<Falling>(pushed);
+            if (settings && settings->response != 0 && state && state->started) {
+                world.collision->shove(registry.get<Body>(pushed).id, registry.get<Position>(from).value, settings->response * seconds);
+            }
+        }
     }
     for (const Force& force : world.forces) {
         if (alive(world, force.entity)) world.collision->push(registry.get<Body>(force.entity).id, force.point, force.force);

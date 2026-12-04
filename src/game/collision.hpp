@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -38,6 +39,11 @@ struct Pose {
     std::array<float, 4> rotation{0, 0, 0, 1};
     bool resting = false;
 };
+
+// What a body meets in a step, as SetCollisionMode sets it: everything; nothing, the ground
+// included; everything, its touches reported but no body stopped or pushed by them; everything
+// but the ground. Sweeps for movers do not look at it (chosen without evidence, probe 28).
+enum class CollisionMode : std::uint8_t { all, none, no_response, no_world };
 
 // The direction a vehicle faces in x and y, a unit vector. Bodies are upright: a vehicle's turns
 // only about z.
@@ -76,12 +82,22 @@ public:
     std::uint32_t fall(std::uint32_t body, std::uint32_t shape);
     // Adds a force to a falling body at a point, both in map coordinates, for the next step only.
     void push(std::uint32_t body, Vec3 point, Vec3 force);
+    // Gives a falling body a speed in metres a second away from a point, across the ground: in x
+    // and y only. Nothing if the body stands right above or below it.
+    void shove(std::uint32_t body, Vec3 from, float speed);
+    // Sets a body's friction, in the unit of its prototype's geoms, as fall takes theirs.
+    void set_friction(std::uint32_t body, float friction);
+    // The modes of the bodies that meet other than everything, replacing those set before.
+    void set_modes(std::map<std::uint32_t, CollisionMode> modes);
     Pose pose(std::uint32_t body) const;
     // Brings Jolt's broad phase up to date after bodies have moved and moves the falling bodies;
     // called once a tick. Returns the entities of each pair of bodies, one of them falling, that
     // touch now and did not after the last step, the ground left out, in the order of their
     // bodies' identifiers. A pair whose bodies both sleep still touches.
     std::vector<std::pair<std::uint64_t, std::uint64_t>> step(float seconds);
+    // The entities of each pair of bodies that touched after the last step, one of them falling,
+    // the ground left out, in the order of their bodies' identifiers.
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> touching() const;
 
     // The movers whose shapes the shape of body, turned to facing, would meet if moved from where
     // it stands by way, a vector in map units: the entity of each and how far along way the shapes
