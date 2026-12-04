@@ -19,6 +19,9 @@ using Roots = std::span<const std::filesystem::path>;
 // path on this machine, which would make every trace that holds a message differ between machines.
 std::string root_name(std::size_t index);
 
+// Whether text is UTF-8 without overlong forms, surrogates or values above U+10FFFF.
+bool valid_utf8(std::string_view text);
+
 // Maps "mod:Dir/file.ext" or "base:Dir/file.ext" onto one root. Throws Error for other prefixes,
 // for paths that would leave the root and for names that are not UTF-8. Does not check that the
 // file exists.
