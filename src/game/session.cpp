@@ -379,6 +379,8 @@ struct Session::State {
     std::string mission_object;
     std::optional<Vec3> click;  // The floor point of the command being issued.
     std::map<std::string, std::size_t> executed;
+    std::vector<Presented> presented;
+    std::int32_t sounds = 0;  // Sounds numbered by presentation calls that return int.
     bool failed = false;
     // What a prototype file gives the objects made from it, read once.
     struct Prototype {
@@ -1865,6 +1867,8 @@ void Session::State::unload_world() {
     std::vector<UnitFile>().swap(units);
     kinds.clear();
     std::vector<Call>().swap(calls);
+    std::vector<Presented>().swap(presented);
+    sounds = 0;
     base.clear();
     freeplay = true;
     mission_index = 0;
@@ -3536,16 +3540,34 @@ void Session::State::register_host() {
                                   "void ScriptInterface::BlinkNavigatorAmbulanceButton(bool)", "void ScriptInterface::BlinkNavigatorFireDepartmentButton(bool)",
                                   "void ScriptInterface::BlinkSendVehicleTargetButton(bool)", "void ScriptInterface::BlinkCrewButton(const char*, bool)",
                                   "void ScriptInterface::BlinkAmbulanceVehicle(const char*, bool)", "void ScriptInterface::BlinkFireDepartmentVehicle(const char*, bool)"}) {
+        // Each call is also kept for the sound player (presented()). One declared to return int,
+        // as Audio::PlaySample3D, returns the next sound number from 1: how the original numbers
+        // its sounds is not known (probe 44).
         const std::string_view whole = signature;
-        const std::string name(whole.substr(5, whole.find('(') - 5));
-        add(signature, [this, name](HostCall& call) -> Value {
+        const std::size_t start = whole.find(' ') + 1;
+        const std::string name(whole.substr(start, whole.find('(') - start));
+        const bool numbered = whole.starts_with("int ");
+        add(signature, [this, name, numbered](HostCall& call) -> Value {
+            Presented& made = presented.emplace_back(Presented{.ms = world.now_ms, .call = name});
+            if (std::holds_alternative<script::Object>(call.self)) made.object = self(call);
             std::string shown;
             for (const Value& argument : call.arguments) {
                 if (!shown.empty()) shown += ", ";
                 const std::string value = describe(argument);
                 shown += value.substr(std::min<std::size_t>(3, value.size()));
+                auto& kept = made.arguments.emplace_back();
+                if (const auto* x = std::get_if<bool>(&argument)) kept = *x;
+                else if (const auto* x = std::get_if<std::int32_t>(&argument)) kept = *x;
+                else if (const auto* x = std::get_if<float>(&argument)) kept = *x;
+                else if (const auto* x = std::get_if<double>(&argument)) kept = static_cast<float>(*x);
+                else if (const auto* s = std::get_if<script::String>(&argument); s && s->chars) kept = s->chars->text;
+                else if (const auto* r = std::get_if<script::Record>(&argument);
+                         r && r->store->slots.size() == 3 && std::ranges::all_of(r->store->slots, [](const Value& v) { return std::holds_alternative<float>(v); })) {
+                    kept = point_of(argument);
+                }
             }
             note(world, "present " + name + "(" + shown + ")");
+            if (numbered) return made.result = ++sounds;
             return {};
         });
     }
@@ -4096,6 +4118,7 @@ std::vector<std::pair<std::string, std::int32_t>> Session::offers() const {
     return offered;
 }
 const std::map<std::string, std::size_t>& Session::executed() const { return state_->executed; }
+const std::vector<Presented>& Session::presented() const { return state_->presented; }
 bool Session::failed() const { return state_->failed; }
 Outcome Session::outcome() const { return state_->outcome; }
 
