@@ -502,6 +502,8 @@ struct Runtime::State {
         case Of::string:
             if (const auto* x = std::get_if<String>(&v)) return *x;
             if (const auto* x = std::get_if<CharArray>(&v)) return String{x->chars};
+            // A char* that reinterpret_cast made from a pointer to one char (see cast) holds it.
+            if (const auto* x = std::get_if<Pointer>(&v); x && points_to_char(*x, where)) return v;
             return is_zero_integer(v) ? Value(String{}) : refuse();
         case Of::object:
             // An array of engine objects passes as a pointer to its first element, as mission 6
@@ -612,6 +614,10 @@ struct Runtime::State {
         if (array.store->slots.empty()) return false;
         const auto* first = std::get_if<Object>(&array.store->slots[0]);
         return first && derives(first->type, type);
+    }
+
+    bool points_to_char(const Pointer& pointer, Location where) {
+        return !pointer.null && std::holds_alternative<std::int8_t>(deref(pointer, where).get());
     }
 
     OPENEM4_NOINLINE bool points_at(const Value& target, const Shape& shape) {
@@ -811,6 +817,11 @@ struct Runtime::State {
             return result;
         }
         if (const auto* value = std::get_if<Expression>(&variable.initializer)) {
+            // Mission d01 declares `const char NAME_TRIGGER_HALFWAY = "halfway";`, a char and not
+            // a char array, and the original loads that file (inventory section 2). A char
+            // initialized from a string literal holds the string, as `const char NAME[]` would.
+            // Chosen without evidence; probe 47 in inventory section 8.
+            if (shape.of == Of::char_ && std::holds_alternative<StringLiteral>(value->node)) return String{literal(std::get<StringLiteral>(value->node))};
             Operand operand = evaluate(*value);
             // Vehicle v = Caller constructs a wrapper as Vehicle v(Caller) does (inventory section 2).
             if ((shape.of == Of::object && !variable.type.pointer) || shape.of == Of::record) {
@@ -1019,6 +1030,9 @@ struct Runtime::State {
             // Missions write through ActionCallback parameters this way (inventory section 7).
             // Only a pointer to what the cast names passes.
             const auto* pointer = std::get_if<Pointer>(&v);
+            // char* is a string here, but mission 9 writes one char through a parameter cast to
+            // char*. A pointer to a char stays that pointer.
+            if (pointer && shape.of == Of::string && points_to_char(*pointer, where)) return v;
             if (!pointer || shape.of != Of::pointer) fail(Fault::unsupported, where, [&] { return std::string() + "reinterpret_cast<" + spell(shape, host) + "> of a " + spell_value(v) + " is not supported"; });
             if (!pointer->null && shape.pointee != Of::void_ && !points_at(deref(*pointer, where).get(), shape)) {
                 fail(Fault::unsupported, where, [&] { return std::string() + "reinterpret_cast<" + spell(shape, host) + "> of a pointer to " + spell_value(deref(*pointer, where).get()) + " is not supported"; });

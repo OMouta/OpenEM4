@@ -421,6 +421,27 @@ TEST_CASE("A body that does not parse is kept with its error, and the functions 
     REQUIRE(h.error->message == "'goto' is not supported");
 }
 
+// Missions 8, 9 and d01 each hold one fault in a body the original runs (inventory section 2).
+// Each is read in the one form the mission writes, and the same mistake elsewhere still fails.
+TEST_CASE("The faults of missions 8, 9 and d01 parse as they are read, and nothing wider does") {
+    using namespace script;
+    const Script script = parse("void f() { if (v.IsValid() && v.!IsCivilCar()) return; }\n"
+                                "void g() { x = (OpenHouse*)obj); }\n"
+                                "void h() { switch (t) { case A: break; const char B: { x = 1; } break; } }\n");
+    REQUIRE(spell_all(as<Function>(script.items[0]).body) == "(if (&& (call (. v IsValid)) (! (call (. v IsCivilCar)))) return)");
+    REQUIRE(spell_all(as<Function>(script.items[1]).body) == "(= x (cast OpenHouse* obj))");
+    REQUIRE(spell_all(as<Function>(script.items[2]).body) == "(switch t case A: break (decl const char B) {(= x 1)} break)");
+
+    const Script others = parse("void f() { v.!(x); }\n"
+                                "void g() { if (a) && b) return; }\n"
+                                "void h() { return x); }\n"
+                                "void k() { const char B: }\n");
+    REQUIRE(as<Function>(others.items[0]).error->message == "expected a member name, found '!'");
+    REQUIRE(as<Function>(others.items[1]).error->message == "expected an expression, found '&&'");
+    REQUIRE(as<Function>(others.items[2]).error->message == "expected ';', found ')'");
+    REQUIRE(as<Function>(others.items[3]).error->message == "expected ';', found ':'");
+}
+
 TEST_CASE("A lexical error in a function body costs only that function, and lexing goes on after it") {
     using namespace script;
     // Several bodies hold a brace inside the text that is rejected, which skipping the body to its
@@ -797,8 +818,8 @@ TEST_CASE("Every installed Data .pscript holds its script's declarations unchang
         }
     }
     CHECK(files == 24);
-    CHECK(functions == 723);
-    CHECK(unparsed == 4);
+    CHECK(functions == 726);
+    CHECK(unparsed == 1);
     CHECK(moved == 2262);
     CHECK(lowest == 98);
     CHECK(highest == 105);
@@ -839,8 +860,8 @@ TEST_CASE("Every installed Data and LA Mod script parses, with the recorded bodi
 
     const Totals data = parse_root(data_directory);
     REQUIRE(data.files == 134);
-    REQUIRE(data.functions == 1143);
-    REQUIRE(data.unparsable == std::vector<std::string>{"15 OnHit", "8 OnTimer", "9 Start", "M19EnterPanelRoom CheckTarget", "d01 OnTrigger"});
+    REQUIRE(data.functions == 1146);
+    REQUIRE(data.unparsable == std::vector<std::string>{"15 OnHit", "M19EnterPanelRoom CheckTarget"});
     const Totals mod = parse_root(mod_directory);
     REQUIRE(mod.files == 117);
     REQUIRE(mod.functions == 1164);

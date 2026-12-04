@@ -298,9 +298,9 @@ TEST_CASE("Installed campaign missions run as far as the world answers their cal
         {"m06", "6", false, "0.000 error mod:Scripts/Game/Mission/6.script:262:47: method 'Person::SetShootFrequency(float)' is not registered"},
         // A tanker's explosion is no fire child here.
         {"m07", "7", false, "0.000 error mod:Scripts/Game/Mission/7.script:180:49: the fire object is null in 'FireObject::SetActive'"},
-        // The installed OnTimer and Start do not parse.
-        {"m08", "8", true, "1.000 error mod:Scripts/Game/Mission/8.script:998:29: 'Mission08::OnTimer' does not parse: expected a member name, found '!'"},
-        {"m09", "9", false, "0.000 error mod:Scripts/Game/Mission/9.script:317:29: 'Mission09::Start' does not parse: expected ';', found ')'"},
+        // Sound: PlaySample3D called without its third argument.
+        {"m08", "8", true, "1.000 error mod:Scripts/Game/Mission/8.script:1065:26: 'Audio::PlaySample3D' takes (const char*, Vector, bool), not (char[36], Vector)"},
+        {"m09", "9", true, {}},
         // Particle effects, objects' user data and actions, and the gangsters' AI.
         {"m10", "10", true, "2.000 error mod:Scripts/Game/Mission/10.script:893:86: method 'GameObject::HasParticleEffectEnded()' is not registered"},
         {"m11", "11", false, "0.000 error mod:Scripts/Game/Mission/11.script:390:35: method 'GameObject::SetUserData(int)' is not registered"},
@@ -316,7 +316,8 @@ TEST_CASE("Installed campaign missions run as far as the world answers their cal
         {"m20", "20", false, "0.000 error mod:Scripts/Game/Mission/20.script:394:23: method 'GameObject::PushActionNOP(int)' is not registered"},
         // A squad a vehicle carries outside its seats.
         {"tutorial", "tutorial", false, "0.000 error mod:Scripts/Game/Mission/tutorial.script:477:22: method 'Vehicle::AddSquad(Person*)' is not registered"},
-        {"d01", "d01", false, "0.000 error mod:Scripts/Game/Mission/d01.script:362:32: EQUIP_DUMMYRIFLE is nothing this world has"},
+        // The gangsters' symbols.
+        {"d01", "d01", false, "0.000 error mod:Scripts/Game/Mission/d01.script:363:44: method 'Person::SetDisableGangsterSymbol(bool)' is not registered"},
         {"d02", "d02", true, "60.000 error mod:Scripts/Game/Mission/d02.script:731:122: method 'Person::IsResorting()' is not registered"},
         // An open house's doors.
         {"d03", "d03", true, "0.700 error mod:Scripts/Game/Mission/d03.script:635:39: method 'OpenHouse::GetChildID(int)' is not registered"},

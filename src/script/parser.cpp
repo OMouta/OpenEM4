@@ -540,6 +540,10 @@ private:
         if (starts_declaration()) return std::get<Statement>(declaration_or_function(Scope::local));
         if (at(Kind::identifier) && at(Kind::colon, 1)) fail(first, "labels are not supported");
         Expression expression = full_expression();
+        // Mission 9's Start writes `mHotel = (OpenHouse*)obj);`, one ')' too many before the ';'
+        // (inventory section 2), and the original runs that mission. The ')' is skipped there and
+        // nowhere else. Chosen without evidence; probe 47 in inventory section 8.
+        if (at(Kind::right_paren) && at(Kind::semicolon, 1)) take();
         expect(Kind::semicolon, "';'");
         return {first.where, ExpressionStatement{std::move(expression)}};
     }
@@ -597,6 +601,20 @@ private:
             } else if (accept(Kind::default_)) {
                 expect(Kind::colon, "':'");
                 result.cases.push_back(Case{.where = label.where, .value = std::nullopt, .first = result.body.size()});
+            } else if (const std::size_t i = at(Kind::const_) ? 1 : 0; is_builtin(peek(i).kind) && at(Kind::identifier, i + 1) && at(Kind::colon, i + 2)) {
+                // Mission d01's OnTrigger writes `const char NAME_TRIGGER_HALFWAY:` after a
+                // `break` where `case NAME_TRIGGER_HALFWAY:` was meant (inventory section 2). It is
+                // read as the declaration it spells, with ':' for ';', and not as a label, so the
+                // block after it is never reached. Chosen without evidence; probe 47 in inventory
+                // section 8.
+                Variable variable{.where = peek(i + 1).where, .name = std::string(peek(i + 1).text), .type = {}};
+                variable.type.is_const = accept(Kind::const_);
+                variable.type.builtin = type_name().builtin;
+                take();
+                take();
+                Declaration declaration;
+                declaration.variables.push_back(std::move(variable));
+                result.body.push_back(Statement{label.where, std::move(declaration)});
             } else {
                 if (at(Kind::end)) fail_expected("'}'");
                 result.body.push_back(statement());
@@ -761,6 +779,7 @@ private:
     Expression postfix() {
         Expression result = primary();
         std::size_t height = height_;
+        const Token* negation = nullptr;
         for (;;) {
             const Token& token = peek();
             if (accept(Kind::left_paren)) {
@@ -772,6 +791,10 @@ private:
                 expect(Kind::right_bracket, "']'");
                 result = Expression{token.where, Subscript{box(std::move(result)), box(std::move(index))}};
             } else if (accept(Kind::dot) || accept(Kind::arrow)) {
+                // Mission 8's OnTimer writes `v.!IsCivilCar()` for `!v.IsCivilCar()` (inventory
+                // section 2). A '!' after the member operator negates the rest of the chain.
+                // Chosen without evidence; probe 47 in inventory section 8.
+                if (!negation && at(Kind::bang) && at(Kind::identifier, 1)) negation = &take();
                 const Token& name = expect(Kind::identifier, "a member name");
                 result = Expression{name.where, Member{box(std::move(result)), std::string(name.text), token.kind == Kind::arrow}};
             } else if (accept(Kind::increment) || accept(Kind::decrement)) {
@@ -781,6 +804,10 @@ private:
                 break;
             }
             set_height(token, ++height);
+        }
+        if (negation) {
+            result = Expression{negation->where, Unary{UnaryOp::logical_not, box(std::move(result))}};
+            set_height(*negation, ++height);
         }
         height_ = height;
         return result;

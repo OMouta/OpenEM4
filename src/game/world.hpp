@@ -96,14 +96,15 @@ enum class DoorKind : std::uint8_t { any, passenger, rear, equipment, beside, ex
 
 // What a person holds: the eight items an object's flags say it holds, bits 16 to 23 in this
 // order, as the unit files' equipment lists match them (T08 item 3 (c)); and the pistol and rifle
-// the map gives persons (person_tool).
-enum class Tool : std::uint8_t { none, extinguisher, shears, chainsaw, hose, jump_pad, road_block, flash_grenade, axe, pistol, rifle };
+// the map gives persons (person_tool); and the dummy rifle, Data's prototype
+// Objects/Equipment/dummyrifle beside rifle, which mission d01 gives its gunners by SetEquipment.
+enum class Tool : std::uint8_t { none, extinguisher, shears, chainsaw, hose, jump_pad, road_block, flash_grenade, axe, pistol, rifle, dummy_rifle };
 // The bit of an object's flags that says it holds a tool; none for a tool no object gives.
 constexpr std::uint32_t holds(Tool tool) {
     return tool >= Tool::extinguisher && tool <= Tool::axe ? std::uint32_t{0x10000} << (static_cast<int>(tool) - 1) : 0;
 }
 // Each tool's name in traces, in the order of Tool.
-inline constexpr const char* tool_names[]{"nothing", "fire extinguisher", "shears", "chain saw", "fire hose", "jump pad", "road block", "flash grenade", "axe", "pistol", "rifle"};
+inline constexpr const char* tool_names[]{"nothing", "fire extinguisher", "shears", "chain saw", "fire hose", "jump pad", "road block", "flash grenade", "axe", "pistol", "rifle", "dummy rifle"};
 // The tool a person record's equipment bits give, the traits dialog's Equipment: 0x40 the pistol,
 // which mission 20 reads from its marauders at load with GetEquipment, and 0x80 the rifle, which
 // the map gives snipers, terrorists, soldiers and the tutorial's sharpshooter (chosen, probe 32).

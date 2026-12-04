@@ -267,7 +267,7 @@ constexpr std::pair<std::string_view, std::uint32_t> object_flags[]{
 // not read from the maps and nothing here gives it.
 constexpr std::pair<std::string_view, Tool> equipment[]{
     {"EQUIP_BOTTLE", Tool::none},         {"EQUIP_CHAINSAW", Tool::chainsaw},       {"EQUIP_DEALERCASE", Tool::none},
-    {"EQUIP_DUMMYRIFLE", Tool::none},     {"EQUIP_EMERGENCY_CASE", Tool::none},     {"EQUIP_FIREAXE", Tool::axe},
+    {"EQUIP_DUMMYRIFLE", Tool::dummy_rifle}, {"EQUIP_EMERGENCY_CASE", Tool::none},    {"EQUIP_FIREAXE", Tool::axe},
     {"EQUIP_FIREHOSE", Tool::hose},       {"EQUIP_FIRE_EXTINGUISHER", Tool::extinguisher}, {"EQUIP_FLASHGRENADE", Tool::flash_grenade},
     {"EQUIP_JUMPPAD", Tool::jump_pad},    {"EQUIP_PISTOL", Tool::pistol},           {"EQUIP_REDIRECTSIGN", Tool::none},
     {"EQUIP_RIFLE", Tool::rifle},         {"EQUIP_ROADBLOCK", Tool::road_block},    {"EQUIP_SHEARS", Tool::shears},

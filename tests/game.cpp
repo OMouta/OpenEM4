@@ -5139,8 +5139,8 @@ TEST_CASE("With the world's host, most installed command and mission objects con
     // Every command object constructs since T08 item 3 registered TargetPoint and VehicleType.
     CHECK(count(data_directory, "Command") == std::vector<std::size_t>{103, 107, 107, 103});
     // Every mission object constructs since T09 registered the calls the campaign's constructors
-    // make. d01 holds a declaration that does not load (a char initialised with a string).
-    CHECK(count(data_directory, "Mission") == std::vector<std::size_t>{25, 25, 25, 24});
+    // make, and every file loads since d01's char initialised with a string holds the string.
+    CHECK(count(data_directory, "Mission") == std::vector<std::size_t>{25, 25, 25, 25});
     CHECK(count(mod_directory, "Command") == std::vector<std::size_t>{102, 242, 242, 102});
     CHECK(count(mod_directory, "Mission") == std::vector<std::size_t>{15, 11, 11, 15});
 }
