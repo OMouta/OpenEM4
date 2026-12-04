@@ -8,6 +8,7 @@
 #include "scene/material.hpp"
 #include "scene/math.hpp"
 #include "scene/particles.hpp"
+#include "scene/pick.hpp"
 #include "scene/sprite.hpp"
 #include <cstddef>
 #include <cstdint>
@@ -39,8 +40,12 @@ public:
         std::string error;          // Why the load failed, if it did.
     };
     // Applies an item a load hands over: creates the texture or buffer it carries, whose data waits
-    // for record_uploads, or adds its model or placed instance.
-    void apply(load::Item item);
+    // for record_uploads, or adds its model or placed instance. Returns the instance a Place made,
+    // numbered from 0 in the order placed, or load::none for any other item and for a model with
+    // nothing to draw.
+    std::size_t apply(load::Item item);
+    // How many textures, buffers and models the scene holds: what a further load numbers after.
+    load::Numbers numbers() const { return {.textures = textures_.size(), .buffers = buffers_.size(), .models = models_.size()}; }
     // Records the copies of the data of every texture and buffer created since the last call into
     // one copy pass on commands, through one transfer buffer, and returns what has been applied
     // since then.
@@ -51,6 +56,19 @@ public:
 
     // A camera that frames everything placed so far.
     scene::OrbitCamera framing_camera() const;
+
+    // Moves a placed instance and shows or hides it, from the next draw. Its surfaces keep the
+    // order the scene batched them in where they were placed, which decides only which of two
+    // surfaces meeting at one depth shows.
+    void pose(std::size_t instance, const scene::Mat4& world_from_model, bool shown);
+    // The box around an instance's parts where it stands now, in the pose their meshes were built
+    // in; empty for one without a mesh.
+    scene::Box bounds(std::size_t instance) const;
+    // The shown instances, other than the terrain, with a part whose box a ray enters, nearest
+    // first by where it enters them. Parts are tested by their boxes in the pose they were built
+    // in, not by their triangles: an animated person's box around every pose is several times
+    // their size.
+    std::vector<std::size_t> pick(const scene::Ray& ray) const;
     // Draws the scene with every animation and flashing light at the given time.
     void draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32 width, Uint32 height, const scene::OrbitCamera& camera, float seconds,
               const scene::LightSwitches& lights);
@@ -92,9 +110,16 @@ public:
     const FrameTimes& frame_times() const { return times_; }
 
 private:
+    // A run of a vector's elements, [first, end).
+    struct Run {
+        std::size_t first, end;
+    };
     struct Instance {
         std::size_t model;
         scene::Mat4 world_from_model;
+        // What it placed in placed_parts_, placed_layers_, placed_lights_ and blended_surfaces_.
+        Run parts, layers, lights, blended;
+        bool hidden = false;
     };
 
     // A run of sprite vertices drawn with one texture, such as one corona.
@@ -112,7 +137,7 @@ private:
         Uint32 capacity{};  // In bytes, of both.
     };
 
-    void place(const load::Place& place);
+    std::size_t place(const load::Place& place);
     SDL_GPUTexture* texture(std::size_t number) const { return number == load::grey ? fallback_texture_ : textures_[number]; }
     SDL_GPUTexture* solid_texture(const Uint8 (&rgba)[4]);
     void upload_poses(SDL_GPUCommandBuffer* commands, float seconds);
@@ -177,6 +202,7 @@ private:
         scene::Box bounds;
     };
     std::vector<PlacedPart> placed_parts_;
+    scene::Box shape(const PlacedPart& part) const;  // Its part's shape, in the world.
     std::vector<PlacedLayer> placed_layers_;  // Only layers with a texture.
     std::vector<PlacedLight> placed_lights_;
     // The surfaces of placed parts with a box, in the order placed: opaque and cut-out ones with the
