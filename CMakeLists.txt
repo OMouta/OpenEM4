@@ -88,7 +88,7 @@ endforeach()
 add_executable(openem4 src/main.cpp src/gpu.cpp src/loader.cpp src/model_view.cpp src/overlay.cpp src/play.cpp src/triangle.cpp src/viewer.cpp ${shader_outputs})
 set_target_properties(openem4 PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${output_dir}")
 target_include_directories(openem4 PRIVATE src)
-target_link_libraries(openem4 PRIVATE SDL3::SDL3 openem4_content imgui)
+target_link_libraries(openem4 PRIVATE SDL3::SDL3 openem4_content openem4_audio imgui)
 configure_file("${sdl_SOURCE_DIR}/LICENSE.txt" "${output_dir}/licenses/SDL.txt" COPYONLY)
 
 # The core and the SDL3 and SDL GPU backends; no demo window.

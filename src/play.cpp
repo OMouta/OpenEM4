@@ -1,4 +1,5 @@
 #include "play.hpp"
+#include "audio/player.hpp"
 #include "content/e4m.hpp"
 #include "content/files.hpp"
 #include "game/collision.hpp"
@@ -925,6 +926,14 @@ int play(const PlayOptions& options) {
         }
     } else {
         SDL_SetWindowTitle(gpu.window, ("OpenEM4 - " + options.map).c_str());
+        // Only a window is heard. A machine with no output to open plays without sound.
+        std::optional<audio::Player> sound;
+        try {
+            sound.emplace(options.roots, audio::Options{.output = audio::Output::device});
+            sound->load_map(map);
+        } catch (const std::runtime_error& error) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Playing without sound: %s", error.what());
+        }
         Uint64 last_frame = 0;
         gpu.present_loop([&](const SDL_Event& event) { state.handle(event); },
                          [&](SDL_GPUCommandBuffer* commands, SDL_GPUTexture* surface, Uint32 pixels_wide, Uint32 pixels_high) {
@@ -942,6 +951,11 @@ int play(const PlayOptions& options) {
                                  // A long stall, such as a window drag, must not turn into one huge step.
                                  if (!overlay.wants_keyboard()) move_with_keys(state.camera, std::min(static_cast<float>(last_frame ? now - last_frame : 0) / 1.0e9f, 0.1f));
                                  last_frame = now;
+                                 if (sound) {
+                                     const scene::Vec3 eye = state.camera.eye(), target = state.camera.target;
+                                     sound->set_listener(eye, {target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]});
+                                     sound->pump(session);
+                                 }
                              }
                              state.record(commands, surface, pixels_wide, pixels_high);
                          });
