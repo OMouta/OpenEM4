@@ -1,9 +1,11 @@
 #include "game/session.hpp"
 #include "content/e4p.hpp"
 #include "content/files.hpp"
+#include "content/prototype.hpp"
 #include "content/router.hpp"
 #include "content/terrain_rules.hpp"
 #include "content/units.hpp"
+#include "content/vmo.hpp"
 #include "content/xml.hpp"
 #include "game/rigid.hpp"
 #include "game/walk.hpp"
@@ -56,10 +58,10 @@ enum MoveMode : std::int32_t { MOVE_ABORT, MOVE_HOUSE_TO_HOUSE, MOVE_HOUSE_TO_PO
 // Callbacks the engine evidently calls on a mission by name (inventory section 3). The world
 // calls the constructor, Start, OnTimer, OnTrigger, OnSquadVehicleArrived, OnSquadArrived,
 // OnMissionLeft, OnStartBurning, OnStopBurning, OnExplode, OnObjectFullburned,
-// OnCheckMoveCollision, OnCollision, OnPreAction, OnPostAction, OnAbortAction, OnCountDownEnded, Update,
-// GetMissionState, GetFailReason and GetFailComment; a trace lists the others a mission defines.
+// OnCheckMoveCollision, OnCollision, OnPreAction, OnPostAction, OnAbortAction, OnPathFinished,
+// OnCountDownEnded, Update, GetMissionState, GetFailReason and GetFailComment; a trace lists the others a mission defines.
 constexpr std::string_view mission_callbacks[]{
-    "GetSuccessComment", "SerializeTo", "SerializeFrom", "OnPathFinished", "OnCameraTransitionFinished",
+    "GetSuccessComment", "SerializeTo", "SerializeFrom", "OnCameraTransitionFinished",
     "OnPostCommand", "OnCheckCommand", "OnPreCommand", "OnPhysicsEvent",
     "GetRating", "OnHit", "OnPersonInjured", "OnPersonKilled", "OnHalt", "OnRedirectVehicle",
     "OnActionTag", "OnJumpToEntryPoint", "OnLoadSavegame", "OnUnitSelected", "OnVehicleBrowserOpened",
@@ -288,18 +290,20 @@ Tool tool_of(std::int32_t value) {
 
 // The engine's action names, which IsCurrentAction takes, for the actions this world has, in the
 // order of Action::Type. Execute and delete owner end as they start; no script names them.
-// Put in base has no name in the installed scripts.
+// Put in base has no name in the installed scripts, nor have using a path and doing nothing. An
+// interrupting animation is EActionSwitchAnim: missions 2 and 19 push a cough with
+// PushActionInterruptAnim only while IsCurrentAction("EActionSwitchAnim") is false.
 constexpr std::string_view action_names[]{"EActionMove", "EActionWait", "", "", "EActionEnterCar", "EActionLeaveCar", "EActionTurnTo", "EActionGetEquipment", "EActionRemoveEquipment", "EActionTreatPerson", "EActionLiftPerson", "EActionPutInCar", "EActionArrestPerson", "EActionUseEquipment", "EActionExtinguish", "EActionCool",
-                                          "EActionShowHide", "", "EActionPickUp", "EActionDrop", "EActionUnloadPerson", "", "EActionPull", "EActionStopPulling"};
-static_assert(std::size(action_names) == static_cast<std::size_t>(Action::Type::stop_pull) + 1);
+                                          "EActionShowHide", "", "EActionPickUp", "EActionDrop", "EActionUnloadPerson", "", "EActionPull", "EActionStopPulling", "", "", "EActionSwitchAnim"};
+static_assert(std::size(action_names) == static_cast<std::size_t>(Action::Type::interrupt_anim) + 1);
 
 // The names a mission's OnPreAction, OnPostAction and OnAbortAction receive, in the order of
 // Action::Type: those IsCurrentAction takes, but EActionFindPath for a move and
 // EActionExecuteCommand for an execute action, as the original passed them (inventory section 8,
 // first probe run). A deleted owner hears nothing, and the original's names for putting in base
-// and checking a connector are not known.
+// and checking a connector are not known, nor those of using a path and doing nothing (probe 50).
 constexpr std::string_view callback_names[]{"EActionFindPath", "EActionWait", "EActionExecuteCommand", "", "EActionEnterCar", "EActionLeaveCar", "EActionTurnTo", "EActionGetEquipment", "EActionRemoveEquipment", "EActionTreatPerson", "EActionLiftPerson", "EActionPutInCar", "EActionArrestPerson", "EActionUseEquipment", "EActionExtinguish", "EActionCool",
-                                            "EActionShowHide", "", "EActionPickUp", "EActionDrop", "EActionUnloadPerson", "", "EActionPull", "EActionStopPulling"};
+                                            "EActionShowHide", "", "EActionPickUp", "EActionDrop", "EActionUnloadPerson", "", "EActionPull", "EActionStopPulling", "", "", "EActionSwitchAnim"};
 static_assert(std::size(callback_names) == std::size(action_names));
 
 // Lists of persons a script holds, as GetPassengers returns them, are kept per world and shared
@@ -401,8 +405,19 @@ struct Session::State {
         std::string error, class_error, box_error, physics_error, fire_error;
         bool told_commands = false, told_class = false, told_boxes = false, told_physics = false, told_fire = false;
         std::optional<std::uint32_t> shape;  // Its body's shape in the world's collision world.
+        // Its ModelName, and whether that names a particle effect (isparticle 1); the effect once
+        // read (effect_of), or why it could not be.
+        std::string model;
+        bool particle = false;
+        std::optional<content::Effect> effect;
+        std::string effect_error;
+        // The IDs of the children under its Doors element, in the file's order: an open house's
+        // doors.
+        std::vector<std::int32_t> door_ids;
     };
     std::map<std::string, Prototype> prototypes;  // By logical path.
+    // The .vmo files animations are read from, by logical path, null where none is found.
+    std::map<std::string, std::shared_ptr<const content::VmoFile>> animation_files;
     // Seats of the vehicles Specs/vehicles.xml lists, by prototype in lower case: space, then
     // loadspace.
     std::map<std::string, std::pair<std::int32_t, std::int32_t>> spec_seats;
@@ -924,6 +939,14 @@ struct Session::State {
                 read.transports = integer_attribute(file.root, "NumTransports").value_or(0);
                 read.flags = static_cast<std::uint32_t>(integer_attribute(file.root, "Flags").value_or(0));
                 read.doors = std::make_shared<const std::vector<Door>>(doors_of(file.root));
+                if (const content::E4pValue* model = file.root.attribute("ModelName"); model && std::holds_alternative<std::string>(*model)) read.model = std::get<std::string>(*model);
+                read.particle = integer_attribute(file.root, "isparticle").value_or(0) == 1;
+                for (const content::E4pElement& group : file.root.children) {
+                    if (group.name != "Doors") continue;
+                    for (const content::E4pElement& child : group.children) {
+                        if (child.name == "Child") read.door_ids.push_back(integer_attribute(child, "ID").value_or(-1));
+                    }
+                }
                 if (std::vector<Door> connectors = connectors_of(file.root); !connectors.empty()) read.connectors = std::make_shared<const std::vector<Door>>(std::move(connectors));
                 for (const content::E4pElement& group : file.root.children) {
                     if (group.name != "animations") continue;
@@ -961,6 +984,63 @@ struct Session::State {
             }
         }
         return found->second;
+    }
+
+    // The particle effect an object's prototype names, read once. Fails for an object whose
+    // prototype is no particle effect or whose effect cannot be read.
+    const content::Effect& effect_of(Entity entity) {
+        Prototype& read = prototype_of(world.registry.get<Identity>(entity).prototype);
+        if (!read.particle) throw HostError(label(world, entity) + " is no particle effect");
+        if (!read.effect && read.effect_error.empty()) {
+            try {
+                read.effect = content::read_logical(roots, content::effect_logical(read.model), [](std::vector<std::byte> bytes) { return content::read_effect(bytes); });
+            } catch (const content::Error& error) {
+                read.effect_error = error.what();
+            }
+        }
+        if (!read.effect) throw HostError("the particle effect of " + label(world, entity) + " cannot be read: " + read.effect_error);
+        return *read.effect;
+    }
+
+    // A .vmo file of animations, read once; null if no root holds it.
+    const content::VmoFile* animation_file(const std::string& logical) {
+        auto [found, added] = animation_files.try_emplace(logical);
+        if (added) {
+            std::filesystem::path file;
+            try {
+                file = content::find_logical(roots, logical);
+            } catch (const content::Error&) {
+                return nullptr;
+            }
+            try {
+                found->second = std::make_shared<const content::VmoFile>(content::reading(logical, [&] { return content::read_vmo(content::read_file(file)); }));
+            } catch (const content::Error& error) {
+                animation_files.erase(found);
+                throw HostError(error.what());
+            }
+        }
+        return found->second.get();
+    }
+
+    // How long an object plays an animation once: the sum of its frames' times in the .vmo file
+    // beside its prototype's model, else in the set persons with the adult skeleton share, names
+    // compared without case. Specs/animationinfo.xml gives every animation of the adult set a speed
+    // of 1.0, so the times are taken as they are; that an action lasts that long is chosen without
+    // evidence (probe 50). Fails for an animation neither holds.
+    std::int64_t animation_ms(Entity entity, std::string_view name) {
+        const Prototype& read = prototype_of(world.registry.get<Identity>(entity).prototype);
+        std::vector<std::string> files;
+        if (const std::size_t dot = read.model.rfind('.'); dot != std::string::npos) files.push_back(read.model.substr(0, dot) + ".vmo");
+        if (kind(entity) == Kind::person) files.emplace_back(content::adult_animations);
+        const std::string wanted = lower(name);
+        for (const std::string& logical : files) {
+            const content::VmoFile* animations = animation_file(logical);
+            if (!animations) continue;
+            for (const content::VmoAnimation& animation : animations->animations) {
+                if (lower(animation.name) == wanted) return std::accumulate(animation.times.begin(), animation.times.end(), std::int64_t{0});
+            }
+        }
+        throw HostError(label(world, entity) + " has no animation '" + std::string(name) + "'");
     }
 
     // What an object made from a prototype holds: the prototype's E4P commands.
@@ -1324,6 +1404,37 @@ struct Session::State {
         }
     }
 
+    // Each use-path action that reached its path's open end in this tick's movement pass, in the
+    // pass's order, after the actions are told of: the mission's OnPathFinished(path, object), which
+    // 19 of Data's mission files define, decides what the object does there. PATH_STOP keeps it
+    // where it is, as mission 5 keeps its train at the station to send it on along its second
+    // path; PATH_DEFAULT, or no callback, deletes it if the path says so (path_deletes) and
+    // otherwise leaves it there. Any other answer, or a callback that fails, is taken as
+    // PATH_DEFAULT, an answer traced as an error. The end of a path the map gives an object, or of
+    // an escape path, is not told of (chosen without evidence, probe 50).
+    void finish_paths() {
+        std::vector<std::pair<Entity, std::uint32_t>> ends;
+        ends.swap(world.path_events);
+        for (const auto& [entity, path] : ends) {
+            if (!alive(world, entity)) continue;
+            const std::string& name = world.navigation->paths[path].name;
+            bool stop = false;
+            if (mission && loads[*mission].module->defines(mission_object, "OnPathFinished")) {
+                const std::optional<Value> result = callback(*mission, mission_object, "OnPathFinished", {script::text(name), handle_of(entity)}, "'" + name + "', " + label(world, entity));
+                const auto* answer = result ? std::get_if<std::int32_t>(&*result) : nullptr;
+                if (result && (!answer || (*answer != 0 && *answer != 3))) {
+                    note(world, "error OnPathFinished for " + label(world, entity) + " returned no PATH_ constant; PATH_DEFAULT");
+                    failed = true;
+                }
+                stop = answer && *answer == 3;
+                if (!alive(world, entity)) continue;
+            }
+            const bool deletes = !stop && path_deletes(world, path);
+            note(world, "path end " + label(world, entity) + " '" + name + "'" + (deletes ? "" : stop ? ": stops (PATH_STOP)" : ": stops"));
+            if (deletes) remove_object(world, entity);
+        }
+    }
+
     // Runs a mission callback without arguments, if the mission defines it, taking its trace out
     // again when it traces what its call a tick before traced, as OnTrigger's.
     std::optional<Value> call_repeating(const std::string& method) {
@@ -1623,6 +1734,7 @@ struct Session::State {
             if (const Cabin* cabin = world.registry.try_get<Cabin>(vehicle)) {
                 occupants = cabin->passengers;
                 occupants.insert(occupants.end(), cabin->transports.begin(), cabin->transports.end());
+                occupants.insert(occupants.end(), cabin->squad.begin(), cabin->squad.end());
             }
             note(world, "leave map " + label(world, vehicle) + " at " + text(world.registry.get<Position>(vehicle).value) + ", occupants " + std::to_string(occupants.size()));
             tell("OnMissionLeft", vehicle);
@@ -1886,6 +1998,7 @@ void Session::State::unload_world() {
     updates = false;
     std::vector<std::string>().swap(path_lists);
     prototypes.clear();
+    animation_files.clear();
     person_shape.reset();
     vehicle_shape.reset();
     std::vector<ActorQuery>().swap(actor_lists);
@@ -2018,6 +2131,10 @@ void Session::State::register_host() {
     enumeration(host, {"MISSION_RUNNING", "MISSION_SUCCEEDED", "MISSION_FAILED"}, 0);
     host.add_enum("ActionCallbackResult");
     enumeration(host, {"ACTION_CONTINUE", "ACTION_SKIP"}, 0);
+    // What OnPathFinished returns, with the values the first probe run read.
+    host.add_enum("PathFinishedAction");
+    host.add_constant("PATH_DEFAULT", 0);
+    host.add_constant("PATH_STOP", 3);
 
     host.alive = [this](const Handle& handle) {
         if (handle.type == command_script) return handle.index < commands.size() && handle.generation == part_generation();
@@ -2144,6 +2261,36 @@ void Session::State::register_host() {
         const double seconds = call.real(1);
         if (!(seconds >= 0) || seconds > 1e6) throw HostError("a wait of " + number(seconds) + " s");
         push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::wait, .remaining_ms = static_cast<std::int64_t>(std::llround(seconds * 1000))});
+        return {};
+    });
+    // Follows a path of the map as an action (use_path), at a speed in the path's units, 0 for the
+    // path's own: the installed scripts pass 0 for trains and a van, and 4 to 6.5 for persons and
+    // getaway cars, as the maps store for each (the unit chosen without evidence, probe 50). The
+    // mission hears of its end (OnPathFinished).
+    add("void GameObject::PushActionUsePath(int, const char*, float)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+        if (kind(entity) == Kind::house || kind(entity) == Kind::open_house) throw HostError(label(world, entity) + " cannot follow a path");
+        const std::vector<std::uint32_t> paths = paths_named(lower(call.text(1)));
+        if (paths.empty()) throw HostError("no path is named '" + std::string(call.text(1)) + "'");
+        const double speed = call.real(2);
+        if (!(speed >= 0) || speed > 1e4) throw HostError("a path speed of " + number(speed));
+        push(world, entity, insertion(call.integer(0)),
+             Action{.type = Action::Type::use_path, .object_label = world.navigation->paths[paths[0]].name, .path = paths[0], .path_speed = static_cast<float>(speed)});
+        return {};
+    });
+    // An action that never ends, which holds its owner until another replaces or removes it:
+    // mission 20 holds its drifting ship and drowning person off their paths with it at the start
+    // and lets the ship go with PushActionWait(ACTION_REPLACEFIRST, 1.f) in its second scene.
+    add("void GameObject::PushActionNOP(int)", [this](HostCall& call) -> Value {
+        push(world, placed_at(std::get<script::Object>(call.self).handle, "the object"), insertion(call.integer(0)), Action{.type = Action::Type::nop});
+        return {};
+    });
+    // Plays an animation once as an action, which ends after the animation's length
+    // (animation_ms).
+    add("void GameObject::PushActionInterruptAnim(int, const char*)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+        const std::int64_t ms = animation_ms(entity, call.text(1));
+        push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::interrupt_anim, .remaining_ms = ms, .command = std::string(call.text(1))});
         return {};
     });
     // Deletes the object when the action starts, with the actions queued behind it.
@@ -2455,7 +2602,7 @@ void Session::State::register_host() {
             const Entity car = vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle");
             const Entity person = placed_at(call.handle(0), "the person");
             const Inside* inside = world.registry.try_get<Inside>(person);
-            if (!inside || inside->vehicle != car || inside->transport != transport) throw HostError(label(world, person) + " is not a " + (transport ? "transport" : "passenger") + " of " + label(world, car));
+            if (!inside || inside->vehicle != car || inside->squad || inside->transport != transport) throw HostError(label(world, person) + " is not a " + (transport ? "transport" : "passenger") + " of " + label(world, car));
             unseat(world, person, transport ? "RemoveTransport" : "RemovePassenger");
             return {};
         });
@@ -2468,6 +2615,26 @@ void Session::State::register_host() {
             return {};
         });
     }
+    // A vehicle carries persons as its squad outside its seats (add_squad), as the tutorial's
+    // transport aid takes its hidden crew at the start.
+    add("void Vehicle::AddSquad(Person*)", [this](HostCall& call) -> Value {
+        try {
+            add_squad(world, vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle"), placed_at(call.handle(0), "the person"));
+        } catch (const std::invalid_argument& error) {
+            throw HostError(error.what());
+        }
+        return {};
+    });
+    // A train draws the objects coupled to it (couple), as mission 5 couples its waggon and
+    // mission 7 its freight cars and tankers.
+    add("void Vehicle::AddTrainWaggon(GameObject*)", [this](HostCall& call) -> Value {
+        try {
+            couple(world, vehicle_at(std::get<script::Object>(call.self).handle, "the train"), placed_at(call.handle(0), "the waggon"));
+        } catch (const std::invalid_argument& error) {
+            throw HostError(error.what());
+        }
+        return {};
+    });
     // The selection. A list holds the objects selected when it was asked for, in the order
     // selected; a script selecting what cannot be selected is traced and refused, not failed
     // (chosen without evidence, probe 31).
@@ -3494,10 +3661,37 @@ void Session::State::register_host() {
         apply_force(world, entity, point_of(call.arguments[1]), point_of(call.arguments[2]));
         return {};
     });
-    // Presentation without a window, traced as the others are (below).
-    add("void GameObject::StartParticleEffect()", [this](HostCall& call) -> Value {
-        note(world, "present GameObject::StartParticleEffect() on " + label(world, placed_at(std::get<script::Object>(call.self).handle, "the object")));
+    // A particle effect object starts and stops emitting (Emission), and HasParticleEffectEnded
+    // answers by effect_end: mission 10 starts each firework again once it has ended. Starting a
+    // running effect starts it again; stopping one stopped already changes nothing. On an object
+    // that is no particle effect both are presentation without a window, traced as the others are
+    // (below).
+    const auto emit = [this](HostCall& call, bool start) {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+        if (!prototype_of(world.registry.get<Identity>(entity).prototype).particle) {
+            note(world, start ? "present GameObject::StartParticleEffect() on " + label(world, entity) : "present " + label(world, entity) + " StopParticleEffect()");
+            return;
+        }
+        const Emission* emission = world.registry.try_get<Emission>(entity);
+        if (!start && emission && emission->stopped_ms >= 0) return;
+        touch(world, entity);
+        changed(world);
+        if (start) world.registry.emplace_or_replace<Emission>(entity, world.now_ms, -1);
+        else world.registry.get_or_emplace<Emission>(entity).stopped_ms = world.now_ms;
+        note(world, "effect " + label(world, entity) + (start ? " starts" : " stops"));
+    };
+    add("void GameObject::StartParticleEffect()", [emit](HostCall& call) -> Value {
+        emit(call, true);
         return {};
+    });
+    add("void GameObject::StopParticleEffect()", [emit](HostCall& call) -> Value {
+        emit(call, false);
+        return {};
+    });
+    add("bool GameObject::HasParticleEffectEnded()", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+        const Emission* emission = world.registry.try_get<Emission>(entity);
+        return effect_end(effect_of(entity), emission ? *emission : Emission{}) <= world.now_ms;
     });
 
     // Pulling (World's pull). A person takes hold of an object that is no person or vehicle, as
@@ -3830,7 +4024,7 @@ void Session::State::register_mission_host() {
             note(world, line + ")");
         };
     };
-    for (const char* signature : {"void GameObject::StopParticleEffect()", "void GameObject::SetParticleEffectStrength(float)", "void GameObject::EnableSpecialLights(bool)",
+    for (const char* signature : {"void GameObject::SetParticleEffectStrength(float)", "void GameObject::EnableSpecialLights(bool)",
                                   "void GameObject::EnableHeadLights(bool)", "void Audio::StopSample(int)", "void Audio::SetVolume(int, float)", "void Audio::UpdatePos(int, Vector)",
                                   "void Audio::UpdatePos(int, Vector, bool)", "void Mission::SetCountDownColor(float, float, float)", "void Weather::SetFogColor(float, float, float)"}) {
         add(signature, [present = present(signature)](HostCall& call) -> Value {
@@ -3890,12 +4084,12 @@ void Session::State::register_mission_host() {
         return script::Object{vehicle_list, Handle{vehicle_list, std::get<script::Object>(list).handle.index, part_generation()}};
     });
 
-    // A person or vehicle set following a path of the map by name, as the map's own followers do
-    // (World's PathFollow), or taken off its path with NULL. Missions 13, 14 and 17 set drowning
-    // persons and boats on their paths.
+    // A person, vehicle or object set following a path of the map by name, as the map's own
+    // followers do (World's PathFollow), or taken off its path with NULL. Missions 13, 14 and 17 set
+    // drowning persons and boats on their paths, and mission 17 its ice floes, which are objects.
     add("void GameObject::SetObjectPath(const char*)", [this](HostCall& call) -> Value {
         const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
-        if (kind(entity) != Kind::person && kind(entity) != Kind::vehicle) throw HostError(label(world, entity) + " cannot follow a path");
+        if (kind(entity) == Kind::house || kind(entity) == Kind::open_house) throw HostError(label(world, entity) + " cannot follow a path");
         const auto* name = std::get_if<script::String>(&call.arguments[0]);
         touch(world, entity);
         if (!name || !name->chars) {
@@ -3946,6 +4140,31 @@ void Session::State::register_mission_host() {
         if (i < 0 || static_cast<std::size_t>(i) >= houses.size()) throw HostError("open house " + std::to_string(i) + " of a list of " + std::to_string(houses.size()));
         return script::Object{open_house, houses[static_cast<std::size_t>(i)]};
     });
+    // An open house's doors are the children under its prototype's Doors element, each with an ID
+    // the prototype gives it. GetChildID(i) is the ID of the i-th of them: d03 opens and closes
+    // GetChildID(1) of its tent, whose prototype lists two doors and before them twelve beds, a
+    // ceiling and walls (chosen without evidence, probe 50). OpenDoor and CloseDoor take a door's
+    // ID (set_door).
+    const auto house_doors = [this](HostCall& call) -> std::pair<Entity, const std::vector<std::int32_t>*> {
+        const Entity house = placed_at(std::get<script::Object>(call.self).handle, "the open house");
+        if (kind(house) != Kind::open_house) throw HostError(label(world, house) + " is not an open house");
+        return {house, &prototype_of(world.registry.get<Identity>(house).prototype).door_ids};
+    };
+    add("int OpenHouse::GetChildID(int)", [this, house_doors](HostCall& call) -> Value {
+        const auto [house, doors] = house_doors(call);
+        const std::int32_t i = call.integer(0);
+        if (i < 0 || static_cast<std::size_t>(i) >= doors->size()) throw HostError("door " + std::to_string(i) + " of " + label(world, house) + ", which has " + std::to_string(doors->size()));
+        return (*doors)[static_cast<std::size_t>(i)];
+    });
+    for (const bool open : {true, false}) {
+        add(open ? "void OpenHouse::OpenDoor(int)" : "void OpenHouse::CloseDoor(int)", [this, house_doors, open](HostCall& call) -> Value {
+            const auto [house, doors] = house_doors(call);
+            const std::int32_t door = call.integer(0);
+            if (!std::ranges::contains(*doors, door)) throw HostError(std::to_string(door) + " is no door of " + label(world, house));
+            set_door(world, house, door, open);
+            return {};
+        });
+    }
 
     add("bool Path::IsValid()", [](HostCall& call) -> Value { return std::get<script::Object>(call.self).handle.type != 0; });
     // Mission 8 lists the map's virtual objects and paths this way, as GetActors(int) does.
@@ -4478,6 +4697,7 @@ void Session::State::tick() {
     tell_collisions(collisions);
     leave();
     tell_actions();
+    finish_paths();
     const auto fire_start = std::chrono::steady_clock::now();
     const std::vector<FireEvent> events = fire_step(world);
     const std::chrono::nanoseconds fire_cost = std::chrono::steady_clock::now() - fire_start;
@@ -4758,12 +4978,20 @@ std::string Session::capture() const {
             if (flags->uncommandable) out += " not commandable";
         }
         if (const auto* faces = registry.try_get<Faces>(entity)) out += " facing " + bits(faces->value[0]) + " " + bits(faces->value[1]);
-        if (const auto* inside = registry.try_get<Inside>(entity)) out += " inside " + spawn_of(inside->vehicle) + (inside->transport ? " transport" : " passenger");
+        if (const auto* inside = registry.try_get<Inside>(entity)) out += " inside " + spawn_of(inside->vehicle) + (inside->transport ? " transport" : inside->squad ? " squad" : " passenger");
         if (const auto* holding = registry.try_get<Holding>(entity)) out += (holding->arrested ? " leads " : " carries ") + spawn_of(holding->person);
         if (const auto* enclosing = registry.try_get<Enclosing>(entity)) out += " encloses " + spawn_of(enclosing->person);
         if (const auto* hose = registry.try_get<Hose>(entity)) out += " hose " + std::to_string(hose->id) + " to " + spawn_of(hose->other);
         if (const auto* blocking = registry.try_get<Blocking>(entity)) out += " lies on " + spawn_of(blocking->person);
         if (const auto* pulling = registry.try_get<Pulling>(entity)) out += " pulls " + spawn_of(pulling->object);
+        if (const auto* train = registry.try_get<Train>(entity)) {
+            for (const Waggon& waggon : train->waggons) out += " draws " + spawn_of(waggon.entity) + " gap " + bits(waggon.gap) + (waggon.reversed ? " reversed" : "");
+        }
+        if (const auto* coupled = registry.try_get<Coupled>(entity)) out += " waggon of " + spawn_of(coupled->train);
+        if (const auto* emission = registry.try_get<Emission>(entity)) out += " effect from " + std::to_string(emission->started_ms) + (emission->stopped_ms >= 0 ? " to " + std::to_string(emission->stopped_ms) : "");
+        if (const auto* doors = registry.try_get<OpenDoors>(entity)) {
+            for (const std::int32_t door : doors->open) out += " door " + std::to_string(door) + " open";
+        }
         if (const auto* escape = registry.try_get<EscapePath>(entity)) out += " escape path '" + world.navigation->paths[escape->path].name + "'" + (escape->fleeing ? " fleeing" : "");
         const auto* cabin = registry.try_get<Cabin>(entity);
         if (cabin && cabin->set) out += " seats " + std::to_string(cabin->passenger_seats) + " " + std::to_string(cabin->transport_seats);
@@ -4795,11 +5023,13 @@ std::string Session::capture() const {
             for (const std::optional<Entity>& person : cabin->hoses) out += person ? " " + spawn_of(*person) : std::string(" free");
             out += "\n";
         }
-        if (cabin && (!cabin->passengers.empty() || !cabin->transports.empty())) {
+        if (cabin && (!cabin->passengers.empty() || !cabin->transports.empty() || !cabin->squad.empty())) {
             out += "  occupants passengers";
             for (const Entity occupant : cabin->passengers) out += " " + spawn_of(occupant);
             out += " transports";
             for (const Entity occupant : cabin->transports) out += " " + spawn_of(occupant);
+            if (!cabin->squad.empty()) out += " squad";
+            for (const Entity occupant : cabin->squad) out += " " + spawn_of(occupant);
             out += "\n";
         }
         if (const auto* waiting = registry.try_get<Waiting>(entity)) {
@@ -4845,6 +5075,11 @@ std::string Session::capture() const {
                 case Action::Type::check_connector: out += " check connector of " + spawn_of(action.object); break;
                 case Action::Type::pull: out += " pull " + spawn_of(action.object); break;
                 case Action::Type::stop_pull: out += " stop pulling"; break;
+                case Action::Type::use_path:
+                    out += " use path '" + action.object_label + "' speed " + bits(action.path_speed) + (action.path_reverse ? " reverse" : " forward") + " next " + std::to_string(action.path_next);
+                    break;
+                case Action::Type::nop: out += " nothing"; break;
+                case Action::Type::interrupt_anim: out += " play '" + action.command + "' " + std::to_string(action.remaining_ms); break;
                 }
                 if (action.quiet) out += " quiet";
                 if (action.started) out += " started " + std::to_string(action.started_ms) + " from " + bits(action.from);

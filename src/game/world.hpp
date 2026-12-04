@@ -1,5 +1,6 @@
 #pragma once
 #include "content/e4m.hpp"
+#include "content/effect.hpp"
 #include "content/fire.hpp"
 #include "content/terrain_rules.hpp"
 #include "game/collision.hpp"
@@ -136,14 +137,19 @@ struct Action {
     // owner's actions after it are removed.
     // pull and stop_pull end as they start too: pull takes hold of an object, which the person
     // then drags (pull states the rules), and stop_pull lets go of it.
-    enum class Type : std::uint8_t { move, wait, execute, delete_owner, enter, leave, turn, equip, unequip, heal, lift, load, arrest, use, extinguish, cool, show_hide, put_in_base, pick_up, drop, unload, check_connector, pull, stop_pull };
+    // use_path follows a path from the point of it the object makes for, as a placed follower
+    // does (chosen without evidence, probe 50), and ends at its open end, which the mission then
+    // hears of (path_events); on a loop or ping-pong path it runs until it is removed. nop never
+    // ends: it holds its owner, and so its path, until another action replaces or removes it.
+    // interrupt_anim plays an animation once and ends after its length (remaining_ms).
+    enum class Type : std::uint8_t { move, wait, execute, delete_owner, enter, leave, turn, equip, unequip, heal, lift, load, arrest, use, extinguish, cool, show_hide, put_in_base, pick_up, drop, unload, check_connector, pull, stop_pull, use_path, nop, interrupt_anim };
     std::uint32_t id = 0;  // In push order, from 1.
     Type type = Type::wait;
     Vec3 target{};                 // A move's destination.
     bool flag = false;             // A move's third argument or an execute's fifth, whose meanings are unknown.
     std::int64_t remaining_ms = 0;  // What a wait has left to run.
     // What an execute runs: the command, its target and childID. Also the object an enter, leave,
-    // turn or a move to a door names.
+    // turn or a move to a door names. An interrupt_anim's animation.
     std::string command;
     Entity object{};
     std::string object_label;  // For the trace, should the target be deleted first.
@@ -172,6 +178,12 @@ struct Action {
     std::optional<RouteRequest> requested;
     std::shared_ptr<const Route> route;
     std::uint32_t next = 0;  // On a route over streets, the point of its via it drives toward.
+    // A use_path's path (Navigation::paths), the speed it was given in the path's units, 0 for the
+    // path's own, and once started where along it the object is.
+    std::uint32_t path = 0;
+    float path_speed = 0;
+    std::uint32_t path_next = 0;
+    bool path_reverse = false;
 };
 
 // Components. Every entity has Identity and Position, Commands if it holds any, and Actions while
@@ -244,12 +256,17 @@ struct Cabin {
     // smoke is shown only: whether a smoking vehicle comes to burn is not established (probe 46).
     bool smoking = false;
     float smoke_level_s = 0;
+    // Persons it carries as its squad, outside its seats, in the order added (Vehicle::AddSquad),
+    // as the tutorial loads the transport aid with its crew. They are inside it as occupants are;
+    // taking one in needs no door, distance or free seat (chosen without evidence, probe 50).
+    std::vector<Entity> squad;
 };
-// A person inside a vehicle, as a passenger or a transport: not on the map, standing where the
-// vehicle stands, in no trigger, met by no mover, following no path.
+// A person inside a vehicle, as a passenger or a transport, or carried as its squad: not on the
+// map, standing where the vehicle stands, in no trigger, met by no mover, following no path.
 struct Inside {
     Entity vehicle{};
     bool transport = false;
+    bool squad = false;
 };
 // A person or vehicle the player may select. The session gives it to squad members and squad
 // vehicles at spawn; SetSelectable changes it.
@@ -408,6 +425,36 @@ struct PathFollow {
     std::uint32_t next = 0;  // The point it makes for.
 };
 
+// A train's waggons (Vehicle::AddTrainWaggon, trains.cpp), in the order coupled, each drawn after
+// the car ahead of it at the distance it stood from it when coupled; and the waggon's side of it.
+struct Waggon {
+    Entity entity{};
+    float gap = 0;
+    // It faced away from the car ahead when coupled, as m05's rear power car does.
+    bool reversed = false;
+};
+struct Train {
+    std::vector<Waggon> waggons;
+};
+struct Coupled {
+    Entity train{};
+};
+
+// A particle effect a script started or stopped (GameObject::StartParticleEffect and
+// StopParticleEffect): since when it runs, and when it was stopped, -1 while it runs. An effect
+// object without it runs since the map loaded (chosen without evidence, probe 50; effect_end states
+// when one has ended).
+struct Emission {
+    std::int64_t started_ms = 0;
+    std::int64_t stopped_ms = -1;
+};
+
+// The doors of an open house a script opened (OpenHouse::OpenDoor), by the door child's ID in its
+// prototype. Doors start closed (chosen without evidence, probe 50).
+struct OpenDoors {
+    std::vector<std::int32_t> open;
+};
+
 // A trigger the map draws: an outline on the ground that reports the persons and vehicles
 // inside it to the mission, each tick (check_triggers states the test).
 struct Trigger {
@@ -522,6 +569,10 @@ struct Saved {
     std::optional<EscapePath> escape;
     std::optional<PathFollow> path;
     std::optional<Falling> falling;
+    std::optional<Train> train;
+    std::optional<Coupled> coupled;
+    std::optional<Emission> emission;
+    std::optional<OpenDoors> doors;
 };
 
 // What a script callback changed, so that a callback that fails can be undone. Spawn, action and
@@ -674,6 +725,10 @@ struct World {
     // defines an action callback; clear unsets it.
     bool tell_actions = false;
     std::vector<ActionEvent> action_events;
+    // Use-path actions that reached their path's open end in this tick's movement pass, owner and
+    // path, in the pass's order: the session asks the mission what each owner does there
+    // (finish_path).
+    std::vector<std::pair<Entity, std::uint32_t>> path_events;
     // Forces scripts applied since the last step, in the order applied.
     std::vector<Force> forces;
     std::optional<Journal> journal;
@@ -791,9 +846,12 @@ std::string seat_refusal(const World& world, Entity person, Entity vehicle, bool
 // Seats a person, who must pass seat_refusal: it leaves every trigger at the next check, its body
 // meets no mover, it stands where the vehicle stands, and how is traced.
 void seat(World& world, Entity person, Entity vehicle, bool transport, std::string_view how);
-// Puts an occupant out beside its vehicle's passenger door, or a transport its rear door, with
-// door_point's first door of the kind.
+// Puts an occupant out beside its vehicle's passenger door, or a transport or a squad member its
+// rear door, with door_point's first door of the kind.
 void unseat(World& world, Entity person, std::string_view how);
+// Takes a person into a vehicle as its squad, at once, traced. Throws std::invalid_argument for one
+// that is no person or is inside a vehicle already, or a vehicle that is none.
+void add_squad(World& world, Entity vehicle, Entity person);
 // Gives a person a tool, none to put it away, traced with how.
 void set_tool(World& world, Entity person, Tool tool, std::string_view how);
 // Carrying and leading. A person holds at most one other, who stands where the holder stands
@@ -882,6 +940,32 @@ void remove_command(World& world, Entity entity, std::string_view command);
 // with a trace line. Either bumps the topology, so routes asked for before are asked for again.
 void set_terrain(World& world, std::uint32_t area, std::int32_t terrain);
 void set_mover(World& world, Entity entity, content::MoverClass mover);
+// Trains, in trains.cpp. couple adds an object to the end of a train, behind the last car, which
+// is the train itself until it has waggons: the waggon keeps the distance in x and y it stands from
+// that car, and each tick the train moves, every waggon in order stands that far from the car ahead
+// on the line from it to where the waggon stood, at its own height, turned toward it, or away if
+// it faced away when coupled, its body with it. Drawing a waggon after the car ahead, rather than
+// along the rails the train ran, is chosen without evidence (probe 50); m05's and m07's waggons
+// stand coupled nose to tail on straight track. Throws std::invalid_argument for the train itself,
+// a person, a train with waggons or a waggon coupled already. uncouple takes a waggon off its
+// train, traced with why; the one behind it keeps its place, its distance now to the car ahead.
+// haul draws a train's waggons after it.
+void couple(World& world, Entity train, Entity waggon);
+void uncouple(World& world, Entity train, Entity waggon, std::string_view why);
+void haul(World& world, Entity train);
+
+// When a particle effect has ended: when the last particle a layer emits has lived its longest
+// life. A layer emits from the effect's start plus its delay, a burst layer its max_particles at its
+// birth rate, a continuous one until the effect is stopped; one stopped before its delay emits
+// nothing. The longest life is the lifetime plus its variation, so no particle the original draws
+// can outlive it (chosen without evidence, probe 50). INT64_MAX while a continuous layer emits.
+std::int64_t effect_end(const content::Effect& effect, const Emission& emission);
+
+// Opens or closes a door of an open house, by its child ID, traced when it changes. Nothing else
+// reads it yet: the walkable ground leaves open houses' doors out, so a closed door stops no one.
+void set_door(World& world, Entity house, std::int32_t door, bool open);
+bool door_open(const World& world, Entity house, std::int32_t door);
+
 // How an object placed at position starts along a path: making for the end of the segment of its
 // line nearest it, in the stored direction, a backward path's reverse, or for a ping-pong vehicle
 // whichever direction's lane passes nearer.
