@@ -8,10 +8,12 @@
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayer.h>
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
+#include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
 #include <Jolt/Physics/Collision/ObjectLayer.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CylinderShape.h>
+#include <Jolt/Physics/Collision/Shape/HeightFieldShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/Collision/ShapeCast.h>
@@ -21,12 +23,14 @@
 #include <cmath>
 #include <map>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 #include <string>
 
 namespace game {
 namespace {
-// Two layers: objects stand still, persons and vehicles move. Queries look at movers only.
+// Two layers: objects stand still or fall, persons and vehicles move. Queries look at movers
+// only, so no mover halts for a falling object or the ground (chosen without evidence, probe 28).
 constexpr JPH::ObjectLayer still_layer = 0, mover_layer = 1;
 const JPH::BroadPhaseLayer still_broad(0), mover_broad(1);
 
@@ -39,7 +43,8 @@ public:
 #endif
 };
 
-// No body is dynamic, so no pair ever makes a contact; every layer may meet every other.
+// Every layer may meet every other. Jolt makes contacts only where a body is dynamic: a falling
+// object meets the ground, objects, persons and vehicles.
 class AnyLayer final : public JPH::ObjectVsBroadPhaseLayerFilter {
 public:
     bool ShouldCollide(JPH::ObjectLayer, JPH::BroadPhaseLayer) const override { return true; }
@@ -47,6 +52,27 @@ public:
 class AnyPair final : public JPH::ObjectLayerPairFilter {
 public:
     bool ShouldCollide(JPH::ObjectLayer, JPH::ObjectLayer) const override { return true; }
+};
+
+// The user data of the ground's body, which is no entity.
+constexpr std::uint64_t ground_entity = ~std::uint64_t{0};
+
+using BodyPair = std::pair<std::uint32_t, std::uint32_t>;
+
+// The pairs of bodies Jolt finds touching during a step, as their identifiers, the lesser first.
+class Touches final : public JPH::ContactListener {
+public:
+    void OnContactAdded(const JPH::Body& a, const JPH::Body& b, const JPH::ContactManifold&, JPH::ContactSettings&) override { add(a, b); }
+    void OnContactPersisted(const JPH::Body& a, const JPH::Body& b, const JPH::ContactManifold&, JPH::ContactSettings&) override { add(a, b); }
+    std::set<BodyPair> pairs;
+
+private:
+    void add(const JPH::Body& a, const JPH::Body& b) {
+        const std::uint32_t x = a.GetID().GetIndexAndSequenceNumber(), y = b.GetID().GetIndexAndSequenceNumber();
+        const std::scoped_lock lock(mutex_);
+        pairs.emplace(std::min(x, y), std::max(x, y));
+    }
+    std::mutex mutex_;
 };
 
 // Jolt's allocator, factory and shape types, once for the process.
@@ -140,13 +166,19 @@ struct Collision::State {
     std::vector<JPH::RefConst<JPH::Shape>> made;
     std::size_t movers = 0, stills = 0;
     PhysicsCost cost;
+    Touches touches;
+    std::set<BodyPair> touching;  // After the last step.
+    std::set<std::uint32_t> falling;  // The falling bodies' identifiers.
 };
 
 Collision::Collision() {
     register_jolt();
     state_ = std::make_unique<State>();
-    // Few body pairs and contacts: none is made while no body is dynamic.
+    // Few body pairs and contacts: they are made only where an object falls.
     state_->system.Init(max_bodies, 0, 1024, 1024, state_->layers, state_->any_layer, state_->any_pair);
+    // Earth's gravity in Jolt's metres, down the map's z (chosen without evidence, probe 28).
+    state_->system.SetGravity(JPH::Vec3(0, 0, -9.81f));
+    state_->system.SetContactListener(&state_->touches);
 }
 
 Collision::~Collision() {
@@ -183,25 +215,118 @@ void Collision::remove(std::uint32_t body) {
     JPH::BodyInterface& bodies = state_->system.GetBodyInterfaceNoLock();
     const JPH::BodyID id(body);
     --(bodies.GetObjectLayer(id) == mover_layer ? state_->movers : state_->stills);
+    state_->falling.erase(body);
     bodies.RemoveBody(id);
     bodies.DestroyBody(id);
 }
 
 void Collision::move(std::uint32_t body, Vec3 position, Facing facing) {
     const Timed timed{state_->cost};
-    state_->system.GetBodyInterfaceNoLock().SetPositionAndRotation(JPH::BodyID(body), metres(position), rotation_of(facing), JPH::EActivation::DontActivate);
+    JPH::BodyInterface& bodies = state_->system.GetBodyInterfaceNoLock();
+    // A falling body put where it is, as an undone callback puts back what it touched, sleeps on.
+    if (state_->falling.contains(body)) {
+        if (bodies.GetPosition(JPH::BodyID(body)) != metres(position)) bodies.SetPosition(JPH::BodyID(body), metres(position), JPH::EActivation::Activate);
+    } else bodies.SetPositionAndRotation(JPH::BodyID(body), metres(position), rotation_of(facing), JPH::EActivation::DontActivate);
 }
 
-void Collision::step(float seconds) {
+void Collision::ground(const Heights& heights) {
+    const Timed timed{state_->cost};
+    const std::uint32_t count = heights.columns;
+    if (count < 2 || heights.rows != count || heights.values.size() != std::size_t{count} * count) {
+        throw std::runtime_error("the ground's grid of " + std::to_string(heights.columns) + " by " + std::to_string(heights.rows) + " heights is not square");
+    }
+    // In metres, as navigation's ground_height reads the grid. Jolt takes 4 samples a side at the
+    // least; a smaller grid, as tests author, is padded with samples that hold no ground.
+    const std::uint32_t side = std::max(count, 4u);
+    std::vector<float> samples(std::size_t{side} * side, JPH::HeightFieldShapeConstants::cNoCollisionValue);
+    for (std::uint32_t row = 0; row < count; ++row) {
+        for (std::uint32_t column = 0; column < count; ++column) {
+            samples[std::size_t{row} * side + column] = (static_cast<float>(heights.values[std::size_t{row} * count + column]) / 16 - 2032) * metres_per_unit;
+        }
+    }
+    // Jolt's height field lies in its x and z with heights along y. A quarter turn about x stands
+    // it on the map's z, its z along the map's -y, so that its first row lies at the largest y.
+    const float cell = 32768.0f / static_cast<float>(count - 1) * metres_per_unit, half = 16384 * metres_per_unit;
+    const JPH::HeightFieldShapeSettings field(samples.data(), JPH::Vec3(-half, 0, -half), JPH::Vec3(cell, 1, cell), side);
+    const float root_half = std::sqrt(0.5f);
+    JPH::BodyCreationSettings settings(made(field), JPH::RVec3::sZero(), JPH::Quat(root_half, 0, 0, root_half), JPH::EMotionType::Static, still_layer);
+    settings.mUserData = ground_entity;
+    if (state_->system.GetBodyInterfaceNoLock().CreateAndAddBody(settings, JPH::EActivation::DontActivate).IsInvalid()) {
+        throw std::runtime_error("Jolt holds " + std::to_string(max_bodies) + " bodies and can take no more");
+    }
+}
+
+std::uint32_t Collision::fall(std::uint32_t body, std::uint32_t shape) {
+    const Timed timed{state_->cost};
+    JPH::BodyInterface& bodies = state_->system.GetBodyInterfaceNoLock();
+    const JPH::BodyID old(body);
+    const content::PhysicsMaterial& material = state_->shapes.at(shape).material;
+    JPH::BodyCreationSettings settings(state_->made[shape], bodies.GetPosition(old), bodies.GetRotation(old), JPH::EMotionType::Dynamic, still_layer);
+    settings.mUserData = bodies.GetUserData(old);
+    // Thin debris falls far in a 50 ms step; a cast keeps it from passing through what it meets.
+    settings.mMotionQuality = JPH::EMotionQuality::LinearCast;
+    // The prototypes' geoms give a mass, a friction and a bounce. The mass is taken as kilograms
+    // and the bounce as restitution; the friction (30 on the debris of mission 01, 100 on its
+    // barrel) is no coefficient Jolt knows, so a hundredth of it, at most 1, is taken. Without a
+    // mass Jolt's density of 1,000 kg per cubic metre gives one (all chosen without evidence,
+    // probe 28).
+    settings.mFriction = std::clamp(material.friction / 100, 0.0f, 1.0f);
+    settings.mRestitution = std::clamp(material.bounce, 0.0f, 1.0f);
+    if (material.mass > 0) {
+        settings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+        settings.mMassPropertiesOverride.mMass = material.mass;
+    }
+    bodies.RemoveBody(old);
+    bodies.DestroyBody(old);
+    const JPH::BodyID id = bodies.CreateAndAddBody(settings, JPH::EActivation::Activate);
+    if (id.IsInvalid()) throw std::runtime_error("Jolt holds " + std::to_string(max_bodies) + " bodies and can take no more");
+    state_->falling.insert(id.GetIndexAndSequenceNumber());
+    return id.GetIndexAndSequenceNumber();
+}
+
+void Collision::push(std::uint32_t body, Vec3 point, Vec3 force) {
+    const Timed timed{state_->cost};
+    state_->system.GetBodyInterfaceNoLock().AddForce(JPH::BodyID(body), JPH::Vec3(force[0], force[1], force[2]), metres(point), JPH::EActivation::Activate);
+}
+
+Pose Collision::pose(std::uint32_t body) const {
+    const JPH::BodyInterface& bodies = state_->system.GetBodyInterfaceNoLock();
+    const JPH::BodyID id(body);
+    const JPH::RVec3 at = bodies.GetPosition(id);
+    const JPH::Quat turn = bodies.GetRotation(id);
+    // Exact, as metres_per_unit is a power of two.
+    const auto units = [](float metres) { return metres / metres_per_unit; };
+    return {{units(at.GetX()), units(at.GetY()), units(at.GetZ())}, {turn.GetX(), turn.GetY(), turn.GetZ(), turn.GetW()}, !bodies.IsActive(id)};
+}
+
+std::vector<std::pair<std::uint64_t, std::uint64_t>> Collision::step(float seconds) {
     const auto start = std::chrono::steady_clock::now();
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> began;
     {
         const Timed timed{state_->cost};
+        state_->touches.pairs.clear();
         if (const JPH::EPhysicsUpdateError error = state_->system.Update(seconds, 1, &state_->temp, &state_->jobs); error != JPH::EPhysicsUpdateError::None) {
             throw std::runtime_error("Jolt's step failed with error " + std::to_string(static_cast<int>(error)));
         }
+        const JPH::BodyInterface& bodies = state_->system.GetBodyInterfaceNoLock();
+        std::set<BodyPair> now = std::move(state_->touches.pairs);
+        for (const BodyPair& pair : now) {
+            if (state_->touching.contains(pair)) continue;
+            const std::uint64_t a = bodies.GetUserData(JPH::BodyID(pair.first)), b = bodies.GetUserData(JPH::BodyID(pair.second));
+            if (a != ground_entity && b != ground_entity) began.emplace_back(a, b);
+        }
+        // Jolt calls nothing for a sleeping body's contacts. A pair whose bodies both still
+        // exist and neither of which is awake touches as it did.
+        for (const BodyPair& pair : state_->touching) {
+            const JPH::BodyID a(pair.first), b(pair.second);
+            if (bodies.IsAdded(a) && bodies.IsAdded(b) && !bodies.IsActive(a) && !bodies.IsActive(b)) now.insert(pair);
+        }
+        state_->touching = std::move(now);
+        state_->touches.pairs.clear();
     }
     ++state_->cost.steps;
     state_->cost.worst_step = std::max<std::chrono::nanoseconds>(state_->cost.worst_step, std::chrono::steady_clock::now() - start);
+    return began;
 }
 
 std::vector<Collision::Hit> Collision::sweep(std::uint32_t body, Facing facing, const std::array<double, 3>& way, const std::function<bool(std::uint64_t entity)>& counts) {

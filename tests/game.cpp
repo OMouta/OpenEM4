@@ -4903,8 +4903,8 @@ TEST_CASE("Installed mission 01 constructs, its Start runs to the end, and Updat
 // Needs a lawful installation, as above. The orders of the T09 command line: an RW and two RTWs
 // called at once; the firefighter pulls the plank off Injured, the doctors treat both injured
 // persons, the paramedics carry them into the RTWs, which drive home. The cutscene's Collapse
-// timer fails at UnfreezePhysics, as this world simulates no rigid bodies, so the session reports
-// a failed callback; the mission ends through its own GetMissionState all the same.
+// timer lets both debris objects fall. They land on the scaffold and each other, not on the
+// barrel, so OnCollision pushes nothing and sets nothing burning, and t_endcs ends the cutscene.
 TEST_CASE("Installed mission 01 succeeds once the plank is pulled away and both injured persons have left in RTWs") {
     const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
     if (!data_directory) SKIP("OPENEM4_GAME_DATA is not set");
@@ -4932,7 +4932,19 @@ TEST_CASE("Installed mission 01 succeeds once the plank is pulled away and both 
     CHECK(with_word(world.trace, "50.250 free #1551 'Injured' from under #79668 'Plank' (action 16)").size() == 1);
     CHECK(with_word(world.trace, "50.250 enter Mission01::OnPostAction('EActionPull', #96309 'FIREFIGHTER' action 16)").size() == 1);
     CHECK(with_word(world.trace, "70.250 cutscene starts").size() == 1);
-    CHECK(with_word(world.trace, "71.250 error mod:Scripts/Game/Mission/1.script:382:31: UnfreezePhysics on #49332 'Debris' is not implemented").size() == 1);
+    CHECK(with_word(world.trace, "Debris'") == std::vector<std::string>{
+              "71.250 unfreeze #49332 'Debris'",
+              "71.250 unfreeze #49334 'Debris'",
+              "71.550 touch #49332 'Debris' and #30548 'Unnamed'",
+              "71.550 enter Mission01::OnCollision(#49332 'Debris', #30548 'Unnamed') [load 104]",
+              "71.900 touch #49332 'Debris' and #49334 'Debris'",
+              "71.900 enter Mission01::OnCollision(#49332 'Debris', #49334 'Debris') [load 104]",
+              "72.000 touch #49334 'Debris' and #30548 'Unnamed'",
+              "72.000 enter Mission01::OnCollision(#49334 'Debris', #30548 'Unnamed') [load 104]",
+              "72.500 rest #49332 'Debris' at (-1297.98, 1471.78, 121.81)",
+              "75.800 rest #49334 'Debris' at (-1275.85, 1182.09, -769.03)",
+          });
+    CHECK(with_word(world.trace, " error ").empty());
     CHECK(with_word(world.trace, "74.250 flee #1711 'worker01' along 'run_worker01'").size() == 1);
     CHECK(with_word(world.trace, "78.750 cutscene ends").size() == 1);
     CHECK(with_word(world.trace, "147.750 leave map #96310 'RTW'").size() == 1);
@@ -4946,7 +4958,7 @@ TEST_CASE("Installed mission 01 succeeds once the plank is pulled away and both 
           });
     CHECK(world.now_ms == 152200);
     CHECK(session.outcome() == game::Outcome::succeeded);
-    CHECK(session.failed());
+    CHECK_FALSE(session.failed());
 }
 
 // Needs a lawful installation, as above. Without orders the injured persons' lives run out, and the
@@ -5127,8 +5139,9 @@ TEST_CASE("With the world's host, most installed command and mission objects con
     // Every command object constructs since T08 item 3 registered TargetPoint and VehicleType.
     CHECK(count(data_directory, "Command") == std::vector<std::size_t>{103, 107, 107, 103});
     // Three missions declare ActorList fields, a type T08 registers; 13 declare OpenHouse fields, a
-    // type T08 item 3 (c) registers.
-    CHECK(count(data_directory, "Mission") == std::vector<std::size_t>{25, 25, 20, 19});
+    // type T08 item 3 (c) registers. Four more construct since GameObject::ApplyForce and
+    // StartParticleEffect are registered.
+    CHECK(count(data_directory, "Mission") == std::vector<std::size_t>{25, 25, 24, 23});
     CHECK(count(mod_directory, "Command") == std::vector<std::size_t>{102, 242, 242, 102});
     CHECK(count(mod_directory, "Mission") == std::vector<std::size_t>{15, 11, 11, 15});
 }
@@ -7710,11 +7723,10 @@ object Show : CommandScript
 		System::Log("?logged");
 	}
 };
-object Collapse : CommandScript { Collapse() { SetValidTargets(ACTOR_OBJECT); } void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject o(Target); o.SetHighlighted(true); o.UnfreezePhysics(); } };
 )";
 
 constexpr const char* salvage_commands[]{"Drag", "Grip", "LetGo", "AskFree", "Stroll", "Stay", "Succeed", "Fail", "Plan", "Finish", "PlanTwice", "PlanBadly", "Count",
-                                         "Slay", "SlayBadly", "Wound", "Flee", "Leave", "Panic", "Calm", "Lost", "Mark", "Unmark", "Find", "FindBadly", "Show", "Collapse"};
+                                         "Slay", "SlayBadly", "Wound", "Flee", "Leave", "Panic", "Calm", "Lost", "Mark", "Unmark", "Find", "FindBadly", "Show"};
 
 // A content root with the fire tests' prototypes, a medic's, personnel unit files naming the
 // firefighter and the medic, and the scripts above.
@@ -8041,7 +8053,7 @@ TEST_CASE("Scripts find objects by map ID and name, ask whether they are idle, l
     CHECK(with_word(session.world().trace, "ExistsFreeVehicle with 1, 0 is not implemented").size() == 1);
 }
 
-TEST_CASE("Presentation is traced and changes nothing, the HUD answers that nothing is open, the tick count is simulated time, and UnfreezePhysics fails loudly") {
+TEST_CASE("Presentation is traced and changes nothing, the HUD answers that nothing is open, and the tick count is simulated time") {
     const Root root("openem4-game-presentation");
     prepare_salvage(root);
     game::Session session({root.path}, salvage_yard(), "yard");
@@ -8073,8 +8085,4 @@ TEST_CASE("Presentation is traced and changes nothing, the HUD answers that noth
     CHECK(orders_global(after, "gTicks") == "gTicks = int 1500");
     // Apart from the globals the command set, nothing changed.
     CHECK(before.substr(0, before.find("\nload ")) == after.substr(0, after.find("\nload ")));
-    issue_now(session, "Collapse", "puller", "plank");
-    CHECK(with_word(world.trace, "UnfreezePhysics on #801 'plank' is not implemented: this world simulates no rigid bodies").size() == 1);
-    CHECK(world.trace.back() == "1.500 rollback 1 changes");
-    CHECK(session.capture().find(" highlighted") == std::string::npos);
 }

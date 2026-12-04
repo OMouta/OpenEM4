@@ -254,6 +254,18 @@ struct Hidden {};
 // An object a script has highlighted (SetHighlighted), which the original draws outlined. Kept so
 // that a change is traced once, not on every call.
 struct Highlighted {};
+// An object a script has set falling (rigid.hpp states the rules): whether its body is dynamic
+// yet, and the rotation, a quaternion (x, y, z, w), and rest its body had after the last step.
+struct Falling {
+    bool started = false;
+    std::array<float, 4> rotation{0, 0, 0, 1};
+    bool resting = false;
+};
+// A force a script applied to an object, in map coordinates, which its body takes at the next step.
+struct Force {
+    Entity entity{};
+    Vec3 point{}, force{};
+};
 
 // A person's traits, as the map's traits dialog or its prototype gives them, and what it holds.
 struct Traits {
@@ -476,6 +488,7 @@ struct Saved {
     std::optional<Pulled> pulled;
     std::optional<EscapePath> escape;
     std::optional<PathFollow> path;
+    std::optional<Falling> falling;
 };
 
 // What a script callback changed, so that a callback that fails can be undone. Spawn, action and
@@ -498,6 +511,7 @@ struct Journal {
     // The level before the callback first changed it, and how many action events there were.
     std::optional<Level> level;
     std::size_t action_events = 0;
+    std::size_t forces = 0;  // How many forces were waiting.
     std::size_t changes = 0;
 };
 
@@ -624,6 +638,8 @@ struct World {
     // defines an action callback; clear unsets it.
     bool tell_actions = false;
     std::vector<ActionEvent> action_events;
+    // Forces scripts applied since the last step, in the order applied.
+    std::vector<Force> forces;
     std::optional<Journal> journal;
     std::vector<std::string> trace;
     // Runs route jobs; the session sets it.
