@@ -192,6 +192,8 @@ struct Position {
 };
 struct Commands {
     std::vector<std::string> names;
+    // Those a script disabled (EnableCommand), lower case.
+    std::vector<std::string> disabled;
 };
 struct Actions {
     std::deque<Action> queue;  // The first is the current action once it has started.
@@ -238,6 +240,10 @@ struct Cabin {
     // lower it; a vehicle that heat destroys has 0 (chosen without evidence, probe 35).
     float energy = 5000, max_energy = 5000;
     bool destroyed = false;
+    // Smoking, as a script set it (Vehicle::SetSmoking), with the smoke level duration it gave. The
+    // smoke is shown only: whether a smoking vehicle comes to burn is not established (probe 42).
+    bool smoking = false;
+    float smoke_level_s = 0;
 };
 // A person inside a vehicle, as a passenger or a transport: not on the map, standing where the
 // vehicle stands, in no trigger, met by no mover, following no path.
@@ -273,6 +279,9 @@ struct Traits {
     // person feels a fire hotter than the larger of it and its material's resistance (fire_step).
     std::array<float, 8> resistance{};
     std::uint8_t resistance_set = 0;
+    // The ID of the house a script put the person in (Person::SetEnteredHouseID), -1 for none.
+    // Nothing else changes with it (chosen without evidence, probe 42).
+    std::int32_t house = -1;
 };
 // The scripts' INJUREREASON_ names. Their values are this host's own, the index here: the
 // scripts use them only as names, and nothing ties them to the map's injury reason (T08 item 4).
@@ -285,6 +294,12 @@ inline constexpr std::int32_t injure_fire = 1;
 inline constexpr std::uint32_t blocked_flag = 0x80000000u;
 struct Flags {
     std::uint32_t bits = 0;
+    // OF_ flags whose bit in the map's flags is not established, by their place among the
+    // scripts' OF_ names: those a script set or cleared, and of them those set. Scripts read
+    // them back; nothing else in the world reads them (probe 32).
+    std::uint32_t told = 0, told_set = 0;
+    // Made not to obey the player (GameObject::SetCommandable). Nothing reads it (probe 42).
+    bool uncommandable = false;
 };
 
 // A person carrying another, as a paramedic team does on its stretcher, or leading one it has
@@ -437,6 +452,24 @@ struct Level {
     bool rain_visible = true;
     // Game::EnableUpdateMissionOnPause. A paused session runs nothing here, so nothing reads it yet.
     bool update_on_pause = false;
+    // Fog, storm, snow and lightning flashes, as rain, in that order: an intensity and whether it
+    // shows.
+    std::array<float, 4> weather{};
+    std::array<bool, 4> weather_hidden{};
+    // The time of day, in seconds after midnight, at the simulated time day_set_ms, and the game
+    // seconds that pass in one simulated second. The map gives the time of day it starts at; that
+    // the clock runs at 1 until a script sets its speed is chosen without evidence (probe 42).
+    double day_s = 0;
+    std::int64_t day_set_ms = 0;
+    float time_speed = 1;
+    // What scripts set counters to and added to them (Mission::SetCounter and IncCounter), by
+    // lower-case name.
+    std::map<std::string, std::int32_t> counters;
+    // The simulated time a countdown a script started ends at (Mission::StartCountDown), -1 with
+    // none running. Its end calls the mission's OnCountDownEnded.
+    std::int64_t countdown_end_ms = -1;
+    // The state of the scripts' Math::rand.
+    std::uint32_t rand_state = 1;
     // Paths whose Delete at end a script changed (Path::SetOnFinishDeleteObject), by index.
     std::map<std::uint32_t, bool> path_deletes;
     // Persons injured and dead since the map loaded, by the scripts' ROLE_ value, 0 for a person
@@ -549,6 +582,9 @@ struct World {
     std::int64_t money = 0;
     // Where called vehicles enter the map and returning ones leave it, as the map stores them.
     std::vector<content::E4mEntryExit> gates;
+    // The facing each map object was placed with, by the map's ID: what an object that has not
+    // turned faces (Faces holds it once it turns).
+    std::map<std::uint32_t, Facing> placed_facings;
     // Vehicles that reached their exit on a return to base this tick, in the order they reached
     // it; the session lets them leave the map.
     std::vector<Entity> leaving;

@@ -150,7 +150,7 @@ configure_file("${recast_dir}/License.txt" "${output_dir}/licenses/Recast Naviga
 configure_file("${joltphysics_SOURCE_DIR}/LICENSE" "${output_dir}/licenses/Jolt Physics.txt" COPYONLY)
 
 enable_testing()
-add_executable(openem4_tests tests/batch.cpp tests/camera.cpp tests/content.cpp tests/ecs.cpp tests/game.cpp tests/heap.cpp tests/jobs.cpp tests/loading.cpp tests/runtime.cpp tests/script.cpp
+add_executable(openem4_tests tests/batch.cpp tests/camera.cpp tests/content.cpp tests/ecs.cpp tests/game.cpp tests/heap.cpp tests/jobs.cpp tests/loading.cpp tests/missions.cpp tests/runtime.cpp tests/script.cpp
   tests/triangle.cpp tests/visibility.cpp)
 target_link_libraries(openem4_tests PRIVATE Catch2::Catch2WithMain openem4_content flecs entt)
 target_include_directories(openem4_tests PRIVATE src)

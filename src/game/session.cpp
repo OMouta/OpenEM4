@@ -55,13 +55,13 @@ enum MoveMode : std::int32_t { MOVE_ABORT, MOVE_HOUSE_TO_HOUSE, MOVE_HOUSE_TO_PO
 // Callbacks the engine evidently calls on a mission by name (inventory section 3). The world
 // calls the constructor, Start, OnTimer, OnTrigger, OnSquadVehicleArrived, OnSquadArrived,
 // OnMissionLeft, OnStartBurning, OnStopBurning, OnExplode, OnObjectFullburned,
-// OnCheckMoveCollision, OnPreAction, OnPostAction, OnAbortAction, Update, GetMissionState,
-// GetFailReason and GetFailComment; a trace lists the others a mission defines.
+// OnCheckMoveCollision, OnPreAction, OnPostAction, OnAbortAction, OnCountDownEnded, Update,
+// GetMissionState, GetFailReason and GetFailComment; a trace lists the others a mission defines.
 constexpr std::string_view mission_callbacks[]{
     "GetSuccessComment", "SerializeTo", "SerializeFrom", "OnPathFinished", "OnCameraTransitionFinished",
     "OnPostCommand", "OnCheckCommand", "OnPreCommand", "OnPhysicsEvent",
     "GetRating", "OnHit", "OnCollision", "OnPersonInjured", "OnPersonKilled", "OnHalt", "OnRedirectVehicle",
-    "OnActionTag", "OnCountDownEnded", "OnJumpToEntryPoint", "OnLoadSavegame", "OnUnitSelected", "OnVehicleBrowserOpened",
+    "OnActionTag", "OnJumpToEntryPoint", "OnLoadSavegame", "OnUnitSelected", "OnVehicleBrowserOpened",
     "OnVehicleBrowserClicked", "OnHeliHasReachedFollowTarget", "OnDummyRifleShoot", "OnCheckSendToTarget",
     "OnClickedElement", "OnKey0", "OnKey8",
 };
@@ -402,8 +402,14 @@ struct Session::State {
     // Seats of the vehicles Specs/vehicles.xml lists, by prototype in lower case: space, then
     // loadspace.
     std::map<std::string, std::pair<std::int32_t, std::int32_t>> spec_seats;
-    // The names Game::GetActors was asked for, lower case. An ActorList's handle is an index here.
-    std::vector<std::string> actor_lists;
+    // What Game::GetActors was asked for: a lower-case name, or the ACTOR_ bits of a type (types
+    // nonzero). An ActorList's handle is an index here.
+    struct ActorQuery {
+        std::string name;
+        std::int32_t types = 0;
+        bool operator==(const ActorQuery&) const = default;
+    };
+    std::vector<ActorQuery> actor_lists;
     // Lists of persons as scripts were given them. A PersonList's handle is an index here.
     std::vector<std::vector<Handle>> person_lists;
     // Lists of objects as scripts were given them, as the selection. A GameObjectList's handle is
@@ -501,7 +507,7 @@ struct Session::State {
     std::vector<std::string> fire_lists;  // Lower case.
     // A path as scripts hold it, whose handle indexes the navigation's paths, and lists of paths
     // and vehicles: a PathList's handle indexes path_lists, a VehicleList's object_lists.
-    TypeId path_class = 0, path_list = 0, vehicle_list = 0;
+    TypeId path_class = 0, path_list = 0, vehicle_list = 0, open_house = 0, open_house_list = 0;
     std::vector<std::string> path_lists;  // Lower case.
     // What the mission's OnPreAction, OnPostAction and OnAbortAction receive.
     TypeId action_callback = 0;
@@ -511,6 +517,9 @@ struct Session::State {
     bool updates = false;
 
     void register_host();
+    // The host calls the campaign missions after mission 01 make (T09).
+    void register_mission_host();
+    std::int32_t next_sound = 1;  // The number the next sound a script starts gets.
     void load_world(std::vector<std::filesystem::path> search, const content::E4mMap& map, std::string_view map_name);
     void unload_world();
     void queue(Order order);
@@ -562,6 +571,7 @@ struct Session::State {
         case Kind::floor: return actor;
         case Kind::person: return person;
         case Kind::vehicle: return vehicle;
+        case Kind::open_house: return open_house;
         default: return game_object;
         }
     }
@@ -581,7 +591,7 @@ struct Session::State {
         if (handle.type == command_script || handle.type == mission_script) throw HostError(std::string(what) + " is a script object, not a world object");
         if (handle.type == virtual_object || handle.type == trigger_actor || handle.type == path_actor || handle.type == actor_list || handle.type == person_list ||
             handle.type == object_list || handle.type == fire_object || handle.type == fire_object_list || handle.type == path_class || handle.type == path_list ||
-            handle.type == vehicle_list) {
+            handle.type == vehicle_list || handle.type == open_house_list) {
             throw HostError(std::string(what) + " is not an object on the map");
         }
         return entity_of(handle);
@@ -755,9 +765,20 @@ struct Session::State {
     // kinds sharing a name was not observed and is chosen: virtual objects, the map's own fire
     // objects (missions 18 and d03 reach theirs so), triggers and paths, each in the map's order,
     // then objects in spawn order.
+    // A list of a type holds the virtual objects and paths, in the map's order, then the objects
+    // whose kind's ACTOR_ bit it has, in spawn order (the order chosen, probe 42).
     std::vector<Handle> listed(const HostCall& call) {
-        const std::string& name = actor_lists.at(std::get<script::Object>(call.self).handle.index);
+        const ActorQuery& query = actor_lists.at(std::get<script::Object>(call.self).handle.index);
+        const std::string& name = query.name;
         std::vector<Handle> actors;
+        if (query.types != 0) {
+            for (std::uint32_t i = 0; world.navigation && (query.types & (1 << 8)) && i < world.navigation->areas.size(); ++i) actors.push_back({virtual_object, i, part_generation()});
+            for (std::uint32_t i = 0; world.navigation && (query.types & (1 << 6)) && i < world.navigation->paths.size(); ++i) actors.push_back({path_actor, i, part_generation()});
+            for (const Entity entity : world.spawned) {
+                if (entity != floor && (query.types & actor_flag(kind(entity)))) actors.push_back(handle_of(entity).handle);
+            }
+            return actors;
+        }
         for (std::uint32_t i = 0; world.navigation && i < world.navigation->areas.size(); ++i) {
             if (lower(world.navigation->areas[i].name) == name) actors.push_back({virtual_object, i, part_generation()});
         }
@@ -784,10 +805,10 @@ struct Session::State {
         return found;
     }
     // An ActorList of a name, shared with the lists made of it before.
-    Value actor_list_of(std::string_view text) {
-        const std::string name = lower(text);
-        auto found = std::ranges::find(actor_lists, name);
-        if (found == actor_lists.end()) found = actor_lists.insert(actor_lists.end(), name);
+    Value actor_list_of(std::string_view text, std::int32_t types = 0) {
+        const ActorQuery query{lower(text), types};
+        auto found = std::ranges::find(actor_lists, query);
+        if (found == actor_lists.end()) found = actor_lists.insert(actor_lists.end(), query);
         const auto index = static_cast<std::uint32_t>(found - actor_lists.begin());
         return script::Object{actor_list, Handle{actor_list, index, part_generation()}};
     }
@@ -1160,6 +1181,13 @@ struct Session::State {
         // it, and what the original passes is unknown (probe 8).
         const float period = static_cast<float>(timer.period_ms) / 1000;
         callback(*mission, mission_object, "OnTimer", {script::text(timer.name), period}, "'" + timer.name + "', " + number(period));
+    }
+
+    // A countdown that has run out ends, and the mission is told, after the tick's timers.
+    void count_down() {
+        world.level.countdown_end_ms = -1;
+        note(world, "countdown ended");
+        if (mission && loads[*mission].module->defines(mission_object, "OnCountDownEnded")) callback(*mission, mission_object, "OnCountDownEnded", {}, "");
     }
 
     // OnTrigger(const char *trigger, Actor *collider), as 29 installed missions define it, for an
@@ -1637,6 +1665,7 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
         if (kind == Kind::person) world.registry.emplace<Traits>(entity, traits_of(placed.prototype, &placed));
         if (placed.flags != 0) world.registry.emplace<Flags>(entity, placed.flags);
         give_fire(entity, kind, placed.prototype, placed.rotation);
+        world.placed_facings.emplace(placed.id, facing_of(placed.rotation));
         if ((kind == Kind::person || kind == Kind::vehicle) && squad(placed.prototype, kind)) world.registry.emplace<Selectable>(entity);
         placed_all.emplace_back(entity, &placed);
         if (kind == Kind::person || kind == Kind::vehicle) movers.emplace_back(entity, &placed);
@@ -1700,6 +1729,7 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
     note(world, "step " + number(static_cast<double>(world.step_ms) / 1000) + " s, persons move " + number(world.person_speed) + " units/s, vehicles " +
                     number(world.vehicle_speed));
     world.gates = map.entries_and_exits;
+    world.level.day_s = map.time_of_day[0] * 3600.0 + map.time_of_day[1] * 60.0 + map.time_of_day[2];
     read_units();
     read_mission(map_name);
     if (!map.streets.empty() || !map.virtual_objects.empty() || !map.paths.empty()) {
@@ -1839,7 +1869,8 @@ void Session::State::unload_world() {
     prototypes.clear();
     person_shape.reset();
     vehicle_shape.reset();
-    std::vector<std::string>().swap(actor_lists);
+    std::vector<ActorQuery>().swap(actor_lists);
+    next_sound = 1;
     std::vector<std::vector<Handle>>().swap(person_lists);
     std::vector<std::vector<Handle>>().swap(object_lists);
     std::vector<FireRef>().swap(fire_refs);
@@ -1868,9 +1899,9 @@ void Session::State::register_host() {
     path_class = host.add_class("Path");
     path_list = host.add_class("PathList");
     vehicle_list = host.add_class("VehicleList");
-    // A type without functions, so that a script declaring it loads: missions 6, 9, 10, 15, 19
-    // and the tutorial declare fields of it. This world has no open houses.
-    host.add_class("OpenHouse");
+    // An open house of the map, which missions 2, 3, 10, 15 and 17 reach by casting and wrapping.
+    // A script can mark a person as in one (SetEnteredHouseID); no one enters one by itself.
+    open_house = host.add_class("OpenHouse", "GameObject");
     object_list = host.add_class("GameObjectList");
     // Scripts reach virtual objects as Actors from an ActorList. No script names VirtualObject.
     virtual_object = host.add_class("VirtualObject", "Actor");
@@ -1981,6 +2012,7 @@ void Session::State::register_host() {
         if (handle.type == path_class) return world.navigation && handle.index < world.navigation->paths.size() && handle.generation == part_generation();
         if (handle.type == path_list) return handle.index < path_lists.size() && handle.generation == part_generation();
         if (handle.type == vehicle_list) return handle.index < object_lists.size() && handle.generation == part_generation();
+        if (handle.type == open_house_list) return handle.index < object_lists.size() && handle.generation == part_generation();
         const Entity entity = entity_of(handle);
         return alive(world, entity) && type_of(kind(entity)) == handle.type;
     };
@@ -2073,12 +2105,12 @@ void Session::State::register_host() {
         const auto* held = world.registry.try_get<Commands>(self(call));
         return held && std::ranges::any_of(held->names, [&](const std::string& name) { return lower(name) == wanted; });
     });
-    // EnableCommand, which scripts disable commands with, is not registered, so a command an object
-    // holds is enabled. Data's RemoveEquipment asks it of HolsterWeapon.
+    // A command an object holds is enabled unless a script disabled it (EnableCommand). Data's
+    // RemoveEquipment asks it of HolsterWeapon.
     add("bool GameObject::IsCommandEnabled(const char*)", [this](HostCall& call) -> Value {
         const std::string wanted = lower(call.text(0));
         const auto* held = world.registry.try_get<Commands>(self(call));
-        return held && std::ranges::any_of(held->names, [&](const std::string& name) { return lower(name) == wanted; });
+        return held && !std::ranges::contains(held->disabled, wanted) && std::ranges::any_of(held->names, [&](const std::string& name) { return lower(name) == wanted; });
     });
     add("void GameObject::PushActionMove(int, Vector, bool)", [this](HostCall& call) -> Value {
         const Entity entity = self(call);
@@ -2210,7 +2242,7 @@ void Session::State::register_host() {
     const auto wrapper = [this](TypeId wanted) {
         return [this, wanted](HostCall& call) -> Value {
             const Handle handle = call.handle(0);
-            if (handle.type != person && handle.type != vehicle && handle.type != game_object) return script::Object{wanted, {}};
+            if (handle.type != person && handle.type != vehicle && handle.type != game_object && handle.type != open_house) return script::Object{wanted, {}};
             const bool fits = wanted == game_object || handle.type == wanted;
             return script::Object{wanted, fits ? handle : Handle{}};
         };
@@ -2218,6 +2250,7 @@ void Session::State::register_host() {
     add("Person(Actor*)", wrapper(person));
     add("Vehicle(Actor*)", wrapper(vehicle));
     add("GameObject(Actor*)", wrapper(game_object));
+    add("OpenHouse(Actor*)", wrapper(open_house));
     // A null handle reaches the host; for one the host deleted the runtime answers false, as the
     // original does.
     add("bool Actor::IsValid()", [](HostCall& call) -> Value { return std::get<script::Object>(call.self).handle.type != 0; });
@@ -2228,6 +2261,12 @@ void Session::State::register_host() {
     add("Vector Actor::GetPosition()", [this](HostCall& call) -> Value {
         const Handle handle = std::get<script::Object>(call.self).handle;
         if (handle.type == fire_object) return make_vector(call, fire_place(world, fire_ref_at(handle, "the fire object")));
+        // A virtual object's is the middle of its outline's box at its lowest point, as mission 11
+        // aims at its gate (chosen without evidence, probe 42).
+        if (handle.type == virtual_object) {
+            const Area& area = world.navigation->areas.at(handle.index);
+            return make_vector(call, {(area.box[0] + area.box[2]) / 2, (area.box[1] + area.box[3]) / 2, area.bottom + 100});
+        }
         return make_vector(call, world.registry.get<Position>(placed_at(handle, "the object")).value);
     });
     add("int GameObject::GetObjectType()", [this](HostCall& call) -> Value {
@@ -2491,8 +2530,10 @@ void Session::State::register_host() {
         const std::int32_t value = call.integer(0);
         for (std::size_t i = 0; i < std::size(object_flags); ++i) {
             if (value != std::int32_t{1} << i) continue;
-            if (object_flags[i].second == 0) throw HostError("the bit of the map's object flags that is " + std::string(object_flags[i].first) + " has not been established");
             const Flags* flags = world.registry.try_get<Flags>(entity);
+            // A flag whose bit is not established is known once a script set or cleared it.
+            if (object_flags[i].second == 0 && flags && (flags->told & (1u << i))) return (flags->told_set & (1u << i)) != 0;
+            if (object_flags[i].second == 0) throw HostError("the bit of the map's object flags that is " + std::string(object_flags[i].first) + " has not been established");
             return flags && (flags->bits & object_flags[i].second) != 0;
         }
         throw HostError("flag " + std::to_string(value) + " is not an OF_* constant");
@@ -2795,7 +2836,7 @@ void Session::State::register_host() {
     // injury, and one who dies uninjured is an injury and a death. Nothing contaminates here, so
     // the contaminated counters are 0. Which persons the original counts in vehicles, and from
     // when it totals, is not established (probe 39).
-    add("int Mission::GetCounter(const char*)", [this](HostCall& call) -> Value {
+    const auto world_counter = [this](HostCall& call) -> Value {
         const std::string name = lower(call.text(0));
         const auto house = [](Kind of) { return of == Kind::house || of == Kind::open_house; };
         // Counters of persons now: by role, 0 for all; whole, injured and not dead, or dead.
@@ -2848,7 +2889,45 @@ void Session::State::register_host() {
             else count += of == Kind::vehicle && world.registry.all_of<Cabin>(entity) && world.registry.get<Cabin>(entity).destroyed;
         }
         return count;
+    };
+    // A script adds to a counter the world counts, and keeps counters of its own by names the world
+    // counts nothing by (Mission::SetCounter and IncCounter).
+    add("int Mission::GetCounter(const char*)", [this, world_counter](HostCall& call) -> Value {
+        const auto added = world.level.counters.find(lower(call.text(0)));
+        try {
+            return std::get<std::int32_t>(world_counter(call)) + (added != world.level.counters.end() ? added->second : 0);
+        } catch (const HostError&) {
+            if (added == world.level.counters.end()) throw;
+            return added->second;
+        }
     });
+    // Setting a counter the world counts fails: what the original does with the count it keeps
+    // is not established. Adding to one is kept on top of the world's count, and adding to a
+    // counter never set starts it at 0 (chosen without evidence, probe 42).
+    const auto world_counts = [this, world_counter](HostCall& call) {
+        try {
+            world_counter(call);
+            return true;
+        } catch (const HostError&) {
+            return false;
+        }
+    };
+    add("void Mission::SetCounter(const char*, int)", [this, world_counts](HostCall& call) -> Value {
+        if (world_counts(call)) throw HostError("setting the counter '" + std::string(call.text(0)) + "', which the world counts, is not implemented");
+        touch_level(world);
+        world.level.counters[lower(call.text(0))] = call.integer(1);
+        note(world, "counter '" + lower(call.text(0)) + "' set to " + std::to_string(call.integer(1)));
+        return {};
+    });
+    for (const char* signature : {"void Mission::IncCounter(const char*)", "void Mission::IncCounter(const char*, int)"}) {
+        add(signature, [this](HostCall& call) -> Value {
+            const std::int32_t by = call.arguments.size() > 1 ? call.integer(1) : 1;
+            touch_level(world);
+            world.level.counters[lower(call.text(0))] += by;
+            note(world, "counter '" + lower(call.text(0)) + "' raised by " + std::to_string(by));
+            return {};
+        });
+    }
     // How many objects of a list burn now; one deleted since the list was made does not.
     add("int GameObjectList::GetNumBurningObjects()", [this](HostCall& call) -> Value {
         const Handle handle = std::get<script::Object>(call.self).handle;
@@ -3052,10 +3131,11 @@ void Session::State::register_host() {
         return {};
     });
 
-    // This world has no houses to enter, so no one is in one: entering houses is a later part's.
+    // This world has no houses to enter, so no one is in one but a person a script put in one
+    // (SetEnteredHouseID): entering houses is a later part's.
     add("int Person::GetEnteredHouseID()", [this](HostCall& call) -> Value {
-        self(call);
-        return std::int32_t{-1};
+        const Traits* traits = world.registry.try_get<Traits>(self(call));
+        return traits ? traits->house : std::int32_t{-1};
     });
     add("void GameObject::PushActionTurnTo(int, Actor*)", [this](HostCall& call) -> Value {
         const Entity entity = self(call);
@@ -3131,9 +3211,12 @@ void Session::State::register_host() {
     add("void GameObject::SetRotation(GameObject*)", [this](HostCall& call) -> Value {
         const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
         const Entity other = placed_at(call.handle(0), "the other object");
+        // An object that has not turned faces as the map placed it; one a script created and never
+        // turned faces as no other does.
         const Faces* faces = world.registry.try_get<Faces>(other);
-        if (!faces) throw HostError(label(world, other) + " has no facing to copy: this world keeps none for an object that has not turned");
-        set_facing(world, entity, faces->value, "SetRotation as " + label(world, other));
+        const auto placed = world.placed_facings.find(world.registry.get<Identity>(other).map_id);
+        if (!faces && placed == world.placed_facings.end()) throw HostError(label(world, other) + " has no facing to copy: it was created and has not turned");
+        set_facing(world, entity, faces ? faces->value : placed->second, "SetRotation as " + label(world, other));
         return {};
     });
     // Puts an object on the ground where it stands, as LA Mod's dispatch commands call it after
@@ -3255,10 +3338,6 @@ void Session::State::register_host() {
             if (entity != floor && static_cast<std::int32_t>(world.registry.get<Identity>(entity).map_id) == id) return handle_of(entity);
         }
         return script::Object{actor, {}};
-    });
-    // Names compare without case, as everywhere in this world.
-    add("bool Actor::HasName(const char*)", [this](HostCall& call) -> Value {
-        return lower(world.registry.get<Identity>(placed_at(std::get<script::Object>(call.self).handle, "the object")).name) == lower(call.text(0));
     });
     // Idle is having no action queued (chosen without evidence, probe 39): a person following a
     // path, as a placed civilian, is idle.
@@ -3419,6 +3498,20 @@ void Session::State::register_host() {
         add_objective(call.text(0), call.text(1), call.text(2));
         return {};
     });
+    // d03 removes its objective to add it again with a new count. One never added is left, as
+    // SetObjectiveAccomplished leaves it (chosen without evidence, probe 39).
+    add("void Mission::RemoveObjective(const char*)", [this, objective](HostCall& call) -> Value {
+        const std::string name(call.text(0));
+        const auto found = objective(name);
+        if (found == world.level.objectives.end()) {
+            note(world, "objective '" + name + "' was never added; RemoveObjective leaves it");
+            return {};
+        }
+        touch_level(world);
+        world.level.objectives.erase(found);
+        note(world, "objective '" + name + "' removed");
+        return {};
+    });
     add("bool Mission::HasObjective(const char*)", [this, objective](HostCall& call) -> Value { return objective(call.text(0)) != world.level.objectives.end(); });
     add("bool Mission::IsObjectiveAccomplished(const char*)", [this, objective](HostCall& call) -> Value {
         const auto found = objective(call.text(0));
@@ -3426,7 +3519,12 @@ void Session::State::register_host() {
     });
     add("void Mission::SetObjectiveAccomplished(const char*, bool)", [this, objective](HostCall& call) -> Value {
         const std::string name(call.text(0));
-        if (objective(name) == world.level.objectives.end()) throw HostError("no objective '" + name + "' was added");
+        // Mission 3 calls it every tick on an objective it adds only once someone is hurt, so the
+        // original does not fail it. Nothing changes (chosen without evidence, probe 39).
+        if (objective(name) == world.level.objectives.end()) {
+            note(world, "objective '" + name + "' was never added; SetObjectiveAccomplished leaves it");
+            return {};
+        }
         touch_level(world);
         objective(name)->accomplished = call.boolean(1);
         note(world, "objective '" + name + (call.boolean(1) ? "' accomplished" : "' not accomplished"));
@@ -3481,10 +3579,6 @@ void Session::State::register_host() {
     // a time (inventory section 8, first probe run); simulated time keeps runs repeatable. Mission
     // 01 spaces its hints by it.
     add("int System::GetTickCount()", [this](HostCall&) -> Value { return static_cast<std::int32_t>(world.now_ms); });
-    add("void System::Log(const char*)", [this](HostCall& call) -> Value {
-        note(world, "log '" + std::string(call.text(0)) + "'");
-        return {};
-    });
 
     // Presentation: music, sound, the camera, black bars, spoken comments, help texts and the
     // HUD's blinking. A headless world has none of them, so each is traced as called and changes
@@ -3521,6 +3615,462 @@ void Session::State::register_host() {
     add("bool ScriptInterface::IsEquipmentMenuOpen()", [](HostCall&) -> Value { return false; });
     add("bool ScriptInterface::IsFireDepartmentVehicleSelected(const char*)", [](HostCall&) -> Value { return false; });
     add("int ScriptInterface::GetNumVehicleCrewMembersAdded()", [](HostCall&) -> Value { return std::int32_t{0}; });
+    register_mission_host();
+}
+
+void Session::State::register_mission_host() {
+    // The name of an actor of any kind: a virtual object, path or trigger by the map's name, an
+    // object by its own.
+    const auto actor_name = [this](const Handle& handle) -> std::string {
+        if (handle.type == virtual_object) return world.navigation->areas.at(handle.index).name;
+        if (handle.type == path_actor || handle.type == path_class) return world.navigation->paths.at(handle.index).name;
+        if (handle.type == trigger_actor) return world.triggers.at(handle.index).name;
+        return world.registry.get<Identity>(object_at(handle, "the actor")).name;
+    };
+    // Names compare without case, as everywhere in this world.
+    add("bool Actor::HasName(const char*)", [this, actor_name](HostCall& call) -> Value {
+        return lower(actor_name(std::get<script::Object>(call.self).handle)) == lower(call.text(0));
+    });
+    add("bool Actor::HasNamePrefix(const char*)", [this, actor_name](HostCall& call) -> Value {
+        return lower(actor_name(std::get<script::Object>(call.self).handle)).starts_with(lower(call.text(0)));
+    });
+    add("const char* Actor::GetName()", [this, actor_name](HostCall& call) -> Value { return script::text(actor_name(std::get<script::Object>(call.self).handle)); });
+    // A path from an actor a list of paths gave, as mission 6 keeps its terrorists' paths.
+    add("Path(Actor*)", [this](HostCall& call) -> Value {
+        const Handle handle = call.handle(0);
+        if (handle.type == 0) return script::Object{path_class, {}};
+        if (handle.type != path_actor && handle.type != path_class) throw HostError("the actor is not a path");
+        return script::Object{path_class, Handle{path_class, handle.index, part_generation()}};
+    });
+
+    // Every actor of the types an ACTOR_ value gives, as missions 6, 8, 11 and 15 list the map's
+    // paths with ACTOR_PATH (listed states the order).
+    add("ActorList Game::GetActors(int)", [this](HostCall& call) -> Value {
+        const std::int32_t types = call.integer(0);
+        if (types <= 0) throw HostError("actor type " + std::to_string(types) + " is no ACTOR_* value");
+        return actor_list_of("", types);
+    });
+    // The objects of a type. Mission 3 and d03 pass TYPE_PERSON and d02 ACTOR_PERSON, and which
+    // family the original takes is not established (probe 38). Both give persons here; any other
+    // value fails, as it would name another kind in one family than in the other.
+    add("GameObjectList Game::GetGameObjects(int)", [this](HostCall& call) -> Value {
+        const std::int32_t type = call.integer(0);
+        if (type != 5 && type != actor_flag(Kind::person)) throw HostError("GetGameObjects with " + std::to_string(type) + " is not implemented, only with TYPE_PERSON or ACTOR_PERSON");
+        return objects_where([](const Identity& identity) { return identity.kind == Kind::person; });
+    });
+
+    // OF_ flags a script sets and clears. Where the flag's bit in the map's flags is established
+    // the bit changes, and the world reads it as it reads the map's (OF_BLOCKED keeps a person
+    // from being lifted). Otherwise the flag is kept for IsFlagSet alone: what the original does
+    // with OF_ACCESSIBLE, OF_USABLE, OF_HIDDEN and the rest is not established (probe 32).
+    for (const bool setting : {true, false}) {
+        add(setting ? "void GameObject::SetFlag(int)" : "void GameObject::ClearFlag(int)", [this, setting](HostCall& call) -> Value {
+            const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+            const std::int32_t value = call.integer(0);
+            std::size_t i = 0;
+            while (i < std::size(object_flags) && value != std::int32_t{1} << i) ++i;
+            if (i == std::size(object_flags)) throw HostError("flag " + std::to_string(value) + " is not an OF_* constant");
+            touch(world, entity);
+            Flags& flags = world.registry.get_or_emplace<Flags>(entity);
+            const std::uint32_t bit = object_flags[i].second;
+            if (bit != 0) flags.bits = setting ? flags.bits | bit : flags.bits & ~bit;
+            else {
+                flags.told |= 1u << i;
+                flags.told_set = setting ? flags.told_set | (1u << i) : flags.told_set & ~(1u << i);
+            }
+            note(world, label(world, entity) + (setting ? " flag " : " flag cleared ") + std::string(object_flags[i].first));
+            return {};
+        });
+    }
+
+    add("void Person::SetEnteredHouseID(int)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the person");
+        if (kind(entity) != Kind::person) throw HostError(label(world, entity) + " is not a person");
+        touch(world, entity);
+        world.registry.get<Traits>(entity).house = call.integer(0);
+        note(world, label(world, entity) + " in house #" + std::to_string(call.integer(0)));
+        return {};
+    });
+
+    // The time of day (Level's day clock), and the time since the map loaded, which mission 14
+    // times its cutscene by: simulated time in seconds (chosen without evidence, probe 42).
+    const auto day_now = [this] {
+        const Level& level = world.level;
+        return std::fmod(level.day_s + static_cast<double>(world.now_ms - level.day_set_ms) / 1000 * level.time_speed, 86400.0);
+    };
+    add("void Game::GetTime(int&, int&, int&)", [day_now](HostCall& call) -> Value {
+        const auto seconds = static_cast<std::int32_t>(day_now());
+        call.store(0, seconds / 3600);
+        call.store(1, seconds / 60 % 60);
+        call.store(2, seconds % 60);
+        return {};
+    });
+    add("float Game::GetTime()", [this](HostCall&) -> Value { return static_cast<float>(static_cast<double>(world.now_ms) / 1000); });
+    add("void Game::SetTimeSpeed(int)", [this, day_now](HostCall& call) -> Value {
+        const std::int32_t speed = call.integer(0);
+        if (speed < 0) throw HostError("a time speed of " + std::to_string(speed));
+        touch_level(world);
+        world.level.day_s = day_now();
+        world.level.day_set_ms = world.now_ms;
+        world.level.time_speed = static_cast<float>(speed);
+        note(world, "time speed " + std::to_string(speed));
+        return {};
+    });
+
+    // Fog, storm, snow and flashes, kept for scripts to read back as the rain is.
+    constexpr const char* weathers[]{"Fog", "Storm", "Snow", "Flash"};
+    for (std::size_t i = 0; i < std::size(weathers); ++i) {
+        const std::string name = weathers[i];
+        add("float Weather::Get" + name + "Intensity()", [this, i](HostCall&) -> Value { return world.level.weather[i]; });
+        add("void Weather::Set" + name + "Intensity(float)", [this, i, name](HostCall& call) -> Value {
+            const double value = call.real(0);
+            if (!std::isfinite(value)) throw HostError("a " + lower(name) + " intensity of " + number(value));
+            touch_level(world);
+            world.level.weather[i] = static_cast<float>(value);
+            note(world, lower(name) + " intensity " + number(value));
+            return {};
+        });
+        add("void Weather::Set" + name + "Visible(bool)", [this, i, name](HostCall& call) -> Value {
+            touch_level(world);
+            world.level.weather_hidden[i] = !call.boolean(0);
+            note(world, lower(name) + (call.boolean(0) ? " shown" : " hidden"));
+            return {};
+        });
+    }
+
+    // Messages to the original's log. System::Error is traced and the script goes on: whether the
+    // original stops the callback or shows a message is not established (probe 42).
+    add("void System::Log(const char*, ...)", [this](HostCall& call) -> Value {
+        note(world, "log '" + call.format(0) + "'");
+        return {};
+    });
+    add("void System::Print(const char*, ...)", [this](HostCall& call) -> Value {
+        note(world, "print '" + call.format(0) + "'");
+        return {};
+    });
+    add("void System::Error(const char*, ...)", [this](HostCall& call) -> Value {
+        note(world, "script error '" + call.format(0) + "'");
+        return {};
+    });
+
+    // Presentation, as mission 01's: particles, lights, sounds, the countdown's colour. Each is
+    // traced with the object it is called on and changes nothing.
+    const auto shown = [this](const Value& value) -> std::string {
+        // The only records these take are Vectors.
+        if (std::holds_alternative<script::Record>(value)) return text(point_of(value));
+        const std::string described = describe(value);
+        return described.substr(std::min<std::size_t>(3, described.size()));
+    };
+    const auto present = [this, shown](const char* signature) {
+        const std::string_view whole = signature;
+        const std::size_t space = whole.find(' ');
+        const std::string name(whole.substr(space + 1, whole.find('(') - space - 1));
+        return [this, shown, name](HostCall& call) {
+            std::string line = "present ";
+            if (const auto* object = std::get_if<script::Object>(&call.self)) line += label(world, object_at(object->handle, "the object")) + " ";
+            line += name + "(";
+            for (std::size_t i = 0; i < call.arguments.size(); ++i) line += (i ? ", " : "") + shown(call.arguments[i]);
+            note(world, line + ")");
+        };
+    };
+    for (const char* signature : {"void GameObject::StopParticleEffect()", "void GameObject::SetParticleEffectStrength(float)", "void GameObject::EnableSpecialLights(bool)",
+                                  "void GameObject::EnableHeadLights(bool)", "void Audio::StopSample(int)", "void Audio::SetVolume(int, float)", "void Audio::UpdatePos(int, Vector)",
+                                  "void Audio::UpdatePos(int, Vector, bool)", "void Mission::SetCountDownColor(float, float, float)", "void Weather::SetFogColor(float, float, float)"}) {
+        add(signature, [present = present(signature)](HostCall& call) -> Value {
+            present(call);
+            return {};
+        });
+    }
+    // A sound started is given a number, which scripts stop and move it by.
+    add("int Audio::PlaySample3D(const char*, Vector, bool)", [this, present = present("int Audio::PlaySample3D(const char*, Vector, bool)")](HostCall& call) -> Value {
+        present(call);
+        return next_sound++;
+    });
+    // A helicopter's rotor sound, which mission 3 sets the volume of: no sound plays, so none.
+    add("int Vehicle::GetHeliSound()", [present = present("int Vehicle::GetHeliSound()")](HostCall& call) -> Value {
+        present(call);
+        return std::int32_t{0};
+    });
+    for (const char* signature : {"void Audio::PlaySoundtrack(const char*, float)", "void GameObject::SetAnimation(const char*)", "void ScriptInterface::EnableTutorialMode()",
+                                  "void ScriptInterface::DisableTutorialMode()", "void ScriptInterface::ShowTutorialInstruction(const char*)",
+                                  "void ScriptInterface::ShowTutorialInstruction(const char*, float)", "void ScriptInterface::ShowTutorialInstruction(const char*, float, float)",
+                                  "void ScriptInterface::ShowTutorialInstruction(const char*, int, float, float)", "void ScriptInterface::CloseTutorialInstruction()",
+                                  "void ScriptInterface::ShowTutorialMessage(const char*, const char*)", "void ScriptInterface::ShowInvisibleTutorialOverlay()",
+                                  "void ScriptInterface::HideTutorialOverlay()", "void ScriptInterface::BlinkNavigatorObjectivesButton(bool)",
+                                  "void ScriptInterface::BlinkSendVehicleButton(bool)", "void ScriptInterface::CloseAllVehicleBrowsers()",
+                                  "void ScriptInterface::EnableNavigatorAmbulanceButton(bool)", "void ScriptInterface::EnableNavigatorFireDepartmentButton(bool)",
+                                  "void ScriptInterface::EnableOpenCloseBaseWindow()", "void ScriptInterface::HideActionBar()", "void ScriptInterface::ShowActionBar()",
+                                  "void ScriptInterface::OpenActionBar()", "void ScriptInterface::HideInterface()", "void ScriptInterface::ResumeFromHideInterface()",
+                                  "void ScriptInterface::HideMouseCursor(bool)", "void ScriptInterface::HideNavigator()", "void ScriptInterface::ShowNavigator()",
+                                  "void ScriptInterface::OpenNavigator()", "void ScriptInterface::LockObjectivesWindow()", "void ScriptInterface::UnlockObjectivesWindow()",
+                                  "void ScriptInterface::OpenInfoBar()", "void ScriptInterface::ShowInfoBar()", "void ScriptInterface::SetBaseWindowKeepOpen(bool)",
+                                  "void ScriptInterface::SetEnableActionButtonsBlinking(bool)", "void ScriptInterface::SetMessageTickerSpeed(float)",
+                                  "void ScriptInterface::SetRadarTexture(const char*)", "void ScriptInterface::SetShowVehiclePageAfterOrder(bool)",
+                                  "void ScriptInterface::SetVehicleBrowserAutohide(bool)", "void ScriptInterface::ShowNotice(const char*)", "void ScriptInterface::UnlockExit()"}) {
+        add(signature, [present = present(signature)](HostCall& call) -> Value {
+            present(call);
+            return {};
+        });
+    }
+    // The HUD's windows and the player's answers, as mission 01's HUD questions: a headless world
+    // shows no window, no notice and no tutorial message, and no player clicks OK. The tutorial
+    // waits on them, so it does not go on past its first instruction.
+    for (const char* signature : {"bool ScriptInterface::IsAmbulanceVehicleSelected(const char*)", "bool ScriptInterface::IsAmbulanceWindowOpen()",
+                                  "bool ScriptInterface::IsFireDepartmentWindowOpen()", "bool ScriptInterface::IsMessageTickerOpen()", "bool ScriptInterface::IsObjectivesWindowOpen()",
+                                  "bool ScriptInterface::IsTutorialMessageOpen()", "bool ScriptInterface::DidUserHitOK()"}) {
+        add(signature, [](HostCall&) -> Value { return false; });
+    }
+    add("bool ScriptInterface::NoticeIsHidden()", [](HostCall&) -> Value { return true; });
+
+    // Vehicles of a name, compared without case, in spawn order, as mission 3 finds its cars.
+    add("VehicleList(const char*)", [this](HostCall& call) -> Value {
+        const std::string name = lower(call.text(0));
+        std::vector<Entity> found;
+        for (const Entity entity : world.spawned) {
+            if (kind(entity) == Kind::vehicle && lower(world.registry.get<Identity>(entity).name) == name) found.push_back(entity);
+        }
+        const Value list = object_list_of(found);
+        return script::Object{vehicle_list, Handle{vehicle_list, std::get<script::Object>(list).handle.index, part_generation()}};
+    });
+
+    // A person or vehicle set following a path of the map by name, as the map's own followers do
+    // (World's PathFollow), or taken off its path with NULL. Missions 13, 14 and 17 set drowning
+    // persons and boats on their paths.
+    add("void GameObject::SetObjectPath(const char*)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+        if (kind(entity) != Kind::person && kind(entity) != Kind::vehicle) throw HostError(label(world, entity) + " cannot follow a path");
+        const auto* name = std::get_if<script::String>(&call.arguments[0]);
+        touch(world, entity);
+        if (!name || !name->chars) {
+            world.registry.remove<PathFollow>(entity);
+            note(world, label(world, entity) + " leaves its path");
+            return {};
+        }
+        const std::vector<std::uint32_t> paths = paths_named(lower(call.text(0)));
+        if (paths.empty()) throw HostError("no path is named '" + std::string(call.text(0)) + "'");
+        world.registry.emplace_or_replace<PathFollow>(entity, join_path(*world.navigation, paths[0], kind(entity) == Kind::vehicle, world.registry.get<Position>(entity).value));
+        note(world, label(world, entity) + " follows '" + world.navigation->paths[paths[0]].name + "'");
+        return {};
+    });
+
+    // A command disabled is kept as the object's and IsCommandEnabled answers so. The player's
+    // orders are not checked against it.
+    add("void GameObject::EnableCommand(const char*, bool)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+        const std::string name = lower(call.text(0));
+        touch(world, entity);
+        std::vector<std::string>& disabled = world.registry.get_or_emplace<Commands>(entity).disabled;
+        std::erase(disabled, name);
+        if (!call.boolean(1)) disabled.push_back(name);
+        note(world, label(world, entity) + (call.boolean(1) ? " command enabled '" : " command disabled '") + name + "'");
+        return {};
+    });
+
+    // Open houses of a name, compared without case, in spawn order.
+    open_house_list = host.add_class("OpenHouseList");
+    add("OpenHouseList(const char*)", [this](HostCall& call) -> Value {
+        const std::string name = lower(call.text(0));
+        std::vector<Entity> found;
+        for (const Entity entity : world.spawned) {
+            if (kind(entity) == Kind::open_house && lower(world.registry.get<Identity>(entity).name) == name) found.push_back(entity);
+        }
+        const Value list = object_list_of(found);
+        return script::Object{open_house_list, Handle{open_house_list, std::get<script::Object>(list).handle.index, part_generation()}};
+    });
+    const auto houses_in = [this](const HostCall& call) -> const std::vector<Handle>& {
+        static const std::vector<Handle> none;
+        const Handle handle = std::get<script::Object>(call.self).handle;
+        return handle.type == 0 ? none : object_lists.at(handle.index);
+    };
+    add("int OpenHouseList::GetNumOpenHouses()", [houses_in](HostCall& call) -> Value { return static_cast<std::int32_t>(houses_in(call).size()); });
+    add("OpenHouse* OpenHouseList::GetOpenHouse(int)", [this, houses_in](HostCall& call) -> Value {
+        const std::vector<Handle>& houses = houses_in(call);
+        const std::int32_t i = call.integer(0);
+        if (i < 0 || static_cast<std::size_t>(i) >= houses.size()) throw HostError("open house " + std::to_string(i) + " of a list of " + std::to_string(houses.size()));
+        return script::Object{open_house, houses[static_cast<std::size_t>(i)]};
+    });
+
+    add("bool Path::IsValid()", [](HostCall& call) -> Value { return std::get<script::Object>(call.self).handle.type != 0; });
+    // Mission 8 lists the map's virtual objects and paths this way, as GetActors(int) does.
+    add("ActorList(int)", [this](HostCall& call) -> Value {
+        const std::int32_t types = call.integer(0);
+        if (types <= 0) throw HostError("actor type " + std::to_string(types) + " is no ACTOR_* value");
+        return actor_list_of("", types);
+    });
+    // Mission 13 moves its cutscene's bridges onto the bridges they stand for. The other object's
+    // position only; the facing stays.
+    add("void GameObject::SetPosition(GameObject*)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+        const Entity other = placed_at(call.handle(0), "the other object");
+        place(world, entity, world.registry.get<Position>(other).value);
+        return {};
+    });
+    add("void GameObject::ClearActions()", [this](HostCall& call) -> Value {
+        clear_actions(world, placed_at(std::get<script::Object>(call.self).handle, "the object"));
+        return {};
+    });
+    // Whether a person or vehicle obeys the player. Kept for the capture: orders are not refused
+    // for it, as what the original refuses is not established (probe 42).
+    add("void GameObject::SetCommandable(bool)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+        touch(world, entity);
+        world.registry.get_or_emplace<Flags>(entity).uncommandable = !call.boolean(0);
+        note(world, label(world, entity) + (call.boolean(0) ? " commandable" : " not commandable"));
+        return {};
+    });
+
+    // Life and health as a script sets them. At none a person dies or is injured, as fire takes
+    // them (injure and kill); a dead person is left (chosen without evidence, probe 42).
+    for (const bool life : {true, false}) {
+        add(life ? "void Person::SetLife(float)" : "void Person::SetHealth(float)", [this, life](HostCall& call) -> Value {
+            const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the person");
+            Traits* traits = world.registry.try_get<Traits>(entity);
+            if (!traits) throw HostError(label(world, entity) + " is not a person");
+            const double value = call.real(0);
+            if (!std::isfinite(value)) throw HostError("a person's " + std::string(life ? "life" : "health") + " of " + number(value));
+            if (traits->dead) {
+                note(world, label(world, entity) + " is dead; " + (life ? "SetLife" : "SetHealth") + " leaves it");
+                return {};
+            }
+            if (value <= 0) {
+                if (life) kill(world, entity, "SetLife");
+                else injure(world, entity, "SetHealth");
+                return {};
+            }
+            touch(world, entity);
+            (life ? traits->life : traits->health) = static_cast<float>(value);
+            note(world, label(world, entity) + (life ? " life " : " health ") + number(value));
+            return {};
+        });
+    }
+    add("bool Person::IsEngineer()", [this](HostCall& call) -> Value { return person_types[static_cast<std::size_t>(person_type(self(call)))].second == "PT_ENGINEER"; });
+
+    // A vehicle's smoke (Cabin::smoking).
+    add("void Vehicle::SetSmoking(bool)", [this](HostCall& call) -> Value {
+        const Entity entity = vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle");
+        touch(world, entity);
+        world.registry.get<Cabin>(entity).smoking = call.boolean(0);
+        note(world, label(world, entity) + (call.boolean(0) ? " smoking" : " not smoking"));
+        return {};
+    });
+    add("bool Vehicle::IsSmoking()", [this](HostCall& call) -> Value {
+        return world.registry.get<Cabin>(vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle")).smoking;
+    });
+    add("void Vehicle::SetSmokeLevelDuration(float)", [this](HostCall& call) -> Value {
+        const Entity entity = vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle");
+        const double value = call.real(0);
+        if (!std::isfinite(value) || value < 0) throw HostError("a smoke level duration of " + number(value));
+        touch(world, entity);
+        world.registry.get<Cabin>(entity).smoke_level_s = static_cast<float>(value);
+        note(world, label(world, entity) + " smoke level duration " + number(value));
+        return {};
+    });
+
+    // The countdown missions 3 and d01 lose by: OnCountDownEnded is called when it has run out
+    // (tick). Starting one replaces any running.
+    add("void Mission::StartCountDown(float)", [this](HostCall& call) -> Value {
+        const double seconds = call.real(0);
+        if (!std::isfinite(seconds) || seconds < 0) throw HostError("a countdown of " + number(seconds) + " s");
+        touch_level(world);
+        world.level.countdown_end_ms = world.now_ms + static_cast<std::int64_t>(std::llround(seconds * 1000));
+        note(world, "countdown of " + number(seconds) + " s");
+        return {};
+    });
+
+    // A game string's text, as d03 names its objective. No language file is read, so the text
+    // is the string's name (chosen without evidence, probe 42).
+    add("void Game::GetGameString(const char*, char*, int)", [this](HostCall& call) -> Value {
+        const std::string name(call.text(0));
+        if (call.integer(2) <= 0) throw HostError("a game string into " + std::to_string(call.integer(2)) + " characters");
+        call.write(1, std::string_view(name).substr(0, static_cast<std::size_t>(call.integer(2) - 1)));
+        note(world, "game string '" + name + "'");
+        return {};
+    });
+
+    // The camera's freedom, multiple selection and the navigator's counter: presentation.
+    for (const char* signature : {"void Game::EnableMultiSelection(bool)", "void Game::SetNavigatorCounter(const char*)", "void Game::SetMapBoundsBlockCamera(bool)",
+                                  "void Camera::DisableCameraXYMovement()", "void Camera::DisableCameraZMovement()", "void Camera::DisableCameraRotation()",
+                                  "void Camera::EnableCameraXYMovement()", "void Camera::EnableCameraZMovement()", "void Camera::EnableCameraRotation()"}) {
+        add(signature, [present = present(signature)](HostCall& call) -> Value {
+            present(call);
+            return {};
+        });
+    }
+
+    // The objects of the ACTOR_ types given that stand in a trigger of the name, by in_trigger,
+    // outside any vehicle and in spawn order, as missions 10 and 19 find who a collapse or smoke
+    // catches. The list given is replaced, and the answer is whether it holds any, as d03 asks
+    // (chosen without evidence, probe 42).
+    add("bool Game::CollectObstaclesOnTrigger(const char*, GameObjectList&, int)", [this](HostCall& call) -> Value {
+        const std::string name = lower(call.text(0));
+        const std::int32_t types = call.integer(2);
+        std::vector<const Trigger*> triggers;
+        for (const Trigger& trigger : world.triggers) {
+            if (lower(trigger.name) == name) triggers.push_back(&trigger);
+        }
+        if (triggers.empty()) throw HostError("no trigger is named '" + std::string(call.text(0)) + "'");
+        std::vector<Entity> found;
+        for (const Entity entity : world.spawned) {
+            if (entity == floor || !(actor_flag(kind(entity)) & types) || world.registry.all_of<Inside>(entity)) continue;
+            if (std::ranges::any_of(triggers, [&](const Trigger* trigger) { return in_trigger(world, *trigger, entity); })) found.push_back(entity);
+        }
+        call.store(1, object_list_of(found));
+        return !found.empty();
+    });
+    // The same for a virtual object of the name: the objects whose position it covers. Without
+    // types, as mission 13 calls it, objects of every kind (chosen without evidence, probe 42).
+    const auto collect_on_area = [this](HostCall& call, std::int32_t types) {
+        const std::string name = lower(call.text(0));
+        std::vector<const Area*> areas;
+        if (world.navigation) {
+            for (const Area& area : world.navigation->areas) {
+                if (lower(area.name) == name) areas.push_back(&area);
+            }
+        }
+        if (areas.empty()) throw HostError("no virtual object is named '" + std::string(call.text(0)) + "'");
+        std::vector<Entity> found;
+        for (const Entity entity : world.spawned) {
+            if (entity == floor || !(actor_flag(kind(entity)) & types) || world.registry.all_of<Inside>(entity)) continue;
+            const Vec3 at = world.registry.get<Position>(entity).value;
+            if (std::ranges::any_of(areas, [&](const Area* area) { return covers(*area, at); })) found.push_back(entity);
+        }
+        call.store(1, object_list_of(found));
+    };
+    add("void Game::CollectObstaclesOnVirtualObject(const char*, GameObjectList&, int)", [collect_on_area](HostCall& call) -> Value {
+        collect_on_area(call, call.integer(2));
+        return {};
+    });
+    add("void Game::CollectObstaclesOnVirtualObject(const char*, GameObjectList&)", [collect_on_area](HostCall& call) -> Value {
+        collect_on_area(call, -1);
+        return {};
+    });
+
+    // C's rand as Microsoft's runtime computes it, which the original was most likely built with,
+    // started from 1 at each load as that runtime starts it (chosen without evidence, probe 42).
+    host.add_constant("Math::RANDMAX", std::int32_t{0x7fff});
+    add("int Math::rand()", [this](HostCall&) -> Value {
+        touch_level(world);
+        world.level.rand_state = world.level.rand_state * 214013u + 2531011u;
+        return static_cast<std::int32_t>((world.level.rand_state >> 16) & 0x7fff);
+    });
+    // Injured persons, dead ones among them, outside any vehicle, as d02 counts those still to
+    // be carried off. What its argument changes is not established and it is not read (probe 42).
+    add("int Game::GetNumInjuredPersonNotOnTransport(bool)", [this](HostCall&) -> Value {
+        std::int32_t count = 0;
+        for (const Entity entity : world.spawned) {
+            const Traits* traits = world.registry.try_get<Traits>(entity);
+            if (traits && traits->injured && !world.registry.all_of<Inside>(entity)) ++count;
+        }
+        return count;
+    });
+    // As C's: the text formatted, cut to fit, and the length it would have had.
+    add("int snprintf(char*, int, const char*, ...)", [](HostCall& call) -> Value {
+        const std::int32_t size = call.integer(1);
+        if (size <= 0) throw HostError("snprintf into " + std::to_string(size) + " characters");
+        const std::string text = call.format(2);
+        call.write(0, std::string_view(text).substr(0, static_cast<std::size_t>(size - 1)));
+        return static_cast<std::int32_t>(text.size());
+    });
 }
 
 Session::Session(std::vector<std::filesystem::path> roots, const content::E4mMap& map, std::string_view map_name, jobs::Scheduler* jobs)
@@ -3881,6 +4431,7 @@ void Session::State::tick() {
     }
     const std::uint64_t started_before = world.next_timer;
     while (const std::optional<Timer> timer = fire_timer(world, started_before)) fire(*timer);
+    if (world.level.countdown_end_ms >= 0 && world.now_ms >= world.level.countdown_end_ms) count_down();
     run_commands();
     update_mission();
     if (!world.collision) return;
@@ -4063,15 +4614,18 @@ std::string Session::State::target(const Handle& handle) const {
     if (handle.type == trigger_actor) return "trigger " + std::to_string(handle.index);
     if (handle.type == path_actor || handle.type == path_class) return "path " + std::to_string(handle.index);
     if (handle.type == path_list) return "path list '" + path_lists[handle.index] + "'";
-    if (handle.type == actor_list) return "actor list '" + actor_lists[handle.index] + "'";
+    if (handle.type == actor_list) {
+        const ActorQuery& query = actor_lists[handle.index];
+        return query.types != 0 ? "actor list of types " + std::to_string(query.types) : "actor list '" + query.name + "'";
+    }
     if (handle.type == fire_object_list) return "fire object list '" + fire_lists[handle.index] + "'";
     if (handle.type == fire_object) {
         const FireRef& ref = fire_refs[handle.index];
         if (ref.loose) return "map fire object " + std::to_string(ref.index);
         return "fire object " + std::to_string(ref.index) + " of spawn " + std::to_string(world.registry.get<Identity>(ref.entity).spawn);
     }
-    if (handle.type == person_list || handle.type == object_list || handle.type == vehicle_list) {
-        std::string list = handle.type == person_list ? "person list [" : handle.type == object_list ? "object list [" : "vehicle list [";
+    if (handle.type == person_list || handle.type == object_list || handle.type == vehicle_list || handle.type == open_house_list) {
+        std::string list = handle.type == person_list ? "person list [" : handle.type == object_list ? "object list [" : handle.type == vehicle_list ? "vehicle list [" : "open house list [";
         for (const Handle& member : (handle.type == person_list ? person_lists : object_lists)[handle.index]) list += (list.ends_with("[") ? "" : " ") + target(member);
         return list + "]";
     }
@@ -4128,8 +4682,13 @@ std::string Session::capture() const {
             for (std::size_t i = 0; i < traits->resistance.size(); ++i) {
                 if (traits->resistance_set & (1u << i)) out += " resistance " + std::to_string(i) + " " + bits(traits->resistance[i]);
             }
+            if (traits->house != -1) out += " in house #" + std::to_string(traits->house);
         }
-        if (const auto* flags = registry.try_get<Flags>(entity)) out += " flags " + std::string(hex(flags->bits));
+        if (const auto* flags = registry.try_get<Flags>(entity)) {
+            out += " flags " + std::string(hex(flags->bits));
+            if (flags->told != 0) out += " told " + hex(flags->told) + " set " + hex(flags->told_set);
+            if (flags->uncommandable) out += " not commandable";
+        }
         if (const auto* faces = registry.try_get<Faces>(entity)) out += " facing " + bits(faces->value[0]) + " " + bits(faces->value[1]);
         if (const auto* inside = registry.try_get<Inside>(entity)) out += " inside " + spawn_of(inside->vehicle) + (inside->transport ? " transport" : " passenger");
         if (const auto* holding = registry.try_get<Holding>(entity)) out += (holding->arrested ? " leads " : " carries ") + spawn_of(holding->person);
@@ -4141,9 +4700,11 @@ std::string Session::capture() const {
         const auto* cabin = registry.try_get<Cabin>(entity);
         if (cabin && cabin->set) out += " seats " + std::to_string(cabin->passenger_seats) + " " + std::to_string(cabin->transport_seats);
         if (cabin && (cabin->destroyed || cabin->energy != cabin->max_energy)) out += " energy " + bits(cabin->energy) + " max " + bits(cabin->max_energy) + (cabin->destroyed ? " destroyed" : "");
+        if (cabin && (cabin->smoking || cabin->smoke_level_s != 0)) out += std::string(cabin->smoking ? " smoking" : " not smoking") + " smoke level " + bits(cabin->smoke_level_s);
         if (const auto* commands = registry.try_get<Commands>(entity)) {
             out += " commands";
             for (const std::string& name : commands->names) out += " '" + name + "'";
+            for (const std::string& name : commands->disabled) out += " disabled '" + name + "'";
         }
         out += "\n";
         // A person's injury, treatment and arrest, once anything differs from a whole, free person.
@@ -4251,6 +4812,13 @@ std::string Session::capture() const {
     if (level.cutscene) out += "cutscene running\n";
     if (level.rain != 0 || !level.rain_visible) out += "rain " + bits(level.rain) + (level.rain_visible ? " shown\n" : " hidden\n");
     if (level.update_on_pause) out += "mission updates on pause\n";
+    for (std::size_t i = 0; i < level.weather.size(); ++i) {
+        if (level.weather[i] != 0 || level.weather_hidden[i]) out += "weather " + std::to_string(i) + " " + bits(level.weather[i]) + (level.weather_hidden[i] ? " hidden\n" : " shown\n");
+    }
+    if (level.day_set_ms != 0 || level.time_speed != 1) out += "day clock " + bits(level.day_s) + " since " + std::to_string(level.day_set_ms) + " speed " + bits(level.time_speed) + "\n";
+    for (const auto& [name, value] : level.counters) out += "counter '" + name + "' " + std::to_string(value) + "\n";
+    if (level.countdown_end_ms >= 0) out += "countdown ends " + std::to_string(level.countdown_end_ms) + "\n";
+    if (level.rand_state != 1) out += "rand state " + std::to_string(level.rand_state) + "\n";
     for (const auto& [path, deletes] : level.path_deletes) out += "path " + std::to_string(path) + (deletes ? " deletes at end\n" : " keeps at end\n");
     for (std::size_t i = 0; i < level.injuries.size(); ++i) {
         if (level.injuries[i] != 0 || level.deaths[i] != 0) out += "harm role " + std::to_string(i) + " injuries " + std::to_string(level.injuries[i]) + " deaths " + std::to_string(level.deaths[i]) + "\n";

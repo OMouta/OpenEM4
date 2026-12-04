@@ -649,6 +649,7 @@ void clear(World& world) {
     world.money = 0;
     world.objects_selectable = true;
     std::vector<content::E4mEntryExit>().swap(world.gates);
+    world.placed_facings.clear();
     std::vector<Entity>().swap(world.leaving);
     std::vector<Timer>().swap(world.timers);
     world.next_action = 1;

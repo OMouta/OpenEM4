@@ -5126,9 +5126,9 @@ TEST_CASE("With the world's host, most installed command and mission objects con
     };
     // Every command object constructs since T08 item 3 registered TargetPoint and VehicleType.
     CHECK(count(data_directory, "Command") == std::vector<std::size_t>{103, 107, 107, 103});
-    // Three missions declare ActorList fields, a type T08 registers; 13 declare OpenHouse fields, a
-    // type T08 item 3 (c) registers.
-    CHECK(count(data_directory, "Mission") == std::vector<std::size_t>{25, 25, 20, 19});
+    // Every mission object constructs since T09 registered the calls the campaign's constructors
+    // make. d01 holds a declaration that does not load (a char initialised with a string).
+    CHECK(count(data_directory, "Mission") == std::vector<std::size_t>{25, 25, 25, 24});
     CHECK(count(mod_directory, "Command") == std::vector<std::size_t>{102, 242, 242, 102});
     CHECK(count(mod_directory, "Mission") == std::vector<std::size_t>{15, 11, 11, 15});
 }
@@ -7089,10 +7089,10 @@ TEST_CASE("Scripts list the map's objects by name, by prefix and all, hide and s
     CHECK(with_word(world.trace, "place #801 'crate' at (0.00, 0.00, 500.00)").size() == 1);
     CHECK(with_word(world.trace, "place #801 'crate' at (0.00, 0.00, -782.00)").size() == 1);
     CHECK(global(session.capture(), "gZ") == "gZ = float c4438000");
-    // The crate has turned in no way, so it has no facing to copy.
+    // The crate has turned in no way: it faces as the map placed it.
     std::size_t lines = world.trace.size();
     issue_now(session, "TurnLike", "van", "#801");
-    CHECK(with_word(lines_from(world, lines), "#801 'crate' has no facing to copy").size() == 1);
+    CHECK(with_word(lines_from(world, lines), "to face (1.000, 0.000) (SetRotation as #801 'crate')").size() == 1);
     const std::string before = session.capture();
     lines = world.trace.size();
     issue_now(session, "Muddle", "walker", "van");
@@ -7620,7 +7620,7 @@ object Plan : CommandScript
 };
 object Finish : CommandScript { Finish() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Mission::SetObjectiveAccomplished("GUARD", true); gAll = Mission::AllObjectivesAccomplished(); Mission::EndCutScene(); gRunning = Mission::IsCutSceneRunning(); } };
 object PlanTwice : CommandScript { PlanTwice() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Mission::AddObjective("SAVE", "OBJ_SAVE", "OBJ_SAVED"); } };
-object PlanBadly : CommandScript { PlanBadly() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Mission::StartCutScene(); Weather::SetRainIntensity(1.f); Mission::AddObjective("LATE"); Mission::SetObjectiveAccomplished("NONE", true); } };
+object PlanBadly : CommandScript { PlanBadly() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Mission::StartCutScene(); Weather::SetRainIntensity(1.f); Mission::AddObjective("LATE"); Mission::AddObjective("SAVE"); } };
 object Count : CommandScript
 {
 	Count() { SetValidTargets(ACTOR_FLOOR); }
@@ -7937,7 +7937,7 @@ TEST_CASE("Objectives, the cutscene, the rain and the default logic are the leve
     issue_now(session, "PlanTwice", "puller", 0, 0);
     CHECK(with_word(lines_from(world, errors), "the objective 'SAVE' was added already").size() == 1);
     issue_now(session, "PlanBadly", "puller", 0, 0);
-    CHECK(with_word(lines_from(world, errors), "no objective 'NONE' was added").size() == 1);
+    CHECK(with_word(lines_from(world, errors), "the objective 'SAVE' was added already").size() == 2);
     CHECK(with_word(lines_from(world, errors), "rollback 3 changes").size() == 1);
     CHECK(game::compare_captures(capture, session.capture()) == "");
     issue_now(session, "Finish", "puller", 0, 0);
