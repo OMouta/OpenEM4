@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <numbers>
 #include <string>
 #include <string_view>
@@ -313,6 +314,111 @@ TEST_CASE("A loop plays until it is stopped or its object is deleted, and a miss
     CHECK(player.diagnostics().back() == "mod:Audio/FX/bad.wav in root 0: not WAV, Ogg Vorbis or MPEG audio");
     player.apply(called("Audio::PlaySample3D", {"mod:Audio/FX/beep.wav"}));
     CHECK(player.diagnostics().back() == "Audio::PlaySample3D: argument 2 is not a Vector");
+    CHECK(player.playing() == 0);
+}
+
+namespace {
+// A flat map at z -782, as mission 01's ground, with persons and a van.
+content::E4mMap street(std::initializer_list<std::pair<std::uint32_t, const char*>> objects) {
+    content::E4mMap map;
+    map.height_columns = 3;
+    map.height_rows = 3;
+    map.heights.assign(9, 20000);
+    std::uint32_t id = 100;
+    for (const auto& [type, name] : objects) {
+        content::E4mObject object{};
+        object.type = type;
+        object.id = ++id;
+        object.name = name;
+        object.prototype = "mod:Prototypes/" + object.name + ".e4p";
+        object.position = {500, 500, -782};
+        object.rotation = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+        object.commands = {"Walk"};
+        map.objects.push_back(std::move(object));
+    }
+    return map;
+}
+
+// Ticks a session and mixes its sound in step, as a window's loop would, and keeps each tick's
+// level, from tick 0 at 0 s.
+std::vector<float> play(game::Session& session, audio::Player& player, int ticks, const std::function<void(int)>& before = {}) {
+    std::vector<float> levels;
+    std::vector<float> block(2 * frames_per_tick);
+    for (int tick = 0; tick < ticks; ++tick) {
+        if (before) before(tick);
+        session.run_until(tick * 50);
+        player.pump(session);
+        player.render(block);
+        levels.push_back(rms(block, 0, frames_per_tick));
+    }
+    return levels;
+}
+}
+
+// LA Mod's sirens and station alarms: a loop PlaySample3D starts, attached with AttachSound to a
+// car or dummy that moves, and ended with UnattachSound and StopSample.
+TEST_CASE("Through a session, a loop PlaySample3D numbers follows the vehicle AttachSound ties it to, stays where it was after UnattachSound, and ends with StopSample") {
+    const Root root("openem4-audio-attached");
+    prepare_sounds(root);
+    root.write("Scripts/Game/Mission/siren.script", bytes_of(R"(
+object Siren : MissionScript
+{
+	int mSiren;
+	Siren() {}
+	void Start()
+	{
+		Mission::StartSingleTimer("On", 1.f);
+		Mission::StartSingleTimer("Away", 2.f);
+		Mission::StartSingleTimer("Loose", 3.f);
+		Mission::StartSingleTimer("Back", 4.f);
+		Mission::StartSingleTimer("Off", 5.f);
+	}
+	void OnTimer(const char *timer, float time)
+	{
+		GameObjectList list = Game::GetGameObjects("van");
+		GameObject *van = list.GetObject(0);
+		switch (timer)
+		{
+			case "On": { mSiren = Audio::PlaySample3D("mod:Audio/FX/loop.wav", van->GetPosition(), true); van->AttachSound(mSiren); } break;
+			case "Away": { van->SetPosition(Vector(500.f, 9000.f, -782.f)); } break;
+			case "Loose": { van->UnattachSound(mSiren); } break;
+			case "Back": { van->SetPosition(Vector(500.f, 500.f, -782.f)); } break;
+			case "Off": { Audio::StopSample(mSiren); } break;
+		}
+	}
+	void Update() {}
+};
+)"));
+    game::Session session({root.path}, street({{8, "van"}}), "none");
+    session.load_mission("mod:Scripts/Game/Mission/siren.script");
+    const game::Entity van = session.find_object("van");
+    audio::Player player({root.path});
+    player.set_listener({500, 500, -782}, {0, 1, 0});
+    std::vector<std::size_t> playing;
+    const std::vector<float> levels = play(session, player, 110, [&](int) { playing.push_back(player.playing()); });
+    INFO("diagnostics: " << Catch::Detail::stringify(player.diagnostics()));
+    CHECK_FALSE(session.failed());
+    CHECK(player.diagnostics().empty());
+
+    std::vector<std::string> calls;
+    for (const game::Presented& call : session.presented()) {
+        std::string line = std::to_string(call.ms) + " " + call.call;
+        if (const auto* number = call.arguments.empty() ? nullptr : std::get_if<std::int32_t>(&call.arguments[0])) line += " " + std::to_string(*number);
+        if (call.result) line += " = " + std::to_string(call.result);
+        if (call.object) line += call.object == van ? " on the van" : " on another";
+        calls.push_back(line);
+    }
+    CHECK(calls == std::vector<std::string>{"1000 Audio::PlaySample3D = 1", "1000 GameObject::AttachSound 1 on the van", "3000 GameObject::UnattachSound 1 on the van",
+                                            "5000 Audio::StopSample 1"});
+    CHECK(std::ranges::find(session.world().trace, "1.000 present #101 'van' GameObject::AttachSound(1)") != session.world().trace.end());
+
+    // Heard from its first frame at 1 s; silent from 2 s, 8,500 units off with the van; still
+    // silent after 4 s, where the van came back without it; gone at 5 s.
+    CHECK(levels[19] == 0);
+    CHECK(levels[20] > 0.3f);
+    CHECK(levels[39] > 0.3f);
+    CHECK(std::ranges::all_of(levels.begin() + 41, levels.end(), [](float level) { return level == 0; }));
+    CHECK(playing[99] == 1);
     CHECK(player.playing() == 0);
 }
 

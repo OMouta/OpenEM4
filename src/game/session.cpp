@@ -523,7 +523,6 @@ struct Session::State {
     void register_host();
     // The host calls the campaign missions after mission 01 make (T09).
     void register_mission_host();
-    std::int32_t next_sound = 1;  // The number the next sound a script starts gets.
     void load_world(std::vector<std::filesystem::path> search, const content::E4mMap& map, std::string_view map_name);
     void unload_world();
     void queue(Order order);
@@ -829,6 +828,26 @@ struct Session::State {
         const auto& fields = std::get<script::Record>(value).store->slots;
         return {std::get<float>(fields[0]), std::get<float>(fields[1]), std::get<float>(fields[2])};
     }
+    // Keeps a presentation call for the sound player (presented()), with its receiver and its
+    // text, numbers, truth values and Vectors.
+    Presented& keep(std::string name, const HostCall& call) {
+        Presented& made = presented.emplace_back(Presented{.ms = world.now_ms, .call = std::move(name)});
+        if (std::holds_alternative<script::Object>(call.self)) made.object = self(call);
+        for (const Value& argument : call.arguments) {
+            auto& kept = made.arguments.emplace_back();
+            if (const auto* x = std::get_if<bool>(&argument)) kept = *x;
+            else if (const auto* x = std::get_if<std::int32_t>(&argument)) kept = *x;
+            else if (const auto* x = std::get_if<float>(&argument)) kept = *x;
+            else if (const auto* x = std::get_if<double>(&argument)) kept = static_cast<float>(*x);
+            else if (const auto* s = std::get_if<script::String>(&argument); s && s->chars) kept = s->chars->text;
+            else if (const auto* r = std::get_if<script::Record>(&argument);
+                     r && r->store->slots.size() == 3 && std::ranges::all_of(r->store->slots, [](const Value& v) { return std::holds_alternative<float>(v); })) {
+                kept = point_of(argument);
+            }
+        }
+        return made;
+    }
+
     static Insert insertion(std::int32_t mode) {
         if (mode < 0 || mode > static_cast<std::int32_t>(Insert::replace_first)) throw HostError("insertion mode " + std::to_string(mode) + " is not an ACTION_* constant");
         return static_cast<Insert>(mode);
@@ -1889,7 +1908,6 @@ void Session::State::unload_world() {
     person_shape.reset();
     vehicle_shape.reset();
     std::vector<ActorQuery>().swap(actor_lists);
-    next_sound = 1;
     std::vector<std::vector<Handle>>().swap(person_lists);
     std::vector<std::vector<Handle>>().swap(object_lists);
     std::vector<FireRef>().swap(fire_refs);
@@ -3634,31 +3652,20 @@ void Session::State::register_host() {
                                   "void ScriptInterface::BlinkNavigatorAmbulanceButton(bool)", "void ScriptInterface::BlinkNavigatorFireDepartmentButton(bool)",
                                   "void ScriptInterface::BlinkSendVehicleTargetButton(bool)", "void ScriptInterface::BlinkCrewButton(const char*, bool)",
                                   "void ScriptInterface::BlinkAmbulanceVehicle(const char*, bool)", "void ScriptInterface::BlinkFireDepartmentVehicle(const char*, bool)"}) {
-        // Each call is also kept for the sound player (presented()). One declared to return int,
-        // as Audio::PlaySample3D, returns the next sound number from 1: how the original numbers
-        // its sounds is not known (probe 44).
+        // Each call is also kept for the sound player (presented()). One declared to return int
+        // returns the next sound number from 1, as Audio::PlaySample3D does: how the original
+        // numbers its sounds is not known (probe 44).
         const std::string_view whole = signature;
         const std::size_t start = whole.find(' ') + 1;
         const std::string name(whole.substr(start, whole.find('(') - start));
         const bool numbered = whole.starts_with("int ");
         add(signature, [this, name, numbered](HostCall& call) -> Value {
-            Presented& made = presented.emplace_back(Presented{.ms = world.now_ms, .call = name});
-            if (std::holds_alternative<script::Object>(call.self)) made.object = self(call);
+            Presented& made = keep(name, call);
             std::string shown;
             for (const Value& argument : call.arguments) {
                 if (!shown.empty()) shown += ", ";
                 const std::string value = describe(argument);
                 shown += value.substr(std::min<std::size_t>(3, value.size()));
-                auto& kept = made.arguments.emplace_back();
-                if (const auto* x = std::get_if<bool>(&argument)) kept = *x;
-                else if (const auto* x = std::get_if<std::int32_t>(&argument)) kept = *x;
-                else if (const auto* x = std::get_if<float>(&argument)) kept = *x;
-                else if (const auto* x = std::get_if<double>(&argument)) kept = static_cast<float>(*x);
-                else if (const auto* s = std::get_if<script::String>(&argument); s && s->chars) kept = s->chars->text;
-                else if (const auto* r = std::get_if<script::Record>(&argument);
-                         r && r->store->slots.size() == 3 && std::ranges::all_of(r->store->slots, [](const Value& v) { return std::holds_alternative<float>(v); })) {
-                    kept = point_of(argument);
-                }
             }
             note(world, "present " + name + "(" + shown + ")");
             if (numbered) return made.result = ++sounds;
@@ -3831,18 +3838,34 @@ void Session::State::register_mission_host() {
         };
     };
     for (const char* signature : {"void GameObject::StopParticleEffect()", "void GameObject::SetParticleEffectStrength(float)", "void GameObject::EnableSpecialLights(bool)",
-                                  "void GameObject::EnableHeadLights(bool)", "void Audio::StopSample(int)", "void Audio::SetVolume(int, float)", "void Audio::UpdatePos(int, Vector)",
-                                  "void Audio::UpdatePos(int, Vector, bool)", "void Mission::SetCountDownColor(float, float, float)", "void Weather::SetFogColor(float, float, float)"}) {
+                                  "void GameObject::EnableHeadLights(bool)", "void Mission::SetCountDownColor(float, float, float)", "void Weather::SetFogColor(float, float, float)"}) {
         add(signature, [present = present(signature)](HostCall& call) -> Value {
             present(call);
             return {};
         });
     }
-    // A sound started is given a number, which scripts stop and move it by.
-    add("int Audio::PlaySample3D(const char*, Vector, bool)", [this, present = present("int Audio::PlaySample3D(const char*, Vector, bool)")](HostCall& call) -> Value {
-        present(call);
-        return next_sound++;
-    });
+    // Sounds by the number PlaySample3D gave them, kept for the sound player as well. A sound
+    // attached to an object follows it; LA Mod's sirens and station alarms are loops attached to
+    // a car or a dummy.
+    for (const char* signature : {"void Audio::StopSample(int)", "void Audio::SetVolume(int, float)", "void Audio::UpdatePos(int, Vector)", "void Audio::UpdatePos(int, Vector, bool)",
+                                  "void GameObject::AttachSound(int)", "void GameObject::UnattachSound(int)"}) {
+        const std::string_view whole = signature;
+        const std::string name(whole.substr(5, whole.find('(') - 5));
+        add(signature, [this, name, present = present(signature)](HostCall& call) -> Value {
+            keep(name, call);
+            present(call);
+            return {};
+        });
+    }
+    // A sound started is given the next number from 1, which scripts stop and move it by (probe
+    // 44). Without the bool it plays once, as the player reads a missing bool.
+    for (const char* signature : {"int Audio::PlaySample3D(const char*, Vector)", "int Audio::PlaySample3D(const char*, Vector, bool)"}) {
+        add(signature, [this, present = present(signature)](HostCall& call) -> Value {
+            Presented& made = keep("Audio::PlaySample3D", call);
+            present(call);
+            return made.result = ++sounds;
+        });
+    }
     // A helicopter's rotor sound, which mission 3 sets the volume of: no sound plays, so none.
     add("int Vehicle::GetHeliSound()", [present = present("int Vehicle::GetHeliSound()")](HostCall& call) -> Value {
         present(call);
