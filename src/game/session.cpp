@@ -391,6 +391,7 @@ struct Session::State {
     std::map<std::string, std::size_t> executed;
     std::vector<Presented> presented;
     std::int32_t sounds = 0;  // Sounds numbered by presentation calls that return int.
+    std::vector<std::uint8_t> heard;  // By spawn number, the Harm a person was last seen in (listen).
     bool failed = false;
     // What a prototype file gives the objects made from it, read once.
     struct Prototype {
@@ -399,6 +400,7 @@ struct Session::State {
         // A person's Role, a vehicle's TaskType, NumPassengers and NumTransports, and its doors.
         std::optional<std::int32_t> role, task_type;
         std::int32_t passengers = 0, transports = 0;
+        std::int32_t gender = 0, voice = 0;  // A person's Gender and Voice: the voice it answers and screams in.
         std::uint32_t flags = 0;  // Its Flags, which an object made from it starts with.
         std::shared_ptr<const std::vector<Door>> doors, connectors;
         std::optional<content::MoverClass> mover;
@@ -533,7 +535,6 @@ struct Session::State {
     void register_host();
     // The host calls the campaign missions after mission 01 make (T09).
     void register_mission_host();
-    std::int32_t next_sound = 1;  // The number the next sound a script starts gets.
     void load_world(std::vector<std::filesystem::path> search, const content::E4mMap& map, std::string_view map_name);
     void unload_world();
     void queue(Order order);
@@ -839,6 +840,68 @@ struct Session::State {
         const auto& fields = std::get<script::Record>(value).store->slots;
         return {std::get<float>(fields[0]), std::get<float>(fields[1]), std::get<float>(fields[2])};
     }
+    // Keeps a presentation call for the sound player (presented()), with its receiver and its
+    // text, numbers, truth values and Vectors.
+    Presented& keep(std::string name, const HostCall& call) {
+        Presented& made = presented.emplace_back(Presented{.ms = world.now_ms, .call = std::move(name)});
+        if (std::holds_alternative<script::Object>(call.self)) made.object = self(call);
+        for (const Value& argument : call.arguments) {
+            auto& kept = made.arguments.emplace_back();
+            if (const auto* x = std::get_if<bool>(&argument)) kept = *x;
+            else if (const auto* x = std::get_if<std::int32_t>(&argument)) kept = *x;
+            else if (const auto* x = std::get_if<float>(&argument)) kept = *x;
+            else if (const auto* x = std::get_if<double>(&argument)) kept = static_cast<float>(*x);
+            else if (const auto* s = std::get_if<script::String>(&argument); s && s->chars) kept = s->chars->text;
+            else if (const auto* r = std::get_if<script::Record>(&argument);
+                     r && r->store->slots.size() == 3 && std::ranges::all_of(r->store->slots, [](const Value& v) { return std::holds_alternative<float>(v); })) {
+                kept = point_of(argument);
+            }
+        }
+        return made;
+    }
+
+    // Sounds the engine plays without a script call, reported to the sound player the same way,
+    // under names no script function has (Presented). Nothing in the world changes.
+    //
+    // A unit answers an order, as Specs/audiocommands.xml lists the command, in the voice of a
+    // person's prototype's Gender and Voice; a vehicle in its first passenger's, or with none its
+    // own prototype's, which has neither (chosen without evidence, probe 51).
+    void acknowledge(std::string_view command, Entity unit) {
+        Entity speaker = unit;
+        if (kind(unit) == Kind::vehicle) {
+            if (const auto* cabin = world.registry.try_get<Cabin>(unit); cabin && !cabin->passengers.empty()) speaker = cabin->passengers.front();
+        }
+        acknowledge(command, world.registry.get<Identity>(speaker).prototype, unit);
+    }
+    void acknowledge(std::string_view command, const std::string& prototype, std::optional<Entity> unit) {
+        const Prototype& read = prototype_of(prototype);
+        presented.push_back(Presented{.ms = world.now_ms, .call = "acknowledge", .arguments = {std::string(command), read.gender, read.voice}, .object = unit});
+    }
+    // A person screams once for each of these it comes to be, by the reasons of
+    // Specs/audioscreams.xml, looked for at the end of each tick. The world has
+    // no event for the others: contamination, shot, collapse, push and zombie.
+    enum Harm : std::uint8_t { harm_injured = 1, harm_dead = 2, harm_treated = 4, harm_carried = 8, harm_fleeing = 16 };
+    void listen(bool loud = true) {
+        for (const Entity entity : world.spawned) {
+            if (!alive(world, entity) || kind(entity) != Kind::person) continue;
+            const auto* traits = world.registry.try_get<Traits>(entity);
+            if (!traits) continue;
+            const auto* held = world.registry.try_get<Held>(entity);
+            const auto* escape = world.registry.try_get<EscapePath>(entity);
+            const std::uint8_t now = (traits->injured ? harm_injured : 0) | (traits->dead ? harm_dead : 0) | (traits->classified ? harm_treated : 0) |
+                                     (held && !held->arrested ? harm_carried : 0) | (escape && escape->fleeing ? harm_fleeing : 0);
+            const std::uint64_t spawn = world.registry.get<Identity>(entity).spawn;
+            if (spawn >= heard.size()) heard.resize(spawn + 1);
+            const std::uint8_t fresh = now & ~heard[spawn];
+            heard[spawn] = now;
+            if (!loud || !fresh) continue;
+            // One scream at a time, the gravest (chosen, probe 51).
+            const char* reason = fresh & harm_dead ? "death" : fresh & harm_injured ? "injured" : fresh & harm_carried ? "carried" : fresh & harm_treated ? "treated" : "flee";
+            const Prototype& read = prototype_of(world.registry.get<Identity>(entity).prototype);
+            presented.push_back(Presented{.ms = world.now_ms, .call = "scream", .arguments = {std::string(reason), read.gender, read.voice, world.registry.get<Position>(entity).value}, .object = entity});
+        }
+    }
+
     static Insert insertion(std::int32_t mode) {
         if (mode < 0 || mode > static_cast<std::int32_t>(Insert::replace_first)) throw HostError("insertion mode " + std::to_string(mode) + " is not an ACTION_* constant");
         return static_cast<Insert>(mode);
@@ -932,6 +995,8 @@ struct Session::State {
                 read.task_type = integer_attribute(file.root, "TaskType");
                 read.passengers = integer_attribute(file.root, "NumPassengers").value_or(0);
                 read.transports = integer_attribute(file.root, "NumTransports").value_or(0);
+                read.gender = integer_attribute(file.root, "Gender").value_or(0);
+                read.voice = integer_attribute(file.root, "Voice").value_or(0);
                 read.flags = static_cast<std::uint32_t>(integer_attribute(file.root, "Flags").value_or(0));
                 read.doors = std::make_shared<const std::vector<Door>>(doors_of(file.root));
                 if (std::vector<Door> connectors = connectors_of(file.root); !connectors.empty()) read.connectors = std::make_shared<const std::vector<Door>>(std::move(connectors));
@@ -1588,6 +1653,8 @@ struct Session::State {
         call.arrives_ms = world.now_ms + (freeplay ? 0 : world.campaign_travel_ms);
         note(world, name + " from " + file->logical + " arrives at " + number(static_cast<double>(call.arrives_ms) / 1000) + " at the " + kinds[static_cast<int>(kind)] +
                         " entry " + text(entry->position));
+        // The crew answers: Spawn, or SpawnBase for a vehicle the freeplay base holds (chosen, probe 51).
+        acknowledge(freeplay && base.contains(lower(offer->prototype)) ? "SpawnBase" : "Spawn", call.crew.empty() ? offer->prototype : call.crew.front().first, {});
         queue({.due_ms = call.arrives_ms, .number = 0, .command = {}, .caller = floor, .caller_label = "floor", .target = floor, .target_label = "floor", .point = {},
                .child = 0, .scripted = false, .selects = false, .to_selection = false, .names = {}, .call = call.number, .arrives = true});
     }
@@ -1617,6 +1684,7 @@ struct Session::State {
             crew.push_back(person);
         }
         call.vehicle = vehicle;
+        acknowledge("VehicleArrived", vehicle);
         call.stage = Call::Stage::arrived;
         if (call.entry.length > 0) {
             Vec3 end = at;
@@ -1797,6 +1865,7 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
                         (trigger.kinds & trigger_by_name ? " '" + trigger.target + "'" : "") + ", " + std::to_string(trigger.inside.size()) + " inside");
         world.triggers.push_back(std::move(trigger));
     }
+    listen(false);
     runtime = std::make_unique<script::Runtime>(host);
 }
 
@@ -1914,7 +1983,6 @@ void Session::State::unload_world() {
     person_shape.reset();
     vehicle_shape.reset();
     std::vector<ActorQuery>().swap(actor_lists);
-    next_sound = 1;
     std::vector<std::vector<Handle>>().swap(person_lists);
     std::vector<std::vector<Handle>>().swap(object_lists);
     std::vector<FireRef>().swap(fire_refs);
@@ -1925,6 +1993,7 @@ void Session::State::unload_world() {
     std::vector<Call>().swap(calls);
     std::vector<Presented>().swap(presented);
     sounds = 0;
+    std::vector<std::uint8_t>().swap(heard);
     base.clear();
     freeplay = true;
     mission_index = 0;
@@ -3689,31 +3758,20 @@ void Session::State::register_host() {
                                   "void ScriptInterface::BlinkNavigatorAmbulanceButton(bool)", "void ScriptInterface::BlinkNavigatorFireDepartmentButton(bool)",
                                   "void ScriptInterface::BlinkSendVehicleTargetButton(bool)", "void ScriptInterface::BlinkCrewButton(const char*, bool)",
                                   "void ScriptInterface::BlinkAmbulanceVehicle(const char*, bool)", "void ScriptInterface::BlinkFireDepartmentVehicle(const char*, bool)"}) {
-        // Each call is also kept for the sound player (presented()). One declared to return int,
-        // as Audio::PlaySample3D, returns the next sound number from 1: how the original numbers
-        // its sounds is not known (probe 44).
+        // Each call is also kept for the sound player (presented()). One declared to return int
+        // returns the next sound number from 1, as Audio::PlaySample3D does: how the original
+        // numbers its sounds is not known (probe 44).
         const std::string_view whole = signature;
         const std::size_t start = whole.find(' ') + 1;
         const std::string name(whole.substr(start, whole.find('(') - start));
         const bool numbered = whole.starts_with("int ");
         add(signature, [this, name, numbered](HostCall& call) -> Value {
-            Presented& made = presented.emplace_back(Presented{.ms = world.now_ms, .call = name});
-            if (std::holds_alternative<script::Object>(call.self)) made.object = self(call);
+            Presented& made = keep(name, call);
             std::string shown;
             for (const Value& argument : call.arguments) {
                 if (!shown.empty()) shown += ", ";
                 const std::string value = describe(argument);
                 shown += value.substr(std::min<std::size_t>(3, value.size()));
-                auto& kept = made.arguments.emplace_back();
-                if (const auto* x = std::get_if<bool>(&argument)) kept = *x;
-                else if (const auto* x = std::get_if<std::int32_t>(&argument)) kept = *x;
-                else if (const auto* x = std::get_if<float>(&argument)) kept = *x;
-                else if (const auto* x = std::get_if<double>(&argument)) kept = static_cast<float>(*x);
-                else if (const auto* s = std::get_if<script::String>(&argument); s && s->chars) kept = s->chars->text;
-                else if (const auto* r = std::get_if<script::Record>(&argument);
-                         r && r->store->slots.size() == 3 && std::ranges::all_of(r->store->slots, [](const Value& v) { return std::holds_alternative<float>(v); })) {
-                    kept = point_of(argument);
-                }
             }
             note(world, "present " + name + "(" + shown + ")");
             if (numbered) return made.result = ++sounds;
@@ -3886,18 +3944,34 @@ void Session::State::register_mission_host() {
         };
     };
     for (const char* signature : {"void GameObject::StopParticleEffect()", "void GameObject::SetParticleEffectStrength(float)", "void GameObject::EnableSpecialLights(bool)",
-                                  "void GameObject::EnableHeadLights(bool)", "void Audio::StopSample(int)", "void Audio::SetVolume(int, float)", "void Audio::UpdatePos(int, Vector)",
-                                  "void Audio::UpdatePos(int, Vector, bool)", "void Mission::SetCountDownColor(float, float, float)", "void Weather::SetFogColor(float, float, float)"}) {
+                                  "void GameObject::EnableHeadLights(bool)", "void Mission::SetCountDownColor(float, float, float)", "void Weather::SetFogColor(float, float, float)"}) {
         add(signature, [present = present(signature)](HostCall& call) -> Value {
             present(call);
             return {};
         });
     }
-    // A sound started is given a number, which scripts stop and move it by.
-    add("int Audio::PlaySample3D(const char*, Vector, bool)", [this, present = present("int Audio::PlaySample3D(const char*, Vector, bool)")](HostCall& call) -> Value {
-        present(call);
-        return next_sound++;
-    });
+    // Sounds by the number PlaySample3D gave them, kept for the sound player as well. A sound
+    // attached to an object follows it; LA Mod's sirens and station alarms are loops attached to
+    // a car or a dummy.
+    for (const char* signature : {"void Audio::StopSample(int)", "void Audio::SetVolume(int, float)", "void Audio::UpdatePos(int, Vector)", "void Audio::UpdatePos(int, Vector, bool)",
+                                  "void GameObject::AttachSound(int)", "void GameObject::UnattachSound(int)"}) {
+        const std::string_view whole = signature;
+        const std::string name(whole.substr(5, whole.find('(') - 5));
+        add(signature, [this, name, present = present(signature)](HostCall& call) -> Value {
+            keep(name, call);
+            present(call);
+            return {};
+        });
+    }
+    // A sound started is given the next number from 1, which scripts stop and move it by (probe
+    // 44). Without the bool it plays once, as the player reads a missing bool.
+    for (const char* signature : {"int Audio::PlaySample3D(const char*, Vector)", "int Audio::PlaySample3D(const char*, Vector, bool)"}) {
+        add(signature, [this, present = present(signature)](HostCall& call) -> Value {
+            Presented& made = keep("Audio::PlaySample3D", call);
+            present(call);
+            return made.result = ++sounds;
+        });
+    }
     // A helicopter's rotor sound, which mission 3 sets the volume of: no sound plays, so none.
     add("int Vehicle::GetHeliSound()", [present = present("int Vehicle::GetHeliSound()")](HostCall& call) -> Value {
         present(call);
@@ -4283,6 +4357,9 @@ void Session::load_mission(std::string_view logical) {
         if (!unused.empty()) note(state.world, "not called by this world: " + found->name + "::" + unused);
         state.world.tell_actions = std::ranges::any_of(std::initializer_list<std::string_view>{"OnPreAction", "OnPostAction", "OnAbortAction"},
                                                        [&](std::string_view method) { return loaded.module->defines(found->name, method); });
+        // A campaign mission's spoken briefing is heard as it starts, there being no briefing
+        // screen here (chosen without evidence, probe 51).
+        if (!state.freeplay) state.presented.push_back(Presented{.ms = state.world.now_ms, .call = "briefing", .arguments = {static_cast<std::int32_t>(state.mission_index)}});
         state.updates = true;
         if (loaded.module->defines(found->name, "Start") && !state.callback(*state.mission, found->name, "Start", {}, "")) {
             state.updates = false;
@@ -4322,6 +4399,9 @@ void Session::State::run(const Order& order) {
             if (const std::string refused = select_refusal(world, entity); !refused.empty()) note(world, "select " + label(world, entity) + " refused: " + refused);
             else game::select(world, entity, "the player");
         }
+        // The first person selected answers, as Specs/audiocommands.xml's Select (chosen, probe 51).
+        const auto person = std::ranges::find_if(world.selection, [&](Entity entity) { return kind(entity) == Kind::person; });
+        if (person != world.selection.end()) acknowledge("Select", *person);
         return;
     }
     // An order without a named object goes to each object selected when it runs, in the order
@@ -4436,7 +4516,8 @@ void Session::State::run(const Order& order) {
     // A callback may delete the caller or the target; the command stops there.
     const auto still = [&] { return alive(world, order.caller) && alive(world, order.target); };
     if (passes("CheckPossible", {caller_value}, caller_text) && still() && passes("CheckTarget", arguments, shown) && still()) {
-        callback(command.load, command.name, "PushActions", arguments, shown);
+        // The unit answers the order it took (probe 51).
+        if (callback(command.load, command.name, "PushActions", arguments, shown) && alive(world, order.caller)) acknowledge(command.name, order.caller);
     }
     click.reset();
 }
@@ -4549,6 +4630,7 @@ void Session::State::tick() {
     if (world.level.countdown_end_ms >= 0 && world.now_ms >= world.level.countdown_end_ms) count_down();
     run_commands();
     update_mission();
+    listen();
     if (!world.collision) return;
     // Measured only. A tick an unload ends early is not counted.
     const std::chrono::nanoseconds physics = world.collision->cost().total - physics_before;
