@@ -830,6 +830,57 @@ int Lexical() { char c = 'x'; return 3; }
     REQUIRE(fixture.integer("Fine") == 1);
 }
 
+// Missions 8, 9 and d01 write these, and the original runs them (inventory section 2).
+TEST_CASE("Mission faults run as they are read: a negated member call, a ')' too many, a dead declaration in a switch and a char from a string") {
+    Fixture fixture;
+    const script::Module& module = fixture.load(R"(
+const char HALFWAY = "halfway";
+object Story : CommandScript
+{
+	bool Yes() { return true; }
+};
+bool NotYes() { return Story.!Yes(); }
+int Extra() { int x; x = (int)2.5f); return x; }
+int Trigger(const char* name)
+{
+	int r = 0;
+	switch (name)
+	{
+		case "gate": r = 1; break;
+		const char HALFWAY: { r = 2; } break;
+	}
+	return r;
+}
+const char* Halfway() { return HALFWAY; }
+void Throw(ActionCallback *data)
+{
+	char *activate = reinterpret_cast<char*>(data->Parameters[4].pValue);
+	*activate = (char)1;
+}
+)");
+    REQUIRE(module.errors().empty());
+    REQUIRE_FALSE(std::get<bool>(fixture.call("NotYes")));
+    REQUIRE(fixture.integer("Extra") == 2);
+    REQUIRE(fixture.integer("Trigger", {script::text("gate")}) == 1);
+    // The block after the declaration is never reached, so the name it spells matches nothing.
+    REQUIRE(fixture.integer("Trigger", {script::text("halfway")}) == 0);
+    REQUIRE(text_of(fixture.call("Halfway")) == "halfway");
+
+    // Mission 9 writes a char through an action parameter cast to char*.
+    script::Lent activate(std::int8_t{0});
+    script::Lent data(fixture.runtime.record(fixture.test.callback));
+    auto& parameters = std::get<script::Array>(std::get<script::Record>(data.value()).store->slots[1]).store->slots;
+    std::get<script::Record>(parameters[4]).store->slots[3] = activate.pointer();
+    fixture.call("Throw", {data.pointer()});
+    REQUIRE(std::get<std::int8_t>(activate.value()) == 1);
+    // A parameter that points at anything but a char is still refused.
+    script::Lent time(5.f);
+    std::get<script::Record>(parameters[4]).store->slots[3] = time.pointer();
+    const script::RuntimeError wrong = failure([&] { fixture.call("Throw", {data.pointer()}); });
+    REQUIRE(wrong.fault == Fault::unsupported);
+    REQUIRE(wrong.message == "reinterpret_cast<const char*> of a pointer is not supported");
+}
+
 TEST_CASE("Errors carry the script call stack, including errors raised by the host") {
     Fixture fixture;
     fixture.load(R"(
@@ -1036,9 +1087,7 @@ TEST_CASE("Every installed Data and LA Mod script loads with an empty host, fail
     CHECK(data.functions == 22);
     CHECK(data.names == 60);
     CHECK(data.types == 53);
-    // Mission d01 declares a char, not a char array, from a string. Only a body that does not
-    // parse uses it.
-    CHECK(data.other == std::vector<std::string>{"d01.script: cannot convert const char* to char"});
+    CHECK(data.other.empty());
 
     const Totals mod = load_root(mod_directory);
     CHECK(mod.files == 117);
