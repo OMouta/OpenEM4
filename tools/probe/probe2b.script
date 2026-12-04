@@ -1,0 +1,165 @@
+// OpenEM4 second probe run, mission B, on mission 7's map, played after mission A. It runs by
+// itself for about 11 s and fails on purpose; see probe2a.script for the conventions.
+//
+// Probe 46: Math::rand at this second load. Probe 37: what mission 7's
+// GetFireChild("explosion") on tanker1 gives. Probe 39: what runs after MISSION_FAILED.
+// System::Error and the call on the explosion fire child come last, since either may open a
+// dialog in the original.
+
+object ProbeMissionB : MissionScript
+{
+	int mUpd;
+	int mStep;
+	int mEnd;
+	bool mFail;
+	GameObject mT1;
+	GameObject mT3;
+
+	ProbeMissionB()
+	{
+		mUpd = 0;
+		mStep = 0;
+		mEnd = 0;
+		mFail = false;
+	}
+
+	~ProbeMissionB()
+	{
+	}
+
+	int B(bool Value)
+	{
+		if (Value)
+			return 1;
+		return 0;
+	}
+
+	void End(const char *What)
+	{
+		if (mEnd <= 0 || !mFail)
+			return;
+		mEnd = mEnd - 1;
+		System::Log("PRB P39 after %d %s", mUpd, What);
+	}
+
+	void LogChilds(const char *Tag, GameObject *Obj)
+	{
+		if (!Obj->IsValid())
+		{
+			System::Log("PRB P37 %s missing", Tag);
+			return;
+		}
+		int n = Obj->GetNumFireChilds();
+		System::Log("PRB P37 %s id %d childs %d active %d burning %d", Tag, Obj->GetID(), n, Obj->GetNumActiveFireChilds(), B(Obj->IsBurning()));
+		for (int i = 0; i < n; i++)
+			System::Log("PRB P37 %s child %d burning %d max %d", Tag, i, B(Obj->GetFireChild(i).IsBurning()), (int)(Obj->GetFireChild(i).GetMaxMaterialTemperature()));
+	}
+
+	// What mission 7's Start does with each tanker.
+	void StepSetActive()
+	{
+		System::Log("PRB P37 tanker1 explosion SetActive before");
+		mT1.GetFireChild("explosion").SetActive(false);
+		System::Log("PRB P37 tanker1 explosion SetActive after active %d", mT1.GetNumActiveFireChilds());
+	}
+
+	void StepSetActive3()
+	{
+		System::Log("PRB P37 tanker3 explosion SetActive before");
+		mT3.GetFireChild("explosion").SetActive(false);
+		System::Log("PRB P37 tanker3 explosion SetActive after active %d", mT3.GetNumActiveFireChilds());
+	}
+
+	void PbStep(int N)
+	{
+		switch(N)
+		{
+			case 1:
+				LogChilds("tanker1", &mT1);
+				LogChilds("tanker3", &mT3);
+				break;
+			case 2: StepSetActive(); break;
+			case 3: StepSetActive3(); break;
+			case 4: LogChilds("tanker1", &mT1); break;
+			case 16:
+				System::Log("PRB P46 error before");
+				System::Error("PRB probe System::Error");
+				System::Log("PRB P46 error after");
+				break;
+			case 18:
+				System::Log("PRB P37 RISK explosion max before");
+				System::Log("PRB P37 RISK explosion max %d", (int)(mT1.GetFireChild("explosion").GetMaxMaterialTemperature()));
+				break;
+			case 20:
+				System::Log("PRB END B %d", mUpd);
+				mFail = true;
+				mEnd = 40;
+				break;
+		}
+	}
+
+	void Start()
+	{
+		System::Log("PRB START B version 2 upd %d", mUpd);
+		int r[10];
+		for (int i = 0; i < 10; i++)
+			r[i] = Math::rand();
+		System::Log("PRB P46 rand %d %d %d %d %d %d %d %d %d %d", r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9]);
+		int h;
+		int m;
+		int s;
+		Game::GetTime(h, m, s);
+		System::Log("PRB P46 time at start %d %d %d", h, m, s);
+		GameObjectList l1 = Game::GetGameObjects("tanker1");
+		if (l1.GetNumObjects() > 0)
+			mT1 = *l1.GetObject(0);
+		GameObjectList l3 = Game::GetGameObjects("tanker3");
+		if (l3.GetNumObjects() > 0)
+			mT3 = *l3.GetObject(0);
+		System::Log("PRB P37 tankers %d %d", l1.GetNumObjects(), l3.GetNumObjects());
+		Mission::StartIntervalTimer("probe", 0.5f);
+		System::Log("PRB START B done");
+	}
+
+	void Update()
+	{
+		mUpd = mUpd + 1;
+		End("Update");
+	}
+
+	void OnTimer(const char *Timer, float Time)
+	{
+		End(Timer);
+		if (Timer == "probe")
+		{
+			mStep = mStep + 1;
+			PbStep(mStep);
+		}
+	}
+
+	MissionState GetMissionState()
+	{
+		End("GetMissionState");
+		if (mFail)
+			return MISSION_FAILED;
+		return MISSION_RUNNING;
+	}
+
+	const char *GetFailReason()
+	{
+		System::Log("PRB P39 GetFailReason %d", mUpd);
+		return "UNKNOWN";
+	}
+
+	const char *GetFailComment()
+	{
+		System::Log("PRB P39 GetFailComment %d", mUpd);
+		return "SUPERV_M01_FAIL01";
+	}
+
+	const char *GetSuccessComment(Mission::MissionScoring *scoring)
+	{
+		System::Log("PRB P39 GetSuccessComment %d", mUpd);
+		return "SUPERV_M01_RES01";
+	}
+};
