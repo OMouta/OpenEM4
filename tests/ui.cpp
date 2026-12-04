@@ -1,10 +1,13 @@
 #include "content/error.hpp"
+#include "content/dialog.hpp"
 #include "content/files.hpp"
 #include "content/font.hpp"
 #include "content/strings.hpp"
 #include "heap.hpp"
+#include "hud_buttons.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -202,4 +205,168 @@ TEST_CASE("The installed fonts hold the glyphs counted in T09") {
         for (const content::Glyph& glyph : font.glyphs) REQUIRE(glyph.bottom - glyph.top == font.glyphs.front().bottom - font.glyphs.front().top);
     }
     REQUIRE(fonts == 21);
+}
+
+namespace {
+// A dialog in the shape of the navigator's and the vehicle browser's: a stylesheet, defines that
+// call each other, a box of command slots and speed buttons, a list, a background last, and an
+// end tag after the root, as ingame_defs.xml has.
+constexpr std::u16string_view dialog_text =
+    u"<?xml version=\"1.0\" ?>\r\n<dialog version=\"1\" id=\"hud\" x=\"0\" y=\"0\" width=\"630\" height=\"455\">\r\n"
+    u"\t<stylesheet file=\"base:UI/sheet.xml\"/>\r\n"
+    u"\t<!-- <define id=\"defA\" font=\"dropped\"/> -->\r\n"
+    u"\t<define id=\"defA\" font=\"base:Fonts/a\" charspaceh=\"-60\" textcolor=\"ffffff\"/>\r\n"
+    u"\t<define id=\"defB\" call=\"defA\" textcolor=\"ff0000\" texthalign=\"right\"/>\r\n"
+    u"\t<box id=\"box\" x=\"10\" y=\"20\" Y=\"99\" width=\"245\" height=\"135\">\r\n"
+    u"\t\t<togglebutton id=\"button0\" x=\"0\" y=\"0\" width=\"45\" height=\"30\"/>\r\n"
+    u"\t\t<togglebutton id=\"button1\" x=\"50\" y=\"0\" width=\"45\" height=\"30\"/>\r\n"
+    u"\t\t<statictext id=\"label\" x=\"1\" y=\"2\" call=\"defB; defX\" texthalign=\"center\"/>\r\n"
+    u"\t\t<togglebutton id = \"btnSpeed0\" x=\"155\" y=\"84\" width=\"32\" height=\"20\">\r\n"
+    u"\t\t\t<normal image=\"base:UI/speed0_on.dds\" call=\"defA\"/>\r\n"
+    u"\t\t</togglebutton>\r\n"
+    u"\t</box>\r\n"
+    u"\t<em3vehiclelist id=\"listVehicles\" x=\"300\" y=\"0\" width=\"165\" height=\"600\" contentTopEdge=\"14\" elementHeight=\"61\" numDisplayElements=\"2\">\r\n"
+    u"\t\t<prev id=\"btnUp\" x=\"14\" y=\"150\" width=\"31\" height=\"19\"/>\r\n"
+    u"\t\t<element id=\"vehicle\">\r\n"
+    u"\t\t\t<statictext id=\"textPrice\" text=\"(price)\" x=\"93\" y=\"2\" width=\"30\" height=\"11\"/>\r\n"
+    u"\t\t\t<button id=\"btnSelect\" x=\"14\" width=\"112\" height=\"60\"/>\r\n"
+    u"\t\t</element>\r\n"
+    u"\t</em3vehiclelist>\r\n"
+    u"\t<staticbitmap id=\"bg\" image=\"base:UI/background.dds\"/>\r\n"
+    u"</dialog>\r\n</box>\r\n";
+
+const content::UiDefines sheet_defines{{"defX", {{"texthalign", "left"}, {"color", "00ff00"}}}};
+
+content::UiElement resolved_dialog() {
+    const content::UiFile file = content::read_ui(utf16(dialog_text));
+    content::UiDefines defines = sheet_defines;
+    for (const auto& [id, attributes] : file.defines) defines.insert_or_assign(id, attributes);
+    return content::resolve(file.root, defines);
+}
+}
+
+TEST_CASE("A UI dialog reads with its stylesheets and defines, its calls resolve in order, and its elements place from their parents") {
+    const content::UiFile file = content::read_ui(utf16(dialog_text));
+    REQUIRE(file.stylesheets == std::vector<std::string>{"base:UI/sheet.xml"});
+    REQUIRE(file.defines.size() == 2);
+    REQUIRE(file.root.kind == "dialog");
+    REQUIRE(file.root.children.size() == 3);
+
+    const content::UiElement root = resolved_dialog();
+    const std::vector<content::UiPlaced> placed = content::place(root, 100, 200);
+    std::vector<std::string> ids;
+    for (const content::UiPlaced& entry : placed) ids.push_back(*entry.element->attribute("id"));
+    // Later siblings first, so the background is drawn under the rest; a list's element and a
+    // button's states are not placed.
+    REQUIRE(ids == std::vector<std::string>{"hud", "bg", "listVehicles", "btnUp", "box", "btnSpeed0", "label", "button1", "button0"});
+
+    // The first of a repeated attribute counts, whatever its case.
+    const content::UiPlaced* box = content::find(placed, "box");
+    REQUIRE((box->x == 110 && box->y == 220 && box->width == 245 && box->height == 135));
+    const content::UiPlaced* label = content::find(placed, "label");
+    REQUIRE((label->x == 111 && label->y == 222));
+    // defB brings defA's then its own, defX follows, and the element's own come last.
+    REQUIRE(*label->element->attribute("font") == "base:Fonts/a");
+    REQUIRE(*label->element->attribute("charspaceh") == "-60");
+    REQUIRE(*label->element->attribute("textcolor") == "ff0000");
+    REQUIRE(*label->element->attribute("color") == "00ff00");
+    REQUIRE(*label->element->attribute("texthalign") == "center");
+    REQUIRE(label->element->attribute("call") == nullptr);
+    // A button's state is resolved too.
+    const content::UiPlaced* pause = content::find(placed, "btnSpeed0");
+    REQUIRE(*pause->element->child("normal")->attribute("font") == "base:Fonts/a");
+    REQUIRE(content::find(placed, "btnSelect") == nullptr);
+
+    const auto error = [](std::u16string_view text, const content::UiDefines& defines = {}) {
+        return error_from([&] { content::resolve(content::read_ui(utf16(text)).root, defines); });
+    };
+    REQUIRE_THAT(error(u"<strings></strings>"), ContainsSubstring("not <dialog> or <stylesheet>"));
+    REQUIRE_THAT(error(u"<dialog><stylesheet/></dialog>"), ContainsSubstring("names no file"));
+    REQUIRE_THAT(error(u"<stylesheet><define font=\"a\"/></stylesheet>"), ContainsSubstring("has no id"));
+    REQUIRE_THAT(error(u"<dialog><box call=\"defX\"/></dialog>"), ContainsSubstring("'defX', which no define has"));
+    REQUIRE_THAT(error(u"<dialog><box call=\"loop\"/></dialog>", {{"loop", {{"call", "loop"}}}}), ContainsSubstring("calls nest 8 deep"));
+    REQUIRE_THAT(error_from([] { content::place(content::read_ui(utf16(u"<dialog><box x=\"1O\"/></dialog>")).root, 0, 0); }),
+                 ContainsSubstring("x '1O' is not a number"));
+
+    const std::vector<std::byte> fixture = utf16(dialog_text);
+    REQUIRE(sweep(fixture, heap_for(fixture, 256), [](std::span<const std::byte> data) {
+                content::UiFile read = content::read_ui(data);
+                content::UiDefines defines = sheet_defines;
+                for (const auto& [id, attributes] : read.defines) defines.insert_or_assign(id, attributes);
+                const content::UiElement resolved = content::resolve(read.root, defines);
+                content::place(resolved, 0, 0);
+            }) == "");
+}
+
+TEST_CASE("A click on a HUD button gives the key of the panel button that gave the same order") {
+    const content::UiElement root = resolved_dialog();
+    const std::vector<content::UiPlaced> placed = content::place(root, 0, 500);
+
+    // The command slots take the selected object's commands in order, as the panel listed them.
+    const std::vector<std::string> commands{"MoveTo", "Heal"};
+    const std::vector<HudButton> navigator = navigator_buttons(placed, commands);
+    std::vector<std::string> keys;
+    for (const HudButton& button : navigator) keys.push_back(button.key);
+    REQUIRE(keys == std::vector<std::string>{"pause", "command MoveTo", "command Heal"});
+    // button1 lies at the box's (10, 20) plus its own (50, 0).
+    REQUIRE(button_at(navigator, 10 + 50 + 22, 500 + 20 + 15)->key == "command Heal");
+    REQUIRE(button_at(navigator, 10 + 22, 500 + 20 + 15)->key == "command MoveTo");
+    REQUIRE(button_at(navigator, 10 + 155 + 1, 500 + 20 + 84 + 1)->key == "pause");
+    // Between the slots, and in the third slot, which no command fills.
+    REQUIRE(button_at(navigator, 10 + 47, 500 + 20 + 15) == nullptr);
+    REQUIRE(button_at(navigator, 10 + 100 + 22, 500 + 20 + 15) == nullptr);
+
+    // The browser's rows from the second unit on: two rows, 61 apart under a top edge of 14.
+    const std::vector<std::string> units{"RW", "RTW", "NEF", "LF"};
+    const std::vector<HudButton> browser = browser_buttons(placed, units, 1);
+    keys.clear();
+    for (const HudButton& button : browser) keys.push_back(button.key);
+    REQUIRE(keys == std::vector<std::string>{"unit RTW", "unit NEF", "browser up"});
+    REQUIRE(button_at(browser, 300 + 14 + 56, 500 + 14 + 30)->key == "unit RTW");
+    REQUIRE(button_at(browser, 300 + 14 + 56, 500 + 14 + 61 + 30)->key == "unit NEF");
+    REQUIRE(button_at(browser, 300 + 14 + 56, 500 + 14 + 2 * 61 + 30) == nullptr);
+    REQUIRE(button_at(browser, 300 + 14 + 1, 500 + 150 + 1)->key == "browser up");
+    const content::UiPlaced* list = content::find(placed, "listVehicles");
+    REQUIRE(browser_rows(*list) == 2);
+    REQUIRE(content::find(browser_row(*list, 1), "textPrice")->y == 500 + 14 + 61 + 2);
+}
+
+// Every file under Data/UI/Game, read with the stylesheets it names by base:. The loading screens
+// and IngamePage.xml are pages, another format, and two multiplayer dialogs call defines no file has.
+TEST_CASE("The installed game UI files read and resolve") {
+    const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
+    if (!data_directory) SKIP("OPENEM4_GAME_DATA is not set");
+    const std::vector<std::filesystem::path> roots{data_directory};
+    const auto read = [&](const std::string& logical) { return content::read_logical(roots, logical, [](const std::vector<std::byte>& data) { return content::read_ui(data); }); };
+    std::size_t files = 0, dialogs = 0, elements = 0;
+    std::vector<std::string> failed;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(std::filesystem::path(data_directory) / "UI" / "Game")) {
+        if (entry.path().extension() != ".xml") continue;
+        ++files;
+        const std::string logical = "base:" + entry.path().lexically_relative(data_directory).generic_string();
+        try {
+            const content::UiFile file = read(logical);
+            content::UiDefines defines;
+            for (const std::string& sheet : file.stylesheets) {
+                for (const auto& [id, attributes] : read(sheet).defines) defines.insert_or_assign(id, attributes);
+            }
+            for (const auto& [id, attributes] : file.defines) defines.insert_or_assign(id, attributes);
+            if (file.root.kind != "dialog") continue;
+            ++dialogs;
+            elements += content::place(content::resolve(file.root, defines), 0, 0).size();
+        } catch (const content::Error& error) {
+            failed.push_back(logical + ": " + error.what());
+        }
+    }
+    std::ranges::sort(failed);
+    REQUIRE(failed.size() == 5);
+    REQUIRE_THAT(failed[0], ContainsSubstring("IngamePage.xml in root 0: a UI file's root is <page>"));
+    REQUIRE_THAT(failed[1], ContainsSubstring("Loading/loading.xml in root 0: a UI file's root is <page>"));
+    REQUIRE_THAT(failed[2], ContainsSubstring("createserver.xml: call to 'defMatchMakingTextStyle', which no define has"));
+    REQUIRE_THAT(failed[3], ContainsSubstring("lobby.xml: call to 'defImgReadySize', which no define has"));
+    REQUIRE_THAT(failed[4], ContainsSubstring("UI/Game/loading.xml in root 0: a UI file's root is <page>"));
+    // Three stylesheets, the three pages, and the dialogs, the two that fail among them.
+    REQUIRE(files == 57);
+    REQUIRE(dialogs == 51);
+    REQUIRE(elements == 1187);
 }

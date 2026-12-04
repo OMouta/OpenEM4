@@ -1,10 +1,13 @@
 #pragma once
+#include "content/dialog.hpp"
 #include "content/files.hpp"
 #include "content/font.hpp"
+#include "content/strings.hpp"
 #include "imgui.h"
 #include <SDL3/SDL.h>
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -31,10 +34,27 @@ public:
 
     // An image, as "base:UI/Game/Navigator/background.dds", or null if no root holds it or it does
     // not read, which is logged once. A name ending .dds or .tga is also looked for with the other
-    // ending: the dialogs name "_nos3tc.dds" files that are installed as .tga.
+    // ending: the dialogs name "_nos3tc.dds" files that are installed as .tga (chosen, probe 52).
     const Image* image(std::string_view logical);
     // A font, as "base:Fonts/arial_8_bold", from its .def and .dds, or null as for image.
     const Font* font(std::string_view logical);
+    // A dialog under UI, as "base:UI/Game/Navigator/navigator.xml", resolved with the defines of the
+    // stylesheets it names, in order, and its own over theirs; null as for image.
+    const content::UiElement* dialog(std::string_view logical);
+    // Where the vehicle unit with this ID keeps its browser images, as
+    // "mod:Units/Vehicles/Fire Department/010RW/", from the unit files of the roots; empty if
+    // none has the ID.
+    std::string unit_folder(std::string_view id);
+
+    // Draws a placed element: a staticbitmap's image, a statictext's or em3blinktext's text, and a
+    // button's image and text from its state child, as "highlighted", else its "normal" one. text
+    // replaces the element's own; a text that names a game string draws the string.
+    void draw(ImDrawList& list, const content::UiPlaced& placed, const content::GameStrings& strings, std::string_view state = "normal",
+              const std::string* text = nullptr);
+    // Text in a rectangle, laid out as the element's attributes say: font, charspaceh in tenths
+    // of a unit (chosen, probe 52), charspacev in tenths added to the line height, color or textcolor, texthalign,
+    // textvalign and singleline.
+    void draw_text_in(ImDrawList& list, const content::UiElement& style, const content::UiPlaced& rect, std::string_view text);
 
     // Draws an image's texels from the top left, one texel a unit, across a rectangle; past the
     // image's edge the edge texels repeat, as a 4-by-4 white image fills a bar. With a size, the
@@ -56,4 +76,7 @@ private:
     std::map<std::string, Image> images_;  // By lower-case name; a null texture for one that failed.
     std::map<std::string, Font> fonts_;
     std::map<std::string, bool> font_failed_;
+    std::map<std::string, std::optional<content::UiElement>> dialogs_;  // By lower-case name; empty for one that failed.
+    std::map<std::string, std::string> unit_folders_;
+    bool units_read_ = false;
 };

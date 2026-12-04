@@ -2,6 +2,7 @@
 #include "content/dds.hpp"
 #include "content/error.hpp"
 #include "content/tga.hpp"
+#include "content/units.hpp"
 #include "gpu.hpp"
 #include <algorithm>
 #include <cctype>
@@ -42,6 +43,24 @@ std::vector<std::uint32_t> codes_of(std::string_view line) {
         codes.push_back(code);
     }
     return codes;
+}
+
+// A colour as the UI files write it, "rrggbb" or "rrggbb:aa", or fallback if absent or not so.
+ImU32 colour_of(const std::string* text, ImU32 fallback = IM_COL32_WHITE) {
+    if (!text) return fallback;
+    const auto hex = [&](std::size_t at, std::size_t count) {
+        unsigned value = 0;
+        for (std::size_t i = at; i < at + count; ++i) {
+            const char c = static_cast<char>(std::tolower(static_cast<unsigned char>((*text)[i])));
+            if (!std::isxdigit(static_cast<unsigned char>(c))) return -1;
+            value = value * 16 + static_cast<unsigned>(c <= '9' ? c - '0' : c - 'a' + 10);
+        }
+        return static_cast<int>(value);
+    };
+    if (text->size() != 6 && !(text->size() == 9 && (*text)[6] == ':')) return fallback;
+    const int r = hex(0, 2), g = hex(2, 2), b = hex(4, 2), a = text->size() == 9 ? hex(7, 2) : 0xFF;
+    if (r < 0 || g < 0 || b < 0 || a < 0) return fallback;
+    return IM_COL32(r, g, b, a);
 }
 
 float advance(const content::FontDef& font, std::uint32_t code, float spacing) {
@@ -213,5 +232,99 @@ void UiPainter::draw_text(ImDrawList& list, const Font& font, std::string_view l
         list.AddImage(texture, {x, y}, {x + w, y + h}, {glyph->left / font.atlas.width, glyph->top / font.atlas.height},
                       {glyph->right / font.atlas.width, glyph->bottom / font.atlas.height}, colour);
         x += w + spacing;
+    }
+}
+
+const content::UiElement* UiPainter::dialog(std::string_view logical) {
+    const std::string key = lower(logical);
+    if (const auto found = dialogs_.find(key); found != dialogs_.end()) return found->second ? &*found->second : nullptr;
+    std::optional<content::UiElement>& kept = dialogs_[key];
+    const auto read = [&](const std::string& name) { return content::read_logical(roots_, name, [](const std::vector<std::byte>& data) { return content::read_ui(data); }); };
+    try {
+        const content::UiFile file = read(std::string(logical));
+        content::UiDefines defines;
+        for (const std::string& sheet : file.stylesheets) {
+            for (const auto& [id, attributes] : read(sheet).defines) defines.insert_or_assign(id, attributes);
+        }
+        for (const auto& [id, attributes] : file.defines) defines.insert_or_assign(id, attributes);
+        kept = content::resolve(file.root, defines);
+        content::place(*kept, 0, 0);  // Its numbers read, so drawing it cannot throw.
+    } catch (const content::Error& error) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Dialog not drawn: %s", error.what());
+        kept.reset();
+    }
+    return kept ? &*kept : nullptr;
+}
+
+std::string UiPainter::unit_folder(std::string_view id) {
+    if (!units_read_) {
+        units_read_ = true;
+        // Each root's own, the earlier root's kept where two hold one ID, as the resolver prefers it.
+        for (const std::filesystem::path& root : roots_) {
+            const std::filesystem::path directory = root / "Units" / "Vehicles";
+            std::error_code error;
+            if (!std::filesystem::is_directory(directory, error)) continue;
+            for (const std::filesystem::directory_entry& entry : std::filesystem::recursive_directory_iterator(directory, error)) {
+                if (!entry.is_regular_file() || lower(entry.path().filename().string()) != "unit.xml") continue;
+                try {
+                    const std::string folder = entry.path().parent_path().lexically_relative(root).generic_string();
+                    const content::Unit unit = content::read_unit(content::read_file(entry.path()));
+                    unit_folders_.try_emplace(unit.id, "mod:" + folder + "/");
+                } catch (const content::Error& failure) {
+                    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Unit file not read for the browser: %s", failure.what());
+                }
+            }
+        }
+    }
+    const auto found = unit_folders_.find(std::string(id));
+    return found == unit_folders_.end() ? std::string() : found->second;
+}
+
+void UiPainter::draw(ImDrawList& list, const content::UiPlaced& placed, const content::GameStrings& strings, std::string_view state, const std::string* text) {
+    const content::UiElement& element = *placed.element;
+    const content::UiElement* look = &element;
+    if (element.kind == "button" || element.kind == "togglebutton" || element.kind == "prev" || element.kind == "next") {
+        look = element.child(state);
+        if (!look) look = element.child("normal");
+        if (!look) return;
+    }
+    if (const std::string* name = look->attribute("image")) {
+        if (const Image* shown = image(*name)) {
+            const float width = placed.width > 0 ? placed.width : shown->width, height = placed.height > 0 ? placed.height : shown->height;
+            const ImVec2 size{look->number("imagewidth"), look->number("imageheight")};
+            draw_image(list, *shown, {placed.x, placed.y}, {placed.x + width, placed.y + height}, colour_of(look->attribute("imagecolor")),
+                       {size.x > 0 ? size.x : 0, size.y > 0 ? size.y : 0});
+        }
+    }
+    const std::string* own = text ? text : look->attribute("text");
+    if (!own || own->empty()) return;
+    const std::string* found = strings.find(*own);
+    draw_text_in(list, *look, placed, found ? *found : *own);
+}
+
+void UiPainter::draw_text_in(ImDrawList& list, const content::UiElement& style, const content::UiPlaced& rect, std::string_view text) {
+    const std::string* name = style.attribute("font");
+    const Font* shown = name ? font(*name) : nullptr;
+    if (!shown) return;
+    const float spacing = style.number("charspaceh") / 10;
+    const std::string* single = style.attribute("singleline");
+    const bool one_line = single && (*single == "1" || lower(*single) == "true");
+    const std::vector<std::string> broken = lines(*shown, text, spacing, one_line ? 0 : rect.width);
+    const std::string* colour = style.attribute("color");
+    if (!colour) colour = style.attribute("textcolor");
+    const std::string* across = style.attribute("texthalign");
+    const std::string* down = style.attribute("textvalign");
+    const float line_height = shown->height + style.number("charspacev") / 10;
+    const float total = line_height * static_cast<float>(broken.size());
+    float y = rect.y;
+    if (down && *down == "center") y += (rect.height - total) / 2;
+    else if (down && *down == "bottom") y += rect.height - total;
+    for (const std::string& line : broken) {
+        const float width = text_width(*shown, line, spacing);
+        float x = rect.x;
+        if (across && *across == "center") x += (rect.width - width) / 2;
+        else if (across && *across == "right") x += rect.width - width;
+        draw_text(list, *shown, line, {x, y}, colour_of(colour), spacing);
+        y += line_height;
     }
 }

@@ -7,6 +7,7 @@
 #include "game/session.hpp"
 #include "gpu.hpp"
 #include "hud.hpp"
+#include "hud_buttons.hpp"
 #include "imgui.h"
 #include "jobs/scheduler.hpp"
 #include "loader.hpp"
@@ -160,9 +161,20 @@ struct Play {
     bool selecting = false;  // A selection is ordered for the next tick boundary.
     std::string message;
     std::string replay;  // The --run options of every order given.
-    // The panel's buttons as last drawn, by key, and the panel's own rectangle.
+    // The buttons of the HUD and the panel as last drawn, by key, and the panel's own rectangle.
     std::map<std::string, std::array<float, 4>> buttons;
     std::array<float, 4> panel_rect{};
+    // The HUD as last drawn: its buttons, the last drawn on top, and the dialogs it covers, which
+    // clicks do not pass through to the world. The key of the button a left press began on.
+    std::vector<HudButton> hud_buttons;
+    std::vector<content::UiPlaced> hud_areas;
+    std::optional<std::string> hud_down;
+    std::size_t browser_first = 0;  // The first unit the vehicle browser shows.
+    std::vector<std::string> more_commands;  // The selected object's commands past the navigator's slots.
+    // The last hint, by name, and when it came; the trace lines looked at for hints.
+    std::string hint;
+    std::int64_t hint_ms = 0;
+    std::size_t trace_seen = 0;
 
     Play(const PlayOptions& options, Gpu& gpu, ModelView& view, jobs::Scheduler& scheduler, game::Session& session, const content::E4mMap& map,
          Overlay& overlay, UiPainter& painter)
@@ -490,6 +502,18 @@ struct Play {
             if (event.type == SDL_EVENT_MOUSE_BUTTON_UP) press.reset();
             return;
         }
+        // A press on the HUD stays there: a left click on a button presses it when released on it.
+        if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && !press && !hud_down && over_hud(event.button.x, event.button.y)) {
+            const HudButton* on = button_at(hud_buttons, event.button.x, event.button.y);
+            hud_down = event.button.button == SDL_BUTTON_LEFT && on ? on->key : std::string();
+            return;
+        }
+        if (event.type == SDL_EVENT_MOUSE_BUTTON_UP && hud_down) {
+            const HudButton* on = button_at(hud_buttons, event.button.x, event.button.y);
+            if (event.button.button == SDL_BUTTON_LEFT && on && on->key == *hud_down) press_button(on->key);
+            hud_down.reset();
+            return;
+        }
         if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && !press) {
             press = Press{.button = event.button.button, .x = event.button.x, .y = event.button.y, .dragged = false};
         } else if (event.type == SDL_EVENT_MOUSE_MOTION && press) {
@@ -513,45 +537,290 @@ struct Play {
         }
     }
 
-    // A button of the panel, recorded under key for a scripted run.
-    bool button(const std::string& label, const std::string& key) {
-        const bool pressed = ImGui::Button((label + "##" + key).c_str());
-        const ImVec2 low = ImGui::GetItemRectMin(), high = ImGui::GetItemRectMax();
-        buttons[key] = {low.x, low.y, high.x, high.y};
-        return pressed;
+    bool over_hud(float x, float y) const {
+        return std::ranges::any_of(hud_areas, [&](const content::UiPlaced& area) { return area.contains(x, y); });
     }
 
-    // Lays the next button after the last on its row if it fits within the panel.
-    void flow(const std::string& label, bool first) {
-        const ImGuiStyle& style = ImGui::GetStyle();
-        // The cursor stands at the start of the line after the last button.
-        const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
-        if (!first && ImGui::GetItemRectMax().x + style.ItemSpacing.x + ImGui::CalcTextSize(label.c_str()).x + 2 * style.FramePadding.x <= right) ImGui::SameLine();
+    // What a HUD button does: the same as the panel's button under that key did.
+    void press_button(const std::string& key) {
+        if (key == "pause") {
+            session.set_paused(!session.paused());
+        } else if (key.starts_with("speed ")) {
+            session.set_speed(std::atoi(key.c_str() + 6));
+        } else if (key.starts_with("command ")) {
+            aim_command = key.substr(8);
+            aim_unit.clear();
+        } else if (key.starts_with("unit ")) {
+            aim_unit = key.substr(5);
+            aim_command.clear();
+        } else if (key == "browser up") {
+            browser_first -= std::min<std::size_t>(browser_first, 1);
+        } else if (key == "browser down") {
+            ++browser_first;
+        }
+    }
+
+    // A button's state: pressed while a left press that began on it is held, true while what it
+    // stands for is on, highlighted under the mouse.
+    std::string_view state_of(const std::string& key, bool on) const {
+        if (hud_down && *hud_down == key) return "pressed";
+        if (on) return "true";
+        const HudButton* under = button_at(hud_buttons, mouse_x, mouse_y);
+        return under && under->key == key ? "highlighted" : "normal";
+    }
+
+    void add_buttons(std::vector<HudButton> added) {
+        for (HudButton& button : added) {
+            buttons[button.key] = {button.placed.x, button.placed.y, button.placed.x + button.placed.width, button.placed.y + button.placed.height};
+            hud_buttons.push_back(std::move(button));
+        }
+    }
+
+    // The icon a command's script sets with SetIcon, else its name.
+    std::string icon_of(const std::string& command) const {
+        for (const game::Command& loaded : session.commands()) {
+            if (loaded.name != command) continue;
+            for (const std::string& setting : loaded.settings) {
+                if (setting.starts_with("SetIcon(") && setting.ends_with(")")) return setting.substr(8, setting.size() - 9);
+            }
+        }
+        return command;
+    }
+
+    static std::string clock_text(std::int64_t ms) {
+        const std::int64_t seconds = std::max<std::int64_t>(ms, 0) / 1000;
+        char text[32];
+        std::snprintf(text, sizeof text, "%lld:%02lld", static_cast<long long>(seconds / 60), static_cast<long long>(seconds % 60));
+        return text;
+    }
+
+    // The last hint the trace has given since it was last looked at.
+    void read_trace() {
+        const std::vector<std::string>& trace = world().trace;
+        if (trace_seen > trace.size()) trace_seen = 0;
+        for (; trace_seen < trace.size(); ++trace_seen) {
+            const std::string& line = trace[trace_seen];
+            const std::size_t at = line.find(" hint '");
+            if (at == std::string::npos || !line.ends_with("'")) continue;
+            hint = line.substr(at + 7, line.size() - at - 8);
+            hint_ms = world().now_ms;
+        }
+    }
+
+    // The navigator at the bottom left: its top 170 rows, where its background's opaque part ends,
+    // inside the window (chosen without evidence of how the original places it, probe 52). The
+    // selected object's commands fill the command slots in order with their icons, and those past
+    // the 20 slots go to the panel: the original shows only those whose CheckPossible passes, and
+    // the HUD runs no script (chosen, probe 52). The speeds, the money, the time of day and a
+    // countdown show.
+    void navigator(ImDrawList& list) {
+        const content::UiElement* dialog = painter.dialog("base:UI/Game/Navigator/navigator.xml");
+        if (!dialog) return;
+        const game::World& state = world();
+        const std::vector<content::UiPlaced> placed = content::place(*dialog, 0, height - 170);
+        hud_areas.push_back({.element = dialog, .x = 0, .y = height - 170, .width = placed.front().width, .height = 170});
+        std::vector<std::string> commands;
+        if (!state.selection.empty()) {
+            if (const game::Commands* held = state.registry.try_get<game::Commands>(state.selection.front())) commands = held->names;
+        }
+        std::vector<HudButton> added = navigator_buttons(placed, commands);
+        const auto slots = static_cast<std::size_t>(std::ranges::count_if(added, [](const HudButton& button) { return button.key.starts_with("command "); }));
+        more_commands.assign(commands.begin() + static_cast<std::ptrdiff_t>(slots), commands.end());
+        add_buttons(std::move(added));
+        const content::GameStrings& strings = session.strings();
+        // The time of day as hours and minutes.
+        const game::Level& level = state.level;
+        const double day = level.day_s + static_cast<double>(state.now_ms - level.day_set_ms) / 1000 * level.time_speed;
+        const auto minutes = static_cast<long long>(std::floor(day / 60));
+        char time[16];
+        std::snprintf(time, sizeof time, "%02lld:%02lld", (minutes / 60 % 24 + 24) % 24, (minutes % 60 + 60) % 60);
+        const std::string money = std::to_string(state.money), day_text = time;
+        const std::string countdown = level.countdown_end_ms >= 0 ? clock_text(level.countdown_end_ms - state.now_ms) : std::string();
+        const UiPainter::Font* label_font = painter.font("base:Fonts/arial_8_bold");
+        for (const content::UiPlaced& entry : placed) {
+            const std::string* own = entry.element->attribute("id");
+            const std::string id = own ? *own : std::string();
+            // The equipment slots and the button that opens a closed navigator are not built.
+            if (id.starts_with("buttonEqu") || id == "btnOpen") continue;
+            if (id.starts_with("button") && id.size() > 6 && std::isdigit(static_cast<unsigned char>(id[6]))) {
+                const std::size_t slot = static_cast<std::size_t>(std::atoi(id.c_str() + 6));
+                if (slot >= commands.size()) continue;
+                const std::string& name = commands[slot];
+                const std::string_view shown = state_of("command " + name, aim_command == name);
+                const std::string suffix = shown == "normal" ? "_normal" : shown == "highlighted" ? "_over" : "_mousedown";
+                if (const UiPainter::Image* icon = painter.image("mod:UI/Game/Icons/Commands/" + icon_of(name) + suffix + ".dds")) {
+                    UiPainter::draw_image(list, *icon, {entry.x, entry.y}, {entry.x + entry.width, entry.y + entry.height});
+                } else if (label_font) {
+                    // No icon: the command's name in its slot.
+                    const std::string* text = strings.find(name);
+                    content::UiElement style{.kind = "statictext", .attributes = {{"font", "base:Fonts/arial_8_bold"}, {"charspaceh", "-60"}, {"texthalign", "center"}, {"textvalign", "center"}}, .children = {}};
+                    painter.draw_text_in(list, style, entry, text ? *text : name);
+                }
+                continue;
+            }
+            if (id == "btnSpeed0") {
+                painter.draw(list, entry, strings, state_of("pause", session.paused()));
+            } else if (id.starts_with("btnSpeed") && id.size() == 9 && id[8] >= '1' && id[8] <= '3') {
+                const std::string key = "speed " + std::to_string(hud_speeds[id[8] - '1']);
+                painter.draw(list, entry, strings, state_of(key, !session.paused() && session.speed() == hud_speeds[id[8] - '1']));
+            } else if (id == "budget") {
+                painter.draw(list, entry, strings, "normal", &money);
+            } else if (id == "timeofday") {
+                painter.draw(list, entry, strings, "normal", &day_text);
+            } else if (id == "countdown" || id == "bmpCountdownBG") {
+                if (!countdown.empty()) painter.draw(list, entry, strings, "normal", id == "countdown" ? &countdown : nullptr);
+            } else if (id != "survivors") {
+                painter.draw(list, entry, strings);
+            }
+        }
+        // The name of the command under the mouse, above it.
+        const HudButton* under = button_at(hud_buttons, mouse_x, mouse_y);
+        if (under && under->key.starts_with("command ") && label_font) {
+            const std::string name = under->key.substr(8);
+            const std::string* text = strings.find(name);
+            UiPainter::draw_text(list, *label_font, text ? *text : name, {under->placed.x, under->placed.y - label_font->height}, IM_COL32_WHITE, -6);
+        }
+    }
+
+    // The vehicle browser at the top left: the units the map offers, in rows with their browser
+    // images and prices, the unaffordable ones in their disabled image. Every department in one
+    // list, the department buttons filtering nothing (both chosen, probe 52).
+    void vehicle_browser(ImDrawList& list) {
+        const content::UiElement* dialog = painter.dialog("base:UI/Game/VehicleBrowser/VehicleBrowser.xml");
+        if (!dialog) return;
+        const std::vector<content::UiPlaced> placed = content::place(*dialog, 0, 0);
+        hud_areas.push_back(placed.front());
+        const std::vector<std::pair<std::string, std::int32_t>> offers = session.offers();
+        const content::UiPlaced* list_placed = content::find(placed, "listVehicles");
+        if (!list_placed) return;
+        const std::size_t rows = browser_rows(*list_placed);
+        browser_first = std::min(browser_first, offers.size() > rows ? offers.size() - rows : 0);
+        std::vector<std::string> units;
+        for (const auto& [id, price] : offers) units.push_back(id);
+        add_buttons(browser_buttons(placed, units, browser_first));
+        const content::GameStrings& strings = session.strings();
+        for (const content::UiPlaced& entry : placed) {
+            const std::string* own = entry.element->attribute("id");
+            if (own && *own == "btnClose") continue;  // Closing the browser is not built.
+            if (entry.element->kind == "prev" || entry.element->kind == "next") {
+                painter.draw(list, entry, strings, state_of(entry.element->kind == "prev" ? "browser up" : "browser down", false));
+                continue;
+            }
+            if (entry.element->kind != "em3vehiclelist") {
+                painter.draw(list, entry, strings);
+                continue;
+            }
+            for (std::size_t row = 0; row < rows && browser_first + row < offers.size(); ++row) {
+                const auto& [unit, price] = offers[browser_first + row];
+                const std::string price_text = std::to_string(price);
+                for (const content::UiPlaced& part : browser_row(entry, row)) {
+                    const std::string* part_id = part.element->attribute("id");
+                    const std::string id = part_id ? *part_id : std::string();
+                    if (id == "textPrice") {
+                        painter.draw(list, part, strings, "normal", &price_text);
+                    } else if (id == "btnSelect") {
+                        const std::string_view shown = state_of("unit " + unit, aim_unit == unit);
+                        const std::string suffix = price > world().money ? "dis" : shown == "normal" ? "on" : shown == "highlighted" ? "ov" : "cl";
+                        const std::string folder = painter.unit_folder(unit);
+                        if (const UiPainter::Image* image = folder.empty() ? nullptr : painter.image(folder + "browser_" + suffix + ".dds")) {
+                            UiPainter::draw_image(list, *image, {part.x, part.y}, {part.x + part.width, part.y + part.height});
+                        }
+                    }
+                    // The count, slots and remaining time of a unit are not kept, so not shown.
+                }
+            }
+        }
+    }
+
+    // The last hint's text in HelpTextWindow.xml, for 10 s. The dialog is placed as far above the
+    // window's bottom as it is above a 1024 by 768 screen's, and the hint is shown there rather
+    // than in the message ticker, whose background is not installed (both chosen, probe 52).
+    void help_text(ImDrawList& list) {
+        if (hint.empty() || world().now_ms - hint_ms > 10000) return;
+        const content::UiElement* dialog = painter.dialog("base:UI/Game/HelpTextWindow/HelpTextWindow.xml");
+        if (!dialog) return;
+        const std::vector<content::UiPlaced> placed = content::place(*dialog, 0, height - 768);
+        const content::GameStrings& strings = session.strings();
+        for (const content::UiPlaced& entry : placed) {
+            const std::string* id = entry.element->attribute("id");
+            painter.draw(list, entry, strings, "normal", id && *id == "helptext" ? &hint : nullptr);
+        }
     }
 
     // The mission's objectives by their game strings, in the font ingame_defs.xml's defFont names
-    // with its spacing of -60 tenths of a unit, open ones white and accomplished ones green, the
-    // colours basewindow.xml defines for them. Drawn at the top left until the objectives window is.
-    void objectives() {
+    // with its spacing, open ones white and accomplished ones green, the colours basewindow.xml
+    // defines for them; right of the vehicle browser, as the objectives window is not built.
+    void objectives(ImDrawList& list) {
         const UiPainter::Font* font = painter.font("base:Fonts/arial_8_bold");
         if (!font) return;
-        ImDrawList& list = *ImGui::GetBackgroundDrawList();
-        float y = 8;
+        float y = 56;
         for (const game::Objective& objective : world().level.objectives) {
             const std::string* text = session.strings().find(objective.name);
             for (const std::string& line : UiPainter::lines(*font, text ? *text : objective.name, -6, 400)) {
-                UiPainter::draw_text(list, *font, line, {8, y}, objective.accomplished ? IM_COL32(0x50, 0xFF, 0x50, 0xFF) : IM_COL32_WHITE, -6);
+                UiPainter::draw_text(list, *font, line, {175, y}, objective.accomplished ? IM_COL32(0x50, 0xFF, 0x50, 0xFF) : IM_COL32_WHITE, -6);
                 y += font->height;
             }
         }
     }
 
-    // A stopgap list of orders until the HUD is built from the game's own UI files: the time, pause
-    // and speed, the selection, the commands of the first object selected and the units that can
-    // be called. Drawn every frame inside the overlay's Dear ImGui frame.
+    // How the mission ended, in MissionSucceeded.xml or MissionFailed.xml at the window's centre:
+    // the title, the fail reason and the time. Their buttons lead to menus, which are not built,
+    // and the budget spent and the scores are not kept. MissionSucceeded.xml names a white image
+    // for its background, which the original must replace; MissionResult/background.dds is drawn.
+    // The place and the image are chosen (probe 52).
+    void outcome(ImDrawList& list) {
+        const bool succeeded = session.outcome() == game::Outcome::succeeded;
+        const content::UiElement* dialog = painter.dialog(succeeded ? "base:UI/Game/MissionResult/MissionSucceeded.xml" : "base:UI/Game/MissionResult/MissionFailed.xml");
+        if (!dialog) return;
+        const std::vector<content::UiPlaced> placed = content::place(*dialog, std::round((width - 1024) / 2), std::round((height - 768) / 2));
+        const content::GameStrings& strings = session.strings();
+        std::string reason;
+        for (const std::string& line : world().trace) {
+            const std::size_t at = line.find(" fail reason '");
+            if (at == std::string::npos) continue;
+            const std::size_t end = line.find('\'', at + 14);
+            if (end != std::string::npos) reason = line.substr(at + 14, end - at - 14);
+        }
+        const std::string time = clock_text(world().now_ms);
+        for (const content::UiPlaced& entry : placed) {
+            const std::string* own = entry.element->attribute("id");
+            const std::string id = own ? *own : std::string();
+            const std::string_view kind = entry.element->kind;
+            if (kind == "button" || (id.starts_with("bmp") && id != "bmpBackground") || id == "textMedal" || id == "messagetext" || id == "textEfficiency") continue;
+            if (id == "bmpBackground" && succeeded) {
+                if (const UiPainter::Image* image = painter.image("base:UI/Game/MissionResult/background.dds")) {
+                    UiPainter::draw_image(list, *image, {entry.x, entry.y}, {entry.x + image->width, entry.y + image->height});
+                }
+            } else if (id == "textReason") {
+                painter.draw(list, entry, strings, "normal", &reason);
+            } else if (id == "textTime") {
+                painter.draw(list, entry, strings, "normal", &time);
+            } else {
+                painter.draw(list, entry, strings);
+            }
+        }
+    }
+
+    // The HUD from the game's UI files, under the panel and the selection marks.
+    void hud() {
+        hud_buttons.clear();
+        hud_areas.clear();
+        buttons.clear();
+        read_trace();
+        ImDrawList& list = *ImGui::GetBackgroundDrawList();
+        vehicle_browser(list);
+        navigator(list);
+        help_text(list);
+        objectives(list);
+        if (session.outcome() != game::Outcome::running) outcome(list);
+    }
+
+    // What the HUD does not show: the selection, the commands past the navigator's slots, what a
+    // click is waiting for, and why an order was refused. Drawn every frame inside the overlay's
+    // Dear ImGui frame.
     void panel() {
         game::World& state = world();
-        buttons.clear();
+        hud();
         const ImGuiIO& io = ImGui::GetIO();
         ImGui::SetNextWindowPos({io.DisplaySize.x - 8, 8}, ImGuiCond_Always, {1, 0});
         ImGui::SetNextWindowSizeConstraints({300, 0}, {300, io.DisplaySize.y - 16});
@@ -559,40 +828,19 @@ struct Play {
         constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
                                            ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove;
         if (ImGui::Begin("Play", nullptr, flags)) {
-            const std::int64_t seconds = state.now_ms / 1000;
-            ImGui::Text("%lld:%02lld  speed %d  money %lld%s", static_cast<long long>(seconds / 60), static_cast<long long>(seconds % 60), session.speed(),
-                        static_cast<long long>(state.money), session.paused() ? "  paused" : "");
-            if (button(session.paused() ? "Resume" : "Pause", "pause")) session.set_paused(!session.paused());
-            for (const int speed : {1, 2, 4}) {
-                ImGui::SameLine();
-                if (button("x" + std::to_string(speed), "speed " + std::to_string(speed))) session.set_speed(speed);
-            }
-            ImGui::Separator();
             if (state.selection.empty()) ImGui::TextUnformatted("Nothing selected");
             for (std::size_t i = 0; i < state.selection.size() && i < 6; ++i) ImGui::TextUnformatted(game::label(state, state.selection[i]).c_str());
             if (state.selection.size() > 6) ImGui::Text("and %zu more", state.selection.size() - 6);
-            if (!state.selection.empty()) {
-                if (const game::Commands* held = state.registry.try_get<game::Commands>(state.selection.front())) {
-                    for (std::size_t i = 0; i < held->names.size(); ++i) {
-                        const std::string& name = held->names[i];
-                        flow(name, i == 0);
-                        if (button(name, "command " + name)) {
-                            aim_command = name;
-                            aim_unit.clear();
-                        }
-                    }
-                }
-            }
-            ImGui::Separator();
-            ImGui::TextUnformatted("Call");
-            const std::vector<std::pair<std::string, std::int32_t>> offers = session.offers();
-            for (std::size_t i = 0; i < offers.size(); ++i) {
-                const std::string label = offers[i].first + " " + std::to_string(offers[i].second);
-                flow(label, i == 0);
-                if (button(label, "unit " + offers[i].first)) {
-                    aim_unit = offers[i].first;
-                    aim_command.clear();
-                }
+            for (std::size_t i = 0; i < more_commands.size(); ++i) {
+                const std::string& name = more_commands[i];
+                const std::string key = "command " + name;
+                // Laid after the last on its row if it fits within the panel.
+                const ImGuiStyle& style = ImGui::GetStyle();
+                const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+                if (i > 0 && ImGui::GetItemRectMax().x + style.ItemSpacing.x + ImGui::CalcTextSize(name.c_str()).x + 2 * style.FramePadding.x <= right) ImGui::SameLine();
+                if (ImGui::Button((name + "##" + key).c_str())) press_button(key);
+                const ImVec2 low = ImGui::GetItemRectMin(), high = ImGui::GetItemRectMax();
+                buttons[key] = {low.x, low.y, high.x, high.y};
             }
             if (!aim_command.empty()) ImGui::Text("Click the target of %s", aim_command.c_str());
             if (!aim_unit.empty()) ImGui::Text("Click where %s goes", aim_unit.c_str());
@@ -601,15 +849,6 @@ struct Play {
             panel_rect = {at.x, at.y, at.x + size.x, at.y + size.y};
         }
         ImGui::End();
-        objectives();
-
-        if (session.outcome() != game::Outcome::running) {
-            ImGui::SetNextWindowPos({io.DisplaySize.x / 2, io.DisplaySize.y / 3}, ImGuiCond_Always, {0.5f, 0.5f});
-            if (ImGui::Begin("Outcome", nullptr, flags)) {
-                ImGui::Text("Mission %s at %s s", session.outcome() == game::Outcome::succeeded ? "succeeded" : "failed", seconds_text(state.now_ms).c_str());
-            }
-            ImGui::End();
-        }
 
         // The selection framed, and the frame being dragged.
         ImDrawList* marks = ImGui::GetForegroundDrawList();
@@ -718,8 +957,8 @@ std::optional<float> number_in(const std::string& word) {
 //   <seconds> click <x> <y>           left click on the ground at (x, y)
 //   <seconds> right <x> <y>           right click on the ground at (x, y)
 //   <seconds> drag <x> <y> <x> <y>    left drag from one ground point to another
-//   <seconds> button <key>            left click on a panel button: pause, speed <n>, command <name>
-//                                     or unit <ID>
+//   <seconds> button <key>            left click on a HUD button: pause, speed <n>, command <name>,
+//                                     unit <ID>, browser up or browser down
 //   <seconds> look <x> <y>            centres the camera on the ground at (x, y)
 //   <seconds> capture <file.png>      writes the frame to a PNG
 // Lines starting with # are comments.
@@ -756,7 +995,7 @@ struct Script {
 
     bool over_panel(std::array<float, 2> at) const {
         const std::array<float, 4>& rect = play.panel_rect;
-        return at[0] >= rect[0] && at[0] <= rect[2] && at[1] >= rect[1] && at[1] <= rect[3];
+        return (at[0] >= rect[0] && at[0] <= rect[2] && at[1] >= rect[1] && at[1] <= rect[3]) || play.over_hud(at[0], at[1]);
     }
 
     // A point of the view that picks the entity: its box's centre, else a point of a grid over
@@ -822,7 +1061,7 @@ struct Script {
             std::string key = words[1];
             for (std::size_t i = 2; i < words.size(); ++i) key += " " + words[i];
             const auto found = play.buttons.find(key);
-            if (found == play.buttons.end()) throw std::runtime_error(where(line) + "the panel shows no button '" + key + "'");
+            if (found == play.buttons.end()) throw std::runtime_error(where(line) + "the HUD shows no button '" + key + "'");
             const std::array<float, 4>& rect = found->second;
             click(SDL_BUTTON_LEFT, {(rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2});
         } else if (action == "look") {

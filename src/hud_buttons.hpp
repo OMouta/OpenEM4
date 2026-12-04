@@ -1,0 +1,34 @@
+#pragma once
+#include "content/dialog.hpp"
+#include <cstddef>
+#include <span>
+#include <string>
+#include <vector>
+
+// A button of the HUD under the key the stopgap panel gave the same order, which --play scripts
+// name: "pause", "speed <n>", "command <name>" and "unit <ID>", and the vehicle browser's
+// "browser up" and "browser down".
+struct HudButton {
+    std::string key;
+    content::UiPlaced placed;
+};
+
+// The speeds btnSpeed1 to btnSpeed3 set, the panel's x1, x2 and x4; btnSpeed0 pauses. Chosen
+// without evidence of the original's rates (probe 52).
+inline constexpr int hud_speeds[] = {1, 2, 4};
+
+// The navigator's buttons, placed: btnSpeed0 to btnSpeed3, and the command slots button0 to
+// button19 taking the commands in the order given, one each.
+std::vector<HudButton> navigator_buttons(std::span<const content::UiPlaced> navigator, std::span<const std::string> commands);
+
+// Where row of the vehicle browser's list shows its element: the element under the list's
+// contentTopEdge, elementHeight a row.
+std::vector<content::UiPlaced> browser_row(const content::UiPlaced& list, std::size_t row);
+// How many rows the list shows: its numDisplayElements.
+std::size_t browser_rows(const content::UiPlaced& list);
+// The vehicle browser's buttons: each row's btnSelect for the units from first on, and the list's
+// prev and next.
+std::vector<HudButton> browser_buttons(std::span<const content::UiPlaced> browser, std::span<const std::string> units, std::size_t first);
+
+// The button a point falls on, of those given; the last given first, as the last is drawn on top.
+const HudButton* button_at(std::span<const HudButton> buttons, float x, float y);
