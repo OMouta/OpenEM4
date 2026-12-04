@@ -45,7 +45,9 @@ FetchContent_Declare(imgui URL https://codeload.github.com/ocornut/imgui/tar.gz/
 FetchContent_Declare(stb URL https://codeload.github.com/nothings/stb/tar.gz/6b5799bae8a1fe3792691ef4b72ae26434c3e799 SOURCE_SUBDIR unused)
 # Recast & Detour 1.6.0, for walkable navigation (T08).
 FetchContent_Declare(recastnavigation URL https://codeload.github.com/recastnavigation/recastnavigation/tar.gz/6dc1667f580357e8a2154c28b7867bea7e8ad3a7 SOURCE_SUBDIR unused)
-FetchContent_MakeAvailable(SDL Catch2 zlib flecs entt imgui stb recastnavigation)
+# miniaudio 0.11.26, for music, speech and sound (T09).
+FetchContent_Declare(miniaudio URL https://codeload.github.com/mackron/miniaudio/tar.gz/877ea4a7c2601c7b0f2a44e83dfac42e6470fea6 SOURCE_SUBDIR unused)
+FetchContent_MakeAvailable(SDL Catch2 zlib flecs entt imgui stb recastnavigation miniaudio)
 # Jolt Physics 5.7.0, for contact between movers (T08). Only the library: as a subproject its
 # build file adds no samples, tests or viewer. Results are the same on every platform and compiler
 # (CROSS_PLATFORM_DETERMINISTIC, which also turns off FMA). On x86-64 it uses SSE2 alone, which
@@ -149,6 +151,19 @@ endif()
 configure_file("${recast_dir}/License.txt" "${output_dir}/licenses/Recast Navigation.txt" COPYONLY)
 configure_file("${joltphysics_SOURCE_DIR}/LICENSE" "${output_dir}/licenses/Jolt Physics.txt" COPYONLY)
 
+# miniaudio and the stb_vorbis it ships, compiled once in src/audio/miniaudio.c, which states the
+# parts left out. miniaudio picks the platform's backends itself. On Apple it is given the audio
+# frameworks rather than loading them at run time.
+add_library(miniaudio STATIC src/audio/miniaudio.c)
+target_include_directories(miniaudio SYSTEM PUBLIC "${miniaudio_SOURCE_DIR}")
+if(APPLE)
+  target_link_libraries(miniaudio PRIVATE "-framework CoreFoundation" "-framework CoreAudio" "-framework AudioToolbox")
+endif()
+configure_file("${miniaudio_SOURCE_DIR}/LICENSE" "${output_dir}/licenses/miniaudio.txt" COPYONLY)
+# Music, sound and speech from the content roots, fed by a session's presentation calls.
+add_library(openem4_audio STATIC src/audio/formats.cpp src/audio/player.cpp)
+target_link_libraries(openem4_audio PUBLIC openem4_content PRIVATE miniaudio)
+
 enable_testing()
 add_executable(openem4_tests tests/batch.cpp tests/camera.cpp tests/content.cpp tests/ecs.cpp tests/game.cpp tests/heap.cpp tests/jobs.cpp tests/loading.cpp tests/runtime.cpp tests/script.cpp
   tests/triangle.cpp tests/visibility.cpp)
@@ -156,6 +171,8 @@ target_link_libraries(openem4_tests PRIVATE Catch2::Catch2WithMain openem4_conte
 target_include_directories(openem4_tests PRIVATE src)
 target_compile_definitions(openem4_tests PRIVATE OPENEM4_SHADER_FORMAT="${shader_format}")
 add_dependencies(openem4_tests openem4)
+target_sources(openem4_tests PRIVATE tests/audio.cpp)
+target_link_libraries(openem4_tests PRIVATE openem4_audio)
 # AddressSanitizer gives stack frames redzones, so the script runtime's bound on its native stack
 # cannot hold in that build. The normal build checks it.
 if(OPENEM4_SANITIZERS MATCHES "address")

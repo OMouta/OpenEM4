@@ -14,6 +14,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 namespace game {
@@ -30,6 +31,19 @@ struct Command {
     std::size_t load = 0;  // Index into Session::loads().
     std::int32_t valid_targets = 0;
     std::vector<std::string> settings;  // The other set-up calls, such as "SetIcon(move)".
+};
+
+// A presentation call a script made, which a world without a window traces and otherwise ignores:
+// music, sound, speech, the camera, black bars, help texts and the HUD. The sound player
+// (src/audio) consumes them; nothing in the world reads them back.
+struct Presented {
+    std::int64_t ms = 0;  // Simulated time of the call.
+    std::string call;     // As "Audio::PlaySample".
+    // Text, numbers, truth values and positions (a Vector); any other value is empty.
+    std::vector<std::variant<std::monostate, bool, std::int32_t, float, std::string, Vec3>> arguments;
+    std::optional<Entity> object;  // The receiver of a method, as for GameObject::AttachSound.
+    // What a call declared to return int returned: the number of the sound it started, from 1.
+    std::int32_t result = 0;
 };
 
 // How a mission ended: by what its GetMissionState returned, MISSION_SUCCEEDED or MISSION_FAILED;
@@ -146,6 +160,9 @@ public:
     const std::vector<Command>& commands() const;
     // Host functions run so far, by signature, with how many times.
     const std::map<std::string, std::size_t>& executed() const;
+    // The presentation calls of the world loaded, in the order made; an unload empties it. A
+    // callback that fails and is undone keeps the calls it made, as it keeps its trace lines.
+    const std::vector<Presented>& presented() const;
     // Whether a callback or a load has failed.
     bool failed() const;
     // How the mission ended. Once it has ended, run_until and frame run no tick: the original
