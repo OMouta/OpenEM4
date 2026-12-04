@@ -449,6 +449,7 @@ struct Mission01 {
 
 // Needs a lawful installation. The orders of T09's mission 01 success run. The pieces the levels
 // choose start on the frame of their calls' ticks; action_04 follows action_short_08 as its next.
+// The Collapse timer plays the collapse's sample.
 TEST_CASE("Installed mission 01 plays its soundtrack and levels at the times its calls were made") {
     const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
     if (!data_directory) SKIP("OPENEM4_GAME_DATA is not set");
@@ -472,9 +473,11 @@ TEST_CASE("Installed mission 01 plays its soundtrack and levels at the times its
     run.run_until(153000);
     REQUIRE(session.outcome() == game::Outcome::succeeded);
     INFO("diagnostics: " << Catch::Detail::stringify(run.player.diagnostics()));
-    CHECK(run.calls() == std::vector<std::string>{"0 Audio::PlaySoundtrack 1", "70250 Audio::SetMusicLevel 0.1", "152200 Audio::SetMusicLevel 0.7"});
+    CHECK(run.calls() == std::vector<std::string>{"0 Audio::PlaySoundtrack 1", "70250 Audio::SetMusicLevel 0.1",
+                                                  "71250 Audio::PlaySample mod:Audio/FX/destruction/csmission01_a.wav", "152200 Audio::SetMusicLevel 0.7"});
     CHECK(run.sounds() == std::vector<std::string>{"0 mod:Audio/Soundtracks/background_05.ogg", "70250 mod:Audio/Soundtracks/action_short_08.ogg",
-                                                   "99250 mod:Audio/Soundtracks/action_04.ogg", "152200 mod:Audio/Soundtracks/mission_won.ogg"});
+                                                   "71250 mod:Audio/FX/destruction/csmission01_a.wav", "99250 mod:Audio/Soundtracks/action_04.ogg",
+                                                   "152200 mod:Audio/Soundtracks/mission_won.ogg"});
     CHECK(run.player.diagnostics().empty());
     // The won piece sounds in the last tick mixed.
     CHECK(rms(run.block, 0, frames_per_tick) > 0);
