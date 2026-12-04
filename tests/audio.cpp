@@ -422,6 +422,31 @@ object Siren : MissionScript
     CHECK(player.playing() == 0);
 }
 
+TEST_CASE("Pausing the session pauses its sound where it was, music and samples alike, and resuming plays on") {
+    const Root root("openem4-audio-pause");
+    prepare_sounds(root);
+    game::Session session({root.path}, content::E4mMap{}, "none");
+    audio::Player player({root.path});
+    player.pump(session);
+    player.apply(called("Audio::PlaySoundtrack", {"1"}));
+    player.apply(called("Audio::PlaySample", {"mod:Audio/FX/beep.wav"}));
+    const float before = rms(mix(player, 10), 0, 10 * frames_per_tick);
+    CHECK(before > 0.3f);
+    session.set_paused(true);
+    player.pump(session);
+    const std::vector<float> paused = mix(player, 40);
+    CHECK(std::ranges::all_of(paused, [](float sample) { return sample == 0; }));
+    CHECK(player.playing() == 2);
+    // The beep had 0.5 s left and has it still; then the music plays on alone.
+    session.set_paused(false);
+    player.pump(session);
+    CHECK(std::abs(rms(mix(player, 9), 0, 9 * frames_per_tick) - before) < 0.01f);
+    CHECK(player.playing() == 2);
+    mix(player, 2);
+    CHECK(player.playing() == 1);
+    CHECK(std::abs(rms(mix(player, 10), 0, 10 * frames_per_tick) - 0.1f / std::sqrt(2.f)) < 0.01f);
+}
+
 TEST_CASE("Sounds with a position fall with distance and pan to their side; the volume controls and a script's volume scale them") {
     const Root root("openem4-audio-space");
     prepare_sounds(root);

@@ -146,6 +146,8 @@ struct Player::State {
     std::optional<std::size_t> previous, queued;
     std::unique_ptr<Voice> music, fading;
 
+    bool paused = false;
+
     std::uint64_t generation = 0;
     std::size_t consumed = 0;
     std::vector<Started> started;
@@ -375,6 +377,13 @@ struct Player::State {
         }
     }
 
+    // Paused, the buses stop, and what they carry with them, where it was.
+    void pause(bool now) {
+        if (now == paused) return;
+        paused = now;
+        for (std::size_t i = 0; i < made_buses; ++i) now ? ma_sound_group_stop(&buses[i]) : ma_sound_group_start(&buses[i]);
+    }
+
     // Moves the music, comments and finished samples on.
     void advance() {
         std::erase_if(samples, [](const auto& voice) { return voice->ended(); });
@@ -447,6 +456,8 @@ void Player::pump(game::Session& session) {
         state.comment.reset();
         state.stop_music();
     }
+    // Everything pauses with the game, music and comments too (chosen without evidence, probe 51).
+    state.pause(session.paused());
     const std::vector<game::Presented>& calls = session.presented();
     for (; state.consumed < calls.size(); ++state.consumed) apply(calls[state.consumed]);
     follow(session.world());
