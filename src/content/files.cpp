@@ -18,8 +18,8 @@ std::string root_list(const std::vector<Candidate>& candidates) {
     }
     return list;
 }
+}
 
-// Whether text is UTF-8 without overlong forms, surrogates or values above U+10FFFF.
 bool valid_utf8(std::string_view text) {
     for (std::size_t i = 0; i < text.size();) {
         const auto lead = static_cast<unsigned char>(text[i]);
@@ -38,6 +38,7 @@ bool valid_utf8(std::string_view text) {
     return true;
 }
 
+namespace {
 // The parts of a logical name below its root, checked as resolve_logical states.
 std::vector<std::string_view> logical_parts(std::string_view logical) {
     std::string_view rest;

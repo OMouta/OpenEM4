@@ -1,6 +1,7 @@
 #include "content/e4m.hpp"
 #include "content/files.hpp"
 #include "game/session.hpp"
+#include "install/installation.hpp"
 #include "jobs/scheduler.hpp"
 #include "script/syntax.hpp"
 #include "triangle.hpp"
@@ -58,6 +59,14 @@ constexpr const char* usage =
     "      by default one fewer than the processor's hardware threads.\n"
     "  openem4 --resolve <logical> --root <dir> [--root <dir>...]\n"
     "      Print where a logical name is looked for, in order, and which file is selected.\n"
+    "  openem4 --installations [--game <folder>] [--profile <name>]\n"
+    "      Print where settings, logs, caches and saves go, the installations found, each with its\n"
+    "      edition, language and profiles, and the profile chosen. Installations are found through\n"
+    "      Steam's libraries on Windows, and in a game folder in the current directory, where\n"
+    "      tools/fetch_game.py puts one.\n"
+    "  Commands that take --root play the chosen profile without one. --game chooses the\n"
+    "  installation, the folder that holds Data, and --profile base or a mod by its folder name in\n"
+    "  Mods. Both are remembered for later runs. Roots given with --root are used alone.\n"
     "  openem4 --parse-script <file>\n"
     "      Print a script's objects, functions with their parameters and globals, and the function\n"
     "      bodies that do not parse. For a .pscript, the engine's rewrite of a mission script, print\n"
@@ -89,11 +98,69 @@ constexpr const char* usage =
     "      Triggers test the shape of a person or vehicle, on a map with navigation; --triggers\n"
     "      origin tests its origin instead. --digest prints the state capture's digest last.";
 
+std::filesystem::path utf8_path(std::string_view text) { return std::u8string(text.begin(), text.end()); }
+
+std::string utf8(const std::filesystem::path& path) {
+    const std::u8string text = path.generic_u8string();
+    return {text.begin(), text.end()};
+}
+
+// The installation and profile --game and --profile ask for, either empty if not given.
+struct Choice {
+    std::filesystem::path game;
+    std::string profile;
+};
+
+// Where settings, logs, caches and saves go: OPENEM4_USER_DIR if set, for tests and copies kept
+// on a removable drive, otherwise the per-user folder SDL gives, which it creates.
+std::filesystem::path user_folder() {
+    if (const char* folder = SDL_getenv("OPENEM4_USER_DIR"); folder && *folder) return utf8_path(folder);
+    char* preferences = SDL_GetPrefPath("", "OpenEM4");
+    if (!preferences) throw std::runtime_error(std::string("There is no per-user folder: ") + SDL_GetError());
+    const std::filesystem::path folder = utf8_path(preferences);
+    SDL_free(preferences);
+    return folder;
+}
+
+// The roots of the chosen profile, for a command given no --root.
+std::vector<std::filesystem::path> profile_roots(const Choice& choice) {
+    const install::Selected selected = install::select(choice.game, choice.profile, user_folder(), install::discover());
+    for (const std::string& note : selected.notes) SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "%s", note.c_str());
+    SDL_Log("Profile %s of %s", selected.profile.name.c_str(), utf8(selected.installation.folder).c_str());
+    return selected.profile.roots;
+}
+
+// Returns 1 if no profile can be chosen.
+int print_installations(const Choice& choice) {
+    const std::filesystem::path user = user_folder();
+    const install::UserFolders folders = install::user_folders(user);
+    std::printf("settings %s\nlogs %s\ncache %s\nsaves %s\n", utf8(folders.settings).c_str(), utf8(folders.logs).c_str(), utf8(folders.cache).c_str(),
+                utf8(folders.saves).c_str());
+    const install::Discovery discovered = install::discover();
+    std::vector<std::filesystem::path> shown = discovered.folders;
+    std::error_code ignored;
+    if (!choice.game.empty() && std::ranges::none_of(shown, [&](const auto& folder) { return std::filesystem::equivalent(folder, choice.game, ignored); })) {
+        shown.insert(shown.begin(), choice.game);
+    }
+    for (const std::filesystem::path& folder : shown) std::printf("%s", install::describe(install::inspect(folder)).c_str());
+    for (const std::string& problem : discovered.problems) std::printf("problem %s\n", problem.c_str());
+    try {
+        const install::Selected selected = install::select(choice.game, choice.profile, user, discovered);
+        for (const std::string& note : selected.notes) std::printf("note %s\n", note.c_str());
+        std::printf("chosen profile %s of %s\n", selected.profile.name.c_str(), utf8(selected.installation.folder).c_str());
+        return 0;
+    } catch (const content::Error& error) {
+        std::printf("nothing chosen: %s\n", error.what());
+        return 1;
+    }
+}
+
 // Prints each candidate as selected, found or missing. Returns 1 if none exists.
-int print_lookup(const std::vector<std::string_view>& args) {
+int print_lookup(const std::vector<std::string_view>& args, const Choice& choice) {
     std::vector<std::filesystem::path> roots;
     for (std::size_t i = 2; i + 1 < args.size() && args[i] == "--root"; i += 2) roots.emplace_back(std::string(args[i + 1]));
-    if (roots.empty() || args.size() != 2 + 2 * roots.size()) throw std::runtime_error(usage);
+    if (args.size() != 2 + 2 * roots.size()) throw std::runtime_error(usage);
+    if (roots.empty()) roots = profile_roots(choice);
     const content::Lookup lookup = content::trace_logical(roots, args[1]);
     for (const content::Candidate& candidate : lookup.candidates) {
         const char* state = candidate.file == lookup.selected ? "selected" : candidate.exists ? "found" : "missing";
@@ -221,7 +288,7 @@ void drive(game::Session& session, std::string_view rate, std::int64_t end) {
 }
 
 // Returns 1 if a callback failed.
-int run_scenario(const std::vector<std::string_view>& args) {
+int run_scenario(const std::vector<std::string_view>& args, const Choice& choice) {
     struct Order {
         double at;
         std::string command, object;  // No command for a --move.
@@ -308,7 +375,8 @@ int run_scenario(const std::vector<std::string_view>& args) {
             throw std::runtime_error("Unknown argument " + std::string(args[i]) + "\n" + usage);
         }
     }
-    if (roots.empty() || duration < 0 || workers < 0 || workers > 256) throw std::runtime_error(usage);
+    if (duration < 0 || workers < 0 || workers > 256) throw std::runtime_error(usage);
+    if (roots.empty()) roots = profile_roots(choice);
     const auto ms = [](double seconds) { return static_cast<std::int64_t>(std::llround(seconds * 1000)); };
 
     const std::string map(args[1]);
@@ -389,7 +457,7 @@ scene::LightSwitches parse_lights(std::string_view list) {
     return lights;
 }
 
-ViewerOptions parse_viewer_options(const std::vector<std::string_view>& args) {
+ViewerOptions parse_viewer_options(const std::vector<std::string_view>& args, const Choice& choice) {
     ViewerOptions options;
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string_view name = args[i];
@@ -444,6 +512,15 @@ ViewerOptions parse_viewer_options(const std::vector<std::string_view>& args) {
             throw std::runtime_error("Unknown argument " + std::string(name) + "\n" + usage);
         }
     }
+    // Scenes given no --root play the chosen profile.
+    const auto rootless = [](const SceneSource& scene) { return scene.roots.empty() && (!scene.prototype.empty() || !scene.map.empty()); };
+    if (rootless(options.scene) || std::ranges::any_of(options.switches, rootless, &std::pair<std::size_t, SceneSource>::second)) {
+        const std::vector<std::filesystem::path> roots = profile_roots(choice);
+        if (rootless(options.scene)) options.scene.roots = roots;
+        for (auto& [after, scene] : options.switches) {
+            if (rootless(scene)) scene.roots = roots;
+        }
+    }
     const auto complete = [](const SceneSource& scene) { return scene.prototype.empty() != scene.map.empty() && !scene.roots.empty(); };
     const bool sane_size = options.width >= 16 && options.width <= 8192 && options.height >= 16 && options.height <= 8192;
     if (!complete(options.scene) || !std::ranges::all_of(options.switches, complete, &std::pair<std::size_t, SceneSource>::second) || !sane_size) {
@@ -455,19 +532,31 @@ ViewerOptions parse_viewer_options(const std::vector<std::string_view>& args) {
 
 int main(int argc, char** argv) {
     try {
-        const std::vector<std::string_view> args(argv + 1, argv + argc);
+        std::vector<std::string_view> args(argv + 1, argv + argc);
+        Choice choice;
+        for (std::size_t i = 0; i + 1 < args.size();) {
+            if (args[i] == "--game") choice.game = utf8_path(args[i + 1]);
+            else if (args[i] == "--profile") choice.profile = args[i + 1];
+            else {
+                ++i;
+                continue;
+            }
+            args.erase(args.begin() + static_cast<std::ptrdiff_t>(i), args.begin() + static_cast<std::ptrdiff_t>(i) + 2);
+        }
+        if (args.empty() && argc > 1) throw std::runtime_error(usage);
+        if (args.size() == 1 && args[0] == "--installations") return print_installations(choice);
         if (args.empty()) {
             triangle::show();
         } else if (args.size() == 1 && args[0] == "--smoke-test") {
             triangle::smoke_test();
         } else if (args.size() >= 2 && args[0] == "--resolve") {
-            return print_lookup(args);
+            return print_lookup(args, choice);
         } else if (args.size() == 2 && args[0] == "--parse-script") {
             print_script(std::string(args[1]));
         } else if (args.size() >= 2 && args[0] == "--run") {
-            return run_scenario(args);
+            return run_scenario(args, choice);
         } else {
-            view_scene(parse_viewer_options(args));
+            view_scene(parse_viewer_options(args, choice));
         }
         return 0;
     } catch (const std::exception& error) {

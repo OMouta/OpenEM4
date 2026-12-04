@@ -106,6 +106,8 @@ add_library(openem4_content STATIC src/content/bytes.cpp src/content/dds.cpp src
 target_include_directories(openem4_content PUBLIC src PRIVATE "${zlib_SOURCE_DIR}")
 target_include_directories(openem4_content SYSTEM PRIVATE "${stb_SOURCE_DIR}")
 target_link_libraries(openem4_content PUBLIC entt recast PRIVATE Jolt)
+# Finding the installation, its profiles and the per-user settings.
+target_sources(openem4_content PRIVATE src/install/installation.cpp src/install/sha256.cpp)
 # walk.cpp inlines Detour's arithmetic and collision.cpp Jolt's, so they are built as those are.
 # Jolt's compile definitions reach this library's sources through the Jolt target.
 if(NOT MSVC)
@@ -153,6 +155,7 @@ enable_testing()
 add_executable(openem4_tests tests/batch.cpp tests/camera.cpp tests/content.cpp tests/ecs.cpp tests/game.cpp tests/heap.cpp tests/jobs.cpp tests/loading.cpp tests/runtime.cpp tests/script.cpp
   tests/triangle.cpp tests/visibility.cpp)
 target_link_libraries(openem4_tests PRIVATE Catch2::Catch2WithMain openem4_content flecs entt)
+target_sources(openem4_tests PRIVATE tests/install.cpp)
 target_include_directories(openem4_tests PRIVATE src)
 target_compile_definitions(openem4_tests PRIVATE OPENEM4_SHADER_FORMAT="${shader_format}")
 add_dependencies(openem4_tests openem4)
