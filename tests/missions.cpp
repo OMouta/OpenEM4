@@ -293,31 +293,33 @@ TEST_CASE("Installed campaign missions run as far as the world answers their cal
         {"m02", "2", true, {}},
         {"m03", "3", true, {}},
         {"m04", "4", true, {}},
-        // Trains on paths and the gangsters' AI.
+        // Trains on paths.
         {"m05", "5", false, "0.000 error mod:Scripts/Game/Mission/5.script:159:30: method 'Vehicle::PushActionUsePath(int, char[11], float)' is not registered"},
-        {"m06", "6", false, "0.000 error mod:Scripts/Game/Mission/6.script:262:47: method 'Person::SetShootFrequency(float)' is not registered"},
+        // Weather's fog colour by component.
+        {"m06", "6", false, "0.000 error mod:Scripts/Game/Mission/6.script:474:23: 'Weather::SetFogColor' takes (float, float, float), not (int, int)"},
         // A tanker's explosion is no fire child here.
         {"m07", "7", false, "0.000 error mod:Scripts/Game/Mission/7.script:180:49: the fire object is null in 'FireObject::SetActive'"},
         // The installed OnTimer and Start do not parse.
         {"m08", "8", true, "1.000 error mod:Scripts/Game/Mission/8.script:998:29: 'Mission08::OnTimer' does not parse: expected a member name, found '!'"},
         {"m09", "9", false, "0.000 error mod:Scripts/Game/Mission/9.script:317:29: 'Mission09::Start' does not parse: expected ';', found ')'"},
-        // Particle effects, rigid bodies and the gangsters' AI.
+        // Particle effects and rigid bodies.
         {"m10", "10", true, "2.000 error mod:Scripts/Game/Mission/10.script:893:86: method 'GameObject::HasParticleEffectEnded()' is not registered"},
         {"m11", "11", false, "0.000 error mod:Scripts/Game/Mission/11.script:306:40: method 'GameObject::SetCollisionResponseByForces(float)' is not registered"},
-        {"m12", "12", true, "1.700 error mod:Scripts/Game/Mission/12.script:564:40: method 'Person::IsResorting()' is not registered"},
+        {"m12", "12", true, {}},
         {"m13", "13", true, {}},
         {"m14", "14", false, "0.000 error mod:Scripts/Game/Mission/14.script:221:36: method 'GameObject::SetPhysicsFriction(float)' is not registered"},
         {"m15", "15", false, "0.000 error mod:Scripts/Game/Mission/15.script:156:47: method 'Vehicle::SetCollisionResponseByForces(float)' is not registered"},
         {"m16", "16", true, {}},
         // Objects other than persons and vehicles following paths.
         {"m17", "17", false, "0.000 error mod:Scripts/Game/Mission/17.script:273:23: #7616 'Ice02' cannot follow a path in 'GameObject::SetObjectPath'"},
-        {"m18", "18", false, "0.000 error mod:Scripts/Game/Mission/18.script:332:41: method 'Person::SetShootAtPsychologist(bool)' is not registered"},
+        // An open house's doors.
+        {"m18", "18", false, "0.000 error mod:Scripts/Game/Mission/18.script:449:51: method 'OpenHouse::GetEntranceDoorID()' is not registered"},
         {"m19", "19", true, "1.000 error mod:Scripts/Game/Mission/19.script:825:37: method 'Person::PushActionInterruptAnim(int, const char*)' is not registered"},
         {"m20", "20", false, "0.000 error mod:Scripts/Game/Mission/20.script:394:23: method 'GameObject::PushActionNOP(int)' is not registered"},
         // A squad a vehicle carries outside its seats.
         {"tutorial", "tutorial", false, "0.000 error mod:Scripts/Game/Mission/tutorial.script:477:22: method 'Vehicle::AddSquad(Person*)' is not registered"},
         {"d01", "d01", false, "0.000 error mod:Scripts/Game/Mission/d01.script:362:32: EQUIP_DUMMYRIFLE is nothing this world has"},
-        {"d02", "d02", true, "60.000 error mod:Scripts/Game/Mission/d02.script:731:122: method 'Person::IsResorting()' is not registered"},
+        {"d02", "d02", true, {}},
         // An open house's doors.
         {"d03", "d03", true, "0.700 error mod:Scripts/Game/Mission/d03.script:635:39: method 'OpenHouse::GetChildID(int)' is not registered"},
     };

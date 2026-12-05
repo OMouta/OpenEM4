@@ -1,4 +1,5 @@
 #include "game/world.hpp"
+#include "game/gangster.hpp"
 #include "game/walk.hpp"
 #include <algorithm>
 #include <cctype>
@@ -27,6 +28,7 @@ void touch(World& world, Entity entity) {
     if (const auto* cabin = registry.try_get<Cabin>(entity)) saved.cabin = *cabin;
     if (const auto* inside = registry.try_get<Inside>(entity)) saved.inside = *inside;
     if (const auto* traits = registry.try_get<Traits>(entity)) saved.traits = *traits;
+    if (const auto* armed = registry.try_get<Armed>(entity)) saved.armed = *armed;
     if (const auto* flags = registry.try_get<Flags>(entity)) saved.flags = *flags;
     if (const auto* holding = registry.try_get<Holding>(entity)) saved.holding = *holding;
     if (const auto* held = registry.try_get<Held>(entity)) saved.held = *held;
@@ -111,13 +113,17 @@ std::string describe(const Action& action) {
     case Action::Type::check_connector: return "check a free connector of " + action.object_label;
     case Action::Type::pull: return "pull " + action.object_label;
     case Action::Type::stop_pull: return "stop pulling";
+    case Action::Type::shoot: return "shoot at " + action.object_label;
+    case Action::Type::aim: return "aim";
+    case Action::Type::end_aim: return "end aiming";
+    case Action::Type::draw: return action.flag ? "draw a pistol" : "put the pistol away";
     case Action::Type::delete_owner: break;
     }
     return "delete owner";
 }
 
 constexpr const char* type_names[]{"move", "wait", "execute", "delete owner", "enter", "leave", "turn", "equip", "unequip", "heal", "lift", "load", "arrest", "use", "extinguish", "cool",
-                                   "show or hide", "put in base", "pick up", "drop", "unload", "check connector", "pull", "stop pull"};
+                                   "show or hide", "put in base", "pick up", "drop", "unload", "check connector", "pull", "stop pull", "shoot", "aim", "end aim", "draw"};
 
 std::string queue(const std::deque<Action>& actions) {
     std::string text = "[";
@@ -1693,6 +1699,11 @@ bool settle_pass(World& world) {
                 end();
                 continue;
             }
+            if (action.type == Action::Type::shoot) {
+                if (start_shooting(world, entity, action)) break;
+                end();
+                continue;
+            }
             if (action.type == Action::Type::arrest) {
                 if (const std::string refused = arrest_refusal(world, entity, action); refused.empty()) {
                     action.remaining_ms = world.arrest_ms;
@@ -1728,6 +1739,9 @@ bool settle_pass(World& world) {
                 if (world.registry.all_of<Pulling>(entity)) let_go(world, entity, "action " + std::to_string(done.id));
                 else note(world, "stop pulling " + label(world, entity) + ": it pulls nothing");
                 break;
+            case Action::Type::aim:
+            case Action::Type::end_aim:
+            case Action::Type::draw: handle_weapon(world, entity, done); break;
             case Action::Type::drop: put_down(world, entity, done, "drop"); break;
             case Action::Type::unload: put_down(world, entity, done, "unload"); break;
             case Action::Type::check_connector:
@@ -1843,6 +1857,8 @@ void progress(World& world, Entity entity, bool& tried) {
         done = treat(world, entity, action);
     } else if (action.type == Action::Type::extinguish || action.type == Action::Type::cool) {
         done = spray_done(world, entity, action);
+    } else if (action.type == Action::Type::shoot) {
+        done = shooting_done(world, entity, action);
     } else {
         done = world.now_ms - action.started_ms >= action.remaining_ms;
     }
@@ -2222,6 +2238,8 @@ std::size_t rollback(World& world) {
         else registry.remove<Selectable>(entity);
         if (saved.traits) registry.emplace_or_replace<Traits>(entity, *saved.traits);
         else registry.remove<Traits>(entity);
+        if (saved.armed) registry.emplace_or_replace<Armed>(entity, *saved.armed);
+        else registry.remove<Armed>(entity);
         if (saved.flags) registry.emplace_or_replace<Flags>(entity, *saved.flags);
         else registry.remove<Flags>(entity);
         if (saved.holding) registry.emplace_or_replace<Holding>(entity, *saved.holding);

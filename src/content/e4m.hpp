@@ -2,11 +2,24 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
 
 namespace content {
+// A gangster's behaviour block, the traits dialog's gangster box as the 49 installed gangsters
+// hold it (T08's gangster block in plan/TASKS.md): ranges in the scripts' unit of 50 map units,
+// the shoot frequency in milliseconds, the sight angle in degrees and the box's Behaviour as an
+// index whose BEHAVIOUR_ value is not established. A last flag, 1 on 7 of them, is not decoded.
+struct E4mGangster {
+    float reaction_range = 0, shoot_range = 0, spread = 0, shoot_power = 0;
+    std::uint32_t shoot_frequency_ms = 0;
+    float sight_angle = 0;
+    std::uint32_t behaviour = 0;
+    float civils_flee_range = 0;
+};
+
 // An object placed on a map. Fields the reader does not understand are checked for shape and
 // skipped, so this holds only what has a known meaning.
 struct E4mObject {
@@ -29,6 +42,8 @@ struct E4mObject {
     // civilian, 2 squad, 3 gangster, 4 drowning, 5 animal, as the scripts' ROLE_ values (T08 item
     // 3 (c)). 0 for other objects.
     std::uint32_t role = 0;
+    // For persons of role 3, their gangster block.
+    std::optional<E4mGangster> gangster;
     // The object's flags: its prototype's Flags as placed, changed per object in the editor's
     // traits dialogs. The bits T08 item 3 (c) established are named where the session reads them.
     std::uint32_t flags = 0;

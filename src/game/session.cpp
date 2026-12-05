@@ -5,6 +5,7 @@
 #include "content/terrain_rules.hpp"
 #include "content/units.hpp"
 #include "content/xml.hpp"
+#include "game/gangster.hpp"
 #include "game/rigid.hpp"
 #include "game/walk.hpp"
 #include <algorithm>
@@ -188,15 +189,16 @@ std::optional<DoorKind> point_on(Kind kind, std::int32_t point) {
 
 // A vehicle type is its prototype's TaskType, the editor's TaskForce Vehicle Type. In Data each
 // value is held by one kind of vehicle whose file names the constant (T08 item 3). No prototype
-// holds 28, which VT_GANGSTER_GETAWAY may be, and VT_ALL_SQUAD_VEHICLES selects rather than names
-// a type, so neither is registered.
+// holds VT_GANGSTER_GETAWAY: mission 6 gives it to its vans with SetVehicleRole, and it is taken
+// as 28, the value no prototype holds (chosen without evidence, probe 49). VT_ALL_SQUAD_VEHICLES
+// selects rather than names a type and is not registered.
 constexpr std::pair<std::string_view, std::int32_t> vehicle_types[]{
     {"VT_NOSQUAD", 0},           {"VT_THW_FGRR_BKF", 1},          {"VT_THW_FGRB_BLF", 2},       {"VT_THW_FGRI_EKW", 3},        {"VT_FIREFIGHTERS_ASF", 4},
     {"VT_FIREFIGHTERS_DEKONP", 5}, {"VT_FIREFIGHTERS_DLK", 6},    {"VT_FIREFIGHTERS_RW", 7},    {"VT_FIREFIGHTERS_TLF", 8},    {"VT_FIREFIGHTERS_LF", 9},
     {"VT_FIREFIGHTERS_FLB", 10}, {"VT_FIREFIGHTERS_LPF", 11},     {"VT_FIREFIGHTERS_FMB", 12},  {"VT_FIREFIGHTERS_TFMB", 13},  {"VT_POLICE_SW", 14},
     {"VT_POLICE_MTW", 15},       {"VT_POLICE_PHC", 16},           {"VT_POLICE_STW", 17},        {"VT_POLICE_WAW", 18},         {"VT_POLICE_GETAWAY", 19},
     {"VT_AMBULANCE_ITW", 20},    {"VT_AMBULANCE_NEF", 21},        {"VT_AMBULANCE_RHC", 22},     {"VT_AMBULANCE_RHF", 23},      {"VT_AMBULANCE_RTW", 24},
-    {"VT_TAXI", 25},             {"VT_BUS", 26},                  {"VT_DRIVERCAR", 27},         {"VT_THW_FGRR_RL", 100},       {"VT_THW_FGRR_TRL", 101},
+    {"VT_TAXI", 25},             {"VT_BUS", 26},                  {"VT_DRIVERCAR", 27},         {"VT_GANGSTER_GETAWAY", 28},   {"VT_THW_FGRR_RL", 100},       {"VT_THW_FGRR_TRL", 101},
     {"VT_THW_FGRT_BH", 102},     {"VT_FIREFIGHTERS_GTF", 200},    {"VT_POLICE_GTW", 300},       {"VT_AMBULANCE_TRANSEVAC", 400},
 };
 
@@ -288,18 +290,18 @@ Tool tool_of(std::int32_t value) {
 
 // The engine's action names, which IsCurrentAction takes, for the actions this world has, in the
 // order of Action::Type. Execute and delete owner end as they start; no script names them.
-// Put in base has no name in the installed scripts.
+// Put in base, ending an aim and drawing a pistol have no name in the installed scripts.
 constexpr std::string_view action_names[]{"EActionMove", "EActionWait", "", "", "EActionEnterCar", "EActionLeaveCar", "EActionTurnTo", "EActionGetEquipment", "EActionRemoveEquipment", "EActionTreatPerson", "EActionLiftPerson", "EActionPutInCar", "EActionArrestPerson", "EActionUseEquipment", "EActionExtinguish", "EActionCool",
-                                          "EActionShowHide", "", "EActionPickUp", "EActionDrop", "EActionUnloadPerson", "", "EActionPull", "EActionStopPulling"};
-static_assert(std::size(action_names) == static_cast<std::size_t>(Action::Type::stop_pull) + 1);
+                                          "EActionShowHide", "", "EActionPickUp", "EActionDrop", "EActionUnloadPerson", "", "EActionPull", "EActionStopPulling", "EActionShoot", "EActionPrepareAim", "", ""};
+static_assert(std::size(action_names) == static_cast<std::size_t>(Action::Type::draw) + 1);
 
 // The names a mission's OnPreAction, OnPostAction and OnAbortAction receive, in the order of
 // Action::Type: those IsCurrentAction takes, but EActionFindPath for a move and
 // EActionExecuteCommand for an execute action, as the original passed them (inventory section 8,
 // first probe run). A deleted owner hears nothing, and the original's names for putting in base
-// and checking a connector are not known.
+// and checking a connector, ending an aim and drawing a pistol are not known.
 constexpr std::string_view callback_names[]{"EActionFindPath", "EActionWait", "EActionExecuteCommand", "", "EActionEnterCar", "EActionLeaveCar", "EActionTurnTo", "EActionGetEquipment", "EActionRemoveEquipment", "EActionTreatPerson", "EActionLiftPerson", "EActionPutInCar", "EActionArrestPerson", "EActionUseEquipment", "EActionExtinguish", "EActionCool",
-                                            "EActionShowHide", "", "EActionPickUp", "EActionDrop", "EActionUnloadPerson", "", "EActionPull", "EActionStopPulling"};
+                                            "EActionShowHide", "", "EActionPickUp", "EActionDrop", "EActionUnloadPerson", "", "EActionPull", "EActionStopPulling", "EActionShoot", "EActionPrepareAim", "", ""};
 static_assert(std::size(callback_names) == std::size(action_names));
 
 // Lists of persons a script holds, as GetPassengers returns them, are kept per world and shared
@@ -638,15 +640,15 @@ struct Session::State {
     }
     // Whether a person or vehicle made from a prototype is the player's to select: a person whose
     // Role is ROLE_SQUAD, and a vehicle whose TaskType is a squad vehicle's, every VT_ value but
-    // VT_NOSQUAD, VT_TAXI, VT_BUS and VT_DRIVERCAR. The manual has the player select emergency
-    // vehicles and squad members; which others the original lets the player select is not known
-    // (chosen, probe 31).
+    // VT_NOSQUAD, VT_TAXI, VT_BUS, VT_DRIVERCAR and VT_GANGSTER_GETAWAY. The manual has the player
+    // select emergency vehicles and squad members; which others the original lets the player
+    // select is not known (chosen, probe 31).
     bool squad(const std::string& logical, Kind kind) {
         const Prototype& read = prototype_of(logical);
         if (kind == Kind::person) return read.role == 2;
         if (kind != Kind::vehicle || !read.task_type) return false;
         const std::int32_t type = *read.task_type;
-        return type != 0 && type != 25 && type != 26 && type != 27 && std::ranges::any_of(vehicle_types, [&](const auto& named) { return named.second == type; });
+        return type != 0 && type != 25 && type != 26 && type != 27 && type != 28 && std::ranges::any_of(vehicle_types, [&](const auto& named) { return named.second == type; });
     }
     // A fire object as a script value, sharing its handle with every earlier value naming it.
     Value fire_value(const FireRef& ref) {
@@ -1186,6 +1188,23 @@ struct Session::State {
         }
     }
 
+    // OnHit(GameObject*, GameObject*, Vector*), as missions 6 and 18 define it, for each shot that
+    // hit in this tick's movement pass, shooter then target and where the target stood, in the
+    // order fired, after the shot took effect. Its answer is not read: what the original does
+    // with it is not established (chosen without evidence, probe 49).
+    void tell_hits() {
+        std::vector<World::Hit> hits;
+        hits.swap(world.hits);
+        if (!mission || !loads[*mission].module->defines(mission_object, "OnHit")) return;
+        for (const World::Hit& hit : hits) {
+            if (!alive(world, hit.shooter) || !alive(world, hit.target)) continue;
+            const script::Lent point(runtime->record(vector));
+            auto& fields = std::get<script::Record>(point.value()).store->slots;
+            for (std::size_t i = 0; i < 3; ++i) fields[i] = hit.point[i];
+            callback(*mission, mission_object, "OnHit", {handle_of(hit.shooter), handle_of(hit.target), point.pointer()}, label(world, hit.shooter) + ", " + label(world, hit.target));
+        }
+    }
+
     void fire(const Timer& timer) {
         if (!mission) {
             note(world, "timer '" + timer.name + "' has no mission to call");
@@ -1252,9 +1271,9 @@ struct Session::State {
     // The parameters by what the action names: a move's target, the bits of its x, y and z in
     // iValue and the values in fValue of 0 to 2; an execute action 0, its childID and the target's
     // ID; getting in and out and loading, the vehicle's ID; treating, lifting, arresting and
-    // picking up, the person's; extinguishing, cooling, turning toward and pulling, the object's;
-    // getting equipment, the giver's ID and the EQUIP_ value; using it, the target's ID, the
-    // childID and the EQUIP_ value; nothing else. The first probe run gave those of moves, waits,
+    // picking up, the person's; extinguishing, cooling, turning toward, pulling and shooting, the
+    // object's; getting equipment, the giver's ID and the EQUIP_ value; using it, the target's
+    // ID, the childID and the EQUIP_ value; nothing else. The first probe run gave those of moves, waits,
     // execute actions, getting in, treating, arresting and cooling (inventory section 8, probe
     // 12); the others are chosen to match. Mission 01 reads the vehicle's ID of getting out, the
     // person's of lifting and the EQUIP_ values of getting and using equipment.
@@ -1299,6 +1318,7 @@ struct Session::State {
             case Action::Type::pick_up:
             case Action::Type::extinguish:
             case Action::Type::cool:
+            case Action::Type::shoot:
             case Action::Type::pull: set(0, id); break;
             case Action::Type::turn:
                 if (!action.to_point) set(0, id);
@@ -1681,6 +1701,7 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
             cabin.max_energy = placed.max_energy;
         }
         if (kind == Kind::person) world.registry.emplace<Traits>(entity, traits_of(placed.prototype, &placed));
+        if (kind == Kind::person && placed.gangster) world.registry.emplace<Armed>(entity, armed_of(*placed.gangster));
         if (placed.flags != 0) world.registry.emplace<Flags>(entity, placed.flags);
         give_fire(entity, kind, placed.prototype, placed.rotation);
         world.placed_facings.emplace(placed.id, facing_of(placed.rotation));
@@ -2007,6 +2028,7 @@ void Session::State::register_host() {
     host.add_enum("PersonType");
     for (std::size_t i = 0; i < std::size(person_types); ++i) host.add_constant(person_types[i].second, static_cast<std::int32_t>(i));
     for (std::size_t i = 0; i < std::size(injure_reasons); ++i) host.add_constant(injure_reasons[i], static_cast<std::int32_t>(i));
+    for (std::size_t i = 0; i < std::size(behaviour_names); ++i) host.add_constant(behaviour_names[i], static_cast<std::int32_t>(i));
     // What OnCheckMoveCollision returns, this host's own values: scripts use only the names.
     host.add_enum("MoveCollCheck");
     enumeration(host, {"MCC_HALT_CONTINUE", "MCC_IGNORE_CONTINUE", "MCC_HALT_DONE"}, 0);
@@ -2354,6 +2376,7 @@ void Session::State::register_host() {
         return std::ranges::find(read.animations, call.text(0)) != read.animations.end();
     });
     add("int Vehicle::GetVehicleType()", [this](HostCall& call) -> Value {
+        if (const Cabin* cabin = world.registry.try_get<Cabin>(self(call)); cabin && cabin->role) return *cabin->role;
         const Identity& identity = world.registry.get<Identity>(self(call));
         const Prototype& read = prototype_of(identity.prototype);
         if (!read.task_type) throw HostError("prototype " + identity.prototype + " gives no TaskType" + (read.error.empty() ? "" : ": " + read.error));
@@ -3061,6 +3084,119 @@ void Session::State::register_host() {
         traits.resistance_set = static_cast<std::uint8_t>(traits.resistance_set | (1u << reason));
         world.fire_idle = false;
         note(world, "resistance of " + label(world, entity) + " to " + name + " set to " + number(value));
+        return {};
+    });
+
+    // Armed persons (gangster.hpp states the rules). Each setter gives the person the defaults
+    // first if it has no Armed. Ranges are in the scripts' unit (range_unit).
+    const auto set_armed = [this, person_of_self](const HostCall& call, std::string_view what, double value, auto&& apply) {
+        if (!std::isfinite(value) || value < 0 || value > 1e9) throw HostError(std::string(what) + " of " + number(value));
+        const Entity entity = person_of_self(call);
+        apply(arm(world, entity));
+        note(world, std::string(what) + " of " + label(world, entity) + " set to " + number(value));
+    };
+    add("void Person::SetShootFrequency(float)", [set_armed](HostCall& call) -> Value {
+        const double value = call.real(0);
+        if (!(value >= 1)) throw HostError("a shoot frequency of " + number(value) + " ms");
+        set_armed(call, "shoot frequency", value, [&](Armed& armed) { armed.shoot_frequency_ms = static_cast<std::int32_t>(std::lround(std::min(value, 1e9))); });
+        return {};
+    });
+    add("void Person::SetShootRange(float)", [set_armed](HostCall& call) -> Value {
+        set_armed(call, "shoot range", call.real(0), [&](Armed& armed) { armed.shoot_range = static_cast<float>(call.real(0)); });
+        return {};
+    });
+    add("void Person::SetShootPower(float)", [set_armed](HostCall& call) -> Value {
+        set_armed(call, "shoot power", call.real(0), [&](Armed& armed) { armed.shoot_power = static_cast<float>(call.real(0)); });
+        return {};
+    });
+    add("void Person::SetCivilsFleeRange(float)", [set_armed](HostCall& call) -> Value {
+        set_armed(call, "civils flee range", call.real(0), [&](Armed& armed) { armed.civils_flee_range = static_cast<float>(call.real(0)); });
+        return {};
+    });
+    add("void Person::SetShootAtPsychologist(bool)", [set_armed](HostCall& call) -> Value {
+        set_armed(call, "shooting at psychologists", call.boolean(0) ? 1 : 0, [&](Armed& armed) { armed.shoot_at_psychologist = call.boolean(0); });
+        return {};
+    });
+    add("void Person::SetNeverResort(bool)", [set_armed](HostCall& call) -> Value {
+        set_armed(call, "never resorting", call.boolean(0) ? 1 : 0, [&](Armed& armed) { armed.never_resort = call.boolean(0); });
+        return {};
+    });
+    add("bool Person::IsResorting()", [this, person_of_self](HostCall& call) -> Value { return resorting(world, person_of_self(call)); });
+    add("void Person::SetBehaviour(int)", [this, person_of_self](HostCall& call) -> Value {
+        const std::int32_t value = call.integer(0);
+        if (value < 0 || value >= static_cast<std::int32_t>(std::size(behaviour_names))) throw HostError("behaviour " + std::to_string(value) + " is not a BEHAVIOUR_* constant");
+        if (!behaviour_supported(value)) throw HostError(std::string(behaviour_names[value]) + " is not implemented");
+        const Entity entity = person_of_self(call);
+        arm(world, entity).behaviour = value;
+        note(world, "behaviour of " + label(world, entity) + " set to " + behaviour_names[value]);
+        return {};
+    });
+    // The role GetRole answers, which also decides whom gangsters attack and which injuries and
+    // deaths count as whose.
+    add("void Person::SetRole(int)", [this, person_of_self](HostCall& call) -> Value {
+        const std::int32_t value = call.integer(0);
+        if (value < 1 || value > 5) throw HostError("role " + std::to_string(value) + " is not a ROLE_* constant");
+        const Entity entity = person_of_self(call);
+        touch(world, entity);
+        changed(world);
+        world.registry.get<Traits>(entity).role = value;
+        note(world, "role of " + label(world, entity) + " set to " + std::to_string(value));
+        return {};
+    });
+    // Only a person is attacked first; another object clears the primary target (chosen without
+    // evidence, probe 49).
+    add("void Person::SetPrimaryTarget(GameObject*)", [this, person_of_self](HostCall& call) -> Value {
+        const Entity entity = person_of_self(call);
+        const Entity target = placed_at(call.handle(0), "the target");
+        Armed& armed = arm(world, entity);
+        if (kind(target) == Kind::person) armed.primary = target;
+        else armed.primary.reset();
+        note(world, "primary target of " + label(world, entity) + " set to " + label(world, target) + (kind(target) == Kind::person ? "" : ": it is not a person; it attacks no one first"));
+        return {};
+    });
+    add("bool GameObject::IsAiming()", [this](HostCall& call) -> Value {
+        const Armed* armed = world.registry.try_get<Armed>(self(call));
+        return armed && armed->aiming;
+    });
+    add("void GameObject::PushActionShoot(int, Actor*)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the shooter");
+        if (kind(entity) != Kind::person) throw HostError(label(world, entity) + " is not a person");
+        const Entity target = placed_at(call.handle(1), "the target");
+        if (kind(target) != Kind::person) throw HostError("shooting at " + label(world, target) + " is not implemented: only persons are shot at");
+        push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::shoot, .object = target, .object_label = label(world, target)});
+        return {};
+    });
+    for (const auto& [signature, type] : {std::pair{"void GameObject::PushActionPrepareAim(int)", Action::Type::aim}, std::pair{"void GameObject::PushActionAimEnd(int)", Action::Type::end_aim}}) {
+        add(signature, [this, type](HostCall& call) -> Value {
+            const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the person");
+            if (kind(entity) != Kind::person) throw HostError(label(world, entity) + " is not a person");
+            push(world, entity, insertion(call.integer(0)), Action{.type = type});
+            return {};
+        });
+    }
+    add("void GameObject::PushActionEquipWeapon(int, bool)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the person");
+        if (kind(entity) != Kind::person) throw HostError(label(world, entity) + " is not a person");
+        push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::draw, .flag = call.boolean(1)});
+        return {};
+    });
+    // The type GetVehicleType answers from then on.
+    add("void Vehicle::SetVehicleRole(int)", [this](HostCall& call) -> Value {
+        const Entity entity = vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle");
+        const std::int32_t value = call.integer(0);
+        if (!std::ranges::any_of(vehicle_types, [&](const auto& named) { return named.second == value; })) throw HostError("vehicle role " + std::to_string(value) + " is not a VT_* constant");
+        touch(world, entity);
+        changed(world);
+        world.registry.get<Cabin>(entity).role = value;
+        note(world, "vehicle role of " + label(world, entity) + " set to " + std::to_string(value));
+        return {};
+    });
+    // Nothing shoots from a vehicle here, so switching it off changes nothing; switching it on
+    // fails.
+    add("void Vehicle::SetAutoShoot(bool)", [this](HostCall& call) -> Value {
+        const Entity entity = vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle");
+        if (call.boolean(0)) throw HostError("shooting from " + label(world, entity) + " is not implemented");
+        note(world, "auto shoot of " + label(world, entity) + " off: nothing shoots from vehicles");
         return {};
     });
     // A vehicle's energy and its maximum as the map stores them, 0 once heat destroyed it.
@@ -4397,9 +4533,12 @@ void Session::State::run(const Order& order) {
 //      finishes and the next starts, entities in spawn order. A move asks for its route when it
 //      starts, and moves from the next boundary on.
 //      Each mover that came to halt behind another in the pass then asks the mission's
-//      OnCheckMoveCollision, in the pass's order (ask_contacts).
+//      OnCheckMoveCollision, in the pass's order (ask_contacts), and each shot that hit in the
+//      pass is told to the mission's OnHit, in the order fired (tell_hits).
 //      Vehicles that reached their exit on a return to base then leave the map, in the order
 //      they reached it, each with the mission's OnMissionLeft for it and its occupants.
+//      Armed persons then open fire and civilians near them resort (gangster_step, chosen
+//      without evidence, probe 49).
 //      Then the mission hears of the actions that started, ended or were removed since it last
 //      did, in the order they did (tell_actions).
 //   2b. Fire steps once (fire_step): heat from the fires burning after the last step, water from
@@ -4475,8 +4614,10 @@ void Session::State::tick() {
     // A route job running in serial mode, on this thread, may have asked for an unload.
     checkpoint();
     ask_contacts();
+    tell_hits();
     tell_collisions(collisions);
     leave();
+    gangster_step(world, [this](Entity person) { return person_types[static_cast<std::size_t>(person_type(person))].second == "PT_PSYCHOLOGIST"; });
     tell_actions();
     const auto fire_start = std::chrono::steady_clock::now();
     const std::vector<FireEvent> events = fire_step(world);
@@ -4769,6 +4910,7 @@ std::string Session::capture() const {
         if (cabin && cabin->set) out += " seats " + std::to_string(cabin->passenger_seats) + " " + std::to_string(cabin->transport_seats);
         if (cabin && (cabin->destroyed || cabin->energy != cabin->max_energy)) out += " energy " + bits(cabin->energy) + " max " + bits(cabin->max_energy) + (cabin->destroyed ? " destroyed" : "");
         if (cabin && (cabin->smoking || cabin->smoke_level_s != 0)) out += std::string(cabin->smoking ? " smoking" : " not smoking") + " smoke level " + bits(cabin->smoke_level_s);
+        if (cabin && cabin->role) out += " vehicle role " + std::to_string(*cabin->role);
         if (const auto* commands = registry.try_get<Commands>(entity)) {
             out += " commands";
             for (const std::string& name : commands->names) out += " '" + name + "'";
@@ -4781,6 +4923,18 @@ std::string Session::capture() const {
             out += "  condition injured " + std::to_string(traits->injured) + " dead " + std::to_string(traits->dead) + " classified " + std::to_string(traits->classified) + " arrested " + std::to_string(traits->arrested) +
                    " life " + bits(traits->life) + " health " + bits(traits->health) + " drain " + bits(traits->drain) + " gain " + bits(traits->gain) + "\n";
         }
+        if (const auto* armed = registry.try_get<Armed>(entity)) {
+            out += "  armed reaction " + bits(armed->reaction_range) + " range " + bits(armed->shoot_range) + " spread " + bits(armed->spread) + " power " + bits(armed->shoot_power) +
+                   " frequency " + std::to_string(armed->shoot_frequency_ms) + " sight " + bits(armed->sight_angle) + " flee " + bits(armed->civils_flee_range) + " map behaviour " +
+                   std::to_string(armed->map_behaviour) + " behaviour " + std::to_string(armed->behaviour);
+            if (armed->never_resort) out += " never resorts";
+            if (armed->shoot_at_psychologist) out += " shoots psychologists";
+            if (armed->primary) out += " primary " + spawn_of(*armed->primary);
+            if (armed->aiming) out += " aiming";
+            if (armed->resort_until_ms >= 0) out += " resorts until " + std::to_string(armed->resort_until_ms);
+            out += "\n";
+        }
+
         if (const auto* fire = registry.try_get<Fire>(entity)) {
             for (const FireObject& object : fire->objects) write_fire(out, "  fire " + std::to_string(object.id), object);
         }
@@ -4845,6 +4999,10 @@ std::string Session::capture() const {
                 case Action::Type::check_connector: out += " check connector of " + spawn_of(action.object); break;
                 case Action::Type::pull: out += " pull " + spawn_of(action.object); break;
                 case Action::Type::stop_pull: out += " stop pulling"; break;
+                case Action::Type::shoot: out += " shoot " + spawn_of(action.object) + " next " + std::to_string(action.remaining_ms); break;
+                case Action::Type::aim: out += " aim"; break;
+                case Action::Type::end_aim: out += " end aim"; break;
+                case Action::Type::draw: out += action.flag ? " draw" : " put away"; break;
                 }
                 if (action.quiet) out += " quiet";
                 if (action.started) out += " started " + std::to_string(action.started_ms) + " from " + bits(action.from);
