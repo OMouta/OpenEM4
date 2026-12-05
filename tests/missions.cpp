@@ -295,30 +295,33 @@ TEST_CASE("Installed campaign missions run as far as the world answers their cal
         {"m04", "4", true, {}},
         // A list asked whether it holds police.
         {"m05", "5", true, "1.000 error mod:Scripts/Game/Mission/5.script:394:34: method 'GameObjectList::ContainsPoliceSquad()' is not registered"},
-        {"m06", "6", false, "0.000 error mod:Scripts/Game/Mission/6.script:262:47: method 'Person::SetShootFrequency(float)' is not registered"},
+        // Weather's fog colour by component.
+        {"m06", "6", false, "0.000 error mod:Scripts/Game/Mission/6.script:474:23: 'Weather::SetFogColor' takes (float, float, float), not (int, int)"},
         // A tanker's explosion is no fire child here.
         {"m07", "7", false, "0.000 error mod:Scripts/Game/Mission/7.script:180:49: the fire object is null in 'FireObject::SetActive'"},
-        // Sound: PlaySample3D called without its third argument.
-        {"m08", "8", true, "1.000 error mod:Scripts/Game/Mission/8.script:1065:26: 'Audio::PlaySample3D' takes (const char*, Vector, bool), not (char[36], Vector)"},
+        // A list asked whether it holds a squad.
+        {"m08", "8", true, "1.000 error mod:Scripts/Game/Mission/8.script:1014:29: method 'GameObjectList::ContainsSquad()' is not registered"},
         {"m09", "9", true, {}},
-        // Particle effects, objects' user data and actions, and the gangsters' AI.
+        // The gangsters' behaviour, objects' user data and actions, and whether a person is inside the map.
         {"m10", "10", true, "4.000 error mod:Scripts/Game/Mission/10.script:992:104: method 'Person::GetBehaviour()' is not registered"},
         {"m11", "11", false, "0.000 error mod:Scripts/Game/Mission/11.script:390:35: method 'GameObject::SetUserData(int)' is not registered"},
-        {"m12", "12", true, "1.700 error mod:Scripts/Game/Mission/12.script:564:40: method 'Person::IsResorting()' is not registered"},
+        {"m12", "12", true, {}},
         {"m13", "13", true, {}},
         {"m14", "14", true, "0.050 error mod:Scripts/Game/Mission/14.script:482:32: method 'GameObject::HasAnyAction()' is not registered"},
-        {"m15", "15", false, "0.000 error mod:Scripts/Game/Mission/15.script:212:46: 'BEHAVIOUR_GANGSTER_CIVILARMED' is not declared or registered"},
+        {"m15", "15", true, "1.000 error mod:Scripts/Game/Mission/15.script:571:51: method 'Person::IsInsideMap()' is not registered"},
         {"m16", "16", true, {}},
         // A list of persons by role.
         {"m17", "17", false, "0.000 error mod:Scripts/Game/Mission/17.script:328:29: 'PersonList' takes (const char*), not (int)"},
-        {"m18", "18", false, "0.000 error mod:Scripts/Game/Mission/18.script:332:41: method 'Person::SetShootAtPsychologist(bool)' is not registered"},
+        // An open house's doors.
+        {"m18", "18", false, "0.000 error mod:Scripts/Game/Mission/18.script:449:51: method 'OpenHouse::GetEntranceDoorID()' is not registered"},
+        // A person's gender, and an action that ignores energy.
         {"m19", "19", true, "9.000 error mod:Scripts/Game/Mission/19.script:828:28: method 'Person::GetGender()' is not registered"},
-        {"m20", "20", false, "0.000 error mod:Scripts/Game/Mission/20.script:407:50: method 'Person::SetNeverResort(bool)' is not registered"},
+        {"m20", "20", false, "0.000 error mod:Scripts/Game/Mission/20.script:372:30: method 'Person::PushIgnoreEnergy()' is not registered"},
         // The camera's position.
         {"tutorial", "tutorial", true, "0.600 error mod:Scripts/Game/Mission/tutorial.script:656:27: function 'Camera::Get()' is not declared or registered"},
         // The gangsters' symbols.
         {"d01", "d01", false, "0.000 error mod:Scripts/Game/Mission/d01.script:363:44: method 'Person::SetDisableGangsterSymbol(bool)' is not registered"},
-        {"d02", "d02", true, "60.000 error mod:Scripts/Game/Mission/d02.script:731:122: method 'Person::IsResorting()' is not registered"},
+        {"d02", "d02", true, {}},
         // A fire object's energy.
         {"d03", "d03", true, "1.300 error mod:Scripts/Game/Mission/d03.script:571:58: method 'FireObject::GetEnergy()' is not registered"},
     };

@@ -1998,6 +1998,54 @@ Still open:
 
 The T08 checkbox stays open.
 
+**Item 3, Windows: armed persons, so missions 6, 12, 18 and d02 run.** Gangsters set to attack now shoot at the squad, scripts order shots, aiming and drawn pistols, and persons shot at or near an attacker resort. Missions 6 and 18 now stop in `Start` at calls outside this work, and 12 and d02 run their minute. `src/game/gangster.*` holds the rules; the host calls are in `session.cpp` after `SetResistance`. The sources were Data's mission scripts, the gangster blocks of Data's and LA Mod's 42 maps, read by a throwaway copy of the map reader outside the repository, the editor's `TraitsEditor_Person.xml`, and the inventory's Appendix C. Revision `5f835eb`, Windows 11, MSVC 14.50.35717; not run on macOS. `ctest --preset native` passes, 253 of 280 cases with 27 skipped and 25,731 assertions; with both game variables set, 279 of 280 pass with 33,576 assertions, and the one skipped needs the right to make symbolic links. Test runs of other worktrees on the same machine write the same `%TEMP%` directories and fail these at random; the runs above set `TMP` and `TEMP` to a directory of their own.
+
+What the files show:
+
+- The person record's behaviour block for role 3, which item 3 (c) skipped, is 48 bytes: a byte, then as floats the reaction range, shoot range, spread and shoot power, the shoot frequency in milliseconds as a u32, the sight angle as a float, the Behaviour box as a u32 and the civils' flee range as a float, then 15 bytes. Its fields follow the traits dialog's gangster box, whose labels give the defaults: Reaction Range 20, Sight Angle 120, Shoot Range 15, Spread 45, Shoot Power 100, Shoot Frequency 1000, Civils flee Range 30. The dialog lists no items for its Behaviour radiogroup, and nothing ties the stored index to a `BEHAVIOUR_` name. d01 sets `SetShootRange(MG_SHOOTER_ACTION_RANGE / 50.f)` for a range of 500 map units, so ranges are in units of 50.
+- 49 persons hold the block: d01 22, m03 2, m05 5, m06 2, m10 1, m15 4, m18 6, LA Mod's lamod03 4 and lamod07 2, and LA's multiplayer map 1. The Behaviour index is 8 on 26, 1 on 8, 5 on 7, 3 on 6 and 4 on 2. The u32 after the flee range is 1 on 7 (d01's two `rebeltown`, m06's two `terrorist_group_sniper`, m18's `guard_entrance2` and lamod03's `m03_terrorist03` and `04`) and 0 on the rest; the next 8 bytes are 0 on all 49. 22 hold a rifle, 10 a pistol and 17 nothing.
+- Appendix C, Data/LA/BH/MT/SC: `SetBehaviour` 56/55/28/51/13, `SetRole` 33/40/20/19/3, `IsAiming` 6/21/28/21/21, `PushActionShoot` 24/9/10/15/8, `PushActionEquipWeapon` 5/11/23/9/10, `SetNeverResort` 27/2/–/16/–, `SetCivilsFleeRange` 17/5/–/–/–, `IsResorting` 15/–/–/–/–, `SetShootRange` 8/9/–/–/–, `SetShootPower` 6/9/–/–/–, `SetShootFrequency` 5/1/–/–/–, `SetPrimaryTarget` 6/7/4/3/4, `SetShootAtPsychologist` 6/–/–/–/–, `SetVehicleRole` 9/3/6/5/–, `SetAutoShoot` 9/–/–/1/–, `PushActionPrepareAim` 1/5/7/7/5 and `PushActionAimEnd` 1/4/6/6/4. `GetAimTargetID` (19 in Data), `GetBehaviour` and `SetSightAngle` are not reached by the four missions. Of the `BEHAVIOUR_` names, `ATTACKSQUAD` is used 47 times, `ATTACKSQUAD_SMART` 24, `CIVILARMED` and `CIVILUNARMED` 13 each and `FISTFIGHT` 11.
+- The four missions. Mission 6's `Start` makes its seven vans `VT_GANGSTER_GETAWAY` with auto shoot off and gives the 12 terrorists of its four groups `ROLE_GANGSTER`, `ATTACKSQUAD_SMART`, a rifle, the informant as primary target, shoot power 100 and range 10; later it sets some `CIVILARMED`, points its snipers at the safe house with `SetPrimaryTarget` and has them and its guards `PushActionShoot` at persons. Its `OnHit` starts the van attack when a sniper first hits a squad member and plays a hint when a terrorist group does. Mission 18's `Start` sets its guards' civils flee range to 0, `SetShootAtPsychologist` on three and turns `guard_entrance2` into a civilian; later it switches its guards between `CIVILUNARMED` and `ATTACKSQUAD` or `_SMART`, and its `OnHit` watches for its first guard being hit. Mission 12 asks `IsResorting` of its panic people before they jump, d02 of a dog's possible targets.
+
+What the world does now:
+
+- `read_e4m` returns the block as `E4mGangster`; the session gives each placed gangster an `Armed` with its values, and a person without one gets the dialog's defaults when a script first sets one.
+- `Person::SetShootFrequency`, `SetShootRange`, `SetShootPower`, `SetCivilsFleeRange`, `SetShootAtPsychologist`, `SetNeverResort`, `SetPrimaryTarget` and `SetRole` set what they name, traced. `SetBehaviour` takes the 25 `BEHAVIOUR_*` names, numbered by this host; the three attacking ones and `CIVILARMED` and `CIVILUNARMED` are kept, any other fails as not implemented. `SetPrimaryTarget` with an object that is not a person clears the target, traced.
+- After each tick's movement pass, a person whose behaviour attacks, holds a pistol or rifle, is idle and could shoot, opens fire on its primary target if that stands within its shoot range, else on the nearest member of the squad within it (with `ATTACKALL` also civilians), leaving psychologists out unless it shoots at them. A shoot action, from there or from `PushActionShoot`, fires its first shot at the next tick and one every shoot frequency until shooter or target can no longer take part, traced `shot`, `stop shooting`. Every shot hits and takes the shoot power, less the target's `INJUREREASON_SHOT` resistance, from its health. The mission's `OnHit` hears of each shot, shooter, target and where the target stood, after `OnCheckMoveCollision`; its answer is not read.
+- A person shot at resorts for 5 s unless it never resorts, and so does a civilian within an attacker's civils flee range; `IsResorting` answers it.
+- `PushActionPrepareAim` and `PushActionAimEnd` set and clear aiming for a rifleman, `IsAiming` answers it; `PushActionEquipWeapon(int, true)` gives a person holding nothing a pistol and `false` puts it away. `IsCurrentAction` names `EActionShoot` and `EActionPrepareAim`; `OnPreAction` gets the target's ID for a shot.
+- `Vehicle::SetVehicleRole` sets the type `GetVehicleType` answers, and `VT_GANGSTER_GETAWAY` is 28, outside the squad's types. `SetAutoShoot(false)` is traced, as nothing shoots from vehicles; `true` fails. `PushActionShoot` at an object that is not a person fails.
+- The capture writes each `Armed` on a line of its own, a vehicle's role, and the new actions; a failed callback undoes them. The tick's work runs in spawn order on the tick's thread, so frames, speed and workers change nothing.
+
+Missions, each run for 60 s with its map: 12 and d02 run the minute with no failed call (nothing there resorts, as they have no gangsters or shots); 6's `Start` passes its 76 gangster calls and stops at `Weather::SetFogColor(0, 115)`, a fog colour by component where the host registers three floats, which belongs to no system here and is left failing; 18's passes its 9 and stops at `OpenHouse::GetEntranceDoorID`, an open house's doors. `tests/missions.cpp` checks those four rows.
+
+Tests, authored (`tests/gangster.cpp`, a street with a gangster, two officers, a civilian, a psychologist, a sniper, an unarmed officer and a van): a gangster set to attack shoots the nearest officer at 1.1, 2.1 and 3.1 s for 400 each, `OnHit` each time, stops when it falls, and the civilian and the officer resort; the psychologist is attacked only after `SetShootAtPsychologist`; a scripted shot against resistance, a shooter holding nothing refused, a shot at the van failing; drawing, holstering and aiming; a failed callback that set behaviour, ranges, role, primary target and a vehicle role undone to the byte, and a getaway van's type; the same trace and capture with 0, 1 and 2 workers, at 60 frames a second and at 144 at speed 2.
+
+Digests, against a build of `0159aa5`, unframed on the default workers: of 26 scenarios recorded under T07 to T09 (17 with Data alone, 9 with LA Mod), 24 keep their digests, traces and capture sizes. Two changed, the same with `--workers 0`, `--frames 144 --workers 1` and `--frames irregular --speed 2 --workers 2`:
+
+| Scenario | Digest before | Digest | Capture bytes |
+|---|---|---|---:|
+| m03 arrest | `167e6af8068a81fe` | `b0efb4216222e6a7` | 332,139 |
+| m15 medical handoff | `1b6d910de9009615` | `324b77d8e3439325` | 334,031 |
+
+Why: m03's trace is unchanged; its capture gains the `armed` line of `dealer2`, 145 bytes, `dealer1` having left the map in the STW. m15's capture gains its four terrorists' `armed` lines, and its trace changes because `VT_GANGSTER_GETAWAY` is now registered: `OnTrigger` for `trigger_limousine`, which failed at 29.700, 29.750 and 173.400 on that undeclared name, now plays `HINT_M15_LIMOUSINE` at 29.700 and switches the trigger off, so the two later entries reach no callback. The rest of the trace is the same but for the counts of host calls; the captures were not compared line by line.
+
+Chosen without evidence, each marked in a code comment and named by probe 49, added to [inventory section 8](OpenEM4-Script-Inventory.md):
+
+- Every shot hits, whatever the spread and distance, and takes the shoot power less the shot resistance from health; the first shot at the next tick, then one each shoot frequency.
+- An attacker opens fire on whatever stands in its shoot range, ignoring the reaction range, sight angle and the map's behaviour index; the smart form attacks as the plain one; nearest target first, ties in spawn order.
+- Resorting for 5 s after a shot, or near an attacker; `OnHit`'s answer unread; a non-person primary target cleared; `VT_GANGSTER_GETAWAY` as 28; `BEHAVIOUR_*` numbered alphabetically.
+
+Still open:
+
+- The comparison with the original: probe 49.
+- The other behaviours (`FISTFIGHT`, `GUARDHOSTAGE`, `GUARDPASSAGE`, `THROWMOLOTOV`, `THROWSTONES`, the civilians', animals' and squad's), shooting at vehicles and from them, surrender and negotiation.
+- `GetAimTargetID`, `GetBehaviour`, `SetSightAngle` and `SetCivilsFleeing`, not registered; d01's `PushActionShoot(int, int)`.
+- Resorting from water cannon or fire, which mission 20 and mission 12's panic jump need; the map's behaviour index and the flag after the flee range.
+- Mission 6's `SetFogColor(int, int)`, and mission 18's open-house doors, then its `ApplyForce` on bodies 3 and 13.
+
+The T08 checkbox stays open.
+
 **Item 2, macOS: collision callbacks, and triggers' kinds, heights and switches.** The mission now hears of movers that halt behind one another and may let them through or end their moves, and triggers report only the movers their kinds select between their heights. The sources were Data's scripts and 28 maps, the editor's trigger dialog's boxes as item 2 listed them, and the throwaway map reader copy outside the repository, here printing each trigger's height, kinds and name and the placed persons and vehicles inside each outline. Revision `0ae22c5`, macOS ARM64, Apple Clang 21, the M5 Air; not run on Windows, and LA Mod not run. `ctest --preset native` passes, 197 of 214 cases with 17 skipped; with `OPENEM4_GAME_DATA` set, 206 of 214 pass and the 8 that need LA Mod skip.
 
 What the files show:
@@ -2222,7 +2270,7 @@ Chosen without evidence, each in a code comment:
 - Probe 41: where a fleeing person joins its path, at what speed, what happens to its actions, and a person without an escape path.
 - Here, not in the original: `OnAbortAction` for a move `ACTION_NEWLIST` replaces, and `OnPostAction` for an action `ACTION_REPLACEFIRST` replaces, are delivered at the next tick with the rest rather than inside the push (probes 9 and 14).
 
-**The campaign's other missions, headless, Windows.** Each mission of Data's `Specs/campaign.xml` now loads with its map and runs its constructor, its `Start` and then 60 simulated seconds of `Update` and `GetMissionState` with no orders, as far as the world answers its calls. Six run the whole minute with no failed call; eight more finish `Start` and stop later. A call that needs a system the world does not have still fails, and the table names the first. Sources: the installed scripts and maps, the prototypes they name, and the host API catalogue of inventory Appendix C. Revision `3e11522` with the working tree's changes, Windows 11, MSVC 19.52 x64; not run on macOS.
+**The campaign's other missions, headless, Windows.** Each mission of Data's `Specs/campaign.xml` now loads with its map and runs its constructor, its `Start` and then 60 simulated seconds of `Update` and `GetMissionState` with no orders, as far as the world answers its calls. Nine run the whole minute with no failed call; eight more finish `Start` and stop later. A call that needs a system the world does not have still fails, and the table names the first. Sources: the installed scripts and maps, the prototypes they name, and the host API catalogue of inventory Appendix C. Revision `3e11522` with the working tree's changes, Windows 11, MSVC 19.52 x64; not run on macOS.
 
 Each row: `openem4 --run mod:Maps/<map>.e4m --root game/Data --mission mod:Scripts/Game/Mission/<script>.script --for 60`.
 
@@ -2233,24 +2281,24 @@ Each row: `openem4 --run mod:Maps/<map>.e4m --root game/Data --mission mod:Scrip
 | 3 | `m03` | `3` | yes | yes | |
 | 4 | `m04` | `4` | yes | yes | |
 | 5 | `m05` | `5` | yes | no | At 1.000, `GameObjectList::ContainsPoliceSquad`: a list asked whether it holds police |
-| 6 | `m06` | `6` | no | no | `Person::SetShootFrequency`: the gangsters' AI |
+| 6 | `m06` | `6` | no | no | `Weather::SetFogColor(int, int)`: the fog's colour by component, where the host takes three floats |
 | 7 | `m07` | `7` | no | no | `FireObject::SetActive` on the null `GetFireChild("explosion")` of `tanker1`: its prototype's `Explosion` (an emitter and a wreck) is no fire child here, and what the original returns is not established |
-| 8 | `m08` | `8` | yes | no | At 1.000, `Audio::PlaySample3D` with two arguments, where the sound stream registers three |
+| 8 | `m08` | `8` | yes | no | At 1.000, `GameObjectList::ContainsSquad`: a list asked whether it holds a squad |
 | 9 | `m09` | `9` | yes | yes | Its own checks log `M09: Couldn't find window` and `Couldn't find broken window`: the map file holds neither name |
-| 10 | `m10` | `10` | yes | no | At 4.000, `Person::GetBehaviour`: the gangsters' AI. From 11.000 each callback that starts a particle effect also fails at the two-argument `Audio::PlaySample3D`, which undoes the start |
+| 10 | `m10` | `10` | yes | no | At 4.000, `Person::GetBehaviour`: the gangsters' AI |
 | 11 | `m11` | `11` | no | no | `GameObject::SetUserData(int)` on the terminal's objects: user data that vehicles' autotargeting skips (`SetIgnoreUserData`) |
-| 12 | `m12` | `12` | yes | no | At 1.700, `Person::IsResorting`: the gangsters' AI |
+| 12 | `m12` | `12` | yes | yes | |
 | 13 | `m13` | `13` | yes | yes | |
 | 14 | `m14` | `14` | yes | no | At 0.050, `GameObject::HasAnyAction()` on the swaying waggon `waggon_fall`: an object's actions |
-| 15 | `m15` | `15` | no | no | `BEHAVIOUR_GANGSTER_CIVILARMED`: the gangsters' AI |
+| 15 | `m15` | `15` | yes | no | At 1.000, `Person::IsInsideMap`: whether a person stands inside the map |
 | 16 | `m16` | `16` | yes | yes | Its own checks log `M16: Gapers in forest not found!` and `Camp trees for hint not found!`: the map file holds the name `GaperForest`, but no object the map reader gives has it |
 | 17 | `m17` | `17` | no | no | `PersonList(ROLE_SQUAD)`: persons listed by role, where the host takes only a name |
-| 18 | `m18` | `18` | no | no | `Person::SetShootAtPsychologist`: the gangsters' AI |
+| 18 | `m18` | `18` | no | no | `OpenHouse::GetEntranceDoorID`: an open house's doors |
 | 19 | `m19` | `19` | yes | no | At 9.000, `Person::GetGender`, which picks the cough's sample |
-| 20 | `m20` | `20` | no | no | `Person::SetNeverResort`: the gangsters' AI |
+| 20 | `m20` | `20` | no | no | `Person::PushIgnoreEnergy`: an action that makes a person ignore its energy |
 | Tutorial | `tutorial` | `tutorial` | yes | no | At 0.600, `Camera::Get`: the camera's position |
 | d01 | `d01` | `d01` | no | no | `Person::SetDisableGangsterSymbol(bool)`: the gangsters' symbols |
-| d02 | `d02` | `d02` | yes | no | At 60.000, `Person::IsResorting`: the gangsters' AI |
+| d02 | `d02` | `d02` | yes | yes | |
 | d03 | `d03` | `d03` | yes | no | At 1.300, `FireObject::GetEnergy`: a fire object's energy |
 
 Registered, 123 signatures; inventory section 9 lists them. In order of how many missions each unblocked:

@@ -437,7 +437,20 @@ void type_data(ByteReader& reader, E4mObject& object) {
             reader.ascii_string();
             reader.skip(10);
             break;
-        case 3: reader.skip(48); break;
+        case 3: {
+            E4mGangster& gangster = object.gangster.emplace();
+            reader.skip(1);
+            gangster.reaction_range = reader.f32();
+            gangster.shoot_range = reader.f32();
+            gangster.spread = reader.f32();
+            gangster.shoot_power = reader.f32();
+            gangster.shoot_frequency_ms = reader.u32();
+            gangster.sight_angle = reader.f32();
+            gangster.behaviour = reader.u32();
+            gangster.civils_flee_range = reader.f32();
+            reader.skip(15);
+            break;
+        }
         case 4: reader.skip(16); break;
         default:
             reader.back(4);

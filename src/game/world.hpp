@@ -143,7 +143,10 @@ struct Action {
     // hears of (path_events); on a loop or ping-pong path it runs until it is removed. nop never
     // ends: it holds its owner, and so its path, until another action replaces or removes it.
     // interrupt_anim plays an animation once and ends after its length (remaining_ms).
-    enum class Type : std::uint8_t { move, wait, execute, delete_owner, enter, leave, turn, equip, unequip, heal, lift, load, arrest, use, extinguish, cool, show_hide, put_in_base, pick_up, drop, unload, check_connector, pull, stop_pull, use_path, nop, interrupt_anim };
+    // shoot fires at its object until it cannot (gangster.hpp states the rules); aim, end_aim and
+    // draw end as they start: aim and end_aim start and end a rifleman's aiming, and draw draws a
+    // pistol, or with flag unset puts it away.
+    enum class Type : std::uint8_t { move, wait, execute, delete_owner, enter, leave, turn, equip, unequip, heal, lift, load, arrest, use, extinguish, cool, show_hide, put_in_base, pick_up, drop, unload, check_connector, pull, stop_pull, use_path, nop, interrupt_anim, shoot, aim, end_aim, draw };
     std::uint32_t id = 0;  // In push order, from 1.
     Type type = Type::wait;
     Vec3 target{};                 // A move's destination.
@@ -261,6 +264,9 @@ struct Cabin {
     // as the tutorial loads the transport aid with its crew. They are inside it as occupants are;
     // taking one in needs no door, distance or free seat (chosen without evidence, probe 50).
     std::vector<Entity> squad;
+    // The VT_ value a script gave it (Vehicle::SetVehicleRole), which GetVehicleType answers in
+    // place of its prototype's TaskType. Nothing else reads it.
+    std::optional<std::int32_t> role;
 };
 // A person inside a vehicle, as a passenger or a transport, or carried as its squad: not on the
 // map, standing where the vehicle stands, in no trigger, met by no mover, following no path.
@@ -326,6 +332,26 @@ struct Traits {
 inline constexpr const char* injure_reasons[]{"INJUREREASON_UNKNOWN", "INJUREREASON_FIRE", "INJUREREASON_ENERGY", "INJUREREASON_SHOT",
                                               "INJUREREASON_DROWN", "INJUREREASON_CONTAM_ATOM", "INJUREREASON_CONTAM_BIO", "INJUREREASON_CONTAM_CHEM"};
 inline constexpr std::int32_t injure_fire = 1;
+inline constexpr std::int32_t injure_shot = 3;
+// How a person shoots and reacts to armed persons (gangster.hpp states the rules): the traits
+// dialog's gangster box, as the map's gangster block holds it, or its defaults for any other
+// person, changed by scripts. Ranges are in the scripts' unit of 50 map units (range_unit).
+// Persons without one have the defaults.
+struct Armed {
+    float reaction_range = 20, shoot_range = 15, spread = 45, shoot_power = 100, sight_angle = 120, civils_flee_range = 30;
+    std::int32_t shoot_frequency_ms = 1000;
+    // The map's behaviour index, the box's Behaviour; which BEHAVIOUR_ each is is not established,
+    // so nothing reads it (probe 49). 0 for a person the map gives none.
+    std::uint32_t map_behaviour = 0;
+    // The BEHAVIOUR_ value a script set, an index into behaviour_names; -1 for none.
+    std::int32_t behaviour = -1;
+    bool never_resort = false, shoot_at_psychologist = false;
+    // Who it attacks first (SetPrimaryTarget), when that is a person.
+    std::optional<Entity> primary;
+    bool aiming = false;
+    // Resorting until then, -1 for not (resort states the rules).
+    std::int64_t resort_until_ms = -1;
+};
 // An object's flags as the map's traits or its prototype's Flags give them (Flags in
 // content::E4mObject). Only objects with some flag set have it.
 // The bit of the map's object flags that is OF_BLOCKED (T08 item 3 (c)).
@@ -565,6 +591,7 @@ struct Saved {
     bool hidden = false;
     std::optional<Faces> faces;
     std::optional<Traits> traits;
+    std::optional<Armed> armed;
     std::optional<Flags> flags;
     std::optional<Holding> holding;
     std::optional<Held> held;
@@ -648,6 +675,13 @@ struct World {
     // Movers that came to halt behind another this tick, mover then the other, in the movement
     // pass's order: the session asks the mission's OnCheckMoveCollision of each after the pass.
     std::vector<std::pair<Entity, Entity>> contacts;
+    // Shots that hit in this tick's movement pass, in the order fired: the session tells the
+    // mission's OnHit of each after the contacts.
+    struct Hit {
+        Entity shooter{}, target{};
+        Vec3 point{};
+    };
+    std::vector<Hit> hits;
     // What the player has selected, in the order selected (select states the rules).
     std::vector<Entity> selection;
     // Whether anything can be selected: Game::SetObjectsSelectable, which the tutorial turns off
