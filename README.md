@@ -14,7 +14,7 @@ OpenEM4 reads your Emergency 4 installation and runs it on a new engine. It ship
 
 ## Status
 
-You can't play a mission yet. OpenEM4 loads the game's maps, models, animations, lights and particles and draws them on Direct3D 12 and Metal. The game's scripts and the simulation run without a window for now.
+You can play mission 1 in a window, to its success or its failure. The rest of the campaign isn't playable yet. OpenEM4 loads the game's maps, models, animations, lights and particles and draws them on Direct3D 12 and Metal.
 
 ```mermaid
 flowchart LR
@@ -30,7 +30,7 @@ flowchart LR
     classDef done fill:#2da44e,stroke:#1a7f37,color:#fff
     classDef wip fill:#bf8700,stroke:#9a6700,color:#fff
     class files,draw done
-    class scripts,sim wip
+    class scripts,sim,hud,play,mods wip
 ```
 
 Green works today, amber is in progress, the rest hasn't started.
@@ -39,15 +39,18 @@ What works:
 
 - All 28 maps of the base game load and draw, with terrain, objects, animations, lights and particles.
 - Mods load on top of the base game. The Los Angeles Mod's freeplay map draws.
-- The script runtime parses the game's scripts and runs command scripts against a simulated world.
-- Persons and vehicles follow streets and paths, units can be called and sent home, and fires burn and spread.
-- Mission 1 runs without a window from its start to success or failure, with orders given from the command line.
+- The script runtime parses the game's scripts and runs its commands and missions against a simulated world.
+- Persons and vehicles follow streets and paths, units can be called and sent home, and fires burn and spread. Loose objects fall and collide, trains pull their waggons, and gangsters shoot.
+- Mission 1 plays in a window with the mouse. The HUD, its icons, fonts and English text come from the game's files, and you hear the game's music and voices.
+- Of the other 23 missions, 8 run their first minute without reaching an engine function OpenEM4 lacks.
+- On Windows, OpenEM4 finds the game in your Steam library and lists its mods as profiles.
 
 What doesn't yet:
 
-- Other missions stop when they reach an engine function OpenEM4 hasn't implemented.
-- Mission 1's church doesn't collapse: falling debris needs rigid-body physics, which the simulation doesn't have yet.
-- No HUD, mouse commands, audio or saves.
+- Only mission 1 has been played to its end. 15 missions stop in their first minute at an engine function OpenEM4 hasn't implemented.
+- In mission 1 the falling debris lands on the scaffolding. In the original it hits a barrel and starts a fire.
+- The HUD has no map or objectives window, and no keyboard shortcuts.
+- No menus, freeplay or saves.
 - No installer or packaged builds. You build from source.
 
 ## Running it
@@ -101,6 +104,14 @@ A single vehicle or object:
 ```sh
 openem4 --prototype mod:Prototypes/Vehicles/Ambulance/itw.e4p --root "<game>/Data"
 ```
+
+### Play mission 1
+
+```sh
+openem4 --play mod:Maps/m01.e4m --mission mod:Scripts/Game/Mission/1.script --root "<game>/Data"
+```
+
+Left click selects a person or vehicle, and a left drag selects several. Right click on the ground sends the selection there. For any other order, click its icon and then the target. Units are called the same way from the list on the left. Middle drag orbits, right drag slides the view, the wheel zooms and WASD moves.
 
 ### Run the simulation
 
