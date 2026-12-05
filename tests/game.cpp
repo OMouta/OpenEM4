@@ -28,6 +28,7 @@
 #include <string_view>
 #include <thread>
 #include <tuple>
+#include <variant>
 #include <vector>
 
 namespace {
@@ -8027,6 +8028,467 @@ TEST_CASE("A person flees along its escape path, kept at the end of one a script
     issue_now(session, "Lost", "runner", 0, 0);
     CHECK(with_word(world.trace, "no path is named 'Nowhere'").size() == 1);
 }
+
+namespace {
+// Written for these tests: a train drawing waggons along paths, an action that holds its owner, an
+// animation played once, a vehicle's squad, a particle effect started and stopped, an object on a
+// path and an open house's doors. Each Badly command does what the one before it does and then
+// fails.
+constexpr std::string_view rail_orders = R"(
+bool gEnded;
+bool gSwitching;
+int gDoor;
+object Couple : CommandScript { Couple() { SetValidTargets(ACTOR_VEHICLE | ACTOR_OBJECT); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Vehicle v(Caller); GameObject w(Target); v.AddTrainWaggon(&w); } };
+object CoupleBadly : CommandScript { CoupleBadly() { SetValidTargets(ACTOR_VEHICLE | ACTOR_OBJECT); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Vehicle v(Caller); GameObject w(Target); v.AddTrainWaggon(&w); Caller->PushActionFly(ACTION_APPEND); } };
+object Ride : CommandScript { Ride() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionUsePath(ACTION_NEWLIST, "Rails", 0.f); } };
+object RideBadly : CommandScript { RideBadly() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionUsePath(ACTION_NEWLIST, "Nowhere", 0.f); } };
+object Hold : CommandScript { Hold() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionNOP(ACTION_NEWLIST); } };
+object Free : CommandScript { Free() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionWait(ACTION_REPLACEFIRST, 1.f); } };
+object Cough : CommandScript { Cough() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionInterruptAnim(ACTION_INSERT, "cough"); } };
+object Yodel : CommandScript { Yodel() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionInterruptAnim(ACTION_INSERT, "yodel"); } };
+object AskAnim : CommandScript { AskAnim() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { gSwitching = Caller->IsCurrentAction("EActionSwitchAnim"); } };
+object Board : CommandScript { Board() { SetValidTargets(ACTOR_VEHICLE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Vehicle v(Target); Person p(Caller); v.AddSquad(&p); } };
+object BoardBadly : CommandScript { BoardBadly() { SetValidTargets(ACTOR_VEHICLE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Vehicle v(Target); Person p(Caller); v.AddSquad(&p); Caller->PushActionFly(ACTION_APPEND); } };
+object Alight : CommandScript { Alight() { SetValidTargets(ACTOR_VEHICLE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Vehicle v(Target); Person p(Caller); v.RemovePassenger(&p); } };
+object Scrap : CommandScript { Scrap() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionDeleteOwner(ACTION_NEWLIST); } };
+object Spark : CommandScript { Spark() { SetValidTargets(ACTOR_OBJECT); } void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject o(Target); o.StartParticleEffect(); } };
+object SparkBadly : CommandScript { SparkBadly() { SetValidTargets(ACTOR_OBJECT); } void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject o(Target); o.StartParticleEffect(); Caller->PushActionFly(ACTION_APPEND); } };
+object Quench : CommandScript { Quench() { SetValidTargets(ACTOR_OBJECT); } void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject o(Target); o.StopParticleEffect(); } };
+object AskSpark : CommandScript { AskSpark() { SetValidTargets(ACTOR_OBJECT); } void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject o(Target); gEnded = o.HasParticleEffectEnded(); } };
+object Drift : CommandScript { Drift() { SetValidTargets(ACTOR_OBJECT); } void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject o(Target); o.SetObjectPath("Drift"); } };
+object Open : CommandScript { Open() { SetValidTargets(ACTOR_OPEN_HOUSE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { OpenHouse h(Target); gDoor = h.GetChildID(1); h.OpenDoor(gDoor); } };
+object OpenBadly : CommandScript { OpenBadly() { SetValidTargets(ACTOR_OPEN_HOUSE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { OpenHouse h(Target); h.OpenDoor(h.GetChildID(0)); Caller->PushActionFly(ACTION_APPEND); } };
+object Shut : CommandScript { Shut() { SetValidTargets(ACTOR_OPEN_HOUSE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { OpenHouse h(Target); h.CloseDoor(h.GetChildID(1)); } };
+object Knock : CommandScript { Knock() { SetValidTargets(ACTOR_OPEN_HOUSE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { OpenHouse h(Target); h.OpenDoor(11); } };
+object Third : CommandScript { Third() { SetValidTargets(ACTOR_OPEN_HOUSE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { OpenHouse h(Target); gDoor = h.GetChildID(2); } };
+)";
+
+constexpr const char* rail_commands[]{"Couple", "CoupleBadly", "Ride", "RideBadly", "Hold", "Free", "Cough", "Yodel", "AskAnim", "Board", "BoardBadly", "Alight", "Scrap",
+                                      "Spark", "SparkBadly", "Quench", "AskSpark", "Drift", "Open", "OpenBadly", "Shut", "Knock", "Third"};
+
+// As mission 5's: at the end of Rails the train goes on along Spur and stays where Rails ends
+// until then; the end of any other path is left to the path.
+constexpr std::string_view rail_mission = R"(
+const char NAME_RAILS[] = "Rails";
+int gEnds;
+object Rails : MissionScript
+{
+	Rails() { gEnds = 0; }
+	PathFinishedAction OnPathFinished(const char *Path, GameObject *Obj)
+	{
+		gEnds = gEnds + 1;
+		switch (Path)
+		{
+			case NAME_RAILS:
+				Obj->PushActionUsePath(ACTION_APPEND, "Spur", 0.f);
+				return PATH_STOP;
+		}
+		return PATH_DEFAULT;
+	}
+};
+)";
+
+// An E4P element: its children, then its integer and text attributes, as fire_file writes them.
+struct Element {
+    std::string name;
+    std::vector<Element> children;
+    std::vector<std::pair<std::string, std::variant<std::int32_t, std::string>>> attributes;
+};
+std::string element_file(std::string_view logical, const Element& root) {
+    std::string out;
+    const auto u32 = [&](std::uint32_t value) {
+        for (int i = 0; i < 4; ++i) out.push_back(static_cast<char>(value >> (8 * i)));
+    };
+    const auto text = [&](std::string_view value) {
+        u32(static_cast<std::uint32_t>(value.size()));
+        for (const char c : value) out += {c, '\0'};
+    };
+    const std::function<void(const Element&)> write = [&](const Element& element) {
+        u32(1);
+        text(element.name);
+        u32(static_cast<std::uint32_t>(element.children.size()));
+        for (const Element& child : element.children) write(child);
+        u32(static_cast<std::uint32_t>(element.attributes.size()));
+        for (const auto& [name, value] : element.attributes) {
+            text(name);
+            if (const auto* number = std::get_if<std::int32_t>(&value)) {
+                u32(1);
+                u32(static_cast<std::uint32_t>(*number));
+            } else {
+                u32(4);
+                text(std::get<std::string>(value));
+            }
+        }
+    };
+    text(logical);
+    u32(1);
+    write(root);
+    return out;
+}
+
+// A .vmo file of one bone and the animations given with their frames' times.
+std::string animation_file(const std::vector<std::pair<std::string, std::vector<std::uint32_t>>>& animations) {
+    std::string out;
+    const auto u16 = [&](std::uint16_t value) {
+        for (int i = 0; i < 2; ++i) out.push_back(static_cast<char>(value >> (8 * i)));
+    };
+    const auto u32 = [&](std::uint32_t value) {
+        for (int i = 0; i < 4; ++i) out.push_back(static_cast<char>(value >> (8 * i)));
+    };
+    std::uint32_t frames = 0;
+    for (const auto& animation : animations) frames += static_cast<std::uint32_t>(animation.second.size());
+    out += "VMOT";
+    u16(0x143);
+    u16(static_cast<std::uint16_t>(animations.size()));
+    u32(frames);
+    u32(1);
+    for (const auto& [name, times] : animations) {
+        out += name;
+        out.append(18, '\0');
+        u16(static_cast<std::uint16_t>(times.size()));
+        u16(1);
+        out.append(24 * times.size(), '\0');
+        for (const std::uint32_t time : times) u32(time);
+        out.append(24 * times.size(), '\0');
+        out += "root";
+        out.push_back('\0');
+        for (std::size_t frame = 0; frame < times.size(); ++frame) {
+            for (const float value : {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f}) u32(std::bit_cast<std::uint32_t>(value));
+        }
+    }
+    return out;
+}
+
+// Two layers: a burst of three particles from 0.5 s at two a second, each living 1 to 2 s, and a
+// continuous one whose particles live 1.5 to 2.5 s.
+constexpr std::string_view spark_effect = R"(<?xml version="1.0" ?>
+<effect version="0.1">
+    <layer>
+        <birthrate value="2" />
+        <radius x="0" y="0" z="0" />
+        <speed start="4" end="2" variation="0" />
+        <direction x="0" y="0" z="1" vx="0" vy="0" vz="0" />
+        <gravity x="0" y="0" z="-10" />
+        <size start="3" startvariation="0" end="5" endvariation="0" />
+        <lifetime time="1.5" variation="0.5" />
+        <startcolor r="255" g="128" b="0" a="255" />
+        <endcolor r="255" g="0" b="0" a="0" />
+        <maxparticles count="3" />
+        <blending mode="0" />
+        <TexName TexName="mod:Emitters/spark.dds" />
+        <Type Type="0" />
+        <Enabled Enabled="1" />
+        <delay time="0.5" />
+        <center x="0" y="0" z="0" />
+    </layer>
+    <layer>
+        <birthrate value="10" />
+        <radius x="0" y="0" z="0" />
+        <speed start="4" end="2" variation="0" />
+        <direction x="0" y="0" z="1" vx="0" vy="0" vz="0" />
+        <gravity x="0" y="0" z="0" />
+        <size start="3" startvariation="0" end="5" endvariation="0" />
+        <lifetime time="2" variation="-0.5" />
+        <startcolor r="255" g="128" b="0" a="255" />
+        <endcolor r="255" g="0" b="0" a="0" />
+        <maxparticles count="20" />
+        <blending mode="0" />
+        <TexName TexName="mod:Emitters/spark.dds" />
+        <Type Type="1" />
+        <Enabled Enabled="1" />
+        <delay time="0" />
+        <center x="0" y="0" z="0" />
+    </layer>
+</effect>
+)";
+
+// The units root with the scripts above, a particle effect object, an open house whose prototype
+// lists two beds and then the doors 21 and 22, and the persons' animations with a cough of 0.6 s.
+void prepare_rails(const Root& root) {
+    prepare_units(root);
+    root.write("Game/Command/rails.script", rail_orders);
+    root.write("Game/Mission/rails.script", rail_mission);
+    put(root, "Prototypes/spark.e4p", element_file("mod:Prototypes/spark.e4p", {"Prototype", {}, {{"ModelName", std::string("spark")}, {"isparticle", 1}}}));
+    put(root, "Emitters/spark.xml", spark_effect);
+    const Element beds{"Children", {{"Child", {}, {{"ID", 11}}}, {"Child", {}, {{"ID", 12}}}}, {}};
+    const Element doors{"Doors", {{"Child", {}, {{"ID", 21}}}, {"Child", {}, {{"ID", 22}}}}, {}};
+    put(root, "Prototypes/tent.e4p", element_file("mod:Prototypes/tent.e4p", {"Prototype", {beds, doors}, {}}));
+    put(root, "Models/Persons/adult_anim.vmo", animation_file({{"BindPose", {1}}, {"Cough", {300, 300, 1}}}));
+}
+
+// A train at the start of Rails, which runs 2,000 units east at 4 path units a second and keeps
+// what reaches its end, with a waggon 300 units behind it and a second turned the other way 300
+// units behind that; Spur, which runs 1,000 units north from Rails' end and deletes what reaches
+// its end; a crate at the start of Drift, which runs east through a bystander; a person walking
+// Walkway; a person who coughs; a vehicle with a person beside it; a particle effect and an open
+// house. IDs from 801.
+content::E4mMap rail_yard() {
+    content::E4mMap map = fire_yard({{8, "train", "van", 0},
+                                     {8, "waggon", "van", -300},
+                                     {8, "tender", "van", -600},
+                                     {2, "crate", "crate", 0, -1000},
+                                     {16, "blocker", "bystander", 500, -1000},
+                                     {16, "holder", "bystander", 0, 1000},
+                                     {16, "cougher", "bystander", -1000, 1000},
+                                     {8, "carrier", "van", -1000, 2000},
+                                     {16, "crew", "bystander", -1000, 2200},
+                                     {2, "spark", "spark", 1000, 2000},
+                                     {8192, "tent", "tent", 0, 3000}});
+    for (content::E4mObject& object : map.objects) object.commands.assign(std::begin(rail_commands), std::end(rail_commands));
+    map.objects[2].rotation = {-1, 0, 0, 0, -1, 0, 0, 0, 1};
+    map.objects[5].path = "Walkway";
+    const auto path = [](std::string name, std::vector<std::array<float, 3>> points, float speed, bool deletes) {
+        content::E4mPath made{};
+        made.name = std::move(name);
+        made.mode = content::PathMode::forward;
+        made.points = std::move(points);
+        made.lane_offsets = {0};
+        made.speed = speed;
+        made.delete_at_end = deletes;
+        return made;
+    };
+    map.paths = {path("Rails", {{0, 0, -782}, {2000, 0, -782}}, 4, false), path("Spur", {{2000, 0, -782}, {2000, 1000, -782}}, 4, true),
+                 path("Drift", {{0, -1000, -782}, {1000, -1000, -782}}, 2, false), path("Walkway", {{0, 1000, -782}, {2000, 1000, -782}}, 2, false)};
+    return map;
+}
+
+// The capture's line for an object, without its actions.
+std::string entity_line(const std::string& capture, std::string_view name) {
+    const std::size_t at = capture.find(" '" + std::string(name) + "' 'mod:");
+    if (at == std::string::npos) return {};
+    const std::size_t start = capture.rfind('\n', at) + 1;
+    return capture.substr(start, capture.find('\n', at) - start);
+}
+}
+
+// None of these rules is observed in the original (probe 50); the tests pin what world.hpp and
+// session.cpp state.
+TEST_CASE("A train draws its waggons along a path at their gaps, the mission keeps it at one path's end and sends it along another that deletes it with them, and a failed callback undoes a coupling") {
+    const Root root("openem4-game-rails");
+    prepare_rails(root);
+    game::Session session({root.path}, rail_yard(), "yard");
+    session.load_commands();
+    session.load_mission("mod:Scripts/Game/Mission/rails.script");
+    const game::World& world = session.world();
+    const std::string before = session.capture();
+    issue_now(session, "CoupleBadly", "train", "waggon");
+    CHECK(with_word(world.trace, "couple #802 'waggon' to #801 'train'").size() == 1);
+    CHECK(session.capture() == before);
+    issue_now(session, "Couple", "train", "waggon");
+    issue_now(session, "Couple", "train", "tender");
+    CHECK(with_word(world.trace, "couple ") == std::vector<std::string>{"0.000 couple #802 'waggon' to #801 'train' behind #801 'train' at 300.00 units",
+                                                                        "0.000 couple #802 'waggon' to #801 'train' behind #801 'train' at 300.00 units",
+                                                                        "0.000 couple #803 'tender' to #801 'train' behind #802 'waggon' at 300.00 units, facing away"});
+    issue_now(session, "Couple", "train", "waggon");
+    CHECK(with_word(world.trace, "#802 'waggon' is coupled to #801 'train' already").size() == 1);
+    issue_now(session, "Couple", "waggon", "crate");
+    CHECK(with_word(world.trace, "#802 'waggon' is a waggon of #801 'train'").size() == 1);
+    std::string capture = session.capture();
+    CHECK(entity_line(capture, "train").find(" draws 2 gap " + bits_of(300) + " draws 3 gap " + bits_of(300) + " reversed commands") != std::string::npos);
+    CHECK(entity_line(capture, "waggon").find(" waggon of 1 commands") != std::string::npos);
+    issue_now(session, "RideBadly", "train", 0, 0);
+    CHECK(with_word(world.trace, "no path is named 'Nowhere'").size() == 1);
+    const std::size_t start = world.trace.size();
+    session.issue("Ride", "train", 0, 0, 1000);
+    session.run_until(6000);
+    // 4 path units of 50 units a second.
+    CHECK(position(session, "train")[0] == 1000);
+    CHECK(position(session, "waggon")[0] == 700);
+    CHECK(position(session, "tender")[0] == 400);
+    capture = session.capture();
+    CHECK(entity_line(capture, "waggon").find(" facing 3f800000 80000000 ") != std::string::npos);
+    CHECK(entity_line(capture, "tender").find(" facing bf800000 00000000 ") != std::string::npos);
+    CHECK(capture.find("action 1 use path 'Rails' speed 00000000 forward next 1 started 1000") != std::string::npos);
+    session.run_until(20000);
+    std::vector<std::string> lines;
+    for (const std::string& line : lines_from(world, start)) {
+        if (line.find("OnPathFinished") != std::string::npos || line.find("path end") != std::string::npos || line.find("use path") != std::string::npos ||
+            line.find("delete") != std::string::npos || line.find("uncouple") != std::string::npos)
+            lines.push_back(line);
+    }
+    CHECK(lines == std::vector<std::string>{
+                       "1.000 push #801 'train' action 1 use path 'Rails' speed 0.00 newlist queue [1]",
+                       "1.000 start #801 'train' action 1 use path 'Rails' speed 0.00",
+                       "11.000 finish #801 'train' action 1 use path",
+                       "11.000 enter Rails::OnPathFinished('Rails', #801 'train') [load 4]",
+                       "11.000 push #801 'train' action 2 use path 'Spur' speed 0.00 append queue [2]",
+                       "11.000 return Rails::OnPathFinished = 3",
+                       "11.000 start #801 'train' action 2 use path 'Spur' speed 0.00",
+                       "11.000 path end #801 'train' 'Rails': stops (PATH_STOP)",
+                       "16.000 finish #801 'train' action 2 use path",
+                       "16.000 enter Rails::OnPathFinished('Spur', #801 'train') [load 4]",
+                       "16.000 return Rails::OnPathFinished = 0",
+                       "16.000 path end #801 'train' 'Spur'",
+                       "16.000 delete #801 'train'",
+                       "16.000 delete #802 'waggon'",
+                       "16.000 uncouple #802 'waggon' from #801 'train': deleted",
+                       "16.000 delete #803 'tender'",
+                       "16.000 uncouple #803 'tender' from #801 'train': deleted",
+                       "20.000 path end #806 'holder' 'Walkway': stops",
+                   });
+    CHECK(global(session.capture(), "gEnds") == "gEnds = int 2");
+}
+
+TEST_CASE("An action that does nothing holds a person off its path until another replaces it, and an animation played once is EActionSwitchAnim for its frames' time") {
+    const Root root("openem4-game-hold");
+    prepare_rails(root);
+    game::Session session({root.path}, rail_yard(), "yard");
+    session.load_commands();
+    const game::World& world = session.world();
+    session.issue("Hold", "holder", 0, 0, 1000);
+    session.run_until(3000);
+    // Walkway's 2 path units are 100 units a second.
+    CHECK(position(session, "holder")[0] == 100);
+    CHECK(session.capture().find("action 1 nothing started 1000") != std::string::npos);
+    session.issue("Free", "holder", 0, 0, 3000);
+    session.run_until(5000);
+    CHECK(with_word(world.trace, "#806 'holder' action ") == std::vector<std::string>{"1.000 push #806 'holder' action 1 nothing newlist queue [1]",
+                                                                                     "1.000 start #806 'holder' action 1 nothing",
+                                                                                     "3.000 push #806 'holder' action 2 wait 1.000 s replacefirst queue [2]",
+                                                                                     "3.000 finish #806 'holder' action 1 nop: replaced",
+                                                                                     "4.000 finish #806 'holder' action 2 wait"});
+    CHECK(position(session, "holder")[0] == 200);
+
+    session.issue("Cough", "cougher", 0, 0, 6000);
+    session.issue("AskAnim", "cougher", 0, 0, 6550);
+    session.run_until(6550);
+    CHECK(global(session.capture(), "gSwitching") == "gSwitching = true");
+    session.issue("AskAnim", "cougher", 0, 0, 6650);
+    session.run_until(6650);
+    CHECK(global(session.capture(), "gSwitching") == "gSwitching = false");
+    // Two frames of 0.3 s and the last of 1 ms, the name compared without case.
+    CHECK(with_word(world.trace, "#807 'cougher' action ") == std::vector<std::string>{"6.000 push #807 'cougher' action 3 play 'cough' for 0.601 s insert queue [3]",
+                                                                                      "6.000 start #807 'cougher' action 3 play 'cough' for 0.601 s",
+                                                                                      "6.650 finish #807 'cougher' action 3 interrupt anim"});
+    const std::string before = session.capture();
+    issue_now(session, "Yodel", "cougher", 0, 0);
+    CHECK(with_word(world.trace, "#807 'cougher' has no animation 'yodel'").size() == 1);
+    CHECK(session.capture() == before);
+}
+
+TEST_CASE("A vehicle carries a person as its squad outside its seats, takes it along and deletes it with itself, and a failed callback undoes the boarding") {
+    const Root root("openem4-game-squad");
+    prepare_rails(root);
+    game::Session session({root.path}, rail_yard(), "yard");
+    session.load_commands();
+    const game::World& world = session.world();
+    const std::string before = session.capture();
+    issue_now(session, "BoardBadly", "crew", "carrier");
+    CHECK(session.capture() == before);
+    issue_now(session, "Board", "crew", "carrier");
+    CHECK(with_word(world.trace, "(AddSquad)") == std::vector<std::string>{"0.000 enter #809 'crew' into #808 'carrier' (AddSquad): squad 1",
+                                                                           "0.000 enter #809 'crew' into #808 'carrier' (AddSquad): squad 1"});
+    std::string capture = session.capture();
+    CHECK(entity_line(capture, "crew").find(" inside 8 squad commands") != std::string::npos);
+    CHECK(capture.find("  occupants passengers transports squad 9\n") != std::string::npos);
+    issue_now(session, "Board", "crew", "carrier");
+    CHECK(with_word(world.trace, "#809 'crew' is inside #808 'carrier' already").size() == 1);
+    issue_now(session, "Alight", "crew", "carrier");
+    CHECK(with_word(world.trace, "#809 'crew' is not a passenger of #808 'carrier'").size() == 1);
+    session.move("carrier", -1000, 0, 1000);
+    session.run_until(1000);
+    CHECK(position(session, "crew") == position(session, "carrier"));
+    issue_now(session, "Scrap", "carrier", 0, 0);
+    CHECK(with_word(world.trace, "delete #809 'crew'").size() == 1);
+}
+
+TEST_CASE("A particle effect has ended once its last particle has lived, which a running continuous layer never lets happen, and a failed callback undoes a start") {
+    const Root root("openem4-game-spark");
+    prepare_rails(root);
+    game::Session session({root.path}, rail_yard(), "yard");
+    session.load_commands();
+    const game::World& world = session.world();
+    const auto ended = [&](std::int64_t at) {
+        session.issue("AskSpark", "crew", "spark", at);
+        session.run_until(at);
+        return global(session.capture(), "gEnded") == "gEnded = true";
+    };
+    // Emitting since the map loaded.
+    CHECK_FALSE(ended(0));
+    const std::string before = session.capture();
+    issue_now(session, "SparkBadly", "crew", "spark");
+    CHECK(session.capture() == before);
+    session.issue("Spark", "crew", "spark", 1000);
+    session.issue("Quench", "crew", "spark", 5000);
+    CHECK_FALSE(ended(4000));
+    session.run_until(5000);
+    CHECK(entity_line(session.capture(), "spark").find(" effect from 1000 to 5000 commands") != std::string::npos);
+    // The continuous layer's last particle, born at the stop, lives up to 2.5 s; the burst's last,
+    // born at 2.5 s, up to 2 s.
+    CHECK_FALSE(ended(7450));
+    CHECK(ended(7500));
+    session.issue("Spark", "crew", "spark", 8000);
+    session.issue("Quench", "crew", "spark", 8100);
+    CHECK_FALSE(ended(10550));
+    // The burst stopped before its first particle at 8.5 s; the continuous layer's last lives to 10.6 s.
+    CHECK(ended(10600));
+    CHECK(with_word(world.trace, "effect #810 'spark'") == std::vector<std::string>{"0.000 effect #810 'spark' starts", "1.000 effect #810 'spark' starts", "5.000 effect #810 'spark' stops",
+                                                                                     "8.000 effect #810 'spark' starts", "8.100 effect #810 'spark' stops"});
+    issue_now(session, "Spark", "crew", "crate");
+    CHECK(with_word(world.trace, "present GameObject::StartParticleEffect() on #804 'crate'").size() == 1);
+    issue_now(session, "AskSpark", "crew", "crate");
+    CHECK(with_word(world.trace, "#804 'crate' is no particle effect").size() == 1);
+}
+
+TEST_CASE("An object set on a path goes through a person in its way, and an open house's doors are the children its prototype lists under Doors, opened and closed by ID") {
+    const Root root("openem4-game-doors");
+    prepare_rails(root);
+    game::Session session({root.path}, rail_yard(), "yard");
+    session.load_commands();
+    const game::World& world = session.world();
+    session.issue("Drift", "crew", "crate", 1000);
+    session.run_until(12000);
+    CHECK(with_word(world.trace, "#804 'crate' ") == std::vector<std::string>{"1.000 #804 'crate' follows 'Drift'", "11.000 path end #804 'crate' 'Drift': stops"});
+    CHECK(position(session, "crate") == game::Vec3{1000, -1000, -782});
+
+    const std::string before = session.capture();
+    issue_now(session, "OpenBadly", "crew", "tent");
+    CHECK(with_word(world.trace, "door 21 of #811 'tent' opens").size() == 1);
+    CHECK(session.capture() == before);
+    issue_now(session, "Open", "crew", "tent");
+    CHECK(global(session.capture(), "gDoor") == "gDoor = int 22");
+    CHECK(entity_line(session.capture(), "tent").find(" door 22 open commands") != std::string::npos);
+    issue_now(session, "Open", "crew", "tent");
+    issue_now(session, "Shut", "crew", "tent");
+    issue_now(session, "Shut", "crew", "tent");
+    CHECK(with_word(world.trace, "door 22 of") == std::vector<std::string>{"12.000 door 22 of #811 'tent' opens", "12.000 door 22 of #811 'tent' closes"});
+    CHECK(entity_line(session.capture(), "tent").find(" door ") == std::string::npos);
+    issue_now(session, "Knock", "crew", "tent");
+    CHECK(with_word(world.trace, "11 is no door of #811 'tent'").size() == 1);
+    issue_now(session, "Third", "crew", "tent");
+    CHECK(with_word(world.trace, "door 2 of #811 'tent', which has 2").size() == 1);
+}
+
+TEST_CASE("Trains, held and animated persons, a squad, particle effects and doors give the same trace and captures serially and on any number of workers, at any frame rate") {
+    const Root root("openem4-game-rails-workers");
+    prepare_rails(root);
+    everywhere([&](jobs::Scheduler* jobs, const Drive& drive) {
+        game::Session session({root.path}, rail_yard(), "yard", jobs);
+        session.load_commands();
+        session.load_mission("mod:Scripts/Game/Mission/rails.script");
+        session.issue("Couple", "train", "waggon", 500);
+        session.issue("Couple", "train", "tender", 500);
+        session.issue("Ride", "train", 0, 0, 1000);
+        session.issue("Hold", "holder", 0, 0, 1000);
+        session.issue("Free", "holder", 0, 0, 3000);
+        session.issue("Cough", "cougher", 0, 0, 2000);
+        session.issue("Board", "crew", "carrier", 1000);
+        session.move("carrier", 0, 2000, 1500);
+        session.issue("Spark", "cougher", "spark", 1000);
+        session.issue("Quench", "cougher", "spark", 4000);
+        session.issue("AskSpark", "cougher", "spark", 6000);
+        session.issue("Drift", "cougher", "crate", 1000);
+        session.issue("Open", "cougher", "tent", 2000);
+        std::vector<std::string> record;
+        drive.to(session, 8000);
+        record.push_back(session.capture());
+        drive.to(session, 18000);
+        record.push_back(session.capture());
+        record.insert(record.end(), session.world().trace.begin(), session.world().trace.end());
+        return record;
+    });
+}
+
 
 TEST_CASE("Scripts find objects by map ID and name, ask whether they are idle, list persons by name and by kind and vehicles by type, and ask for a free vehicle") {
     const Root root("openem4-game-finding");

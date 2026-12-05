@@ -2232,26 +2232,26 @@ Each row: `openem4 --run mod:Maps/<map>.e4m --root game/Data --mission mod:Scrip
 | 2 | `m02` | `2` | yes | yes | |
 | 3 | `m03` | `3` | yes | yes | |
 | 4 | `m04` | `4` | yes | yes | |
-| 5 | `m05` | `5` | no | no | `Vehicle::PushActionUsePath`: trains driving paths with their waggons |
+| 5 | `m05` | `5` | yes | no | At 1.000, `GameObjectList::ContainsPoliceSquad`: a list asked whether it holds police |
 | 6 | `m06` | `6` | no | no | `Person::SetShootFrequency`: the gangsters' AI |
 | 7 | `m07` | `7` | no | no | `FireObject::SetActive` on the null `GetFireChild("explosion")` of `tanker1`: its prototype's `Explosion` (an emitter and a wreck) is no fire child here, and what the original returns is not established |
 | 8 | `m08` | `8` | yes | no | At 1.000, `Audio::PlaySample3D` with two arguments, where the sound stream registers three |
 | 9 | `m09` | `9` | yes | yes | Its own checks log `M09: Couldn't find window` and `Couldn't find broken window`: the map file holds neither name |
-| 10 | `m10` | `10` | yes | no | At 2.000, `GameObject::HasParticleEffectEnded`: particle effects |
+| 10 | `m10` | `10` | yes | no | At 4.000, `Person::GetBehaviour`: the gangsters' AI. From 11.000 each callback that starts a particle effect also fails at the two-argument `Audio::PlaySample3D`, which undoes the start |
 | 11 | `m11` | `11` | no | no | `GameObject::SetUserData(int)` on the terminal's objects: user data that vehicles' autotargeting skips (`SetIgnoreUserData`) |
 | 12 | `m12` | `12` | yes | no | At 1.700, `Person::IsResorting`: the gangsters' AI |
 | 13 | `m13` | `13` | yes | yes | |
 | 14 | `m14` | `14` | yes | no | At 0.050, `GameObject::HasAnyAction()` on the swaying waggon `waggon_fall`: an object's actions |
 | 15 | `m15` | `15` | no | no | `BEHAVIOUR_GANGSTER_CIVILARMED`: the gangsters' AI |
 | 16 | `m16` | `16` | yes | yes | Its own checks log `M16: Gapers in forest not found!` and `Camp trees for hint not found!`: the map file holds the name `GaperForest`, but no object the map reader gives has it |
-| 17 | `m17` | `17` | no | no | `GameObject::SetObjectPath` on `Ice02`, an object: only persons and vehicles follow paths |
+| 17 | `m17` | `17` | no | no | `PersonList(ROLE_SQUAD)`: persons listed by role, where the host takes only a name |
 | 18 | `m18` | `18` | no | no | `Person::SetShootAtPsychologist`: the gangsters' AI |
-| 19 | `m19` | `19` | yes | no | At 1.000, `Person::PushActionInterruptAnim`: an animation action the world lacks |
-| 20 | `m20` | `20` | no | no | `GameObject::PushActionNOP`: an action the world lacks |
-| Tutorial | `tutorial` | `tutorial` | no | no | `Vehicle::AddSquad`: the transport aid carries its squad with no seat for it |
+| 19 | `m19` | `19` | yes | no | At 9.000, `Person::GetGender`, which picks the cough's sample |
+| 20 | `m20` | `20` | no | no | `Person::SetNeverResort`: the gangsters' AI |
+| Tutorial | `tutorial` | `tutorial` | yes | no | At 0.600, `Camera::Get`: the camera's position |
 | d01 | `d01` | `d01` | no | no | `Person::SetDisableGangsterSymbol(bool)`: the gangsters' symbols |
 | d02 | `d02` | `d02` | yes | no | At 60.000, `Person::IsResorting`: the gangsters' AI |
-| d03 | `d03` | `d03` | yes | no | At 0.700, `OpenHouse::GetChildID`: an open house's parts and doors |
+| d03 | `d03` | `d03` | yes | no | At 1.300, `FireObject::GetEnergy`: a fire object's energy |
 
 Registered, 123 signatures; inventory section 9 lists them. In order of how many missions each unblocked:
 
@@ -2303,6 +2303,51 @@ Digests: no recorded scenario loads missions 8, 9 or d01, and no other script pa
 Chosen without evidence, each in a code comment, as probe 47 (new) in inventory section 8: the four readings above, and the `char` global holding its string.
 
 Open: what the original does with each of the four (probe 47); which action passes mission 9's `char*` parameter, and what it does with the byte written.
+
+**Actions, paths and parts of objects, Windows.** Missions 5, 10, 17, 19, 20, the tutorial and d03 now get past the calls that stopped them in the table above: a train drawing its waggon along a path, a particle effect's end, ice floes on paths, a cough, an action that holds, a vehicle's squad and an open house's doors. Each stops at a call of another kind, which the table now names. Sources: the installed scripts, maps and prototypes, the effect files in `Emitters`, `Models/Persons/adult_anim.vmo` and `Specs/animationinfo.xml`, and the first probe run's `PATH_*` values. Revision `0159aa5` with the working tree's changes, Windows 11, MSVC 19.52 x64; not run on macOS. Each row: `openem4 --run mod:Maps/<map>.e4m --root game/Data --mission mod:Scripts/Game/Mission/<script>.script --for 60`.
+
+- Paths as actions. `PushActionUsePath(mode, path, speed)` queues an action that follows the named path from the point a placed follower standing there would make for, at the speed given in path units, or the path's own for 0. An occupant or a carried person fails it. At the open end of a forward or backward path the action finishes, and after the tick's action callbacks the mission's `OnPathFinished(path, object)` decides: `PATH_STOP` keeps the object where it is, `PATH_DEFAULT` or no callback deletes it if the path deletes what reaches its end. Any other answer, or a failed callback, counts as `PATH_DEFAULT`, the answer traced as an error. Mission 5 returns `PATH_STOP` at the end of `trainpath1` and appends `trainpath2`. The ends of paths the map gives and of escape paths are not reported.
+- Trains. `Vehicle::AddTrainWaggon` couples an object behind the train's last car at the distance it stands from that car, and notes whether it faces away. Each tick the train moves, every waggon is placed that distance behind the car ahead, on the line from that car to where the waggon stood, facing it or away, at its own height. A coupled waggon follows no path of its own. Deleting the train deletes its waggons; deleting a waggon closes the gap behind it. Mission 5's waggon stands 1,271.60 units behind the train, its box's length, facing away; from 30 s the train draws it along `trainpath1` at 300 units a second and is about 4,000 units short of the end at 60 s.
+- `PushActionNOP` holds its owner, a path follower included, until another action replaces or removes it. Mission 20's `Start` pushes one on its drifting ship and its drowning person.
+- `PushActionInterruptAnim` lasts the sum of the animation's frame times in the `.vmo` beside the model, or for a person in `adult_anim.vmo`, the name compared without case; `animationinfo.xml` gives every adult animation speed 1.0. `cough` lasts 1.667 s. While it plays, `IsCurrentAction("EActionSwitchAnim")` is true, the name missions 2 and 19 test before they push a cough. An animation neither file holds fails the call.
+- `Vehicle::AddSquad` takes a person into the vehicle outside its seats, with no door, distance or free seat. The squad stands where the vehicle stands, moves with it, leaves by the rear door and is deleted with it; `RemovePassenger` and `RemoveTransport` refuse them. The tutorial's transport aid takes its four hidden crew this way.
+- Particle effects. On an object whose prototype has `isparticle` 1, `StartParticleEffect` and `StopParticleEffect` record when it started and stopped emitting; one never started has emitted since the map loaded. `HasParticleEffectEnded` is true once the last particle its effect file allows has lived its longest life, the lifetime plus its variation. A burst layer's last particle is born `delay + (count - 1) / rate` after the start, or at the stop if that comes first; a continuous layer's at the stop, and while it emits the effect never ends. Mission 10 stops its fireworks at load, so they end at 13.478 s, and it starts them again from 14 s. On any other object the two calls stay traced only.
+- `SetObjectPath` takes objects. An object on a path moves along its points as a person does and passes through movers; mission 17 sets its seven floes on their paths in `Start`, which fails further on and undoes them.
+- Open house doors. `OpenHouse::GetChildID(i)` is the ID of the i-th child under the prototype's `Doors` element. d03's tent lists two, 10843 and 10844, after twelve beds, a ceiling and walls, so `GetChildID(1)` is 10844. `OpenDoor` and `CloseDoor` take a door's ID; nothing but the capture reads whether a door is open.
+
+All of it is in the capture (` draws ... gap`, ` waggon of`, ` effect from`, ` door ... open`, ` squad` and the three actions) and undone with a failed callback.
+
+Registered, 9 signatures; inventory section 9 lists them. `PathFinishedAction` with `PATH_DEFAULT` 0 and `PATH_STOP` 3, and `OnPathFinished` leaves the trace's list of callbacks not called.
+
+Where each mission stops now, and whose it is:
+
+- 5: `Start` returns. At 1.000, `GameObjectList::ContainsPoliceSquad`, a list query no stream holds.
+- 10: at 4.000, `Person::GetBehaviour`, the gangsters' AI. From 11.000 each callback that starts a particle effect also fails at the two-argument `Audio::PlaySample3D`, the audio stream's, which undoes the start.
+- 17: in `Start`, `PersonList(ROLE_SQUAD)`: persons listed by role, where the host takes only a name. The script front end's or no one's.
+- 19: at 9.000, `Person::GetGender`, which picks the cough's sample. No stream holds it.
+- 20: in `Start`, `Person::SetNeverResort`, the gangsters' AI.
+- Tutorial: `Start` returns. At 0.600, `Camera::Get`, the camera's position. No stream holds it.
+- d03: at 1.300, `FireObject::GetEnergy`. No stream holds it.
+
+Digests, unframed on the default workers, against a build of `0159aa5`: all 29 scenarios recorded under T07 and T08 (19 with Data alone, 10 with LA Mod) and mission 01's success and failure runs keep their digests and capture sizes. Their traces are the same but for `m15 medical handoff`, where `OnPathFinished` leaves mission 15's list of callbacks not called. No recorded scenario runs a use-path action, a waggon, a squad, a particle effect object, an object on a path or a door.
+
+Chosen without evidence, each in a code comment; probe 50 in [inventory section 8](OpenEM4-Script-Inventory.md):
+
+- Where a use-path action joins its path, that its speed is in path units, and that an occupant or a carried person cannot start one.
+- That `OnPathFinished` hears only of use-path actions, and that an answer other than the two constants counts as `PATH_DEFAULT`.
+- How a waggon follows: drawn after the car ahead rather than along the rails the train ran, at its own height, and deleted with its train.
+- That an interrupting animation lasts its frame times.
+- That a squad needs no door, distance or seat.
+- That a particle effect object emits from the map's load, and that no particle outlives the lifetime plus its variation.
+- That an object on a path goes through movers.
+- That `GetChildID` counts the `Doors` children only, and that doors start closed.
+- The engine's names for a use-path and a NOP action, which `OnPreAction` and its kin are not told of.
+
+Tests, authored: a train coupling two waggons, one turned, drawn along a path at their gaps, kept at one path's end by `PATH_STOP` and deleted with its waggons at another's, the refusals, and a coupling undone by a failed callback; a NOP holding a path walker until a `REPLACEFIRST` wait, and a cough from an authored `adult_anim.vmo` that `IsCurrentAction("EActionSwitchAnim")` sees for its 0.601 s, with an unknown animation undone; a squad boarded, refused by `RemovePassenger`, driven and deleted, with a boarding undone; a two-layer effect ending 2.5 s after its stop, never while its continuous layer runs, and a start undone; a crate drifting through a person along a path; a tent's two doors by index, opened and closed, with a wrong ID, an index past the end and an opening undone; and all of these the same serially and on 0, 1, 2 and every core's workers at every frame rate. Installed: the seven missions' rows in the campaign case.
+
+`ctest --preset native` passes 254 of 281 cases with 27 skipped and 25,741 assertions without the game; with `OPENEM4_GAME_DATA` and `OPENEM4_LA_MOD` set, 280 of 281 pass with 33,586 assertions, the one skipped needing symbolic links. Once, with the scenario runs above loading the machine, the terrain test's offroad car at `tests/game.cpp:3110` found a route of more than two points; alone it passed 8 runs of 8, and the full suite passed again on an idle machine.
+
+Left open: the probe; mission 5's train reaching `trainpath1`'s end and its second path, past 60 s; whether a waggon's body should follow the rails through bends; what the original does with a squad when its vehicle unloads it (`PushActionUnloadTransEvac`, not registered); doors that a person walking into the tent would need open.
 
 **Item 3, Windows: mission 01 played with the mouse.** `openem4 --play <map> --root <dir> [--mission <script>]` opens a window on the map and runs the session inside the frame loop: 50 ms ticks at game speed 1, 2 or 4, with pause, drawn at whatever rate the display gives. Persons and vehicles are drawn where the world has them, between the last two ticks. Objects the world creates, such as called units, load as they appear; deleted and hidden objects and those inside a vehicle are not drawn. Left click selects a person or vehicle, a left drag selects those whose origins fall in its frame, and a right click on the ground orders the selection there with the installed `MoveTo`. A stopgap panel in the Dear ImGui overlay shows the time and money, pause and speed, the selection, the first selected object's commands and the units the map offers; a command or unit chosen there takes the next left click as its target. The outcome shows when the mission ends. Every order is given at the next tick boundary through the session calls `--run` makes, logged as the `--run` option that gives it and printed on exit after `replay:`. Sources: the session's interface and the viewer; nothing of the original's input handling.
 

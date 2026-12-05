@@ -102,7 +102,7 @@ add_library(openem4_content STATIC src/content/bytes.cpp src/content/dds.cpp src
   src/content/eft.cpp src/content/files.cpp src/content/fire.cpp src/content/jpeg.cpp src/content/map.cpp src/content/packed.cpp src/content/prototype.cpp
   src/content/font.cpp src/content/router.cpp src/content/strings.cpp src/content/terrain_rules.cpp src/content/tga.cpp src/content/units.cpp src/content/v3o.cpp src/content/vmo.cpp src/content/xml.cpp src/scene/animation.cpp src/scene/batch.cpp src/scene/light.cpp src/scene/material.cpp src/scene/mesh.cpp
   src/scene/particles.cpp src/scene/pick.cpp src/scene/sprite.cpp src/scene/visibility.cpp src/script/host.cpp src/script/lexer.cpp src/script/parser.cpp src/script/runtime.cpp
-  src/game/collision.cpp src/game/fire.cpp src/game/navigation.cpp src/game/rigid.cpp src/game/session.cpp src/game/walk.cpp src/game/world.cpp src/jobs/scheduler.cpp
+  src/game/collision.cpp src/game/fire.cpp src/game/navigation.cpp src/game/rigid.cpp src/game/session.cpp src/game/trains.cpp src/game/walk.cpp src/game/world.cpp src/jobs/scheduler.cpp
   "${zlib_SOURCE_DIR}/adler32.c" "${zlib_SOURCE_DIR}/crc32.c" "${zlib_SOURCE_DIR}/inffast.c"
   "${zlib_SOURCE_DIR}/inflate.c" "${zlib_SOURCE_DIR}/inftrees.c" "${zlib_SOURCE_DIR}/zutil.c")
 target_include_directories(openem4_content PUBLIC src PRIVATE "${zlib_SOURCE_DIR}")

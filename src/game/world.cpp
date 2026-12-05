@@ -43,6 +43,10 @@ void touch(World& world, Entity entity) {
     if (const auto* path = registry.try_get<PathFollow>(entity)) saved.path = *path;
     if (const auto* falling = registry.try_get<Falling>(entity)) saved.falling = *falling;
     if (const auto* settings = registry.try_get<BodySettings>(entity)) saved.body_settings = *settings;
+    if (const auto* train = registry.try_get<Train>(entity)) saved.train = *train;
+    if (const auto* coupled = registry.try_get<Coupled>(entity)) saved.coupled = *coupled;
+    if (const auto* emission = registry.try_get<Emission>(entity)) saved.emission = *emission;
+    if (const auto* doors = registry.try_get<OpenDoors>(entity)) saved.doors = *doors;
     world.journal->entities.emplace(entity, std::move(saved));
 }
 
@@ -112,13 +116,20 @@ std::string describe(const Action& action) {
     case Action::Type::check_connector: return "check a free connector of " + action.object_label;
     case Action::Type::pull: return "pull " + action.object_label;
     case Action::Type::stop_pull: return "stop pulling";
+    case Action::Type::use_path: {
+        char speed[32];
+        std::snprintf(speed, sizeof speed, "%.2f", action.path_speed);
+        return "use path '" + action.object_label + "' speed " + speed;
+    }
+    case Action::Type::nop: return "nothing";
+    case Action::Type::interrupt_anim: return "play '" + action.command + "' for " + seconds(action.remaining_ms) + " s";
     case Action::Type::delete_owner: break;
     }
     return "delete owner";
 }
 
 constexpr const char* type_names[]{"move", "wait", "execute", "delete owner", "enter", "leave", "turn", "equip", "unequip", "heal", "lift", "load", "arrest", "use", "extinguish", "cool",
-                                   "show or hide", "put in base", "pick up", "drop", "unload", "check connector", "pull", "stop pull"};
+                                   "show or hide", "put in base", "pick up", "drop", "unload", "check connector", "pull", "stop pull", "use path", "nop", "interrupt anim"};
 
 std::string queue(const std::deque<Action>& actions) {
     std::string text = "[";
@@ -383,20 +394,21 @@ bool drive(World& world, Entity entity, Action& action, const Route& route, bool
     return arrived;
 }
 
-// A tick along a path. A vehicle drives its lane as traffic does, at the terrain's factor, and
-// stops short of an area closed to its class; a person walks the path's points and ignores
-// terrain. Either goes no nearer to a mover in its way than the contact rule lets it; tried is
-// set when the rule was applied. At the open end of a forward or backward path the object is
-// deleted if the path says so and otherwise stops following it; a loop goes round, a ping-pong
-// path turns back.
-void follow(World& world, Entity entity, PathFollow& following, bool& tried) {
+// A tick along a path at speed, in the path's units. A vehicle drives its lane as traffic does,
+// at the terrain's factor, and stops short of an area closed to its class; a person walks the
+// path's points and ignores terrain. Either goes no nearer to a mover in its way than the contact
+// rule lets it; tried is set when the rule was applied. Any other object, as mission 17's ice
+// floes, moves along the points as a person does and goes through movers (chosen without
+// evidence, probe 50). A loop goes round, a ping-pong path turns back; returns whether the object
+// reached the open end of a forward or backward path.
+bool follow(World& world, Entity entity, PathFollow& following, double path_speed, bool& tried) {
     const PathLine& line = world.navigation->paths[following.path];
     const Identity& identity = world.registry.get<Identity>(entity);
     const bool vehicle = identity.kind == Kind::vehicle;
     Vec3& position = world.registry.get<Position>(entity).value;
     const content::MoverClass mover = identity.mover.value_or(content::MoverClass::traffic);
     const Ground ground = vehicle ? ground_at(world, mover, position) : Ground{};
-    const double speed = static_cast<double>(line.speed) * world.path_speed_unit;
+    const double speed = path_speed * world.path_speed_unit;
     struct Walked {
         Vec3 at;
         PathFollow state;
@@ -422,9 +434,9 @@ void follow(World& world, Entity entity, PathFollow& following, bool& tried) {
     };
     const double step = tick_distance(world, speed * ground.factor);
     Walked walked = walk_path(step);
-    if (vehicle && !may_enter(world, mover, ground, walked.at)) return;
+    if (vehicle && !may_enter(world, mover, ground, walked.at)) return false;
     std::optional<Clearance> clear;
-    if (in_contact(world, entity, position, walked.at)) {
+    if (identity.kind != Kind::object && in_contact(world, entity, position, walked.at)) {
         tried = true;
         clear = clearance(world, entity, walked.at, step - walked.distance, walked.ended);
         if (clear->behind) walked = walk_path(clear->distance);
@@ -432,12 +444,7 @@ void follow(World& world, Entity entity, PathFollow& following, bool& tried) {
     position = walked.at;
     following = walked.state;
     if (clear) wait_or_go(world, entity, *clear);
-    const bool ended = walked.ended;
-    if (!ended) return;
-    const bool deletes = path_deletes(world, following.path);
-    note(world, "path end " + label(world, entity) + " '" + line.name + "'" + (deletes ? "" : ": stops"));
-    if (deletes) remove_object(world, entity);
-    else world.registry.remove<PathFollow>(entity);
+    return walked.ended;
 }
 
 // The move at the front of an entity's queue that has asked for a route, if any. Only a started
@@ -669,6 +676,7 @@ void clear(World& world) {
     world.level = {};
     world.tell_actions = false;
     std::vector<ActionEvent>().swap(world.action_events);
+    std::vector<std::pair<Entity, std::uint32_t>>().swap(world.path_events);
     std::vector<Force>().swap(world.forces);
     ++world.generation;
 }
@@ -705,9 +713,10 @@ void remove_object(World& world, Entity entity) {
         const Entity vehicle = inside->vehicle;
         touch(world, vehicle);
         Cabin& cabin = world.registry.get<Cabin>(vehicle);
-        std::erase(inside->transport ? cabin.transports : cabin.passengers, entity);
+        std::erase(inside->squad ? cabin.squad : inside->transport ? cabin.transports : cabin.passengers, entity);
         note(world, "unseat " + label(world, entity) + " from " + label(world, vehicle) + ": deleted");
     }
+    if (const Coupled* coupled = world.registry.try_get<Coupled>(entity)) uncouple(world, coupled->train, entity, "deleted");
     if (const Holding* holding = world.registry.try_get<Holding>(entity)) {
         // Led by no one, an arrested person is free again (chosen without evidence, probe 34).
         const Entity person = holding->person;
@@ -724,7 +733,14 @@ void remove_object(World& world, Entity entity) {
         // A copy, as each delete takes its occupant off the lists.
         std::vector<Entity> occupants = cabin->passengers;
         occupants.insert(occupants.end(), cabin->transports.begin(), cabin->transports.end());
+        occupants.insert(occupants.end(), cabin->squad.begin(), cabin->squad.end());
         for (const Entity occupant : occupants) remove_object(world, occupant);
+    }
+    // A train's waggons go with it, as its occupants do (chosen without evidence, probe 50).
+    if (const Train* train = world.registry.try_get<Train>(entity)) {
+        std::vector<Entity> waggons;
+        for (const Waggon& waggon : train->waggons) waggons.push_back(waggon.entity);
+        for (const Entity waggon : waggons) remove_object(world, waggon);
     }
     if (const auto* actions = world.registry.try_get<Actions>(entity)) {
         for (const Action& action : actions->queue) {
@@ -902,7 +918,7 @@ bool treated(const World& world, Entity person) {
 bool moving(const World& world, Entity vehicle) {
     if (const auto* actions = world.registry.try_get<Actions>(vehicle)) {
         const Action& first = actions->queue.front();
-        return first.started && first.type == Action::Type::move;
+        return first.started && (first.type == Action::Type::move || first.type == Action::Type::use_path);
     }
     return world.registry.all_of<PathFollow>(vehicle);
 }
@@ -946,13 +962,33 @@ void unseat(World& world, Entity person, std::string_view how) {
     touch(world, inside.vehicle);
     changed(world);
     Cabin& cabin = world.registry.get<Cabin>(inside.vehicle);
-    std::erase(inside.transport ? cabin.transports : cabin.passengers, person);
+    std::erase(inside.squad ? cabin.squad : inside.transport ? cabin.transports : cabin.passengers, person);
     world.registry.remove<Inside>(person);
-    const Vec3 at = door_point(world, inside.vehicle, inside.transport ? DoorKind::rear : DoorKind::passenger);
+    const Vec3 at = door_point(world, inside.vehicle, inside.transport || inside.squad ? DoorKind::rear : DoorKind::passenger);
     world.registry.get<Position>(person).value = at;
     // Its body comes out with it; it stayed where the person got in.
     if (world.collision) carry(world, person);
     note(world, "leave " + label(world, person) + " from " + label(world, inside.vehicle) + " (" + std::string(how) + ") at " + text(at));
+}
+
+void add_squad(World& world, Entity vehicle, Entity person) {
+    const Registry& registry = world.registry;
+    if (registry.get<Identity>(person).kind != Kind::person) throw std::invalid_argument(label(world, person) + " is not a person");
+    if (const Inside* inside = registry.try_get<Inside>(person)) throw std::invalid_argument(label(world, person) + " is inside " + label(world, inside->vehicle) + " already");
+    if (registry.get<Identity>(vehicle).kind != Kind::vehicle || !registry.all_of<Cabin>(vehicle)) throw std::invalid_argument(label(world, vehicle) + " is not a vehicle");
+    if (const Held* held = registry.try_get<Held>(person)) release(world, held->by, "it got into " + label(world, vehicle));
+    if (world.registry.all_of<Holding>(person)) release(world, person, "its holder got into " + label(world, vehicle));
+    if (world.registry.all_of<Pulling>(person)) let_go(world, person, "it got into " + label(world, vehicle));
+    touch(world, person);
+    touch(world, vehicle);
+    changed(world);
+    std::vector<Entity>& squad = world.registry.get<Cabin>(vehicle).squad;
+    squad.push_back(person);
+    world.registry.emplace<Inside>(person, vehicle, false, true);
+    world.registry.get<Position>(person).value = world.registry.get<Position>(vehicle).value;
+    world.registry.remove<Waiting>(person);
+    if (std::ranges::contains(world.selection, person)) deselect(world, person, "it got into " + label(world, vehicle));
+    note(world, "enter " + label(world, person) + " into " + label(world, vehicle) + " (AddSquad): squad " + std::to_string(squad.size()));
 }
 
 void set_seats(World& world, Entity vehicle, bool transport, std::int32_t seats) {
@@ -1062,7 +1098,7 @@ void place(World& world, Entity entity, Vec3 at) {
     changed(world);
     world.registry.get<Position>(entity).value = at;
     if (const Cabin* cabin = world.registry.try_get<Cabin>(entity)) {
-        for (const std::vector<Entity>* seated : {&cabin->passengers, &cabin->transports}) {
+        for (const std::vector<Entity>* seated : {&cabin->passengers, &cabin->transports, &cabin->squad}) {
             for (const Entity occupant : *seated) {
                 touch(world, occupant);
                 world.registry.get<Position>(occupant).value = at;
@@ -1651,8 +1687,24 @@ bool settle_pass(World& world) {
                 action.requested = ask_route(world, entity, action);
                 break;
             }
+            if (action.type == Action::Type::use_path) {
+                // From the point of the path it would make for if the map placed it there, as
+                // SetObjectPath sets an object on its path. An occupant or a person carried does
+                // not go (chosen without evidence, probe 50).
+                std::string failure;
+                if (const Inside* inside = world.registry.try_get<Inside>(entity)) failure = "it is inside " + label(world, inside->vehicle);
+                else if (const Held* held = world.registry.try_get<Held>(entity)) failure = std::string("it is ") + (held->arrested ? "led" : "carried") + " by " + label(world, held->by);
+                if (!failure.empty()) {
+                    note(world, "fail " + who + " use path: " + failure);
+                    end();
+                    continue;
+                }
+                const PathFollow along = join_path(*world.navigation, action.path, world.registry.get<Identity>(entity).kind == Kind::vehicle, action.from);
+                action.path_next = along.next;
+                action.path_reverse = along.reverse;
+            }
             if (!quiet) note(world, "start " + who + " " + describe(action));
-            if (action.type == Action::Type::wait) break;
+            if (action.type == Action::Type::wait || action.type == Action::Type::use_path || action.type == Action::Type::nop || action.type == Action::Type::interrupt_anim) break;
             if (action.type == Action::Type::execute) {
                 // Its command runs while it is the current action, and it ends when the command
                 // returns: the original calls OnPreAction, the command's PushActions and
@@ -1816,15 +1868,34 @@ void progress(World& world, Entity entity, bool& tried) {
         // Path following waits while the object has actions, and goes on from where it then
         // stands toward the point it made for (chosen without evidence, probe 21). A person
         // inside a vehicle follows no path until it gets out.
-        if (world.registry.any_of<Inside, Held>(entity)) return;
-        if (auto* following = world.registry.try_get<PathFollow>(entity)) follow(world, entity, *following, tried);
+        // A coupled waggon goes where its train draws it.
+        if (world.registry.any_of<Inside, Held, Coupled>(entity)) return;
+        auto* following = world.registry.try_get<PathFollow>(entity);
+        if (!following) return;
+        const PathLine& line = world.navigation->paths[following->path];
+        if (!follow(world, entity, *following, line.speed, tried)) return;
+        // At the open end of a forward or backward path the object is deleted if the path says so
+        // and otherwise stops following it.
+        const bool deletes = path_deletes(world, following->path);
+        note(world, "path end " + label(world, entity) + " '" + line.name + "'" + (deletes ? "" : ": stops"));
+        if (deletes) remove_object(world, entity);
+        else world.registry.remove<PathFollow>(entity);
         return;
     }
     if (!actions->queue.front().started) return;
     Action& action = actions->queue.front();
     Vec3& position = world.registry.get<Position>(entity).value;
     bool done = false;
-    if (action.type == Action::Type::move && action.route && !action.route->via.empty()) {
+    if (action.type == Action::Type::nop) return;
+    if (action.type == Action::Type::use_path) {
+        // Its path's own speed unless it was given one.
+        const PathLine& line = world.navigation->paths[action.path];
+        PathFollow along{action.path, action.path_reverse, action.path_next};
+        done = follow(world, entity, along, action.path_speed > 0 ? action.path_speed : line.speed, tried);
+        action.path_next = along.next;
+        action.path_reverse = along.reverse;
+        if (done) world.path_events.emplace_back(entity, action.path);
+    } else if (action.type == Action::Type::move && action.route && !action.route->via.empty()) {
         done = drive(world, entity, action, *action.route, tried);
     } else if (action.type == Action::Type::move) {
         if (!action.route) return;
@@ -1886,7 +1957,7 @@ void advance(World& world) {
             turn_along(world, entity, from);
             // Occupants stand where their vehicle stands, from the same tick.
             if (const Cabin* cabin = world.registry.try_get<Cabin>(entity)) {
-                for (const std::vector<Entity>* seated : {&cabin->passengers, &cabin->transports}) {
+                for (const std::vector<Entity>* seated : {&cabin->passengers, &cabin->transports, &cabin->squad}) {
                     for (const Entity occupant : *seated) world.registry.get<Position>(occupant).value = at;
                 }
             }
@@ -1900,6 +1971,8 @@ void advance(World& world) {
                 world.registry.get<Position>(pulling->object).value = at;
                 if (world.collision) carry(world, pulling->object);
             }
+            // A train draws its waggons.
+            if (world.registry.all_of<Train>(entity)) haul(world, entity);
         }
         if (!world.collision) continue;
         if (!tried) world.registry.remove<Waiting>(entity);
@@ -2181,6 +2254,47 @@ void set_mover(World& world, Entity entity, content::MoverClass mover) {
     ++world.topology;
 }
 
+std::int64_t effect_end(const content::Effect& effect, const Emission& emission) {
+    constexpr std::int64_t never = std::numeric_limits<std::int64_t>::max();
+    std::int64_t end = emission.stopped_ms >= 0 ? emission.stopped_ms : emission.started_ms;
+    for (const content::EffectLayer& layer : effect.layers) {
+        const double longest = static_cast<double>(layer.lifetime) + std::abs(layer.lifetime_variation);
+        if (layer.birth_rate <= 0 || layer.max_particles == 0 || longest <= 0) continue;
+        const double delay_ms = static_cast<double>(layer.delay) * 1000;
+        const double first_ms = static_cast<double>(emission.started_ms) + delay_ms;
+        // The last particle's birth: the burst's last, or the stop.
+        double last_ms;
+        if (layer.burst) {
+            const double spread = static_cast<double>(layer.max_particles - 1) / layer.birth_rate;
+            last_ms = first_ms + spread * 1000;
+            if (emission.stopped_ms >= 0) last_ms = std::min(last_ms, static_cast<double>(emission.stopped_ms));
+        } else {
+            if (emission.stopped_ms < 0) return never;
+            last_ms = static_cast<double>(emission.stopped_ms);
+        }
+        if (last_ms < first_ms) continue;
+        const double ends_ms = last_ms + longest * 1000;
+        end = std::max(end, static_cast<std::int64_t>(std::ceil(ends_ms)));
+    }
+    return end;
+}
+
+void set_door(World& world, Entity house, std::int32_t door, bool open) {
+    if (door_open(world, house, door) == open) return;
+    touch(world, house);
+    changed(world);
+    std::vector<std::int32_t>& doors = world.registry.get_or_emplace<OpenDoors>(house).open;
+    if (open) doors.push_back(door);
+    else std::erase(doors, door);
+    if (doors.empty()) world.registry.remove<OpenDoors>(house);
+    note(world, "door " + std::to_string(door) + " of " + label(world, house) + (open ? " opens" : " closes"));
+}
+
+bool door_open(const World& world, Entity house, std::int32_t door) {
+    const OpenDoors* doors = world.registry.try_get<OpenDoors>(house);
+    return doors && std::ranges::contains(doors->open, door);
+}
+
 PathFollow join_path(const Navigation& navigation, std::uint32_t path, bool vehicle, Vec3 position) {
     const PathLine& line = navigation.paths[path];
     const bool closed = line.mode == content::PathMode::loop;
@@ -2255,6 +2369,14 @@ std::size_t rollback(World& world) {
         else registry.remove<Falling>(entity);
         if (saved.body_settings) registry.emplace_or_replace<BodySettings>(entity, *saved.body_settings);
         else registry.remove<BodySettings>(entity);
+        if (saved.train) registry.emplace_or_replace<Train>(entity, std::move(*saved.train));
+        else registry.remove<Train>(entity);
+        if (saved.coupled) registry.emplace_or_replace<Coupled>(entity, *saved.coupled);
+        else registry.remove<Coupled>(entity);
+        if (saved.emission) registry.emplace_or_replace<Emission>(entity, *saved.emission);
+        else registry.remove<Emission>(entity);
+        if (saved.doors) registry.emplace_or_replace<OpenDoors>(entity, std::move(*saved.doors));
+        else registry.remove<OpenDoors>(entity);
         // A body goes back with its object, as SetPosition or getting out moved it.
         if (world.collision && registry.all_of<Body>(entity)) carry(world, entity);
     }
