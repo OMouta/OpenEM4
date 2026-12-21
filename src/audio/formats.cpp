@@ -175,3 +175,8 @@ Decoded decode(std::span<const std::byte> data, std::uint64_t max_frames) {
     return decoded;
 }
 }
+
+// stb_vorbis's malloc, realloc and free (miniaudio.c).
+extern "C" void* openem4_vorbis_allocate(std::size_t size) { return audio::allocate(size, nullptr); }
+extern "C" void* openem4_vorbis_reallocate(void* memory, std::size_t size) { return audio::reallocate(memory, size, nullptr); }
+extern "C" void openem4_vorbis_release(void* memory) { audio::release(memory, nullptr); }

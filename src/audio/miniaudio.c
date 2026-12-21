@@ -8,4 +8,17 @@
 #define MINIAUDIO_IMPLEMENTATION
 #include "miniaudio.h"
 #undef STB_VORBIS_HEADER_ONLY
+// miniaudio opens Vorbis without its allocation callbacks, so stb_vorbis's own malloc, realloc and
+// free go to formats.cpp's, as miniaudio's do. The C library's headers are read first, as their
+// declarations would otherwise take the names.
+#include <stdlib.h>
+#if defined(_MSC_VER) || defined(__MINGW32__)
+#include <malloc.h>
+#endif
+void* openem4_vorbis_allocate(size_t size);
+void* openem4_vorbis_reallocate(void* memory, size_t size);
+void openem4_vorbis_release(void* memory);
+#define malloc(size) openem4_vorbis_allocate(size)
+#define realloc(memory, size) openem4_vorbis_reallocate(memory, size)
+#define free(memory) openem4_vorbis_release(memory)
 #include "extras/stb_vorbis.c"

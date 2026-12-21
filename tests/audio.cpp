@@ -87,6 +87,76 @@ std::vector<std::byte> comment_stream(int frames) {
     return out;
 }
 
+// An Ogg Vorbis stream, mono at 8 kHz, as the Vorbis I specification lays it out: the
+// identification header alone on the first page, the comment and setup headers on the second, and
+// the given number of audio packets on the last. The setup holds the least a decoder takes: one
+// codebook of two one-bit entries, a floor 1 without partitions, a residue 0 that covers nothing,
+// one mapping and one mode of 256-sample blocks. Each audio packet is one zero byte, a floor that
+// is not used, so every block after the first gives 128 samples of silence.
+std::vector<std::byte> vorbis_stream(int packets) {
+    // Vorbis packs fields from the least significant bit of each byte.
+    struct Bits {
+        std::vector<std::uint8_t> bytes;
+        int used = 8;
+        void put(std::uint32_t value, int count) {
+            for (int i = 0; i < count; ++i) {
+                if (used == 8) bytes.push_back(0), used = 0;
+                bytes.back() |= static_cast<std::uint8_t>(((value >> i) & 1) << used++);
+            }
+        }
+        void put(std::string_view text) {
+            for (const char c : text) put(static_cast<std::uint8_t>(c), 8);
+        }
+    };
+    Bits identification;
+    identification.put(1, 8), identification.put("vorbis"), identification.put(0, 32), identification.put(1, 8), identification.put(8000, 32);
+    identification.put(0, 32), identification.put(0, 32), identification.put(0, 32), identification.put(8, 4), identification.put(8, 4), identification.put(1, 8);
+    Bits comment;
+    comment.put(3, 8), comment.put("vorbis"), comment.put(4, 32), comment.put("test"), comment.put(0, 32), comment.put(1, 8);
+    Bits setup;
+    setup.put(5, 8), setup.put("vorbis"), setup.put(0, 8);
+    setup.put("BCV"), setup.put(1, 16), setup.put(2, 24), setup.put(0, 1), setup.put(0, 1), setup.put(0, 5), setup.put(0, 5), setup.put(0, 4);
+    setup.put(0, 6), setup.put(0, 16);                                                 // One time domain transform, 0.
+    setup.put(0, 6), setup.put(1, 16), setup.put(0, 5), setup.put(0, 2), setup.put(7, 4);  // Floor 1 from 0 to 128.
+    setup.put(0, 6), setup.put(0, 16), setup.put(0, 24), setup.put(0, 24), setup.put(0, 24), setup.put(0, 6), setup.put(0, 8), setup.put(0, 3), setup.put(0, 1);
+    setup.put(0, 6), setup.put(0, 16), setup.put(0, 1), setup.put(0, 1), setup.put(0, 2), setup.put(0, 8), setup.put(0, 8), setup.put(0, 8);
+    setup.put(0, 6), setup.put(0, 1), setup.put(0, 16), setup.put(0, 16), setup.put(0, 8), setup.put(1, 1);
+
+    std::vector<std::byte> out;
+    std::uint32_t sequence = 0;
+    const auto page = [&](std::uint8_t flags, std::uint64_t granule, const std::vector<std::vector<std::uint8_t>>& contents) {
+        const std::size_t start = out.size();
+        put(out, "OggS");
+        out.push_back(std::byte{0});
+        out.push_back(static_cast<std::byte>(flags));
+        put32(out, static_cast<std::uint32_t>(granule)), put32(out, static_cast<std::uint32_t>(granule >> 32));
+        put32(out, 1), put32(out, sequence++), put32(out, 0);
+        std::vector<std::uint8_t> lacing;
+        for (const std::vector<std::uint8_t>& packet : contents) {
+            std::size_t left = packet.size();
+            for (; left >= 255; left -= 255) lacing.push_back(255);
+            lacing.push_back(static_cast<std::uint8_t>(left));
+        }
+        out.push_back(static_cast<std::byte>(lacing.size()));
+        for (const std::uint8_t value : lacing) out.push_back(static_cast<std::byte>(value));
+        for (const std::vector<std::uint8_t>& packet : contents) {
+            for (const std::uint8_t value : packet) out.push_back(static_cast<std::byte>(value));
+        }
+        // The page's CRC-32, of polynomial 0x04C11DB7 from the most significant bit, with its own
+        // field 0.
+        std::uint32_t crc = 0;
+        for (std::size_t i = start; i < out.size(); ++i) {
+            crc ^= std::to_integer<std::uint32_t>(out[i]) << 24;
+            for (int bit = 0; bit < 8; ++bit) crc = crc & 0x80000000u ? (crc << 1) ^ 0x04C11DB7u : crc << 1;
+        }
+        for (int i = 0; i < 4; ++i) out[start + 22 + i] = static_cast<std::byte>(crc >> (8 * i));
+    };
+    page(2, 0, {identification.bytes});
+    page(0, 0, {comment.bytes, setup.bytes});
+    page(4, static_cast<std::uint64_t>(packets - 1) * 128, std::vector<std::vector<std::uint8_t>>(static_cast<std::size_t>(packets), {0}));
+    return out;
+}
+
 constexpr std::string_view soundtracks_text = R"(<soundtracks>
 	<soundtrack name="1">
 		<music id = "0" file="mod:Audio/Soundtracks/calm.wav" level="0.0" next="0">
@@ -208,7 +278,7 @@ std::size_t first_sound(const std::vector<float>& mixed) {
 }
 }
 
-TEST_CASE("Authored sound files decode: a WAV, a comment's MPEG-1 Layer II audio, and a soundtracks list") {
+TEST_CASE("Authored sound files decode: a WAV, a comment's MPEG-1 Layer II audio, Ogg Vorbis and a soundtracks list") {
     const audio::Decoded tone = audio::decode(wav(22050, 2205, 0.5f), 1 << 20);
     CHECK(tone.channels == 1);
     CHECK(tone.sample_rate == 22050);
@@ -223,6 +293,13 @@ TEST_CASE("Authored sound files decode: a WAV, a comment's MPEG-1 Layer II audio
     CHECK(comment.sample_rate == 32000);
     CHECK(comment.samples.size() == 10 * 1152);
     CHECK(std::ranges::all_of(comment.samples, [](float s) { return s == 0; }));
+
+    // Ogg Vorbis, as the soundtracks are: after the first block, each gives 128 samples.
+    const audio::Decoded music = audio::decode(vorbis_stream(9), 1 << 20);
+    CHECK(music.channels == 1);
+    CHECK(music.sample_rate == 8000);
+    CHECK(music.samples.size() == 8 * 128);
+    CHECK(std::ranges::all_of(music.samples, [](float s) { return s == 0; }));
 
     const std::vector<audio::Soundtrack> soundtracks = audio::read_soundtracks(bytes_of(soundtracks_text));
     REQUIRE(soundtracks.size() == 1);
@@ -251,6 +328,19 @@ TEST_CASE("Sound readers fail with content::Error within a heap bound on truncat
     CHECK(sweep(stream, heap_for(stream, 2), [](std::span<const std::byte> data) { audio::mpeg_audio(data); }) == "");
     const std::vector<std::byte> frames = audio::mpeg_audio(stream);
     CHECK(sweep(frames, decoder_heap + 8 * 4096, [](std::span<const std::byte> data) { audio::decode(data, 4096); }) == "");
+    // Ogg Vorbis is cut short only: stb_vorbis allocates what its headers' sizes ask for before it
+    // reads that much, and one byte of the comment header changed asks for 134 MB.
+    const std::vector<std::byte> music = vorbis_stream(4);
+    std::size_t most = 0;
+    for (std::size_t size = 0; size <= music.size(); ++size) {
+        most = std::max(most, peak_heap([&] {
+            try {
+                audio::decode(std::span(music).first(size), 4096);
+            } catch (const content::Error&) {
+            }
+        }));
+    }
+    CHECK(most <= decoder_heap + 8 * 4096);
     CHECK(sweep(bytes_of(soundtracks_text), heap_for(bytes_of(soundtracks_text), 64), [](std::span<const std::byte> data) { audio::read_soundtracks(data); }) == "");
     const std::vector<std::byte> answers = utf16(answers_text);
     CHECK(sweep(answers, heap_for(answers, 64), [](std::span<const std::byte> data) { audio::read_voiced(data, "command"); }) == "");
