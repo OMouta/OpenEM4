@@ -49,6 +49,7 @@ void touch(World& world, Entity entity) {
     if (const auto* coupled = registry.try_get<Coupled>(entity)) saved.coupled = *coupled;
     if (const auto* emission = registry.try_get<Emission>(entity)) saved.emission = *emission;
     if (const auto* doors = registry.try_get<OpenDoors>(entity)) saved.doors = *doors;
+    if (const auto* user_data = registry.try_get<UserData>(entity)) saved.user_data = *user_data;
     world.journal->entities.emplace(entity, std::move(saved));
 }
 
@@ -2395,6 +2396,8 @@ std::size_t rollback(World& world) {
         else registry.remove<Emission>(entity);
         if (saved.doors) registry.emplace_or_replace<OpenDoors>(entity, std::move(*saved.doors));
         else registry.remove<OpenDoors>(entity);
+        if (saved.user_data) registry.emplace_or_replace<UserData>(entity, *saved.user_data);
+        else registry.remove<UserData>(entity);
         // A body goes back with its object, as SetPosition or getting out moved it.
         if (world.collision && registry.all_of<Body>(entity)) carry(world, entity);
     }

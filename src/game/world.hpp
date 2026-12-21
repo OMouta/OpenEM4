@@ -326,6 +326,10 @@ struct Traits {
     // The ID of the house a script put the person in (Person::SetEnteredHouseID), -1 for none.
     // Nothing else changes with it (chosen without evidence, probe 46).
     std::int32_t house = -1;
+    // How many PushIgnoreEnergy calls PopIgnoreEnergy has not undone. While any is left the person
+    // feels no fire's heat; shots and the scripts' Hurt and Injure still harm it (chosen without
+    // evidence, probe 53).
+    std::uint32_t ignore_energy = 0;
 };
 // The scripts' INJUREREASON_ names. Their values are this host's own, the index here: the
 // scripts use them only as names, and nothing ties them to the map's injury reason (T08 item 4).
@@ -491,6 +495,12 @@ struct OpenDoors {
     std::vector<std::int32_t> open;
 };
 
+// The number a script keeps on an object (GameObject::SetUserData), which GetUserData answers.
+// Only objects given one have it.
+struct UserData {
+    std::int32_t value = 0;
+};
+
 // A trigger the map draws: an outline on the ground that reports the persons and vehicles
 // inside it to the mission, each tick (check_triggers states the test).
 struct Trigger {
@@ -611,6 +621,7 @@ struct Saved {
     std::optional<Coupled> coupled;
     std::optional<Emission> emission;
     std::optional<OpenDoors> doors;
+    std::optional<UserData> user_data;
 };
 
 // What a script callback changed, so that a callback that fails can be undone. Spawn, action and
@@ -1183,7 +1194,8 @@ struct FireEvent {
 // - Persons. One that feels heat is injured by fire, if it was not, with fire_drain unless the
 //   map gave it a drain, and loses the heat beyond its resistance from its life a second, from
 //   each fire it feels; at no life it is dead. Its resistance is its material's, or the fire
-//   resistance a script gave it where that is larger. A person in a vehicle feels nothing.
+//   resistance a script gave it where that is larger. A person in a vehicle feels nothing, nor
+//   does one ignoring energy (Traits::ignore_energy).
 // - Vehicles. One gathers and loses energy as a fire object does; at its material's combustion it
 //   is destroyed, its energy 0, traced, an explosion not simulated.
 // - Order. Entities in spawn order, each one's fire objects in its prototype's order, then the

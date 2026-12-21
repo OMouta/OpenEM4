@@ -2569,8 +2569,13 @@ void Session::State::register_host() {
     // A null handle reaches the host; for one the host deleted the runtime answers false, as the
     // original does.
     add("bool Actor::IsValid()", [](HostCall& call) -> Value { return std::get<script::Object>(call.self).handle.type != 0; });
+    // A null object's ID is -1, the number GetEnteredCarID and GetAimTargetID give for none:
+    // mission 10's OnStartBurning compares each burning object's ID with those of five objects it
+    // looks for by name, and its map holds four (chosen without evidence, probe 7).
     add("int Actor::GetID()", [this](HostCall& call) -> Value {
-        return static_cast<std::int32_t>(world.registry.get<Identity>(placed_at(std::get<script::Object>(call.self).handle, "the object")).map_id);
+        const Handle handle = std::get<script::Object>(call.self).handle;
+        if (handle.type == 0) return std::int32_t{-1};
+        return static_cast<std::int32_t>(world.registry.get<Identity>(placed_at(handle, "the object")).map_id);
     });
     // A fire object stands where fire_place puts it: d03 asks it of the reactor's.
     add("Vector Actor::GetPosition()", [this](HostCall& call) -> Value {
@@ -3317,6 +3322,21 @@ void Session::State::register_host() {
         const float maximum = world.registry.get<Cabin>(entity).max_energy;
         if (!(energy >= 0) || energy > maximum) throw HostError("an energy of " + number(energy) + " for " + label(world, entity) + ", whose maximum is " + number(maximum));
         set_energy(world, entity, static_cast<float>(energy), "SetEnergy");
+        return {};
+    });
+    // A new maximum, as d01 gives its convoy trucks 3,500 of the map's 5,000. An energy above it
+    // is lowered to it, as SetEnergy allows none above the maximum (chosen without evidence,
+    // probe 53).
+    add("void Vehicle::SetMaxEnergy(float)", [this](HostCall& call) -> Value {
+        const Entity entity = vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle");
+        const double maximum = call.real(0);
+        if (!(maximum > 0) || maximum > 1e9) throw HostError("a maximum energy of " + number(maximum));
+        touch(world, entity);
+        changed(world);
+        Cabin& cabin = world.registry.get<Cabin>(entity);
+        note(world, "max energy of " + label(world, entity) + " " + number(cabin.max_energy) + " to " + number(maximum));
+        cabin.max_energy = static_cast<float>(maximum);
+        if (cabin.energy > cabin.max_energy) set_energy(world, entity, cabin.max_energy, "SetMaxEnergy");
         return {};
     });
 
@@ -4111,7 +4131,7 @@ void Session::State::register_host() {
     for (const char* signature : {"void Game::CreateAreaLightsAroundTrigger(const char*, const char*, float)", "void Game::ShowHelpTextWindow(const char*)",
                                   "void Game::ShowHelpTextWindow(const char*, int)", "void Game::CloseHelpTextWindow()", "void Game::SetDefaultMessageGroup(const char*)",
                                   "void Game::StopAmbientSound(const char*)", "void Game::SetAmbientSoundVolumeByName(const char*, float)",
-                                  "void Audio::PlaySoundtrack(const char*)", "void Audio::SetMusicLevel(float)", "void Audio::PlaySample(const char*)",
+                                  "void Audio::PlaySoundtrack(const char*)", "void Audio::SetMusicLevel(float)", "int Audio::PlaySample(const char*)",
                                   "void Camera::StartTransition(const char*, float)", "void Mission::ShowBlackBars()", "void Mission::HideBlackBars()",
                                   "void Mission::PlayComment(const char*)", "void ScriptInterface::BlinkActionButton(int)", "void ScriptInterface::BlinkActionButton(const char*)",
                                   "void ScriptInterface::BlinkEquipmentButton(int)", "void ScriptInterface::BlinkEquipmentButton(const char*)",
@@ -4685,6 +4705,21 @@ void Session::State::register_mission_host() {
     add("bool GameObject::IsSquadInRange(float)", [squad_in_range](HostCall& call) -> Value { return squad_in_range(call, false); });
     add("bool GameObject::IsPoliceSquadInRange(float)", [squad_in_range](HostCall& call) -> Value { return squad_in_range(call, true); });
 
+    // Whether the object stands in a trigger of the name, by in_trigger, as mission 5 finds which
+    // dealer a customer met.
+    add("bool GameObject::IsCollidingWithTrigger(const char*)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+        const std::string name = lower(call.text(0));
+        bool named = false;
+        for (const Trigger& trigger : world.triggers) {
+            if (lower(trigger.name) != name) continue;
+            named = true;
+            if (!world.registry.all_of<Inside>(entity) && in_trigger(world, trigger, entity)) return true;
+        }
+        if (!named) throw HostError("no trigger is named '" + std::string(call.text(0)) + "'");
+        return false;
+    });
+
     // The behaviour a script set, else the one the map's gangster box gives
     // (behaviour_of_map_index). The civilians' and the squad's boxes are not read, so a person
     // with neither fails.
@@ -4700,6 +4735,50 @@ void Session::State::register_mission_host() {
         throw HostError("the behaviour of " + label(world, entity) + " is not known: no script set one and the map gives it no gangster box");
     });
 
+    // A person's prototype's Gender: 0 man, 1 woman, 2 child, 3 animal (T09 item 4), the values
+    // the GENDER_ names take here, as scripts compare them only by name.
+    for (const auto& [name, value] : {std::pair{"GENDER_MALE", 0}, std::pair{"GENDER_FEMALE", 1}, std::pair{"GENDER_CHILD", 2}, std::pair{"GENDER_ANIMAL", 3}}) {
+        host.add_constant(name, value);
+    }
+    add("int Person::GetGender()", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the person");
+        if (kind(entity) != Kind::person) throw HostError(label(world, entity) + " is not a person");
+        const Identity& identity = world.registry.get<Identity>(entity);
+        const Prototype& read = prototype_of(identity.prototype);
+        if (!read.error.empty()) throw HostError("prototype " + identity.prototype + " could not be read: " + read.error);
+        return read.gender;
+    });
+
+    // Missions 3, 12 and 20 push this on persons who must come through a fire or wait in one to be
+    // saved, and pop it once they are; mission 12 clears the energies the person received with it.
+    // Traits::ignore_energy states what it does. A pop with none pushed fails: what the original
+    // does then is not established.
+    add("void Person::PushIgnoreEnergy()", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the person");
+        if (kind(entity) != Kind::person) throw HostError(label(world, entity) + " is not a person");
+        touch(world, entity);
+        changed(world);
+        const std::uint32_t count = ++world.registry.get<Traits>(entity).ignore_energy;
+        note(world, label(world, entity) + " ignores energy (" + std::to_string(count) + ")");
+        return {};
+    });
+    add("void Person::PopIgnoreEnergy()", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the person");
+        if (kind(entity) != Kind::person) throw HostError(label(world, entity) + " is not a person");
+        Traits& traits = world.registry.get<Traits>(entity);
+        if (traits.ignore_energy == 0) throw HostError("PopIgnoreEnergy on " + label(world, entity) + ", which ignores no energy, is not implemented");
+        touch(world, entity);
+        changed(world);
+        const std::uint32_t count = --world.registry.get<Traits>(entity).ignore_energy;
+        note(world, label(world, entity) + " ignores energy (" + std::to_string(count) + ")");
+        return {};
+    });
+
+    // The CONTAMINATION_ values, as Em4.exe lists them. Nothing contaminates here yet.
+    for (const auto& [name, value] : {std::pair{"CONTAMINATION_ATOMIC", 0}, std::pair{"CONTAMINATION_CHEMICAL", 1}, std::pair{"CONTAMINATION_BIOLOGICAL", 2}}) {
+        host.add_constant(name, value);
+    }
+
     // The persons whose role, as GetRole answers it, is the ROLE_ value, in spawn order, inside
     // vehicles or not, as PersonList of a name lists them (chosen without evidence, probe 53).
     add("PersonList(int)", [this](HostCall& call) -> Value {
@@ -4712,6 +4791,61 @@ void Session::State::register_mission_host() {
         }
         return list_of(found);
     });
+
+    // Whether an object has an action queued or running, as IsIdle answers the opposite.
+    add("bool GameObject::HasAnyAction()", [this](HostCall& call) -> Value { return world.registry.all_of<Actions>(self(call)); });
+
+    // A number a script keeps on an object and reads back. Vehicles' automatic targets skip
+    // objects by it (SetIgnoreUserData); nothing targets automatically here. An object never given
+    // one answers 0 (chosen without evidence, probe 53).
+    add("void GameObject::SetUserData(int)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+        touch(world, entity);
+        changed(world);
+        world.registry.emplace_or_replace<UserData>(entity, UserData{call.integer(0)});
+        note(world, "user data of " + label(world, entity) + " set to " + std::to_string(call.integer(0)));
+        return {};
+    });
+    add("int GameObject::GetUserData()", [this](HostCall& call) -> Value {
+        const UserData* data = world.registry.try_get<UserData>(placed_at(std::get<script::Object>(call.self).handle, "the object"));
+        return data ? data->value : 0;
+    });
+
+    // A vector's length, as mission 6 measures distances: one IEEE operation a statement in
+    // double, as the world's distances.
+    add("float Vector::GetLen()", [](HostCall& call) -> Value {
+        const Vec3 v = point_of(call.self);
+        const double x = v[0];
+        const double y = v[1];
+        const double z = v[2];
+        const double xx = x * x;
+        const double yy = y * y;
+        const double zz = z * z;
+        const double xy = xx + yy;
+        return static_cast<float>(std::sqrt(xy + zz));
+    });
+
+    // An engine setting from the player's em4.cfg. d01 asks only e4_detaillevel, to give its
+    // predator a shader effect at 2 and above: a world without a window draws no detail, so 0.
+    // Other settings, such as e4_difficulty, are not read (chosen without evidence, probe 53).
+    add("int System::GetEnvInt(const char*)", [](HostCall& call) -> Value {
+        if (call.text(0) != "e4_detaillevel") throw HostError("the setting '" + std::string(call.text(0)) + "' is not read");
+        return std::int32_t{0};
+    });
+
+    // The fog's colour by component, 0 to 2, as mission 6 sets it, the symbol shown over a
+    // gangster's head, which d01 hides, and a vehicle's door animations, which d01 plays on a
+    // convoy truck: presentation. The DAT_ values are Em4.exe's.
+    for (const auto& [name, value] : {std::pair{"DAT_NONE", 0}, std::pair{"DAT_EQUIPMENT", 1}, std::pair{"DAT_PERSON", 2}, std::pair{"DAT_SPECIAL", 3}}) {
+        host.add_constant(name, value);
+    }
+    for (const char* signature : {"void Weather::SetFogColor(int, int)", "void Person::SetDisableGangsterSymbol(bool)", "void Vehicle::PlayAnimOpenDoor(int, float)",
+                                  "void Vehicle::PlayAnimCloseDoor(int, float)"}) {
+        add(signature, [present = present(signature)](HostCall& call) -> Value {
+            present(call);
+            return {};
+        });
+    }
 }
 
 Session::Session(std::vector<std::filesystem::path> roots, const content::E4mMap& map, std::string_view map_name, jobs::Scheduler* jobs)
@@ -5350,6 +5484,7 @@ std::string Session::capture() const {
                 if (traits->resistance_set & (1u << i)) out += " resistance " + std::to_string(i) + " " + bits(traits->resistance[i]);
             }
             if (traits->house != -1) out += " in house #" + std::to_string(traits->house);
+            if (traits->ignore_energy > 0) out += " ignores energy " + std::to_string(traits->ignore_energy);
         }
         if (const auto* flags = registry.try_get<Flags>(entity)) {
             out += " flags " + std::string(hex(flags->bits));
@@ -5371,10 +5506,11 @@ std::string Session::capture() const {
         if (const auto* doors = registry.try_get<OpenDoors>(entity)) {
             for (const std::int32_t door : doors->open) out += " door " + std::to_string(door) + " open";
         }
+        if (const auto* user_data = registry.try_get<UserData>(entity)) out += " user data " + std::to_string(user_data->value);
         if (const auto* escape = registry.try_get<EscapePath>(entity)) out += " escape path '" + world.navigation->paths[escape->path].name + "'" + (escape->fleeing ? " fleeing" : "");
         const auto* cabin = registry.try_get<Cabin>(entity);
         if (cabin && cabin->set) out += " seats " + std::to_string(cabin->passenger_seats) + " " + std::to_string(cabin->transport_seats);
-        if (cabin && (cabin->destroyed || cabin->energy != cabin->max_energy)) out += " energy " + bits(cabin->energy) + " max " + bits(cabin->max_energy) + (cabin->destroyed ? " destroyed" : "");
+        if (cabin && (cabin->destroyed || cabin->energy != cabin->max_energy || cabin->max_energy != Cabin{}.max_energy)) out += " energy " + bits(cabin->energy) + " max " + bits(cabin->max_energy) + (cabin->destroyed ? " destroyed" : "");
         if (cabin && (cabin->smoking || cabin->smoke_level_s != 0)) out += std::string(cabin->smoking ? " smoking" : " not smoking") + " smoke level " + bits(cabin->smoke_level_s);
         if (cabin && cabin->role) out += " vehicle role " + std::to_string(*cabin->role);
         if (const auto* commands = registry.try_get<Commands>(entity)) {

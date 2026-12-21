@@ -293,35 +293,38 @@ TEST_CASE("Installed campaign missions run as far as the world answers their cal
         {"m02", "2", true, {}},
         {"m03", "3", true, {}},
         {"m04", "4", true, {}},
-        // Whether a person stands in a trigger.
-        {"m05", "5", true, "4.800 error mod:Scripts/Game/Mission/5.script:519:104: method 'Person::IsCollidingWithTrigger(char[9])' is not registered"},
-        // Weather's fog colour by component.
-        {"m06", "6", false, "0.000 error mod:Scripts/Game/Mission/6.script:474:23: 'Weather::SetFogColor' takes (float, float, float), not (int, int)"},
+        // A turn with a third number.
+        {"m05", "5", true, "4.800 error mod:Scripts/Game/Mission/5.script:531:26: 'Person::PushActionTurnTo' takes (int, Vector) or (int, Actor*), not (int, Person*, float)"},
+        // The persons in an open house.
+        {"m06", "6", true, "1.000 error mod:Scripts/Game/Mission/6.script:1266:44: method 'OpenHouse::NumNonSquadPersonsInside()' is not registered"},
         // A tanker's explosion is no fire child here.
         {"m07", "7", false, "0.000 error mod:Scripts/Game/Mission/7.script:180:49: the fire object is null in 'FireObject::SetActive'"},
         // A path's start.
         {"m08", "8", true, "25.000 error mod:Scripts/Game/Mission/8.script:1192:66: method 'Path::GetStartPosition()' is not registered"},
         {"m09", "9", true, {}},
-        // A null object's ID.
-        {"m10", "10", true, "8.350 error mod:Scripts/Game/Mission/10.script:727:46: the object is null in 'GameObject::GetID'"},
-        // Objects' user data and actions, and whether a person is inside the map.
-        {"m11", "11", false, "0.000 error mod:Scripts/Game/Mission/11.script:390:35: method 'GameObject::SetUserData(int)' is not registered"},
+        {"m10", "10", true, {}},
+        // The persons in an open house.
+        {"m11", "11", true, "1.000 error mod:Scripts/Game/Mission/11.script:637:67: method 'OpenHouse::GetSquadPersonsInside()' is not registered"},
         {"m12", "12", true, {}},
         {"m13", "13", true, {}},
-        {"m14", "14", true, "0.050 error mod:Scripts/Game/Mission/14.script:482:32: method 'GameObject::HasAnyAction()' is not registered"},
+        // A move to a frame.
+        {"m14", "14", true, "0.100 error mod:Scripts/Game/Mission/14.script:712:39: method 'GameObject::PushActionMoveToPoint(int, GameObject*, float, float)' is not registered"},
+        // Whether a person is inside the map: the map's bounds are not read.
         {"m15", "15", true, "1.000 error mod:Scripts/Game/Mission/15.script:571:51: method 'Person::IsInsideMap()' is not registered"},
         {"m16", "16", true, {}},
-        // The contamination kinds.
-        {"m17", "17", false, "0.000 error mod:Scripts/Game/Mission/17.script:334:54: 'CONTAMINATION_ATOMIC' is not declared or registered"},
+        // Contamination, which nothing here does.
+        {"m17", "17", false, "0.000 error mod:Scripts/Game/Mission/17.script:334:52: method 'GameObject::SetContaminationArea(int, float)' is not registered"},
         // An open house's doors.
         {"m18", "18", false, "0.000 error mod:Scripts/Game/Mission/18.script:449:51: method 'OpenHouse::GetEntranceDoorID()' is not registered"},
-        // A person's gender, and an action that ignores energy.
-        {"m19", "19", true, "9.000 error mod:Scripts/Game/Mission/19.script:828:28: method 'Person::GetGender()' is not registered"},
-        {"m20", "20", false, "0.000 error mod:Scripts/Game/Mission/20.script:372:30: method 'Person::PushIgnoreEnergy()' is not registered"},
+        {"m19", "19", true, {}},
+        // The script's own slip: it sets the second marauders through the first ones' array, past
+        // those it filled. A call on a null person is probe 7's.
+        {"m20", "20", false, "0.000 error mod:Scripts/Game/Mission/20.script:423:50: the person is null in 'Person::SetNeverResort'"},
         // The camera's position.
         {"tutorial", "tutorial", true, "0.600 error mod:Scripts/Game/Mission/tutorial.script:656:27: function 'Camera::Get()' is not declared or registered"},
-        // The gangsters' symbols.
-        {"d01", "d01", false, "0.000 error mod:Scripts/Game/Mission/d01.script:363:44: method 'Person::SetDisableGangsterSymbol(bool)' is not registered"},
+        // The script's own slip: GetRandomValue(0, MAX_MINEFIELDS + 1) can draw one past its
+        // minefields.
+        {"d01", "d01", false, "0.000 error mod:Scripts/Game/Mission/d01.script:520:19: index 10 is outside an array of 10"},
         {"d02", "d02", true, {}},
         // A fire object's energy.
         {"d03", "d03", true, "1.300 error mod:Scripts/Game/Mission/d03.script:571:58: method 'FireObject::GetEnergy()' is not registered"},

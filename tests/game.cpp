@@ -8459,6 +8459,127 @@ TEST_CASE("An object set on a path goes through a person in its way, and an open
     CHECK(with_word(world.trace, "door 2 of #811 'tent', which has 2").size() == 1);
 }
 
+namespace {
+// Written for these tests: a number kept on an object, a vector's length, a null object's ID,
+// sounds' numbers, a setting and constants, a trigger, a person's gender and a door animation.
+constexpr std::string_view keeping_orders = R"(
+int gKUser;
+int gKUnset;
+float gKLength;
+int gKNoID;
+int gKSound;
+int gKSecondSound;
+int gKDetail;
+int gKBiological;
+int gKSpecial;
+bool gKPorch;
+bool gKAway;
+bool gKBusy;
+bool gKFemale;
+object Tag : CommandScript { Tag() { SetValidTargets(ACTOR_OBJECT); } void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject o(Target); gKUnset = o.GetUserData(); o.SetUserData(7); gKUser = o.GetUserData(); } };
+object TagBadly : CommandScript { TagBadly() { SetValidTargets(ACTOR_OBJECT); } void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject o(Target); o.SetUserData(9); Caller->PushActionFly(ACTION_APPEND); } };
+object Measure : CommandScript
+{
+	Measure() { SetValidTargets(ACTOR_FLOOR); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Vector v(3.f, 4.f, 0.f);
+		gKLength = v.GetLen();
+		GameObject none;
+		gKNoID = none.GetID();
+		gKSound = Audio::PlaySample("bell.wav");
+		gKSecondSound = Audio::PlaySample("bell.wav");
+		Audio::StopSample(gKSound);
+		gKDetail = System::GetEnvInt("e4_detaillevel");
+		gKBiological = CONTAMINATION_BIOLOGICAL;
+		gKSpecial = DAT_SPECIAL;
+		gKPorch = Caller->IsCollidingWithTrigger("porch");
+		gKBusy = Caller->HasAnyAction();
+		Person p(Caller);
+		gKFemale = p.GetGender() == GENDER_FEMALE;
+	}
+};
+object AskAway : CommandScript { AskAway() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { gKAway = Caller->IsCollidingWithTrigger("porch"); } };
+object AskNowhere : CommandScript { AskNowhere() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { gKAway = Caller->IsCollidingWithTrigger("nowhere"); } };
+object AskDifficulty : CommandScript { AskDifficulty() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { gKDetail = System::GetEnvInt("e4_difficulty"); } };
+object OpenUp : CommandScript { OpenUp() { SetValidTargets(ACTOR_VEHICLE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Vehicle v(Target); v.PlayAnimOpenDoor(DAT_SPECIAL, 1.f); } };
+)";
+
+// Written for these tests: ignoring energy and a vehicle's maximum energy.
+constexpr std::string_view endurance_orders = R"(
+object Endure : CommandScript { Endure() { SetValidTargets(ACTOR_PERSON); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Person p(Target); p.PushIgnoreEnergy(); } };
+object Relent : CommandScript { Relent() { SetValidTargets(ACTOR_PERSON); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Person p(Target); p.PopIgnoreEnergy(); } };
+object Cap : CommandScript { Cap() { SetValidTargets(ACTOR_VEHICLE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Vehicle v(Target); v.SetMaxEnergy(3500.f); } };
+)";
+}
+
+// None of these rules is observed in the original (probe 53); the tests pin what session.cpp
+// states.
+TEST_CASE("Scripts keep a number on an object, measure a vector, number the sounds they start, read the detail level, find a person in a trigger and ask a person's gender") {
+    const Root root("openem4-game-keeping");
+    prepare_rails(root);
+    root.write("Game/Command/keeping.script", keeping_orders);
+    put(root, "Prototypes/bystander.e4p", fire_file("mod:Prototypes/bystander.e4p", {}, {{"Role", 1}, {"Gender", 1}}, "Skin"));
+    content::E4mMap map = rail_yard();
+    content::E4mTrigger porch = square("Porch", -1100, 2100, -900, 2300);
+    porch.height = 500;
+    map.triggers.push_back(porch);
+    game::Session session({root.path}, map, "yard");
+    session.load_commands();
+    const game::World& world = session.world();
+
+    issue_now(session, "Tag", "crew", "crate");
+    issue_now(session, "Measure", "crew", 0.f, 0.f);
+    issue_now(session, "AskAway", "cougher", 0.f, 0.f);
+    issue_now(session, "OpenUp", "crew", "carrier");
+    REQUIRE_FALSE(session.failed());
+    std::string capture = session.capture();
+    // An object no script gave a number answers 0, and a null object's ID is -1. Sounds are
+    // numbered from 1. Nothing is drawn, so the detail level is the lowest.
+    for (const char* kept : {"gKUnset = int 0", "gKUser = int 7", "gKLength = float 40a00000", "gKNoID = int -1", "gKSound = int 1", "gKSecondSound = int 2", "gKDetail = int 0",
+                             "gKBiological = int 2", "gKSpecial = int 3", "gKPorch = true", "gKAway = false", "gKBusy = false", "gKFemale = true"}) {
+        CHECK(global(capture, std::string_view(kept).substr(0, std::string_view(kept).find(' '))) == kept);
+    }
+    CHECK(entity_line(capture, "crate").find(" user data 7") != std::string::npos);
+    CHECK(with_word(world.trace, "0.000 present #808 'carrier' Vehicle::PlayAnimOpenDoor(3, 1.000)").size() == 1);
+
+    issue_now(session, "AskNowhere", "crew", 0.f, 0.f);
+    CHECK(with_word(world.trace, "no trigger is named 'nowhere'").size() == 1);
+    issue_now(session, "AskDifficulty", "crew", 0.f, 0.f);
+    CHECK(with_word(world.trace, "the setting 'e4_difficulty' is not read").size() == 1);
+    // The number is undone with a failed callback.
+    capture = session.capture();
+    issue_now(session, "TagBadly", "crew", "crate");
+    CHECK(game::compare_captures(capture, session.capture()) == "");
+}
+
+TEST_CASE("A person ignoring energy feels no fire's heat until it stops, and a vehicle's new maximum energy lowers its energy") {
+    const Root root("openem4-game-endurance");
+    prepare_fire_objects(root);
+    root.write("Game/Command/endurance.script", endurance_orders);
+    game::Session session({root.path}, fire_yard({{2, "brazier", "brazier", 0}, {16, "stoic", "bystander", 50, 60}, {16, "bare", "bystander", 50, -60}, {8, "truck", "tanker", 3000}}),
+                          "yard");
+    session.load_commands();
+    const game::World& world = session.world();
+    session.issue("Endure", "stoic", "stoic", 500);
+    session.issue("Kindle", "brazier", "brazier", 1000);
+    session.issue("Cap", "truck", "truck", 1000);
+    session.run_until(3000);
+    REQUIRE_FALSE(session.failed());
+    const auto has = [&](std::string_view line) { return with_word(world.trace, line).size() == 1; };
+    CHECK(has("1.100 injure #803 'bare' by fire, 50.00 a second beyond its resistance 150.00"));
+    CHECK(with_word(world.trace, "'stoic' by fire").empty());
+    CHECK(entity_line(session.capture(), "stoic").find(" ignores energy 1") != std::string::npos);
+    CHECK(has("1.000 max energy of #804 'truck' 5000.000 to 3500.000"));
+    CHECK(has("1.000 energy of #804 'truck' 5000.00 to 3500.00 (SetMaxEnergy)"));
+    // Once it stops ignoring energy it feels the heat; a second stop fails.
+    session.issue("Relent", "stoic", "stoic", 3000);
+    session.run_until(3500);
+    CHECK(with_word(world.trace, "injure #802 'stoic' by fire").size() == 1);
+    issue_now(session, "Relent", "stoic", "stoic");
+    CHECK(has("PopIgnoreEnergy on #802 'stoic', which ignores no energy, is not implemented"));
+}
+
 TEST_CASE("Trains, held and animated persons, a squad, particle effects and doors give the same trace and captures serially and on any number of workers, at any frame rate") {
     const Root root("openem4-game-rails-workers");
     prepare_rails(root);

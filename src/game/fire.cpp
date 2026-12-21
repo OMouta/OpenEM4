@@ -778,6 +778,7 @@ std::vector<FireEvent> fire_step(World& world) {
         }
         const content::Material& material = world.materials[static_cast<std::size_t>(heat->material)];
         Traits* traits = world.registry.try_get<Traits>(entity);
+        if (traits && traits->ignore_energy > 0) continue;  // PushIgnoreEnergy.
         double resistance = material.resistance;
         if (traits && (traits->resistance_set & (1u << injure_fire)) && traits->resistance[injure_fire] > resistance) resistance = traits->resistance[injure_fire];
         const auto [received, beyond] = feel(field, world.registry.get<Position>(entity).value, resistance, nullptr);
