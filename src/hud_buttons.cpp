@@ -41,6 +41,14 @@ std::vector<HudButton> browser_buttons(std::span<const content::UiPlaced> browse
     return out;
 }
 
+const std::string* tooltip_at(std::span<const content::UiPlaced> drawn, float x, float y) {
+    for (auto entry = drawn.rbegin(); entry != drawn.rend(); ++entry) {
+        const std::string* tooltip = entry->element->attribute("tooltip");
+        if (tooltip && entry->contains(x, y)) return tooltip;
+    }
+    return nullptr;
+}
+
 const HudButton* button_at(std::span<const HudButton> buttons, float x, float y) {
     for (auto button = buttons.rbegin(); button != buttons.rend(); ++button) {
         if (button->placed.contains(x, y)) return &*button;

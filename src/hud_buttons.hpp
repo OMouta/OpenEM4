@@ -32,3 +32,6 @@ std::vector<HudButton> browser_buttons(std::span<const content::UiPlaced> browse
 
 // The button a point falls on, of those given; the last given first, as the last is drawn on top.
 const HudButton* button_at(std::span<const HudButton> buttons, float x, float y);
+// The game string a tooltip at a point shows: the tooltip attribute of the last of the elements
+// given that holds the point and has one, as the last is drawn on top; null if none.
+const std::string* tooltip_at(std::span<const content::UiPlaced> drawn, float x, float y);

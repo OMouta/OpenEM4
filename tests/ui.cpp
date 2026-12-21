@@ -332,6 +332,21 @@ TEST_CASE("A click on a HUD button gives the key of the panel button that gave t
     REQUIRE(content::find(browser_row(*list, 1), "textPrice")->y == 500 + 14 + 61 + 2);
 }
 
+TEST_CASE("A tooltip names the game string of the HUD element under the point") {
+    // Written for this test, as basewindow.xml lays these out.
+    const content::UiElement window = content::resolve(
+        content::read_ui(utf16(u"<dialog x=\"164\" width=\"610\" height=\"512\">"
+                               u"<button id=\"btnOpen\" x=\"255\" y=\"499\" width=\"95\" height=\"13\" tooltip=\"ID_TOOLTIP_EXIT\"><normal image=\"a.dds\"/></button>"
+                               u"<box id=\"boxObjectives\" x=\"33\" y=\"48\" width=\"542\" height=\"386\"><statictext id=\"ob_text0\" x=\"20\" width=\"330\" height=\"20\"/></box>"
+                               u"</dialog>"))
+            .root,
+        {});
+    const std::vector<content::UiPlaced> placed = content::place(window, 0, 0);
+    REQUIRE(*tooltip_at(placed, 164 + 255 + 1, 499 + 1) == "ID_TOOLTIP_EXIT");
+    REQUIRE(tooltip_at(placed, 164 + 255 + 1, 499 + 14) == nullptr);
+    REQUIRE(tooltip_at(placed, 164 + 33 + 21, 48 + 1) == nullptr);
+}
+
 // Every file under Data/UI/Game, read with the stylesheets it names by base:. The loading screens
 // and IngamePage.xml are pages, another format, and two multiplayer dialogs call defines no file has.
 TEST_CASE("The installed game UI files read and resolve") {

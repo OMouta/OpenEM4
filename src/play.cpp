@@ -231,6 +231,7 @@ struct Play {
     std::optional<std::string> hud_down;
     std::size_t browser_first = 0;  // The first unit the vehicle browser shows.
     std::vector<std::string> more_commands;  // The selected object's commands past the navigator's slots.
+    std::vector<content::UiPlaced> tooltips;  // The HUD's elements that have a tooltip, as last drawn.
     // The last hint, by name, and when it came; the trace lines looked at for hints.
     std::string hint;
     std::int64_t hint_ms = 0;
@@ -777,6 +778,12 @@ struct Play {
         camera.target = registry.get<game::Position>(*unit).value;
     }
 
+    // Draws a HUD element as the painter does, and keeps it if it has a tooltip.
+    void draw(ImDrawList& list, const content::UiPlaced& entry, std::string_view state = "normal", const std::string* text = nullptr) {
+        painter.draw(list, entry, session.strings(), state, text);
+        if (entry.element->attribute("tooltip")) tooltips.push_back(entry);
+    }
+
     // A button's state: pressed while a left press that began on it is held, true while what it
     // stands for is on, highlighted under the mouse.
     std::string_view state_of(const std::string& key, bool on) const {
@@ -876,18 +883,18 @@ struct Play {
                 continue;
             }
             if (id == "btnSpeed0") {
-                painter.draw(list, entry, strings, state_of("pause", session.paused()));
+                draw(list, entry, state_of("pause", session.paused()));
             } else if (id.starts_with("btnSpeed") && id.size() == 9 && id[8] >= '1' && id[8] <= '3') {
                 const std::string key = "speed " + std::to_string(hud_speeds[id[8] - '1']);
-                painter.draw(list, entry, strings, state_of(key, !session.paused() && session.speed() == hud_speeds[id[8] - '1']));
+                draw(list, entry, state_of(key, !session.paused() && session.speed() == hud_speeds[id[8] - '1']));
             } else if (id == "budget") {
-                painter.draw(list, entry, strings, "normal", &money);
+                draw(list, entry, "normal", &money);
             } else if (id == "timeofday") {
-                painter.draw(list, entry, strings, "normal", &day_text);
+                draw(list, entry, "normal", &day_text);
             } else if (id == "countdown" || id == "bmpCountdownBG") {
-                if (!countdown.empty()) painter.draw(list, entry, strings, "normal", id == "countdown" ? &countdown : nullptr);
+                if (!countdown.empty()) draw(list, entry, "normal", id == "countdown" ? &countdown : nullptr);
             } else if (id != "survivors") {
-                painter.draw(list, entry, strings);
+                draw(list, entry);
             }
         }
         // The name of the command under the mouse, above it.
@@ -915,16 +922,15 @@ struct Play {
         std::vector<std::string> units;
         for (const auto& [id, price] : offers) units.push_back(id);
         add_buttons(browser_buttons(placed, units, browser_first));
-        const content::GameStrings& strings = session.strings();
         for (const content::UiPlaced& entry : placed) {
             const std::string* own = entry.element->attribute("id");
             if (own && *own == "btnClose") continue;  // Closing the browser is not built.
             if (entry.element->kind == "prev" || entry.element->kind == "next") {
-                painter.draw(list, entry, strings, state_of(entry.element->kind == "prev" ? "browser up" : "browser down", false));
+                draw(list, entry, state_of(entry.element->kind == "prev" ? "browser up" : "browser down", false));
                 continue;
             }
             if (entry.element->kind != "em3vehiclelist") {
-                painter.draw(list, entry, strings);
+                draw(list, entry);
                 continue;
             }
             for (std::size_t row = 0; row < rows && browser_first + row < offers.size(); ++row) {
@@ -934,7 +940,7 @@ struct Play {
                     const std::string* part_id = part.element->attribute("id");
                     const std::string id = part_id ? *part_id : std::string();
                     if (id == "textPrice") {
-                        painter.draw(list, part, strings, "normal", &price_text);
+                        draw(list, part, "normal", &price_text);
                     } else if (id == "btnSelect") {
                         const std::string_view shown = state_of("unit " + unit, aim_unit == unit);
                         const std::string suffix = price > world().money ? "dis" : shown == "normal" ? "on" : shown == "highlighted" ? "ov" : "cl";
@@ -957,10 +963,9 @@ struct Play {
         const content::UiElement* dialog = painter.dialog("base:UI/Game/HelpTextWindow/HelpTextWindow.xml");
         if (!dialog) return;
         const std::vector<content::UiPlaced> placed = content::place(*dialog, 0, height - 768);
-        const content::GameStrings& strings = session.strings();
         for (const content::UiPlaced& entry : placed) {
             const std::string* id = entry.element->attribute("id");
-            painter.draw(list, entry, strings, "normal", id && *id == "helptext" ? &hint : nullptr);
+            draw(list, entry, "normal", id && *id == "helptext" ? &hint : nullptr);
         }
     }
 
@@ -990,7 +995,6 @@ struct Play {
         const content::UiElement* dialog = painter.dialog(succeeded ? "base:UI/Game/MissionResult/MissionSucceeded.xml" : "base:UI/Game/MissionResult/MissionFailed.xml");
         if (!dialog) return;
         const std::vector<content::UiPlaced> placed = content::place(*dialog, std::round((width - 1024) / 2), std::round((height - 768) / 2));
-        const content::GameStrings& strings = session.strings();
         std::string reason;
         for (const std::string& line : world().trace) {
             const std::size_t at = line.find(" fail reason '");
@@ -1009,13 +1013,31 @@ struct Play {
                     UiPainter::draw_image(list, *image, {entry.x, entry.y}, {entry.x + image->width, entry.y + image->height});
                 }
             } else if (id == "textReason") {
-                painter.draw(list, entry, strings, "normal", &reason);
+                draw(list, entry, "normal", &reason);
             } else if (id == "textTime") {
-                painter.draw(list, entry, strings, "normal", &time);
+                draw(list, entry, "normal", &time);
             } else {
-                painter.draw(list, entry, strings);
+                draw(list, entry);
             }
         }
+    }
+
+    // The tooltip of the HUD element under the mouse: its game string in arial_8_bold, on a dark
+    // box below and right of the pointer, at once and without fading. No file gives the look or
+    // the delay of a tooltip (chosen without evidence, probe 52).
+    void tooltip(ImDrawList& list) {
+        const std::string* name = tooltip_at(tooltips, mouse_x, mouse_y);
+        const UiPainter::Font* font = name ? painter.font("base:Fonts/arial_8_bold") : nullptr;
+        if (!font) return;
+        const std::string* found = session.strings().find(*name);
+        constexpr float spacing = -6;
+        const std::vector<std::string> lines = UiPainter::lines(*font, found ? *found : *name, spacing);
+        float wide = 0;
+        for (const std::string& line : lines) wide = std::max(wide, UiPainter::text_width(*font, line, spacing));
+        const float tall = font->height * static_cast<float>(lines.size());
+        const float x = std::max(std::min(mouse_x + 16, width - wide - 4), 4.0f), y = std::max(std::min(mouse_y + 20, height - tall - 4), 4.0f);
+        list.AddRectFilled({x - 3, y - 2}, {x + wide + 3, y + tall + 2}, IM_COL32(0, 0, 0, 0xC0));
+        for (std::size_t i = 0; i < lines.size(); ++i) UiPainter::draw_text(list, *font, lines[i], {x, y + font->height * static_cast<float>(i)}, IM_COL32_WHITE, spacing);
     }
 
     // The session's black bars, under the HUD: the missions call ScriptInterface::HideInterface
@@ -1041,6 +1063,7 @@ struct Play {
     void hud() {
         hud_buttons.clear();
         hud_areas.clear();
+        tooltips.clear();
         buttons.clear();
         read_trace();
         ImDrawList& list = *ImGui::GetBackgroundDrawList();
@@ -1050,6 +1073,7 @@ struct Play {
         help_text(list);
         objectives(list);
         if (session.outcome() != game::Outcome::running) outcome(list);
+        tooltip(list);
     }
 
     // What the HUD does not show: the selection, the commands past the navigator's slots, what a
