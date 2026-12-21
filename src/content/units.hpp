@@ -1,6 +1,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
@@ -36,11 +37,16 @@ struct Unit {
 // Throws Error for a root other than <unit> without an id, or a value that is not a whole number.
 Unit read_unit(std::span<const std::byte> data);
 
-// A mission of Specs/campaign.xml: its index, map and budget.
+// A mission of Specs/campaign.xml: its index, map and budget, its script, and where it stands in
+// the campaign: its place in order, if given, whether it ends the campaign (final), is the
+// tutorial, and has a part of the campaign before it (hasCampaign, Specs/campaign_params.xml).
 struct CampaignMission {
     std::uint32_t index = 0;
     std::string map;
     std::int32_t budget = 0;
+    std::string script;
+    std::optional<std::int32_t> order;
+    bool final = false, tutorial = false, has_campaign = false;
 };
 std::vector<CampaignMission> read_campaign(std::span<const std::byte> data);
 

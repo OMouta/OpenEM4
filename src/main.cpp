@@ -78,7 +78,7 @@ constexpr const char* usage =
     "          [--select <seconds> (<object>[,<object>...] | none)]... [--call <seconds> <unit> <x> <y>]...\n"
     "          [--home <seconds> <object>]... [--cancel <seconds> (<call> | <object>)]... [--burn <seconds> <object>]...\n"
     "          --for <seconds> [--frames <per second> | --frames irregular] [--speed <n>] [--workers <n>]\n"
-    "          [--triggers origin|shape] [--digest]\n"
+    "          [--triggers origin|shape] [--campaign <seconds>] [--digest]\n"
     "      Run scripts headless on a map such as mod:Maps/m01.e4m: load every command script and\n"
     "      the mission, if given, and run its Start. At each --issue time, give the command to the\n"
     "      object, named or as #<map ID>, as a click on the floor at (x, y) or on the target object,\n"
@@ -97,7 +97,10 @@ constexpr const char* usage =
     "      Without it, ticks run back to back. --workers runs route jobs on n threads, or with 0 on\n"
     "      the simulation's thread; by default one fewer than the processor's hardware threads.\n"
     "      Triggers test the shape of a person or vehicle, on a map with navigation; --triggers\n"
-    "      origin tests its origin instead. --digest prints the state capture's digest last.\n"
+    "      origin tests its origin instead. --campaign goes on from a campaign mission that succeeds to\n"
+    "      the next in Specs/campaign.xml's order and runs it for the given time, and so on while\n"
+    "      each succeeds, printing each mission's trace and host functions in turn.\n"
+    "      --digest prints the state capture's digest last.\n"
     "  openem4 --play <map> --root <dir> [--root <dir>...] [--mission <logical>] [--speed <n>] [--workers <n>]\n"
     "          [--yaw <degrees>] [--pitch <degrees>] [--target <x> <y> <z>] [--distance <units>] [--no-vsync]\n"
     "          [--script <file> --for <seconds> [--frames <per second>] [--size <width> <height>] [--digest]]\n"
@@ -321,6 +324,7 @@ int run_scenario(const std::vector<std::string_view>& args, const Choice& choice
     std::string mission;
     std::vector<Order> orders;
     double duration = -1;
+    double campaign = -1;  // How long each mission after the first runs, with --campaign.
     std::string frames;
     int speed = 1;
     const unsigned threads = std::thread::hardware_concurrency();
@@ -377,6 +381,8 @@ int run_scenario(const std::vector<std::string_view>& args, const Choice& choice
             orders.push_back(order);
         } else if (args[i] == "--for") {
             duration = std::atof(value().c_str());
+        } else if (args[i] == "--campaign") {
+            campaign = std::atof(value().c_str());
         } else if (args[i] == "--frames") {
             frames = value();
         } else if (args[i] == "--speed") {
@@ -418,10 +424,29 @@ int run_scenario(const std::vector<std::string_view>& args, const Choice& choice
         else session.issue(order.command, order.object, order.x, order.y, ms(order.at));
     }
     session.set_speed(speed);
-    if (frames.empty()) session.run_until(ms(duration));
-    else drive(session, frames, ms(duration));
-    for (const std::string& line : session.world().trace) std::printf("%s\n", line.c_str());
-    for (const auto& [signature, count] : session.executed()) std::printf("executed %zu %s\n", count, signature.c_str());
+    const auto advance = [&](double seconds) {
+        if (frames.empty()) session.run_until(ms(seconds));
+        else drive(session, frames, ms(seconds));
+    };
+    advance(duration);
+    // Loading the next mission starts the trace and the host functions' counts again, so each
+    // mission's are printed before it, followed by what the campaign does next.
+    bool failed = false;
+    for (;;) {
+        for (const std::string& line : session.world().trace) std::printf("%s\n", line.c_str());
+        for (const auto& [signature, count] : session.executed()) std::printf("executed %zu %s\n", count, signature.c_str());
+        failed = failed || session.failed();
+        if (campaign < 0) break;
+        const std::size_t printed = session.world().trace.size();
+        const std::optional<content::CampaignMission> next = session.next_mission();
+        for (std::size_t i = printed; i < session.world().trace.size(); ++i) std::printf("%s\n", session.world().trace[i].c_str());
+        if (!next) break;
+        const content::E4mMap next_map = content::reading(next->map, [&] { return content::read_e4m(content::read_file(content::find_logical(roots, next->map))); });
+        session.load_world(roots, next_map, next->map);
+        session.load_commands();
+        if (!next->script.empty()) session.load_mission(next->script);
+        advance(campaign);
+    }
     // Wall-clock costs, printed apart from the trace, which they must not reach.
     if (const game::RouteCounts& routes = session.world().routes; routes.asked > 0) {
         const auto ms = [](std::chrono::nanoseconds time) { return std::chrono::duration<double, std::milli>(time).count(); };
@@ -452,7 +477,7 @@ int run_scenario(const std::vector<std::string_view>& args, const Choice& choice
         std::printf("digest %016llx of %zu bytes at %.3f s\n", static_cast<unsigned long long>(game::digest(capture)), capture.size(),
                     static_cast<double>(session.world().now_ms) / 1000);
     }
-    return session.failed() ? 1 : 0;
+    return failed ? 1 : 0;
 }
 
 scene::LightSwitches parse_lights(std::string_view list) {

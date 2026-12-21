@@ -3052,7 +3052,8 @@ constexpr std::string_view hoseman_unit_text = R"(<unit id="HOSEMAN"><campaign><
 		<prototype name="mod:Prototypes/Persons/hoseman_up.e4p" level="1"/><prototype name="mod:Prototypes/Persons/hoseman.e4p" alternative="mod:Prototypes/Persons/hosewoman.e4p" level="0"/>
 	</prototypes><price value="40" /><space value="1" /></missions></campaign></unit>)";
 constexpr std::string_view campaign_text =
-    "<campaign><mission name=\"ONE\" index=\"1\" budget=\"7500\" map=\"mod:Maps/one.e4m\"/><mission index = \"23\" map=\"mod:Maps/two.e4m\" transevac=\"1\"/></campaign>";
+    "<campaign><mission name=\"ONE\" index=\"1\" order=\"0\" budget=\"7500\" map=\"mod:Maps/one.e4m\" script=\"mod:Scripts/one.script\"/>"
+    "<mission index = \"23\" map=\"mod:Maps/two.e4m\" transevac=\"1\" final=\"1\" tutorial=\"1\" hasCampaign = \"1\"/></campaign>";
 constexpr std::string_view freeplay_base_text = "<freeplaybase><vehicle prototype=\"mod:a.e4p\" count=\"3\" /></freeplaybase>";
 constexpr std::string_view start_budget_text =
     "<freeplayparameters>\n\t<!-- comment -->\n\t<BuyFactor value=\"10.0\"/><StartBudget value=\"75000\"/></freeplayparameters>";
@@ -3087,6 +3088,8 @@ TEST_CASE("A unit file reads into the missions each block offers the unit in, it
     REQUIRE(campaign.size() == 2);
     REQUIRE((campaign[0].index == 1 && campaign[0].map == "mod:Maps/one.e4m" && campaign[0].budget == 7500));
     REQUIRE((campaign[1].index == 23 && campaign[1].budget == 0));
+    REQUIRE((campaign[0].script == "mod:Scripts/one.script" && campaign[0].order == 0 && !campaign[0].final && !campaign[0].tutorial && !campaign[0].has_campaign));
+    REQUIRE((campaign[1].script.empty() && !campaign[1].order && campaign[1].final && campaign[1].tutorial && campaign[1].has_campaign));
     REQUIRE(content::read_freeplay_base(bytes_of(freeplay_base_text)) ==
             std::vector<std::pair<std::string, std::int32_t>>{{"mod:a.e4p", 3}});
     REQUIRE(content::read_start_budget(bytes_of(start_budget_text)) == 75000);
@@ -3126,6 +3129,9 @@ TEST_CASE("The installed unit files and campaign spec read, and LA Mod prices it
     const std::vector<content::CampaignMission> campaign = content::read_campaign(content::read_file(std::filesystem::path(data_directory) / "Specs" / "campaign.xml"));
     REQUIRE(campaign.size() == 24);
     REQUIRE((campaign[0].index == 1 && campaign[0].map == "mod:Maps/m01.e4m" && campaign[0].budget == 7500));
+    REQUIRE((campaign[0].order == 0 && campaign[0].script == "mod:Scripts/Game/Mission/1.script" && !campaign[0].has_campaign));
+    REQUIRE((campaign[1].index == 2 && campaign[1].order == 1 && campaign[1].has_campaign));
+    REQUIRE((campaign[19].index == 20 && campaign[19].final && campaign[20].tutorial && campaign[20].order == 99999));
     REQUIRE(content::read_start_budget(content::read_file(std::filesystem::path(data_directory) / "Specs" / "fp_params_endless.xml")) == 75000);
     REQUIRE(content::read_freeplay_base(content::read_file(std::filesystem::path(data_directory) / "Specs" / "freeplaybase.xml")).size() == 25);
 }

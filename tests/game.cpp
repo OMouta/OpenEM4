@@ -4906,7 +4906,7 @@ TEST_CASE("Installed mission 01 constructs, its Start runs to the end, and Updat
 // persons, the paramedics carry them into the RTWs, which drive home. The cutscene's Collapse
 // timer lets both debris objects fall. They land on the scaffold and each other, not on the
 // barrel, so OnCollision pushes nothing and sets nothing burning, and t_endcs ends the cutscene.
-TEST_CASE("Installed mission 01 succeeds once the plank is pulled away and both injured persons have left in RTWs") {
+TEST_CASE("Installed mission 01 succeeds once the plank is pulled away and both injured persons have left in RTWs, and the campaign goes on to mission 2") {
     const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
     if (!data_directory) SKIP("OPENEM4_GAME_DATA is not set");
     const std::vector<std::filesystem::path> roots{data_directory};
@@ -4969,11 +4969,29 @@ TEST_CASE("Installed mission 01 succeeds once the plank is pulled away and both 
     CHECK(session.outcome() == game::Outcome::succeeded);
     CHECK(session.score() == 100);
     CHECK_FALSE(session.failed());
+
+    // The campaign goes on to mission 2, with its own budget, and runs its Start.
+    const std::optional<content::CampaignMission> next = session.next_mission();
+    REQUIRE(next.has_value());
+    CHECK((next->index == 2 && next->map == "mod:Maps/m02.e4m" && next->script == "mod:Scripts/Game/Mission/2.script"));
+    CHECK(lines_from(world, world.trace.size() - 2) == std::vector<std::string>{
+              "152.200 campaign: mission 2 follows mission 1, which scored 100",
+              "152.200 campaign: the part of the campaign before mission 2 (Specs/campaign_params.xml) is not played",
+          });
+    session.load_world(roots, content::read_e4m(content::read_file(content::find_logical(roots, next->map))), next->map);
+    session.load_commands();
+    session.load_mission(next->script);
+    CHECK(with_word(world.trace, "0.000 campaign mission 2: money 10000").size() == 1);
+    CHECK(with_word(world.trace, "0.000 enter Mission2::Start() [load 104]").size() == 1);
+    CHECK(with_word(world.trace, "0.000 return Mission2::Start").size() == 1);
+    CHECK(session.outcome() == game::Outcome::running);
+    CHECK(session.progress() == std::map<std::uint32_t, std::int32_t>{{1, 100}});
+    CHECK_FALSE(session.failed());
 }
 
 // Needs a lawful installation, as above. Without orders the injured persons' lives run out, and the
 // second death is one more than the mission allows.
-TEST_CASE("Installed mission 01 fails once both injured persons have died untreated") {
+TEST_CASE("Installed mission 01 fails once both injured persons have died untreated, and the campaign does not go on") {
     const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
     if (!data_directory) SKIP("OPENEM4_GAME_DATA is not set");
     const std::vector<std::filesystem::path> roots{data_directory};
@@ -4997,6 +5015,10 @@ TEST_CASE("Installed mission 01 fails once both injured persons have died untrea
               "800.150 return Mission01::GetFailComment = 'SUPERV_M01_FAIL01'",
           });
     CHECK(session.outcome() == game::Outcome::failed);
+    CHECK_FALSE(session.score().has_value());
+    CHECK_FALSE(session.next_mission().has_value());
+    CHECK(world.trace.back() == "800.150 campaign: mission 1 failed; its summary offers to repeat it or to leave for the main menu");
+    CHECK(session.progress().empty());
     CHECK_FALSE(session.failed());
 }
 
@@ -7999,6 +8021,68 @@ object Graded : MissionScript
     CHECK(session.score() == 30);
     CHECK(session.capture().find("mission load 4 'Graded' succeeded score 30\n") != std::string::npos);
     CHECK_FALSE(session.failed());
+}
+
+// Written for this test: a campaign whose file order is not its order, with the tutorial between
+// the first two missions and a final mission after them, each a map that is the salvage yard.
+TEST_CASE("A campaign mission that succeeds leads to the next by order, its score kept, and a failure to none") {
+    const Root root("openem4-game-campaign");
+    prepare_salvage(root);
+    put(root, "Specs/campaign.xml",
+        "<campaign>\n"
+        "<mission index=\"3\" order=\"0\" budget=\"5000\" map=\"first\" script=\"mod:Scripts/Game/Mission/salvage.script\" />\n"
+        "<mission index=\"9\" order=\"7\" final=\"1\" budget=\"0\" map=\"last\" script=\"mod:Scripts/Game/Mission/salvage.script\" />\n"
+        "<mission index=\"4\" order=\"2\" hasCampaign=\"1\" budget=\"3000\" map=\"second\" script=\"mod:Scripts/Game/Mission/salvage.script\" />\n"
+        "<mission index=\"21\" order=\"1\" tutorial=\"1\" budget=\"5000\" map=\"lesson\" script=\"mod:Scripts/Game/Mission/salvage.script\" />\n"
+        "</campaign>");
+    game::Session session({root.path}, salvage_yard(), "first");
+    session.load_commands();
+    session.load_mission("mod:Scripts/Game/Mission/salvage.script");
+    const game::World& world = session.world();
+
+    SECTION("a success leads past the tutorial to the next by order, and the final mission to none") {
+        CHECK_FALSE(session.next_mission().has_value());
+        CHECK(world.trace.back() == "0.000 campaign: mission 3 has not ended");
+        session.issue("Succeed", "puller", 0, 0, 1000);
+        session.run_until(2000);
+        const std::optional<content::CampaignMission> second = session.next_mission();
+        REQUIRE(second.has_value());
+        CHECK((second->index == 4 && second->map == "second" && second->script == "mod:Scripts/Game/Mission/salvage.script"));
+        CHECK(lines_from(world, world.trace.size() - 2) == std::vector<std::string>{
+                  "1.000 campaign: mission 4 follows mission 3, which scored 100",
+                  "1.000 campaign: the part of the campaign before mission 4 (Specs/campaign_params.xml) is not played",
+              });
+        // Nothing but the scores carries over: the next mission has its own budget.
+        session.load_world({root.path}, salvage_yard(), second->map);
+        session.load_commands();
+        session.load_mission(second->script);
+        CHECK(with_word(world.trace, "0.000 campaign mission 4: money 3000").size() == 1);
+        CHECK(world.money == 3000);
+        CHECK(session.outcome() == game::Outcome::running);
+        CHECK(session.progress() == std::map<std::uint32_t, std::int32_t>{{3, 100}});
+
+        session.issue("Succeed", "puller", 0, 0, 1000);
+        session.run_until(2000);
+        const std::optional<content::CampaignMission> last = session.next_mission();
+        REQUIRE(last.has_value());
+        CHECK(last->index == 9);
+        CHECK(world.trace.back() == "1.000 campaign: mission 9 follows mission 4, which scored 100");
+        session.load_world({root.path}, salvage_yard(), last->map);
+        session.load_commands();
+        session.load_mission(last->script);
+        session.issue("Succeed", "puller", 0, 0, 1000);
+        session.run_until(2000);
+        CHECK_FALSE(session.next_mission().has_value());
+        CHECK(world.trace.back() == "1.000 campaign: mission 9 is the campaign's last (final)");
+        CHECK(session.progress() == std::map<std::uint32_t, std::int32_t>{{3, 100}, {4, 100}, {9, 100}});
+    }
+    SECTION("a failure leads to none") {
+        session.issue("Fail", "puller", 0, 0, 1000);
+        session.run_until(2000);
+        CHECK_FALSE(session.next_mission().has_value());
+        CHECK(world.trace.back() == "1.000 campaign: mission 3 failed; its summary offers to repeat it or to leave for the main menu");
+        CHECK(session.progress().empty());
+    }
 }
 
 TEST_CASE("Objectives, the cutscene, the rain and the default logic are the level's, read back and undone with a failed callback, and a timer is found by its exact name") {

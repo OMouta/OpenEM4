@@ -560,6 +560,8 @@ struct Session::State {
     content::E4mScoring scoring;
     std::int64_t start_money = 0;
     std::optional<std::int32_t> score;
+    // The score of each campaign mission that has succeeded, by index, kept across worlds.
+    std::map<std::uint32_t, std::int32_t> progress;
     // What GetSuccessComment receives.
     TypeId mission_scoring = 0;
 
@@ -1758,6 +1760,7 @@ struct Session::State {
         }
         const float efficiency = static_cast<float>(mean(0, std::size(names))) * rating;
         score = static_cast<std::int32_t>(efficiency * 100.0f);
+        if (!freeplay) progress[mission_index] = *score;
         std::string line = "score:";
         for (std::size_t i = 0; i < std::size(names); ++i) {
             line += std::string(i == 0 ? " " : ", ") + names[i] + " " + number(values[i]) + " in " + std::to_string(ranges[i].min) + ".." + std::to_string(ranges[i].max) +
@@ -5197,6 +5200,42 @@ void Session::load_mission(std::string_view logical) {
         }
     });
 }
+
+// The next mission is the one of Specs/campaign.xml with the least order above this one's, never
+// the tutorial; a final mission, the tutorial and one without an order lead to none. A failure
+// leads to none, as its summary (MissionFailed.xml) offers only to repeat the mission or leave for
+// the main menu. What follows a special mission is not established: by order d01 leads to d02 and
+// d02 to d03, and none leads to d01 (chosen, probe 54).
+std::optional<content::CampaignMission> Session::next_mission() {
+    State& state = *state_;
+    const auto stop = [&](const std::string& why) {
+        note(state.world, "campaign: " + why);
+        return std::nullopt;
+    };
+    const std::string current = "mission " + std::to_string(state.mission_index);
+    if (state.freeplay) return stop("the map is no campaign mission");
+    if (!state.mission) return stop("no mission script is loaded");
+    if (state.outcome == Outcome::running) return stop(current + " has not ended");
+    if (state.outcome == Outcome::failed) return stop(current + " failed; its summary offers to repeat it or to leave for the main menu");
+    const std::vector<content::CampaignMission> campaign = content::read_campaign(content::read_file(content::find_logical(state.roots, "mod:Specs/campaign.xml")));
+    const auto here = std::ranges::find(campaign, state.mission_index, &content::CampaignMission::index);
+    if (here == campaign.end()) return stop(current + " is not in Specs/campaign.xml");
+    if (here->final) return stop(current + " is the campaign's last (final)");
+    if (here->tutorial || !here->order) return stop("no mission follows " + current);
+    const content::CampaignMission* next = nullptr;
+    for (const content::CampaignMission& mission : campaign) {
+        if (mission.tutorial || !mission.order || *mission.order <= *here->order) continue;
+        if (!next || *mission.order < *next->order) next = &mission;
+    }
+    if (!next) return stop("no mission follows " + current);
+    note(state.world, "campaign: mission " + std::to_string(next->index) + " follows " + current + ", which scored " + std::to_string(*state.score));
+    if (next->has_campaign) {
+        note(state.world, "campaign: the part of the campaign before mission " + std::to_string(next->index) + " (Specs/campaign_params.xml) is not played");
+    }
+    return *next;
+}
+
+const std::map<std::uint32_t, std::int32_t>& Session::progress() const { return state_->progress; }
 
 void Session::State::queue(Order order) {
     order.number = next_order++;

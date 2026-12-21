@@ -1,6 +1,7 @@
 #pragma once
 #include "content/e4m.hpp"
 #include "content/strings.hpp"
+#include "content/units.hpp"
 #include "game/world.hpp"
 #include "jobs/scheduler.hpp"
 #include "script/runtime.hpp"
@@ -103,6 +104,14 @@ public:
     void load_commands();
     // Loads a mission script and runs its Start.
     void load_mission(std::string_view logical);
+    // The campaign mission that follows a mission that succeeded, by Specs/campaign.xml's order,
+    // traced with the score it follows; none, with the reason traced, if the mission has not
+    // succeeded, is no campaign mission or none follows it (session.cpp gives the rule). The caller
+    // loads it with load_world, load_commands and load_mission; its money is its own budget.
+    std::optional<content::CampaignMission> next_mission();
+    // The score of each campaign mission that has succeeded, by its index in Specs/campaign.xml, as
+    // Save/campaignprogress.xml keeps them. Loading a world keeps them.
+    const std::map<std::uint32_t, std::int32_t>& progress() const;
     // Issues a command as a click on the floor at (x, y) would; the ground gives z. It is stamped
     // with the first tick boundary at or after at_ms, by default the current time, and runs there
     // after the actions and timers of that time (session.cpp states the order). A name no object

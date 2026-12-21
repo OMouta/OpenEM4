@@ -90,7 +90,17 @@ std::vector<CampaignMission> read_campaign(std::span<const std::byte> data) {
     for (const XmlElement& mission : root.children) {
         if (mission.name != "mission") continue;
         const std::string* budget = mission.attribute("budget");
-        missions.push_back({static_cast<std::uint32_t>(whole(needed(mission, "index"), "index")), needed(mission, "map"), budget ? whole(*budget, "budget") : 0});
+        CampaignMission read{static_cast<std::uint32_t>(whole(needed(mission, "index"), "index")), needed(mission, "map"), budget ? whole(*budget, "budget") : 0};
+        if (const std::string* script = mission.attribute("script")) read.script = *script;
+        if (const std::string* order = mission.attribute("order")) read.order = whole(*order, "order");
+        const auto flag = [&](std::string_view name) {
+            const std::string* value = mission.attribute(name);
+            return value && whole(*value, name) != 0;
+        };
+        read.final = flag("final");
+        read.tutorial = flag("tutorial");
+        read.has_campaign = flag("hasCampaign");
+        missions.push_back(std::move(read));
     }
     return missions;
 }
