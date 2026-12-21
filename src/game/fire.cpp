@@ -464,7 +464,7 @@ void explode(World& world, Entity entity, std::string_view how) {
     if (!any) note(world, "explode " + label(world, entity) + ": nothing of it explodes");
 }
 
-void injure(World& world, Entity person, std::string_view why) {
+void injure(World& world, Entity person, std::string_view why, Injury injury) {
     const Traits& traits = world.registry.get<Traits>(person);
     if (traits.dead || traits.injured) {
         note(world, "injure " + label(world, person) + " (" + std::string(why) + "): it is " + (traits.dead ? "dead" : "injured") + " already");
@@ -474,13 +474,14 @@ void injure(World& world, Entity person, std::string_view why) {
     changed(world);
     Traits& hurt_now = world.registry.get<Traits>(person);
     hurt_now.injured = true;
+    hurt_now.injury = injury;
     hurt_now.health = 0;
     if (hurt_now.drain <= 0) hurt_now.drain = world.fire_drain;
     count_harm(world, person, false);
     note(world, "injure " + label(world, person) + " (" + std::string(why) + "), losing " + amount(hurt_now.drain) + " life a second");
 }
 
-void hurt(World& world, Entity person, float health, std::string_view why) {
+void hurt(World& world, Entity person, float health, std::string_view why, Injury injury) {
     const Traits& traits = world.registry.get<Traits>(person);
     if (traits.dead || traits.injured) {
         note(world, "hurt " + label(world, person) + " by " + amount(health) + " (" + std::string(why) + "): it is " + (traits.dead ? "dead" : "injured") + " already");
@@ -492,7 +493,7 @@ void hurt(World& world, Entity person, float health, std::string_view why) {
     const double left = static_cast<double>(hurt_now.health) - health;
     hurt_now.health = left > 0 ? static_cast<float>(left) : 0.0f;
     note(world, "hurt " + label(world, person) + " by " + amount(health) + " (" + std::string(why) + "): health " + amount(hurt_now.health));
-    if (hurt_now.health <= 0) injure(world, person, "no health is left");
+    if (hurt_now.health <= 0) injure(world, person, "no health is left", injury);
 }
 
 void kill(World& world, Entity person, std::string_view why) {

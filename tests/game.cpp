@@ -9336,6 +9336,20 @@ TEST_CASE("A freeplay casualty carried off scores its event's points, and one th
     CHECK(left_capture.ends_with("\nfreeplay next 1005000 incident 2 points 0\nfreeplay kind EFPEventFall started 1 solved 0 failed 1 unplaced 0\n"));
 }
 
+TEST_CASE("A freeplay casualty screams collapse where it falls") {
+    const Root root("openem4-game-freeplay-collapse");
+    prepare_freeplay(root, freeplay_parameters(1000, fall_event));
+    game::Session session({root.path}, fire_yard({{16, "", "bystander", 0, 0}}), "mod:Maps/yard.e4m");
+    session.start_freeplay(1);
+    session.run_until(6000);
+    REQUIRE_FALSE(session.failed());
+    std::vector<std::string> screams;
+    for (const game::Presented& call : session.presented()) {
+        if (call.call == "scream") screams.push_back(std::to_string(call.ms) + " " + std::get<std::string>(call.arguments.at(0)) + " " + game::label(session.world(), *call.object));
+    }
+    CHECK(screams == std::vector<std::string>{"5000 collapse #801 ''"});
+}
+
 // Random fires on a straw bale alone, which a firefighter puts out, and on a bale 190 from a
 // shed, a house, that catches from it and burns down unattended.
 TEST_CASE("A freeplay fire put out scores its event's points, one that spreads takes in what catches from it, and one burnt down loses the event") {

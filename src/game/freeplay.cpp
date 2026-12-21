@@ -89,13 +89,14 @@ std::string names(const World& world, const std::vector<Entity>& entities) {
     return out;
 }
 
-// A person an event injures stops where it is: path following takes no account of injury.
+// A person an event injures stops where it is: path following takes no account of injury. It
+// collapses where it stands, and screams so (Injury::collapse).
 void fell(World& world, Entity person, std::string_view why) {
     if (const PathFollow* following = world.registry.try_get<PathFollow>(person)) {
         note(world, "freeplay: " + label(world, person) + " leaves path '" + world.navigation->paths[following->path].name + "'");
         world.registry.remove<PathFollow>(person);
     }
-    injure(world, person, why);
+    injure(world, person, why, Injury::collapse);
 }
 
 // Starts an event of the kind on the map, or returns false if the map has no place for it.

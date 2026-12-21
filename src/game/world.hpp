@@ -311,6 +311,8 @@ struct Force {
     Vec3 point{}, force{};
 };
 
+// What injured a person, as its scream tells: a freeplay casualty collapsing, or anything else.
+enum class Injury : std::uint8_t { other, collapse };
 // A person's traits, as the map's traits dialog or its prototype gives them, and what it holds.
 struct Traits {
     // The scripts' ROLE_ value: the map's per-object role, else the prototype's Role; -1 if
@@ -321,6 +323,8 @@ struct Traits {
     // treated, which stops the loss for good, classifies it and gives it back gain a second up to
     // World::max_life. At no life it is dead, and stays injured. Created persons are uninjured.
     bool injured = false, dead = false, classified = false;
+    // What injured it, kept for its scream (Session's listen) and not in the capture.
+    Injury injury = Injury::other;
     // Arrested by an officer, who leads it until it is put into a vehicle, where it stays arrested.
     bool arrested = false;
     float life = 1000, health = 1000, drain = 0, gain = 0;
@@ -1193,9 +1197,10 @@ void explode(World& world, Entity entity, std::string_view how);
 // Injury at run time. injure makes a person injured if it is not: health 0 and, unless the map
 // gave it a drain, World::fire_drain a second, as fire injures; a dead or injured person is left,
 // traced. hurt takes health away, and at none injures. kill makes a person dead and injured with
-// no life or health. Each is traced with why (chosen without evidence, probe 33).
-void injure(World& world, Entity person, std::string_view why);
-void hurt(World& world, Entity person, float health, std::string_view why);
+// no life or health. Each is traced with why (chosen without evidence, probe 33). The injury
+// keeps what caused it.
+void injure(World& world, Entity person, std::string_view why, Injury injury = Injury::other);
+void hurt(World& world, Entity person, float health, std::string_view why, Injury injury = Injury::other);
 void kill(World& world, Entity person, std::string_view why);
 // Where a person stands to spray an object, or the flame it sprays at: the burning fire object
 // of the target nearest near, else its nearest fire object; standing toward near, half way between
