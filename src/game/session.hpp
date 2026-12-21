@@ -178,6 +178,9 @@ public:
     // How the mission ended. Once it has ended, run_until and frame run no tick: the original
     // leaves the map for its mission summary.
     Outcome outcome() const;
+    // A mission's score in whole percent once it has succeeded, from the map's scoring table
+    // (session.cpp, score_mission); none before and for a failure.
+    std::optional<std::int32_t> score() const;
 
     // The world's state as scripts can observe it, as text: simulated time and the next numbers;
     // entities in spawn order with their components, class, facing, the vehicle a person sits in,

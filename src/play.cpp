@@ -765,8 +765,8 @@ struct Play {
 
     // How the mission ended, in MissionSucceeded.xml or MissionFailed.xml at the window's centre:
     // the title, the fail reason and the time. Their buttons lead to menus, which are not built,
-    // and the budget spent and the scores are not kept. MissionSucceeded.xml names a white image
-    // for its background, which the original must replace; MissionResult/background.dds is drawn.
+    // and the score is not drawn: the trace gives it and its rows. MissionSucceeded.xml names a
+    // white image for its background, which the original must replace; MissionResult/background.dds is drawn.
     // The place and the image are chosen (probe 52).
     void outcome(ImDrawList& list) {
         const bool succeeded = session.outcome() == game::Outcome::succeeded;

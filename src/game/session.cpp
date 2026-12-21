@@ -69,11 +69,12 @@ enum MoveMode : std::int32_t { MOVE_ABORT, MOVE_HOUSE_TO_HOUSE, MOVE_HOUSE_TO_PO
 // calls the constructor, Start, OnTimer, OnTrigger, OnSquadVehicleArrived, OnSquadArrived,
 // OnMissionLeft, OnStartBurning, OnStopBurning, OnExplode, OnObjectFullburned,
 // OnCheckMoveCollision, OnCollision, OnPreAction, OnPostAction, OnAbortAction, OnPathFinished,
-// OnCountDownEnded, Update, GetMissionState, GetFailReason and GetFailComment; a trace lists the others a mission defines.
+// OnCountDownEnded, Update, GetMissionState, GetFailReason, GetFailComment, GetRating and
+// GetSuccessComment; a trace lists the others a mission defines.
 constexpr std::string_view mission_callbacks[]{
-    "GetSuccessComment", "SerializeTo", "SerializeFrom", "OnCameraTransitionFinished",
+    "SerializeTo", "SerializeFrom", "OnCameraTransitionFinished",
     "OnPostCommand", "OnCheckCommand", "OnPreCommand", "OnPhysicsEvent",
-    "GetRating", "OnHit", "OnPersonInjured", "OnPersonKilled", "OnHalt", "OnRedirectVehicle",
+    "OnHit", "OnPersonInjured", "OnPersonKilled", "OnHalt", "OnRedirectVehicle",
     "OnActionTag", "OnJumpToEntryPoint", "OnLoadSavegame", "OnUnitSelected", "OnVehicleBrowserOpened",
     "OnVehicleBrowserClicked", "OnHeliHasReachedFollowTarget", "OnDummyRifleShoot", "OnCheckSendToTarget",
     "OnClickedElement", "OnKey0", "OnKey8",
@@ -554,6 +555,13 @@ struct Session::State {
     Outcome outcome = Outcome::running;
     // Whether the mission's Update and GetMissionState are called: not once its Start failed.
     bool updates = false;
+    // The map's scoring table and the money the mission began with, which a success is scored by
+    // (score_mission), and its score in whole percent once it has succeeded.
+    content::E4mScoring scoring;
+    std::int64_t start_money = 0;
+    std::optional<std::int32_t> score;
+    // What GetSuccessComment receives.
+    TypeId mission_scoring = 0;
 
     void register_host();
     // The host calls the campaign missions after mission 01 make (T09).
@@ -1594,15 +1602,88 @@ struct Session::State {
         return result;
     }
 
+    // The editor manual's mission conditions (section 19), by lower-case name, or none for a name
+    // that is none of them. Houses are houses and open houses; objects the other placed objects,
+    // not persons or vehicles; squad vehicles those the player may select (squad); civilians,
+    // squads, gangsters, drowning persons and animals the persons of roles 1 to 5. The fire
+    // counters count houses and objects burning now, those fully burnt (OBS_FULLBURNED), and
+    // vehicles destroyed, which the manual calls exploded. Persons count wherever they are, in
+    // vehicles too, dead or alive; those injured "in the level" are injured and not dead now, those
+    // dead dead now. The totals of deaths and injuries count from the map's load (count_harm): a
+    // person the map places injured is no injury, and one who dies uninjured is an injury and a
+    // death. Nothing contaminates here, so the contaminated counters are 0. Which persons the
+    // original counts in vehicles, and from when it totals, is not established (probe 39).
+    std::optional<std::int32_t> world_count(const std::string& name) {
+        const auto house = [](Kind of) { return of == Kind::house || of == Kind::open_house; };
+        // Counters of persons now: by role, 0 for all; whole, injured and not dead, or dead.
+        enum class Now : std::uint8_t { all, injured, dead };
+        struct Persons {
+            std::string_view name;
+            std::int32_t role;
+            Now now;
+        };
+        constexpr Persons persons[]{
+            {"persons", 0, Now::all}, {"civils", 1, Now::all}, {"squads", 2, Now::all}, {"gangsters", 3, Now::all}, {"drowning", 4, Now::all}, {"animals", 5, Now::all},
+            {"injured civils", 1, Now::injured}, {"injured squads", 2, Now::injured}, {"injured gangsters", 3, Now::injured}, {"injured persons", 0, Now::injured},
+            {"dead civils", 1, Now::dead}, {"dead squads", 2, Now::dead}, {"dead gangsters", 3, Now::dead}, {"dead animals", 5, Now::dead}, {"dead persons", 0, Now::dead},
+        };
+        if (const auto found = std::ranges::find(persons, name, &Persons::name); found != std::end(persons)) {
+            std::int32_t count = 0;
+            for (const Entity entity : world.spawned) {
+                const Traits* traits = world.registry.try_get<Traits>(entity);
+                if (!traits || (found->role != 0 && traits->role != found->role)) continue;
+                count += found->now == Now::all || (found->now == Now::injured && traits->injured && !traits->dead) || (found->now == Now::dead && traits->dead);
+            }
+            return count;
+        }
+        constexpr std::pair<std::string_view, std::size_t> totals[]{{"civil", 1}, {"squad", 2}, {"gangster", 3}, {"animal", 5}, {"person", 0}};
+        for (const auto& [group, role] : totals) {
+            for (const bool deaths : {true, false}) {
+                if (name != std::string(group) + (deaths ? " deaths" : " injuries")) continue;
+                const std::array<std::uint32_t, 6>& counted = deaths ? world.level.deaths : world.level.injuries;
+                std::uint32_t count = counted[role];
+                if (role == 0) count = std::accumulate(counted.begin(), counted.end(), std::uint32_t{0});
+                return static_cast<std::int32_t>(count);
+            }
+        }
+        for (const char* contaminated : {"contaminated civils", "contaminated squads", "contaminated animals", "contaminated gangsters", "contaminated persons"}) {
+            if (name == contaminated) return std::int32_t{0};
+        }
+        constexpr std::string_view placed[]{"objects", "vehicles", "squad vehicles", "houses", "burning houses", "burnt houses", "burning objects", "burnt objects", "burnt vehicles"};
+        if (!std::ranges::contains(placed, name)) return std::nullopt;
+        std::int32_t count = 0;
+        for (const Entity entity : world.spawned) {
+            const Kind of = kind(entity);
+            if (name == "objects") count += of == Kind::object;
+            else if (name == "vehicles") count += of == Kind::vehicle;
+            else if (name == "squad vehicles") count += of == Kind::vehicle && squad(world.registry.get<Identity>(entity).prototype, of);
+            else if (name == "houses") count += house(of);
+            else if (name == "burning houses") count += house(of) && burns(world, entity);
+            else if (name == "burnt houses") count += house(of) && burnt_state(world, entity) == 2;
+            else if (name == "burning objects") count += of == Kind::object && burns(world, entity);
+            else if (name == "burnt objects") count += of == Kind::object && burnt_state(world, entity) == 2;
+            else count += of == Kind::vehicle && world.registry.all_of<Cabin>(entity) && world.registry.get<Cabin>(entity).destroyed;
+        }
+        return count;
+    }
+    // What Mission::GetCounter answers: a counter the world counts, with what scripts added to it,
+    // or one a script keeps; none for a name that is neither.
+    std::optional<std::int32_t> counter(const std::string& name) {
+        const auto added = world.level.counters.find(name);
+        const std::optional<std::int32_t> counted = world_count(name);
+        if (!counted && added == world.level.counters.end()) return std::nullopt;
+        return counted.value_or(0) + (added != world.level.counters.end() ? added->second : 0);
+    }
+
     // Each tick ends with the mission's Update, then its GetMissionState: the original calls each
     // once a tick (inventory section 8, first probe run). Where in its tick is not known; last,
     // after the player's orders, is chosen (probe 39). MISSION_SUCCEEDED or MISSION_FAILED ends
     // the mission, and no tick runs after it, as the original leaves the map for its summary. On
     // a failure the mission's GetFailReason and GetFailComment are called, which the summary
-    // shows; on a success GetSuccessComment is not, as the scoring it receives, its Efficiency
-    // among it, is not established (probe 39). A value that is no MISSION_ constant is traced as
-    // an error and the mission goes on. A mission whose Start failed is not called: what it would
-    // answer rests on the set-up its Start did not finish, as mission 15's objectives.
+    // shows; a success is scored and GetSuccessComment called with the scoring (score_mission). A
+    // value that is no MISSION_ constant is traced as an error and the mission goes on. A mission
+    // whose Start failed is not called: what it would answer rests on the set-up its Start did not
+    // finish, as mission 15's objectives.
     void update_mission() {
         if (!mission || !updates || outcome != Outcome::running) return;
         call_repeating("Update");
@@ -1619,7 +1700,7 @@ struct Session::State {
         note(world, std::string("mission ") + (outcome == Outcome::succeeded ? "succeeded" : "failed") + " at " + number(static_cast<double>(world.now_ms) / 1000) +
                         " s; no tick runs after it");
         if (outcome == Outcome::succeeded) {
-            note(world, "GetSuccessComment not called: the scoring it receives is not established");
+            score_mission();
             return;
         }
         // The reason is a game string the summary shows; the comment names the supervisor's
@@ -1632,6 +1713,66 @@ struct Session::State {
                 note(world, "fail reason " + game_text(reason->chars->text));
             }
         }
+    }
+
+    // Scores a success and calls the mission's GetSuccessComment with the scoring. The map's
+    // scoring table gives each row a range and a factor, and Em4.exe names the scoring's parts,
+    // Efficiency, TimeResult, BudgetResult, ThingsResult and PersonResult; how the original rates a
+    // row and combines the rows is not established, and this is chosen (probe 54): a row rates 1
+    // at or below its min, 0 at or above its max and linearly between; Efficiency is the mean of
+    // the rows' ratings weighted by their factors, times what the mission's GetRating returns if
+    // it defines one; TimeResult and BudgetResult are their rows' ratings, ThingsResult and
+    // PersonResult the weighted means of the burnt rows and of injuries and deaths. A mean over
+    // factors that are all 0 is 1. The rows count the person injuries, person deaths and burnt
+    // counters, the minutes since the map loaded and the money spent of what the mission began
+    // with. The score is Efficiency in whole percent, cut as mission 5 logs it.
+    void score_mission() {
+        const auto counted = [&](const char* name) { return static_cast<double>(counter(name).value_or(0)); };
+        constexpr const char* names[]{"injuries", "deaths", "burnt houses", "burnt vehicles", "burnt objects", "minutes", "budget"};
+        const content::E4mScoreRow ranges[]{scoring.injuries, scoring.deaths, scoring.burnt_houses, scoring.burnt_vehicles, scoring.burnt_objects, scoring.minutes, scoring.budget};
+        const double values[]{counted("person injuries"), counted("person deaths"), counted("burnt houses"), counted("burnt vehicles"), counted("burnt objects"),
+                              static_cast<double>(world.now_ms) / 60000, static_cast<double>(start_money - world.money)};
+        double ratings[std::size(names)];
+        for (std::size_t i = 0; i < std::size(names); ++i) {
+            const content::E4mScoreRow& range = ranges[i];
+            ratings[i] = values[i] <= range.min ? 1.0 : values[i] >= range.max ? 0.0 : (range.max - values[i]) / (range.max - range.min);
+        }
+        const auto mean = [&](std::size_t first, std::size_t last) {
+            double weighted = 0, factors = 0;
+            for (std::size_t i = first; i < last; ++i) {
+                weighted += ranges[i].factor * ratings[i];
+                factors += ranges[i].factor;
+            }
+            return factors == 0 ? 1.0 : weighted / factors;
+        };
+        float rating = 1;
+        if (loads[*mission].module->defines(mission_object, "GetRating")) {
+            if (const std::optional<Value> result = callback(*mission, mission_object, "GetRating", {}, "")) {
+                if (const auto* value = std::get_if<float>(&*result)) {
+                    rating = *value;
+                } else {
+                    note(world, "error GetRating returned no float; the efficiency is not rated");
+                    failed = true;
+                }
+            }
+        }
+        const float efficiency = static_cast<float>(mean(0, std::size(names))) * rating;
+        score = static_cast<std::int32_t>(efficiency * 100.0f);
+        std::string line = "score:";
+        for (std::size_t i = 0; i < std::size(names); ++i) {
+            line += std::string(i == 0 ? " " : ", ") + names[i] + " " + number(values[i]) + " in " + std::to_string(ranges[i].min) + ".." + std::to_string(ranges[i].max) +
+                    " factor " + std::to_string(ranges[i].factor) + " rates " + number(ratings[i]);
+        }
+        note(world, line);
+        // In the order Em4.exe names them: Efficiency, TimeResult, BudgetResult, ThingsResult, PersonResult.
+        const float results[]{efficiency, static_cast<float>(ratings[5]), static_cast<float>(ratings[6]), static_cast<float>(mean(2, 5)), static_cast<float>(mean(0, 2))};
+        note(world, "score " + std::to_string(*score) + ": efficiency " + number(results[0]) + ", time " + number(results[1]) + ", budget " + number(results[2]) +
+                        ", things " + number(results[3]) + ", persons " + number(results[4]));
+        if (!loads[*mission].module->defines(mission_object, "GetSuccessComment")) return;
+        const script::Lent data(runtime->record(mission_scoring));
+        auto& fields = std::get<script::Record>(data.value()).store->slots;
+        for (std::size_t i = 0; i < std::size(results); ++i) fields[i] = results[i];
+        callback(*mission, mission_object, "GetSuccessComment", {data.pointer()}, "efficiency " + number(efficiency));
     }
 
     // A person's traits: where the map places it, its per-object role, injury, death and the
@@ -2019,6 +2160,8 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
     world.level.day_s = map.time_of_day[0] * 3600.0 + map.time_of_day[1] * 60.0 + map.time_of_day[2];
     read_units();
     read_mission(map_name);
+    scoring = map.scoring;
+    start_money = world.money;
     if (!map.streets.empty() || !map.virtual_objects.empty() || !map.paths.empty()) {
         build_navigation(map, movers);
         build_collision(placed_all);
@@ -2154,6 +2297,9 @@ void Session::State::unload_world() {
     mission_calls.clear();
     outcome = Outcome::running;
     updates = false;
+    scoring = {};
+    start_money = 0;
+    score.reset();
     std::vector<std::string>().swap(path_lists);
     prototypes.clear();
     animation_files.clear();
@@ -2224,8 +2370,9 @@ void Session::State::register_host() {
     // 3). In C++ terms the four values are a union; the host fills the one it means (tell_actions).
     host.add_struct("struct ActionParameter { int iValue; float fValue; bool bValue; void* pValue; };");
     action_callback = host.add_struct("struct ActionCallback { GameObject* Owner; ActionParameter Parameters[8]; };");
-    // What GetSuccessComment would receive, which nothing fills yet (update_mission).
-    host.add_struct("struct Mission::MissionScoring { float Efficiency; float ThingsResult; float PersonResult; };");
+    // What GetSuccessComment receives (score_mission), its members in the order Em4.exe names them.
+    mission_scoring = host.add_struct(
+        "struct Mission::MissionScoring { float Efficiency; float TimeResult; float BudgetResult; float ThingsResult; float PersonResult; };");
 
     host.add_constant("NULL", 0);
     host.add_constant("PERSONSTATE_NORMAL", 0);
@@ -2510,6 +2657,15 @@ void Session::State::register_host() {
     add("void Mission::SetMoney(int)", [this](HostCall& call) -> Value {
         set_money(world, call.integer(0), "SetMoney");
         return {};
+    });
+    // The supervisor's comment on a success that a mission's GetSuccessComment gives none of its
+    // own for: one of the five grades of Lang/<language>/supervresult.xml, SUPERV_RES01 best. Each
+    // grade has an A and a B wording. The bands and the wording are chosen (probe 54): a fifth of
+    // the efficiency each, from 0.8 up for the best, and always A.
+    add("const char* Mission::GetDefaultCommentForEfficiency(float)", [](HostCall& call) -> Value {
+        const auto efficiency = static_cast<float>(call.real(0));
+        const int grade = efficiency >= 0.8f ? 1 : efficiency >= 0.6f ? 2 : efficiency >= 0.4f ? 3 : efficiency >= 0.2f ? 4 : 5;
+        return script::text("SUPERV_RES0" + std::to_string(grade) + "A");
     });
 
     // An area's terrain, by a name in Specs/terrain.xml compared without case. Routes asked for
@@ -3179,93 +3335,16 @@ void Session::State::register_host() {
         return fire_value({Entity{}, fires[static_cast<std::size_t>(i)], true});
     });
 
-    // The editor manual's mission conditions (section 19), by name compared without case. Houses
-    // are houses and open houses; objects the other placed objects, not persons or vehicles; squad
-    // vehicles those the player may select (squad); civilians, squads, gangsters, drowning persons
-    // and animals the persons of roles 1 to 5. The fire counters count houses and objects burning
-    // now, those fully burnt (OBS_FULLBURNED), and vehicles destroyed, which the manual calls
-    // exploded. Persons count wherever they are, in vehicles too, dead or alive; those injured "in
-    // the level" are injured and not dead now, those dead dead now. The totals of deaths and
-    // injuries count from the map's load (count_harm): a person the map places injured is no
-    // injury, and one who dies uninjured is an injury and a death. Nothing contaminates here, so
-    // the contaminated counters are 0. Which persons the original counts in vehicles, and from
-    // when it totals, is not established (probe 39).
-    const auto world_counter = [this](HostCall& call) -> Value {
-        const std::string name = lower(call.text(0));
-        const auto house = [](Kind of) { return of == Kind::house || of == Kind::open_house; };
-        // Counters of persons now: by role, 0 for all; whole, injured and not dead, or dead.
-        enum class Now : std::uint8_t { all, injured, dead };
-        struct Persons {
-            std::string_view name;
-            std::int32_t role;
-            Now now;
-        };
-        constexpr Persons persons[]{
-            {"persons", 0, Now::all}, {"civils", 1, Now::all}, {"squads", 2, Now::all}, {"gangsters", 3, Now::all}, {"drowning", 4, Now::all}, {"animals", 5, Now::all},
-            {"injured civils", 1, Now::injured}, {"injured squads", 2, Now::injured}, {"injured gangsters", 3, Now::injured}, {"injured persons", 0, Now::injured},
-            {"dead civils", 1, Now::dead}, {"dead squads", 2, Now::dead}, {"dead gangsters", 3, Now::dead}, {"dead animals", 5, Now::dead}, {"dead persons", 0, Now::dead},
-        };
-        if (const auto found = std::ranges::find(persons, name, &Persons::name); found != std::end(persons)) {
-            std::int32_t count = 0;
-            for (const Entity entity : world.spawned) {
-                const Traits* traits = world.registry.try_get<Traits>(entity);
-                if (!traits || (found->role != 0 && traits->role != found->role)) continue;
-                count += found->now == Now::all || (found->now == Now::injured && traits->injured && !traits->dead) || (found->now == Now::dead && traits->dead);
-            }
-            return count;
-        }
-        constexpr std::pair<std::string_view, std::size_t> totals[]{{"civil", 1}, {"squad", 2}, {"gangster", 3}, {"animal", 5}, {"person", 0}};
-        for (const auto& [group, role] : totals) {
-            for (const bool deaths : {true, false}) {
-                if (name != std::string(group) + (deaths ? " deaths" : " injuries")) continue;
-                const std::array<std::uint32_t, 6>& counted = deaths ? world.level.deaths : world.level.injuries;
-                std::uint32_t count = counted[role];
-                if (role == 0) count = std::accumulate(counted.begin(), counted.end(), std::uint32_t{0});
-                return static_cast<std::int32_t>(count);
-            }
-        }
-        for (const char* contaminated : {"contaminated civils", "contaminated squads", "contaminated animals", "contaminated gangsters", "contaminated persons"}) {
-            if (name == contaminated) return std::int32_t{0};
-        }
-        constexpr std::string_view placed[]{"objects", "vehicles", "squad vehicles", "houses", "burning houses", "burnt houses", "burning objects", "burnt objects", "burnt vehicles"};
-        if (!std::ranges::contains(placed, name)) throw HostError("no mission condition is named '" + std::string(call.text(0)) + "'");
-        std::int32_t count = 0;
-        for (const Entity entity : world.spawned) {
-            const Kind of = kind(entity);
-            if (name == "objects") count += of == Kind::object;
-            else if (name == "vehicles") count += of == Kind::vehicle;
-            else if (name == "squad vehicles") count += of == Kind::vehicle && squad(world.registry.get<Identity>(entity).prototype, of);
-            else if (name == "houses") count += house(of);
-            else if (name == "burning houses") count += house(of) && burns(world, entity);
-            else if (name == "burnt houses") count += house(of) && burnt_state(world, entity) == 2;
-            else if (name == "burning objects") count += of == Kind::object && burns(world, entity);
-            else if (name == "burnt objects") count += of == Kind::object && burnt_state(world, entity) == 2;
-            else count += of == Kind::vehicle && world.registry.all_of<Cabin>(entity) && world.registry.get<Cabin>(entity).destroyed;
-        }
-        return count;
-    };
     // A script adds to a counter the world counts, and keeps counters of its own by names the world
     // counts nothing by (Mission::SetCounter and IncCounter).
-    add("int Mission::GetCounter(const char*)", [this, world_counter](HostCall& call) -> Value {
-        const auto added = world.level.counters.find(lower(call.text(0)));
-        try {
-            return std::get<std::int32_t>(world_counter(call)) + (added != world.level.counters.end() ? added->second : 0);
-        } catch (const HostError&) {
-            if (added == world.level.counters.end()) throw;
-            return added->second;
-        }
+    add("int Mission::GetCounter(const char*)", [this](HostCall& call) -> Value {
+        if (const std::optional<std::int32_t> count = counter(lower(call.text(0)))) return *count;
+        throw HostError("no mission condition is named '" + std::string(call.text(0)) + "'");
     });
     // Setting a counter the world counts fails: what the original does with the count it keeps
     // is not established. Adding to one is kept on top of the world's count, and adding to a
     // counter never set starts it at 0 (chosen without evidence, probe 46).
-    const auto world_counts = [this, world_counter](HostCall& call) {
-        try {
-            world_counter(call);
-            return true;
-        } catch (const HostError&) {
-            return false;
-        }
-    };
+    const auto world_counts = [this](HostCall& call) { return world_count(lower(call.text(0))).has_value(); };
     add("void Mission::SetCounter(const char*, int)", [this, world_counts](HostCall& call) -> Value {
         if (world_counts(call)) throw HostError("setting the counter '" + std::string(call.text(0)) + "', which the world counts, is not implemented");
         touch_level(world);
@@ -5569,6 +5648,7 @@ const std::map<std::string, std::size_t>& Session::executed() const { return sta
 const std::vector<Presented>& Session::presented() const { return state_->presented; }
 bool Session::failed() const { return state_->failed; }
 Outcome Session::outcome() const { return state_->outcome; }
+std::optional<std::int32_t> Session::score() const { return state_->score; }
 
 std::string Session::State::target(const Handle& handle) const {
     if (handle.type == 0) return "null";
@@ -5879,7 +5959,8 @@ std::string Session::capture() const {
     }
     if (state.mission) {
         constexpr const char* outcomes[]{"", " succeeded", " failed"};
-        out += "mission load " + std::to_string(*state.mission + 1) + " '" + state.mission_object + "'" + outcomes[static_cast<int>(state.outcome)] + "\n";
+        out += "mission load " + std::to_string(*state.mission + 1) + " '" + state.mission_object + "'" + outcomes[static_cast<int>(state.outcome)] +
+               (state.score ? " score " + std::to_string(*state.score) : "") + "\n";
     }
     for (std::size_t i = 0; i < state.loads.size(); ++i) {
         out += "load " + std::to_string(i + 1) + " '" + state.loads[i].logical + "' root " + std::to_string(state.loads[i].root) + "\n";

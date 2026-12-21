@@ -4868,7 +4868,7 @@ TEST_CASE("Installed mission 01 constructs, its Start runs to the end, and Updat
     session.run_until(5000);
     const std::vector<std::string> lines = scenario_lines(session.world());
     REQUIRE(lines[0] == "0.000 enter Mission01::Mission01() [load 1]");
-    REQUIRE(lines[1].starts_with("0.000 not called by this world: Mission01::GetSuccessComment, "));
+    REQUIRE(lines[1].starts_with("0.000 not called by this world: Mission01::SerializeTo, "));
     // Start makes no area lights, keeps the workers at their paths' ends and starts two timers.
     REQUIRE(std::vector(lines.begin() + 2, lines.begin() + 10) == std::vector<std::string>{
                 "0.000 enter Mission01::Start() [load 1]",
@@ -4949,16 +4949,25 @@ TEST_CASE("Installed mission 01 succeeds once the plank is pulled away and both 
     CHECK(with_word(world.trace, "74.250 flee #1711 'worker01' along 'run_worker01'").size() == 1);
     CHECK(with_word(world.trace, "78.750 cutscene ends").size() == 1);
     CHECK(with_word(world.trace, "147.750 leave map #96310 'RTW'").size() == 1);
-    CHECK(lines_from(world, world.trace.size() - 6) == std::vector<std::string>{
+    // The 2,625 spent is under the table's budget min of 2,950 and 2.54 minutes under its 5: every
+    // row rates 1, and the comment is the default.
+    CHECK(lines_from(world, world.trace.size() - 9) ==
+          std::vector<std::string>{
               "152.200 enter Mission01::GetMissionState() [load 104]",
               "152.200 objective 'TRANSPORT_INJURED' accomplished",
               "152.200 present Audio::SetMusicLevel(0.700)",
               "152.200 return Mission01::GetMissionState = 1",
               "152.200 mission succeeded at 152.200 s; no tick runs after it",
-              "152.200 GetSuccessComment not called: the scoring it receives is not established",
+              "152.200 score: injuries 0.000 in 2..6 factor 25 rates 1.000, deaths 0.000 in 0..2 factor 35 rates 1.000, burnt houses 0.000 in 0..0 factor 0 rates 1.000, "
+              "burnt vehicles 0.000 in 0..3 factor 10 rates 1.000, burnt objects 0.000 in 3..40 factor 15 rates 1.000, minutes 2.537 in 5..15 factor 10 rates 1.000, "
+              "budget 2625.000 in 2950..7500 factor 5 rates 1.000",
+              "152.200 score 100: efficiency 1.000, time 1.000, budget 1.000, things 1.000, persons 1.000",
+              "152.200 enter Mission01::GetSuccessComment(efficiency 1.000) [load 104]",
+              "152.200 return Mission01::GetSuccessComment = 'SUPERV_RES01A'",
           });
     CHECK(world.now_ms == 152200);
     CHECK(session.outcome() == game::Outcome::succeeded);
+    CHECK(session.score() == 100);
     CHECK_FALSE(session.failed());
 }
 
@@ -7900,10 +7909,11 @@ TEST_CASE("Update and GetMissionState run at the end of every tick, and MISSION_
                   "2.000 return Salvage::GetFailComment = 'RESCUE_FAIL'",
               });
         CHECK(session.capture().find("mission load 4 'Salvage' failed\n") != std::string::npos);
+        CHECK_FALSE(session.score().has_value());
         CHECK(session.frame(std::chrono::milliseconds(100)) == 0);
         CHECK_FALSE(session.failed());
     }
-    SECTION("a success does not call GetSuccessComment") {
+    SECTION("a success is scored, and GetSuccessComment called with the scoring") {
         game::Session session({root.path}, salvage_yard(), "yard");
         session.load_commands();
         session.load_mission("mod:Scripts/Game/Mission/salvage.script");
@@ -7911,10 +7921,19 @@ TEST_CASE("Update and GetMissionState run at the end of every tick, and MISSION_
         session.run_until(3000);
         CHECK(session.world().now_ms == 1000);
         CHECK(session.outcome() == game::Outcome::succeeded);
-        CHECK(lines_from(session.world(), session.world().trace.size() - 2) == std::vector<std::string>{
+        // The yard's table is all zeros, as on freeplay maps: every mean is over no factor.
+        CHECK(lines_from(session.world(), session.world().trace.size() - 5) ==
+              std::vector<std::string>{
                   "1.000 mission succeeded at 1.000 s; no tick runs after it",
-                  "1.000 GetSuccessComment not called: the scoring it receives is not established",
+                  "1.000 score: injuries 0.000 in 0..0 factor 0 rates 1.000, deaths 0.000 in 0..0 factor 0 rates 1.000, burnt houses 0.000 in 0..0 factor 0 rates 1.000, "
+                  "burnt vehicles 0.000 in 0..0 factor 0 rates 1.000, burnt objects 0.000 in 0..0 factor 0 rates 1.000, minutes 0.017 in 0..0 factor 0 rates 0.000, "
+                  "budget 0.000 in 0..0 factor 0 rates 1.000",
+                  "1.000 score 100: efficiency 1.000, time 0.000, budget 1.000, things 1.000, persons 1.000",
+                  "1.000 enter Salvage::GetSuccessComment(efficiency 1.000) [load 4]",
+                  "1.000 return Salvage::GetSuccessComment = 'RESCUE_DONE'",
               });
+        CHECK(session.score() == 100);
+        CHECK(session.capture().find("mission load 4 'Salvage' succeeded score 100\n") != std::string::npos);
     }
     SECTION("a mission whose Start failed is not asked") {
         game::Session session({root.path}, salvage_yard(), "yard");
@@ -7924,6 +7943,62 @@ TEST_CASE("Update and GetMissionState run at the end of every tick, and MISSION_
         CHECK(with_word(session.world().trace, "Stalled::GetMissionState()").empty());
         CHECK(session.outcome() == game::Outcome::running);
     }
+}
+
+// Written for this test: a mission that spends 500 of its budget in Start, rates itself at half
+// and keeps the scoring GetSuccessComment receives. The yard's table weighs injuries, deaths, burnt
+// objects, minutes and budget; one person wounded and one killed make two injuries and a death.
+TEST_CASE("A success is scored by the map's table and the mission's GetRating, and GetSuccessComment reads the scoring") {
+    const Root root("openem4-game-score");
+    prepare_salvage(root);
+    put(root, "Specs/campaign.xml", "<campaign><mission name=\"YARD\" index=\"3\" budget=\"5000\" map=\"yard\" /></campaign>");
+    root.write("Game/Mission/graded.script", R"(
+float gResults[5];
+object Graded : MissionScript
+{
+	void Start() { Mission::SetMoney(Mission::GetMoneyLeft() - 500); }
+	MissionState GetMissionState()
+	{
+		if (Mission::TimerIsStarted("succeed")) return MISSION_SUCCEEDED;
+		return MISSION_RUNNING;
+	}
+	float GetRating() { return 0.5f; }
+	const char *GetSuccessComment(Mission::MissionScoring *scoring)
+	{
+		gResults[0] = scoring->Efficiency;
+		gResults[1] = scoring->TimeResult;
+		gResults[2] = scoring->BudgetResult;
+		gResults[3] = scoring->ThingsResult;
+		gResults[4] = scoring->PersonResult;
+		return Mission::GetDefaultCommentForEfficiency(scoring->Efficiency);
+	}
+};
+)");
+    content::E4mMap map = salvage_yard();
+    map.scoring = {.injuries = {0, 4, 20}, .deaths = {0, 2, 30}, .burnt_objects = {0, 10, 10}, .minutes = {0, 2, 20}, .budget = {0, 2000, 20}};
+    game::Session session({root.path}, map, "yard");
+    session.load_commands();
+    session.load_mission("mod:Scripts/Game/Mission/graded.script");
+    session.issue("Wound", "puller", "runner", 1000);
+    session.issue("Slay", "puller", "medic", 1000);
+    session.issue("Succeed", "puller", 0, 0, 60000);
+    session.run_until(70000);
+    REQUIRE(session.outcome() == game::Outcome::succeeded);
+    // Weighted, the rows give 0.6 of their factors; the mission's rating halves it.
+    CHECK(lines_from(session.world(), session.world().trace.size() - 6) ==
+          std::vector<std::string>{
+              "60.000 enter Graded::GetRating() [load 4]",
+              "60.000 return Graded::GetRating = 0.500",
+              "60.000 score: injuries 2.000 in 0..4 factor 20 rates 0.500, deaths 1.000 in 0..2 factor 30 rates 0.500, burnt houses 0.000 in 0..0 factor 0 rates 1.000, "
+              "burnt vehicles 0.000 in 0..0 factor 0 rates 1.000, burnt objects 0.000 in 0..10 factor 10 rates 1.000, minutes 1.000 in 0..2 factor 20 rates 0.500, "
+              "budget 500.000 in 0..2000 factor 20 rates 0.750",
+              "60.000 score 30: efficiency 0.300, time 0.500, budget 0.750, things 1.000, persons 0.500",
+              "60.000 enter Graded::GetSuccessComment(efficiency 0.300) [load 4]",
+              "60.000 return Graded::GetSuccessComment = 'SUPERV_RES04A'",
+          });
+    CHECK(session.score() == 30);
+    CHECK(session.capture().find("mission load 4 'Graded' succeeded score 30\n") != std::string::npos);
+    CHECK_FALSE(session.failed());
 }
 
 TEST_CASE("Objectives, the cutscene, the rain and the default logic are the level's, read back and undone with a failed callback, and a timer is found by its exact name") {
