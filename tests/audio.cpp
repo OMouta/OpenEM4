@@ -585,7 +585,9 @@ TEST_CASE("Pausing the session pauses its sound where it was, music and samples 
 }
 
 // The answers and briefings in the language's folder and the screams in the root's, as Data
-// keeps them; the patient's voice, a woman's 2, has no folder and speaks from woman/0.
+// keeps them; the patient's voice, a woman's 2, has no folder and speaks from woman/0. As in Data,
+// the briefing's folder is voices where the engine asks for Voices, and one answer's file differs in
+// case from its list: both are found and named as on disk.
 TEST_CASE("The engine's own sounds start on the frame of their events: the briefing, a unit's answers to selection and orders, and screams as a person is harmed") {
     const Root root("openem4-audio-engine");
     prepare_sounds(root);
@@ -594,10 +596,10 @@ TEST_CASE("The engine's own sounds start on the frame of their events: the brief
     root.write("Specs/campaign.xml", bytes_of("<campaign><mission name=\"STREET\" index=\"7\" budget=\"2000\" map=\"mod:Maps/street.e4m\" /></campaign>"));
     root.write("Prototypes/walker.e4p", person_file("mod:Prototypes/walker.e4p", 0, 0, 2));
     root.write("Prototypes/patient.e4p", person_file("mod:Prototypes/patient.e4p", 1, 2, 1));
-    for (const char* file : {"here.wav", "yes01.wav", "yes02.wav"}) root.write(std::string("Lang/en/Audio/FX/voices/man/0/") + file, wav(rate, rate / 10, 0.5f));
+    for (const char* file : {"here.wav", "yes01.wav", "YES02.wav"}) root.write(std::string("Lang/en/Audio/FX/voices/man/0/") + file, wav(rate, rate / 10, 0.5f));
     for (const char* file : {"injured01.wav", "death01.wav", "treated01.wav", "carried01.wav"}) root.write(std::string("Audio/FX/voices/woman/0/") + file, wav(rate, rate / 10, 0.5f));
     root.write("Audio/FX/voices/man/0/flee01.wav", wav(rate, rate / 10, 0.5f));
-    root.write("Lang/en/Audio/FX/Voices/Mission/ID_07.wav", wav(rate, rate / 10, 0.5f));
+    root.write("Lang/en/Audio/FX/voices/Mission/ID_07.wav", wav(rate, rate / 10, 0.5f));
     root.write("Scripts/Game/Command/walk.script", bytes_of(R"(
 object Walk : CommandScript
 {
@@ -643,10 +645,10 @@ object Street : MissionScript
     std::vector<std::string> sounds;
     for (const audio::Started& started : player.started()) sounds.push_back(std::to_string(started.frame * 1000 / rate) + " " + started.file);
     CHECK(sounds == std::vector<std::string>{
-                        "0 mod:Lang/en/Audio/FX/Voices/Mission/ID_07.wav",
+                        "0 mod:Lang/en/Audio/FX/voices/Mission/ID_07.wav",
                         "500 mod:Lang/en/Audio/FX/voices/man/0/here.wav",
                         "1000 mod:Lang/en/Audio/FX/voices/man/0/yes01.wav",
-                        "1500 mod:Lang/en/Audio/FX/voices/man/0/yes02.wav",
+                        "1500 mod:Lang/en/Audio/FX/voices/man/0/YES02.wav",
                         "2000 mod:Audio/FX/voices/woman/0/injured01.wav",
                         "2500 mod:Audio/FX/voices/woman/0/carried01.wav",
                         "3000 mod:Audio/FX/voices/woman/0/treated01.wav",
@@ -844,24 +846,24 @@ TEST_CASE("Installed mission 01 plays its soundtrack and levels at the times its
     const std::string lang = "mod:Lang/en/Audio/FX/voices/";
     REQUIRE(voices.size() >= 12);
     CHECK(std::vector(voices.begin(), voices.begin() + 12) == std::vector<std::string>{
-                                                                 "0 mod:Lang/en/Audio/FX/Voices/Mission/ID_01.wav",
-                                                                 "0 " + lang + "man/2/COMMAND_05.wav",
-                                                                 "0 " + lang + "man/0/COMMAND_06.wav",
-                                                                 "0 " + lang + "man/0/COMMAND_05.wav",
-                                                                 "5000 " + lang + "man/2/COMMAND_15.wav",
-                                                                 "5000 " + lang + "man/0/COMMAND_15.wav",
-                                                                 "5000 " + lang + "man/0/COMMAND_15.wav",
-                                                                 "38000 " + lang + "man/0/COMMAND_29.wav",
-                                                                 "38000 " + lang + "woman/0/COMMAND_11.wav",
-                                                                 "38000 " + lang + "woman/0/COMMAND_17.wav",
-                                                                 "40000 " + lang + "man/2/COMMAND_07.wav",
-                                                                 "40000 " + lang + "man/0/COMMAND_04.wav",
+                                                                 "0 mod:Lang/en/Audio/FX/voices/Mission/ID_01.wav",
+                                                                 "0 " + lang + "man/2/command_05.wav",
+                                                                 "0 " + lang + "man/0/command_06.wav",
+                                                                 "0 " + lang + "man/0/command_05.wav",
+                                                                 "5000 " + lang + "man/2/command_15.wav",
+                                                                 "5000 " + lang + "man/0/command_15.wav",
+                                                                 "5000 " + lang + "man/0/command_15.wav",
+                                                                 "38000 " + lang + "man/0/command_29.wav",
+                                                                 "38000 " + lang + "woman/0/command_11.wav",
+                                                                 "38000 " + lang + "woman/0/command_17.wav",
+                                                                 "40000 " + lang + "man/2/command_07.wav",
+                                                                 "40000 " + lang + "man/0/command_04.wav",
                                                              });
     const auto count = [&](std::string_view file) { return std::ranges::count_if(voices, [&](const std::string& voice) { return voice.contains(file); }); };
-    CHECK(count("/COMMAND_") == 20);
-    CHECK(count("/treated0") == 2);
-    CHECK(count("/carried0") == 2);
-    CHECK(count("/flee0") == 1);
+    CHECK(count("/command_") == 20);
+    CHECK(count("/Treated0") == 2);
+    CHECK(count("/Carried0") == 2);
+    CHECK(count("/Flee0") == 1);
 }
 
 // Needs a lawful installation. In the original the collapse sets the heap burning, and the

@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -51,6 +52,14 @@ Lookup trace_logical(Roots roots, std::string_view logical);
 // The file trace_logical selects, and through root the index of its root. Throws Error naming the
 // logical path and every root it was looked for in if none holds it.
 std::filesystem::path find_logical(Roots roots, std::string_view logical, std::size_t* root = nullptr);
+
+// A logical name spelled as the file it finds is, where its parts may differ from the files' in
+// ASCII case: in each root in search order, each part is the directory entry of that name, else
+// the one whose name differs from it only in case, the first in byte order if several do. None if
+// no root holds such a file. The original ran on Windows, which ignores case, and Data's lists
+// name files in other case than they have: Specs/audiocommands.xml's COMMAND_05.wav is
+// Lang/en/Audio/FX/voices/man/0/command_05.wav. Throws Error as trace_logical does.
+std::optional<std::string> find_any_case(Roots roots, std::string_view logical);
 
 // Reads a whole file. Throws Error if it is larger than 256 MiB. Errors name the file without its
 // directory.

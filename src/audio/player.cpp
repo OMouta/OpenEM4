@@ -244,11 +244,12 @@ struct Player::State {
     // briefings, else the root's own, where Data keeps its screams and LA Mod its answers; none if
     // neither exists. The executable names the briefings "mod:/Audio/FX/Voices/Mission/ID_%.2d.wav"
     // and Data has them only in Lang/<language>, so the original looks there too (how is not
-    // known, probe 51).
+    // known, probe 51). The lists name files in other case than Data has them, COMMAND_05.wav
+    // for command_05.wav, so they are found by find_any_case and named as they are spelled.
     std::optional<std::string> voice_file(const std::string& path) {
         for (std::string logical : {"mod:Lang/" + options.language + "/" + path, "mod:" + path}) {
             try {
-                if (!content::trace_logical(roots, logical).selected.empty()) return logical;
+                if (std::optional<std::string> spelled = content::find_any_case(roots, logical)) return spelled;
             } catch (const content::Error&) {
             }
         }

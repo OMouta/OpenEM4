@@ -120,6 +120,42 @@ std::filesystem::path find_logical(Roots roots, std::string_view logical, std::s
     throw Error("'" + std::string(logical) + "' not found (tried " + relative + " in " + root_list(lookup.candidates) + ")");
 }
 
+std::optional<std::string> find_any_case(Roots roots, std::string_view logical) {
+    const std::vector<std::string_view> parts = logical_parts(logical);
+    const auto fold = [](unsigned char c) { return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c; };
+    const auto same = [&](std::string_view a, std::string_view b) {
+        return std::ranges::equal(a, b, [&](char x, char y) { return fold(static_cast<unsigned char>(x)) == fold(static_cast<unsigned char>(y)); });
+    };
+    const bool base = logical.starts_with("base:") && !roots.empty();
+    for (std::size_t index = base ? roots.size() - 1 : 0; index < roots.size(); ++index) {
+        std::filesystem::path file = roots[index];
+        std::string spelled;
+        for (std::size_t i = 0; i < parts.size(); ++i) {
+            const std::string_view part = parts[i];
+            // The entry of the part's own name, else the first in byte order of those that differ
+            // from it only in case.
+            std::optional<std::string> found;
+            std::error_code error;
+            for (std::filesystem::directory_iterator entry(file, error), end; !error && entry != end; entry.increment(error)) {
+                const std::u8string name8 = entry->path().filename().generic_u8string();
+                const std::string name(name8.begin(), name8.end());
+                if (name == part) {
+                    found = name;
+                    break;
+                }
+                if (same(name, part) && (!found || name < *found)) found = name;
+            }
+            if (!found) break;
+            file /= std::filesystem::path(std::u8string(found->begin(), found->end()));
+            spelled += (spelled.empty() ? "" : "/") + *found;
+            if (i + 1 == parts.size() && is_file_in_root(roots[index], index, file, logical)) {
+                return std::string(logical.substr(0, logical.find(':') + 1)) + spelled;
+            }
+        }
+    }
+    return {};
+}
+
 std::vector<std::byte> read_file(const std::filesystem::path& file) {
     constexpr std::uintmax_t max_file_size = 256 * 1024 * 1024;
     std::error_code error;

@@ -1002,6 +1002,27 @@ TEST_CASE("Names that differ only in case are left to the file system, which dec
     }
 }
 
+TEST_CASE("A name in other case than its file finds it, spelled as on disk, in the first root that holds it") {
+    const TemporaryRoot root;
+    const std::filesystem::path mod = root.path / "mod", base = root.path / "base";
+    const std::array roots{mod, base};
+    root.write("mod/Audio/voices/man/command_05.wav", bytes_of("mod"));
+    root.write("mod/Maps/Shared.eft", bytes_of("mod"));
+    root.write("base/Maps/shared.eft", bytes_of("base"));
+    root.write("base/Audio/voices/Mission/ID_01.wav", bytes_of("base"));
+    REQUIRE(content::find_any_case(roots, "mod:Audio/Voices/man/COMMAND_05.wav") == "mod:Audio/voices/man/command_05.wav");
+    REQUIRE(content::find_any_case(roots, "mod:Audio/voices/man/command_05.wav") == "mod:Audio/voices/man/command_05.wav");
+    REQUIRE(content::find_any_case(roots, "mod:audio/VOICES/mission/id_01.wav") == "mod:Audio/voices/Mission/ID_01.wav");
+    REQUIRE(content::find_any_case(roots, "mod:maps/SHARED.eft") == "mod:Maps/Shared.eft");
+    REQUIRE(content::find_any_case(roots, "base:maps/SHARED.eft") == "base:Maps/shared.eft");
+    REQUIRE_FALSE(content::find_any_case(roots, "base:Audio/voices/man/command_05.wav"));
+    REQUIRE_FALSE(content::find_any_case(roots, "mod:Audio/voices/man/command_06.wav"));
+    REQUIRE_FALSE(content::find_any_case(roots, "mod:Audio/voices/man"));
+    REQUIRE_FALSE(content::find_any_case(content::Roots{}, "mod:Maps/shared.eft"));
+    REQUIRE_THROWS_WITH(content::find_any_case(roots, "mod:../Maps/shared.eft"), ContainsSubstring("leaves the content root"));
+    REQUIRE_THROWS_WITH(content::find_any_case(roots, "Maps/shared.eft"), ContainsSubstring("has no supported prefix"));
+}
+
 TEST_CASE("A prototype resolves to its model and texture through logical paths") {
     const TemporaryRoot root;
     root.write("Prototypes/Props/crate.e4p", crate_prototype().data);
