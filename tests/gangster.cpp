@@ -297,6 +297,12 @@ TEST_CASE("A gangster set to attack the squad shoots the nearest officer in rang
               "3.150 finish #701 'crook' action 1 shoot",
           });
     CHECK(with_word(world.trace, "resort ") == std::vector<std::string>{"1.050 resort #704 'walker'", "1.100 resort #702 'cop'"});
+    // The cop screams shot as the third shot injures it.
+    std::vector<std::string> screams;
+    for (const game::Presented& call : session.presented()) {
+        if (call.call == "scream") screams.push_back(std::to_string(call.ms) + " " + std::get<std::string>(call.arguments.at(0)) + " " + game::label(world, *call.object));
+    }
+    CHECK(screams == std::vector<std::string>{"3100 shot #702 'cop'"});
     const std::string capture = session.capture();
     CHECK(global(capture, "gHits") == "gHits = int 3");
     CHECK(global(capture, "gShooter") == "gShooter = int 701");

@@ -7112,6 +7112,13 @@ TEST_CASE("Explode, Destroy, Damage and SetEnergy destroy vehicles, Explode sets
     // The brazier's 200 beside both is beyond Skin's resistance of 150 but not the 300 given.
     CHECK(has("1.100 injure #812 'bare' by fire, 50.00 a second beyond its resistance 150.00"));
     CHECK(with_word(world.trace, "'shielded' by fire").empty());
+    // Each person screams by what harmed it: the one shot by the script screams shot, the slain
+    // death, the others injured.
+    std::vector<std::string> screams;
+    for (const game::Presented& call : session.presented()) {
+        if (call.call == "scream") screams.push_back(std::to_string(call.ms) + " " + std::get<std::string>(call.arguments.at(0)) + " " + game::label(world, *call.object));
+    }
+    CHECK(screams == std::vector<std::string>{"1000 shot #806 'shot'", "1000 death #808 'slain'", "1000 injured #809 'fallen'", "1100 injured #812 'bare'", "3000 injured #807 'bruised'"});
     const std::string capture = session.capture();
     CHECK(capture.find("'shielded' 'mod:Prototypes/bystander.e4p' at 460d6800 42700000 c4438000 role 1 resistance 1 43960000 commands") != std::string::npos);
     CHECK(capture.find("  fire 23 energy 00000000 temperature 00000000 burnt 0 out\n") != std::string::npos);

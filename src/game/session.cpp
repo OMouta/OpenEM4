@@ -971,10 +971,10 @@ struct Session::State {
     static constexpr std::string_view siren_file = "mod:Audio/FX/sirens/Emsiren01.wav";
     // A person screams once for each of these it comes to be, by the reasons of
     // Specs/audioscreams.xml, looked for at the end of each tick. An injury screams by its cause:
-    // collapse for a freeplay casualty, else injured. Em4.exe's person code holds the reasons
-    // shot and collapse beside the animations becomeshot and becomeunconsc, and the freeplay
-    // casualties collapse where they stand (chosen without evidence, probe 51). The world has no
-    // event for the others: contamination, shot, push and zombie.
+    // shot for a shot, collapse for a freeplay casualty, else injured. Em4.exe's person code holds
+    // the reasons shot and collapse beside the animations becomeshot and becomeunconsc, and the
+    // freeplay casualties collapse where they stand (chosen without evidence, probe 51). The world
+    // has no event for the others: contamination, push and zombie.
     enum Harm : std::uint8_t { harm_injured = 1, harm_dead = 2, harm_treated = 4, harm_carried = 8, harm_fleeing = 16 };
     void listen(bool loud = true) {
         for (const Entity entity : world.spawned) {
@@ -1003,7 +1003,7 @@ struct Session::State {
             heard[spawn] = now;
             if (!loud || !fresh) continue;
             // One scream at a time, the gravest (chosen, probe 51).
-            const char* reason = fresh & harm_dead ? "death" : fresh & harm_injured ? (traits->injury == Injury::collapse ? "collapse" : "injured") : fresh & harm_carried ? "carried" : fresh & harm_treated ? "treated" : "flee";
+            const char* reason = fresh & harm_dead ? "death" : fresh & harm_injured ? (traits->injury == Injury::shot ? "shot" : traits->injury == Injury::collapse ? "collapse" : "injured") : fresh & harm_carried ? "carried" : fresh & harm_treated ? "treated" : "flee";
             const Prototype& read = prototype_of(world.registry.get<Identity>(entity).prototype);
             presented.push_back(Presented{.ms = world.now_ms, .call = "scream", .arguments = {std::string(reason), read.gender, read.voice, world.registry.get<Position>(entity).value}, .object = entity});
         }
@@ -3565,12 +3565,13 @@ void Session::State::register_host() {
         if (!world.registry.all_of<Traits>(entity)) throw HostError(label(world, entity) + " is not a person");
         return entity;
     };
-    add("void Person::Injure(int)", [this, reason_of, person_of_self](HostCall& call) -> Value {
-        injure(world, person_of_self(call), "Injure " + reason_of(call.integer(0)));
+    const auto injury_of = [](std::int32_t value) { return value == injure_shot ? Injury::shot : Injury::other; };
+    add("void Person::Injure(int)", [this, reason_of, person_of_self, injury_of](HostCall& call) -> Value {
+        injure(world, person_of_self(call), "Injure " + reason_of(call.integer(0)), injury_of(call.integer(0)));
         return {};
     });
-    add("void Person::Injure(int, bool)", [this, reason_of, person_of_self](HostCall& call) -> Value {
-        injure(world, person_of_self(call), "Injure " + reason_of(call.integer(0)) + (call.boolean(1) ? ", true" : ", false"));
+    add("void Person::Injure(int, bool)", [this, reason_of, person_of_self, injury_of](HostCall& call) -> Value {
+        injure(world, person_of_self(call), "Injure " + reason_of(call.integer(0)) + (call.boolean(1) ? ", true" : ", false"), injury_of(call.integer(0)));
         return {};
     });
     add("void Person::Injure(int, float)", [reason_of](HostCall& call) -> Value {
@@ -3578,12 +3579,12 @@ void Session::State::register_host() {
         throw HostError("Injure with an amount, " + number(call.real(1)) + ", is not implemented: what the amount does is not established");
     });
     // mission 8 hurts persons by a third of their maximum health and then asks IsInjured.
-    add("void Person::Hurt(int, float)", [this, reason_of, person_of_self](HostCall& call) -> Value {
+    add("void Person::Hurt(int, float)", [this, reason_of, person_of_self, injury_of](HostCall& call) -> Value {
         const Entity entity = person_of_self(call);
         const std::string reason = reason_of(call.integer(0));
         const double amount = call.real(1);
         if (!(amount >= 0) || amount > 1e9) throw HostError("hurting by " + number(amount));
-        hurt(world, entity, static_cast<float>(amount), "Hurt " + reason);
+        hurt(world, entity, static_cast<float>(amount), "Hurt " + reason, injury_of(call.integer(0)));
         return {};
     });
     add("void Person::Kill()", [this, person_of_self](HostCall& call) -> Value {

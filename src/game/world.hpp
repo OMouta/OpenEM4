@@ -311,8 +311,9 @@ struct Force {
     Vec3 point{}, force{};
 };
 
-// What injured a person, as its scream tells: a freeplay casualty collapsing, or anything else.
-enum class Injury : std::uint8_t { other, collapse };
+// What injured a person, as its scream tells: a shot, an armed person's or a script's
+// INJUREREASON_SHOT; a freeplay casualty collapsing; or anything else.
+enum class Injury : std::uint8_t { other, shot, collapse };
 // A person's traits, as the map's traits dialog or its prototype gives them, and what it holds.
 struct Traits {
     // The scripts' ROLE_ value: the map's per-object role, else the prototype's Role; -1 if

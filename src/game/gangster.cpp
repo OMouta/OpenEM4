@@ -140,7 +140,7 @@ bool shooting_done(World& world, Entity shooter, Action& action) {
     const double damage = static_cast<double>(armed.shoot_power) - resistance;
     note(world, "shot " + label(world, shooter) + " at " + label(world, target) + " for " + amount(damage > 0 ? damage : 0));
     world.hits.push_back({shooter, target, world.registry.get<Position>(target).value});
-    hurt(world, target, damage > 0 ? static_cast<float>(damage) : 0.0f, std::string(injure_reasons[injure_shot]) + " by " + label(world, shooter));
+    hurt(world, target, damage > 0 ? static_cast<float>(damage) : 0.0f, std::string(injure_reasons[injure_shot]) + " by " + label(world, shooter), Injury::shot);
     resort(world, target);
     return false;
 }
