@@ -1647,6 +1647,9 @@ TEST_CASE("An authored map yields the sections that follow its placed objects") 
     REQUIRE(map.cameras[0].name == "cs0");
     REQUIRE(map.cameras[1].name == "cs1");
     REQUIRE(map.cameras[1].position == std::array{-2264.0f, 1480.0f, 1244.0f});
+    REQUIRE((map.cameras[1].yaw == -8.5f && map.cameras[1].pitch == 54 && map.cameras[1].roll == 0));
+    REQUIRE(map.start_view.position == std::array{-95.0f, 351.0f, 646.0f});
+    REQUIRE((map.start_view.yaw == 125 && map.start_view.pitch == 47 && map.start_view.roll == 0));
 
     REQUIRE(map.message_groups.size() == 2);
     REQUIRE(map.message_groups[0].name == "2");

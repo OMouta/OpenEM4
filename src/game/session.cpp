@@ -23,6 +23,7 @@
 #include <functional>
 #include <initializer_list>
 #include <iterator>
+#include <numbers>
 #include <numeric>
 #include <ranges>
 #include <stdexcept>
@@ -70,13 +71,14 @@ enum MoveMode : std::int32_t { MOVE_ABORT, MOVE_HOUSE_TO_HOUSE, MOVE_HOUSE_TO_PO
 // calls the constructor, Start, OnTimer, OnTrigger, OnSquadVehicleArrived, OnSquadArrived,
 // OnMissionLeft, OnStartBurning, OnStopBurning, OnExplode, OnObjectFullburned,
 // OnCheckMoveCollision, OnCollision, OnPreAction, OnPostAction, OnAbortAction, OnPathFinished,
-// OnCountDownEnded, Update, GetMissionState, GetFailReason, GetFailComment, GetRating and
-// GetSuccessComment; a trace lists the others a mission defines.
+// OnCountDownEnded, OnCameraTransitionFinished, OnJumpToEntryPoint, Update, GetMissionState,
+// GetFailReason, GetFailComment, GetRating and GetSuccessComment; a trace lists the others a
+// mission defines.
 constexpr std::string_view mission_callbacks[]{
-    "SerializeTo", "SerializeFrom", "OnCameraTransitionFinished",
+    "SerializeTo", "SerializeFrom",
     "OnPostCommand", "OnCheckCommand", "OnPreCommand", "OnPhysicsEvent",
     "OnHit", "OnPersonInjured", "OnPersonKilled", "OnHalt", "OnRedirectVehicle",
-    "OnActionTag", "OnJumpToEntryPoint", "OnLoadSavegame", "OnUnitSelected", "OnVehicleBrowserOpened",
+    "OnActionTag", "OnLoadSavegame", "OnUnitSelected", "OnVehicleBrowserOpened",
     "OnVehicleBrowserClicked", "OnHeliHasReachedFollowTarget", "OnDummyRifleShoot", "OnCheckSendToTarget",
     "OnClickedElement", "OnKey0", "OnKey8",
 };
@@ -353,6 +355,20 @@ std::string bits(double value) {
     return text;
 }
 std::string bits(Vec3 point) { return bits(point[0]) + " " + bits(point[1]) + " " + bits(point[2]); }
+std::string bits(const View& view) { return "at " + bits(view.eye) + " yaw " + bits(view.yaw) + " pitch " + bits(view.pitch) + " roll " + bits(view.roll); }
+
+// The view from a height that looks at a point with the angles given, or that stands above it
+// where it cannot look down at it.
+View looking_at(Vec3 point, float height, float yaw, float pitch, float roll) {
+    View view{.eye = {point[0], point[1], height}, .yaw = yaw, .pitch = pitch, .roll = roll};
+    const float yaw_radians = yaw * std::numbers::pi_v<float> / 180, pitch_radians = pitch * std::numbers::pi_v<float> / 180;
+    if (const float rise = height - point[2]; rise > 0 && std::sin(pitch_radians) > 0) {
+        const float back = rise / std::tan(pitch_radians);
+        view.eye[0] -= back * std::cos(yaw_radians);
+        view.eye[1] -= back * std::sin(yaw_radians);
+    }
+    return view;
+}
 
 // A fire object's state as the capture writes it, once anything differs from a cold one.
 void write_fire(std::string& out, const std::string& lead, const FireObject& fire) {
@@ -484,6 +500,9 @@ struct Session::State {
         // A caller or target that no object was named when the order was given, as a called unit
         // that has not arrived: looked up when it runs.
         std::string caller_name, target_name;
+        // The player's view, or the player's jump to the entry point.
+        std::optional<View> view;
+        bool enters = false;
     };
     std::vector<Order> pending;
 
@@ -1439,6 +1458,58 @@ struct Session::State {
         if (mission && loads[*mission].module->defines(mission_object, "OnCountDownEnded")) callback(*mission, mission_object, "OnCountDownEnded", {}, "");
     }
 
+    // A camera transition that has reached its end ends there, and the mission is told, after the
+    // tick's timers and countdown (chosen without evidence, probe 56).
+    void finish_transition() {
+        SceneCamera& camera = world.level.camera;
+        camera.view = camera.to;
+        camera.end_ms = -1;
+        note(world, "camera transition ended");
+        if (mission && loads[*mission].module->defines(mission_object, "OnCameraTransitionFinished")) callback(*mission, mission_object, "OnCameraTransitionFinished", {}, "");
+    }
+
+    // The player's jump to the entry point, keys.xml's Entry. TUT10 has the Home key jump "to the
+    // rallying point of your mission vehicles", which the vehicle browser sends them to
+    // (ID_TOOLTIP_SEND, "Send Vehicle to Meeting Point"): the view goes to look at the target of
+    // the last call made, at its height and angles (chosen, probe 56). Allowed while the player
+    // may move the camera or a script enabled the entry point; the mission hears of it.
+    void jump_to_entry() {
+        SceneCamera& camera = world.level.camera;
+        if (!camera.moves && !camera.entry_point) {
+            note(world, "the jump to the entry point refused: the player may not move the camera");
+            return;
+        }
+        const auto made = std::ranges::find_if(calls | std::views::reverse, [](const Call& call) { return call.stage == Call::Stage::travelling || call.stage == Call::Stage::arrived; });
+        if (made == std::ranges::rend(calls)) {
+            note(world, "the jump to the entry point refused: no unit has been called");
+            return;
+        }
+        camera.view = looking_at(made->target, camera.view.eye[2], camera.view.yaw, camera.view.pitch, camera.view.roll);
+        note(world, "the jump to the entry point of call " + std::to_string(made->number) + ": the view from " + text(camera.view.eye));
+        if (mission && loads[*mission].module->defines(mission_object, "OnJumpToEntryPoint")) callback(*mission, mission_object, "OnJumpToEntryPoint", {}, "");
+    }
+
+    // Starts a transition from where the camera is to a view over the seconds given.
+    void start_transition(View to, double seconds, bool stop_smooth, bool start_smooth) {
+        if (!std::isfinite(seconds) || seconds < 0) throw HostError("a camera transition of " + number(seconds) + " s");
+        touch_level(world);
+        SceneCamera& camera = world.level.camera;
+        camera.from = camera_at(camera, static_cast<double>(world.now_ms));
+        camera.to = to;
+        camera.start_ms = world.now_ms;
+        camera.end_ms = world.now_ms + static_cast<std::int64_t>(std::llround(seconds * 1000));
+        camera.stop_smooth = stop_smooth;
+        camera.start_smooth = start_smooth;
+    }
+
+    // The map's camera location of a name, compared without case: mission 13 names its map's
+    // cutscene1 CutScene1.
+    View camera_location(std::string_view name) const {
+        const auto found = std::ranges::find_if(world.camera_locations, [&](const content::E4mCamera& camera) { return lower(camera.name) == lower(name); });
+        if (found == world.camera_locations.end()) throw HostError("no camera location is named '" + std::string(name) + "'");
+        return {.eye = found->position, .yaw = found->yaw, .pitch = found->pitch, .roll = found->roll};
+    }
+
     // OnTrigger(const char *trigger, Actor *collider), as 29 installed missions define it, for an
     // object inside a trigger: on every tick it is inside, as on the original. Nothing is called
     // when it leaves. A call that traces what the call for the same object traced a tick before
@@ -2170,6 +2241,9 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
     note(world, "step " + number(static_cast<double>(world.step_ms) / 1000) + " s, persons move " + number(world.person_speed) + " units/s, vehicles " +
                     number(world.vehicle_speed));
     world.gates = map.entries_and_exits;
+    world.start_view = {.eye = map.start_view.position, .yaw = map.start_view.yaw, .pitch = map.start_view.pitch, .roll = map.start_view.roll};
+    world.level.camera.view = world.start_view;
+    world.camera_locations = map.cameras;
     world.level.day_s = map.time_of_day[0] * 3600.0 + map.time_of_day[1] * 60.0 + map.time_of_day[2];
     read_units();
     read_mission(map_name);
@@ -4199,22 +4273,154 @@ void Session::State::register_host() {
     // speaks against the mission and nothing is left to fulfil (chosen, probe 39).
     add("bool Mission::IsDefaultLogicPositive()", [](HostCall&) -> Value { return true; });
     add("bool Mission::IsDefaultLogicNegative()", [](HostCall&) -> Value { return false; });
-    // A cutscene is kept as running, which scripts read back. The player's orders are not refused
-    // while it runs, nor is the camera moved; what the original holds back then is not known
-    // (probe 39).
-    add("void Mission::StartCutScene()", [this](HostCall&) -> Value {
+    // A cutscene is kept as running, which scripts read back, with where the camera was when it
+    // started. It holds the player's view (State::run); the player's other orders are not refused
+    // while it runs, as what the original holds back then is not known (probe 39). StartCutScene's
+    // bool, useCamLimitsForTransition_ in Em4.exe, is not read: no transition here keeps to the
+    // player's limits.
+    const auto start_cutscene = [this](HostCall&) -> Value {
         touch_level(world);
         world.level.cutscene = true;
+        world.level.camera.before_cutscene = camera_at(world.level.camera, static_cast<double>(world.now_ms));
         note(world, "cutscene starts");
         return {};
-    });
-    add("void Mission::EndCutScene()", [this](HostCall&) -> Value {
+    };
+    add("void Mission::StartCutScene()", start_cutscene);
+    add("void Mission::StartCutScene(bool)", start_cutscene);
+    // EndCutScene(bool restoreOldCamLocation_ = false, float restoreTransitionDuration_ = 0), as
+    // Em4.exe gives it: restoring, the camera goes back to where the cutscene found it by a
+    // transition, whose end the mission hears of as any other's (chosen without evidence, probe 56).
+    const auto end_cutscene = [this](HostCall& call) -> Value {
         touch_level(world);
         world.level.cutscene = false;
         note(world, "cutscene ends");
+        if (!call.arguments.empty() && call.boolean(0)) {
+            const double seconds = call.arguments.size() > 1 ? call.real(1) : 0;
+            start_transition(world.level.camera.before_cutscene, seconds, true, false);
+            note(world, "camera transition back over " + number(seconds) + " s");
+        }
+        return {};
+    };
+    add("void Mission::EndCutScene()", end_cutscene);
+    add("void Mission::EndCutScene(bool)", end_cutscene);
+    add("void Mission::EndCutScene(bool, float)", end_cutscene);
+    add("bool Mission::IsCutSceneRunning()", [this](HostCall&) -> Value { return world.level.cutscene; });
+    // The black bars: ShowBlackBars(float duration_), HideBlackBars(float duration_) and
+    // CloseBlackBars(float duration_, float blackDuration_), as Em4.exe names them. A duration of
+    // 0, their default, takes em4.cfg's e4_blackbar_fadetime of 3 s (chosen without evidence,
+    // probe 56).
+    const auto black_bars = [this](SceneCamera::Bars bars, std::string_view shown) {
+        return [this, bars, shown](HostCall& call) -> Value {
+            const double seconds = call.arguments.empty() ? 0 : call.real(0);
+            const double black = call.arguments.size() > 1 ? call.real(1) : 0;
+            if (!std::isfinite(seconds) || seconds < 0 || !std::isfinite(black) || black < 0) {
+                throw HostError("black bars over " + number(seconds) + " s, black for " + number(black) + " s");
+            }
+            touch_level(world);
+            SceneCamera& camera = world.level.camera;
+            camera.bars = bars;
+            camera.bars_ms = world.now_ms;
+            camera.bars_s = seconds == 0 ? 3.0f : static_cast<float>(seconds);
+            camera.black_s = static_cast<float>(black);
+            note(world, "black bars " + std::string(shown) + " over " + number(camera.bars_s) + " s" + (black > 0 ? ", black for " + number(black) + " s" : ""));
+            return {};
+        };
+    };
+    add("void Mission::ShowBlackBars()", black_bars(SceneCamera::Bars::shown, "shown"));
+    add("void Mission::ShowBlackBars(float)", black_bars(SceneCamera::Bars::shown, "shown"));
+    add("void Mission::HideBlackBars()", black_bars(SceneCamera::Bars::hidden, "hidden"));
+    add("void Mission::HideBlackBars(float)", black_bars(SceneCamera::Bars::hidden, "hidden"));
+    add("void Mission::CloseBlackBars(float, float)", black_bars(SceneCamera::Bars::closed, "closed"));
+
+    // The camera: where it is, as the eye's position, and where it looks.
+    const auto camera_now = [this] { return camera_at(world.level.camera, static_cast<double>(world.now_ms)); };
+    add("Vector Camera::Get()", [this, camera_now](HostCall& call) -> Value { return make_vector(call, camera_now().eye); });
+    // GetRotation(float& roll_, float& pitch_, float& yaw_), in Em4.exe's order, which the
+    // tutorial follows; missions 4, 6, 7 and 17 and LA's lamod03 name the first yaw.
+    add("void Camera::GetRotation(float&, float&, float&)", [camera_now](HostCall& call) -> Value {
+        const View view = camera_now();
+        call.store(0, view.roll);
+        call.store(1, view.pitch);
+        call.store(2, view.yaw);
         return {};
     });
-    add("bool Mission::IsCutSceneRunning()", [this](HostCall&) -> Value { return world.level.cutscene; });
+    add("void Camera::GetDirection(float&, float&, float&)", [camera_now](HostCall& call) -> Value {
+        const View view = camera_now();
+        const float yaw = view.yaw * std::numbers::pi_v<float> / 180, pitch = view.pitch * std::numbers::pi_v<float> / 180;
+        call.store(0, std::cos(pitch) * std::cos(yaw));
+        call.store(1, std::cos(pitch) * std::sin(yaw));
+        call.store(2, -std::sin(pitch));
+        return {};
+    });
+    // GetTransition(const char* name_, Vector& pos_, float& yaw_, float& pitch_, float& roll_): a
+    // camera location of the map.
+    add("void Camera::GetTransition(const char*, Vector&, float&, float&, float&)", [this](HostCall& call) -> Value {
+        const View view = camera_location(call.text(0));
+        call.store(1, make_vector(call, view.eye));
+        call.store(2, view.yaw);
+        call.store(3, view.pitch);
+        call.store(4, view.roll);
+        return {};
+    });
+    // StartTransition(const char* Target_, float Duration_, bool stopSmooth_ = true, bool
+    // startSmooth_ = false): to a camera location of the map.
+    add("void Camera::StartTransition(const char*, float)", [this](HostCall& call) -> Value {
+        start_transition(camera_location(call.text(0)), call.real(1), true, false);
+        note(world, "camera transition to '" + std::string(call.text(0)) + "' over " + number(call.real(1)) + " s");
+        return {};
+    });
+    add("void Camera::StartTransition(const char*, float, bool)", [this](HostCall& call) -> Value {
+        start_transition(camera_location(call.text(0)), call.real(1), call.boolean(2), false);
+        note(world, "camera transition to '" + std::string(call.text(0)) + "' over " + number(call.real(1)) + " s" + (call.boolean(2) ? "" : ", no smooth stop"));
+        return {};
+    });
+    // StartTransition(Vector pos_, float yaw_, float pitch_, float roll_, float duration_): to an
+    // eye and its angles, as missions 4 and 7 go back to a view Get and GetRotation gave.
+    add("void Camera::StartTransition(Vector, float, float, float, float)", [this](HostCall& call) -> Value {
+        const View to{.eye = point_of(call.arguments[0]), .yaw = static_cast<float>(call.real(1)), .pitch = static_cast<float>(call.real(2)), .roll = static_cast<float>(call.real(3))};
+        start_transition(to, call.real(4), true, false);
+        note(world, "camera transition to " + text(to.eye) + " over " + number(call.real(4)) + " s");
+        return {};
+    });
+    // StartTransition(Vector Pos_, float height_, float yaw_, float pitch_, float roll_, float
+    // duration_): mission 6 passes an exploding car's position and the camera's height. The eye
+    // looks at that point from that height, or stands above it where it cannot look down at it
+    // (chosen without evidence, probe 56).
+    add("void Camera::StartTransition(Vector, float, float, float, float, float)", [this](HostCall& call) -> Value {
+        const Vec3 point = point_of(call.arguments[0]);
+        const View to = looking_at(point, static_cast<float>(call.real(1)), static_cast<float>(call.real(2)), static_cast<float>(call.real(3)), static_cast<float>(call.real(4)));
+        start_transition(to, call.real(5), true, false);
+        note(world, "camera transition to look at " + text(point) + " over " + number(call.real(5)) + " s");
+        return {};
+    });
+    // To a camera location at once. A transition running stops, and its end is not told (chosen
+    // without evidence, probe 56).
+    add("void Camera::SetCameraToLocation(const char*)", [this](HostCall& call) -> Value {
+        const View to = camera_location(call.text(0));
+        touch_level(world);
+        world.level.camera.view = to;
+        world.level.camera.end_ms = -1;
+        note(world, "camera set to '" + std::string(call.text(0)) + "'");
+        return {};
+    });
+    // What the player may do to the view, which --play holds to. The tutorial calls
+    // DisableCameraXYMovement "to disable entry point", so it also withdraws EnableEntryPoint.
+    const auto freedom = [this](bool SceneCamera::* flag, bool on, std::string_view shown) {
+        return [this, flag, on, shown](HostCall&) -> Value {
+            touch_level(world);
+            world.level.camera.*flag = on;
+            if (flag == &SceneCamera::moves && !on) world.level.camera.entry_point = false;
+            note(world, "the player " + std::string(on ? "may " : "may not ") + std::string(shown));
+            return {};
+        };
+    };
+    add("void Camera::EnableCameraXYMovement()", freedom(&SceneCamera::moves, true, "move the camera"));
+    add("void Camera::DisableCameraXYMovement()", freedom(&SceneCamera::moves, false, "move the camera"));
+    add("void Camera::EnableCameraZMovement()", freedom(&SceneCamera::zooms, true, "raise or lower the camera"));
+    add("void Camera::DisableCameraZMovement()", freedom(&SceneCamera::zooms, false, "raise or lower the camera"));
+    add("void Camera::EnableCameraRotation()", freedom(&SceneCamera::rotates, true, "turn the camera"));
+    add("void Camera::DisableCameraRotation()", freedom(&SceneCamera::rotates, false, "turn the camera"));
+    add("void Camera::EnableEntryPoint()", freedom(&SceneCamera::entry_point, true, "jump to the entry point"));
 
     // The rain, kept for scripts to read back: no map's weather is read, and nothing in this world
     // depends on rain (probe 39).
@@ -4244,16 +4450,14 @@ void Session::State::register_host() {
     // 01 spaces its hints by it.
     add("int System::GetTickCount()", [this](HostCall&) -> Value { return static_cast<std::int32_t>(world.now_ms); });
 
-    // Presentation: music, sound, the camera, black bars, spoken comments, help texts and the
-    // HUD's blinking. A headless world has none of them, so each is traced as called and changes
-    // nothing. Area lights are lights the original makes around a trigger, which mission 01 finds
-    // by name to show and hide; none is made here, so the count of objects is the map's (chosen,
-    // probe 39).
+    // Presentation: music, sound, spoken comments, help texts and the HUD's blinking. A headless
+    // world has none of them, so each is traced as called and changes nothing. Area lights are
+    // lights the original makes around a trigger, which mission 01 finds by name to show and hide;
+    // none is made here, so the count of objects is the map's (chosen, probe 39).
     for (const char* signature : {"void Game::CreateAreaLightsAroundTrigger(const char*, const char*, float)", "void Game::ShowHelpTextWindow(const char*)",
                                   "void Game::ShowHelpTextWindow(const char*, int)", "void Game::CloseHelpTextWindow()", "void Game::SetDefaultMessageGroup(const char*)",
                                   "void Game::StopAmbientSound(const char*)", "void Game::SetAmbientSoundVolumeByName(const char*, float)",
                                   "void Audio::PlaySoundtrack(const char*)", "void Audio::SetMusicLevel(float)", "int Audio::PlaySample(const char*)",
-                                  "void Camera::StartTransition(const char*, float)", "void Mission::ShowBlackBars()", "void Mission::HideBlackBars()",
                                   "void Mission::PlayComment(const char*)", "void ScriptInterface::BlinkActionButton(int)", "void ScriptInterface::BlinkActionButton(const char*)",
                                   "void ScriptInterface::BlinkEquipmentButton(int)", "void ScriptInterface::BlinkEquipmentButton(const char*)",
                                   "void ScriptInterface::BlinkNavigatorAmbulanceButton(bool)", "void ScriptInterface::BlinkNavigatorFireDepartmentButton(bool)",
@@ -4739,10 +4943,10 @@ void Session::State::register_mission_host() {
         return {};
     });
 
-    // The camera's freedom, multiple selection and the navigator's counter: presentation.
+    // Multiple selection, the navigator's counter, the map's bounds for the camera and its shake:
+    // presentation. The map's bounds are not read (probe 56).
     for (const char* signature : {"void Game::EnableMultiSelection(bool)", "void Game::SetNavigatorCounter(const char*)", "void Game::SetMapBoundsBlockCamera(bool)",
-                                  "void Camera::DisableCameraXYMovement()", "void Camera::DisableCameraZMovement()", "void Camera::DisableCameraRotation()",
-                                  "void Camera::EnableCameraXYMovement()", "void Camera::EnableCameraZMovement()", "void Camera::EnableCameraRotation()"}) {
+                                  "void Camera::StartCamShake(float, float)", "void Camera::SetShakingEnabled(bool)"}) {
         add(signature, [present = present(signature)](HostCall& call) -> Value {
             present(call);
             return {};
@@ -5276,6 +5480,21 @@ void Session::State::run(const Order& order) {
         else if (order.arrives && call.stage == Call::Stage::travelling) arrive(call);
         return;
     }
+    // The player's view and jump move the camera, except while a cutscene or a script's transition
+    // holds it (chosen without evidence, probe 56).
+    if (order.view || order.enters) {
+        const std::string what = order.view ? "the player's view" : "the jump to the entry point";
+        SceneCamera& camera = world.level.camera;
+        if (world.level.cutscene || camera.end_ms >= 0) {
+            note(world, what + " refused: " + (world.level.cutscene ? "a cutscene runs" : "a camera transition runs"));
+        } else if (order.view) {
+            camera.view = *order.view;
+            note(world, "the player's view from " + text(camera.view.eye) + ", yaw " + number(camera.view.yaw) + ", pitch " + number(camera.view.pitch));
+        } else {
+            jump_to_entry();
+        }
+        return;
+    }
     // The player's selection replaces the one before; an object deleted since is skipped.
     if (order.selects) {
         note(world, "selection by the player: " + std::to_string(order.names.size()) + " objects");
@@ -5441,10 +5660,13 @@ void Session::State::run(const Order& order) {
 //      where movers went and which sprays still run; before timers and commands, so that
 //      scripts at this boundary read this tick's fire (chosen without evidence, probe 35).
 //   3. Timers due by t fire, earliest due first, then in the order of their names, as the
-//      original's do. A timer started while timers fire waits for the next tick.
+//      original's do. A timer started while timers fire waits for the next tick. Then a
+//      countdown that has run out, and a camera transition that has reached its end, tell the
+//      mission.
 //   4. Commands stamped t run, in the order issued, each running its callbacks to the end; so
-//      do the player's other orders: selections, calls, cancellations and returns to base, and
-//      a called unit's arrival at its entry point.
+//      do the player's other orders: selections, calls, cancellations, returns to base, the
+//      player's view and jumps to the entry point, and a called unit's arrival at its entry
+//      point.
 //   5. The mission's Update runs, then its GetMissionState, which may end the mission
 //      (update_mission).
 // A command a script issues waits for no step: its PushActions runs inside the call that issues
@@ -5525,6 +5747,7 @@ void Session::State::tick() {
     const std::uint64_t started_before = world.next_timer;
     while (const std::optional<Timer> timer = fire_timer(world, started_before)) fire(*timer);
     if (world.level.countdown_end_ms >= 0 && world.now_ms >= world.level.countdown_end_ms) count_down();
+    if (world.level.camera.end_ms >= 0 && world.now_ms >= world.level.camera.end_ms) finish_transition();
     run_commands();
     update_mission();
     if (generator) freeplay_step(world, *generator, events);
@@ -5617,6 +5840,22 @@ void Session::send_home(std::string_view object, std::optional<std::int64_t> at_
     State& state = *state_;
     State::Order order = state.order_to(object, boundary(state.world, at_ms));
     order.homes = true;
+    state.queue(std::move(order));
+}
+
+void Session::set_camera(const View& view, std::optional<std::int64_t> at_ms) {
+    State& state = *state_;
+    State::Order order{.due_ms = boundary(state.world, at_ms), .number = 0, .command = {}, .caller = state.floor, .caller_label = "floor", .target = state.floor,
+                       .target_label = "floor"};
+    order.view = view;
+    state.queue(std::move(order));
+}
+
+void Session::jump_to_entry(std::optional<std::int64_t> at_ms) {
+    State& state = *state_;
+    State::Order order{.due_ms = boundary(state.world, at_ms), .number = 0, .command = {}, .caller = state.floor, .caller_label = "floor", .target = state.floor,
+                       .target_label = "floor"};
+    order.enters = true;
     state.queue(std::move(order));
 }
 
@@ -5963,6 +6202,22 @@ std::string Session::capture() const {
         out += "objective '" + objective.name + "' '" + objective.text + "' '" + objective.done_text + (objective.accomplished ? "' accomplished\n" : "' open\n");
     }
     if (level.cutscene) out += "cutscene running\n";
+    // The camera, once anything of it differs from the map's start view.
+    if (const SceneCamera& camera = level.camera; camera != SceneCamera{.view = world.start_view}) {
+        constexpr const char* bars[]{"hidden", "shown", "closed"};
+        out += "camera " + bits(camera.view) + "\n";
+        if (camera.end_ms >= 0) {
+            out += "camera transition " + std::to_string(camera.start_ms) + " until " + std::to_string(camera.end_ms) + (camera.start_smooth ? " smooth start" : "") +
+                   (camera.stop_smooth ? " smooth stop" : "") + "\n";
+            out += "camera transition origin " + bits(camera.from) + "\n";
+            out += "camera transition goal " + bits(camera.to) + "\n";
+        }
+        out += "camera before cutscene " + bits(camera.before_cutscene) + "\n";
+        out += "camera bars " + std::string(bars[static_cast<int>(camera.bars)]) + " since " + std::to_string(camera.bars_ms) + " over " + bits(camera.bars_s) + " black " +
+               bits(camera.black_s) + "\n";
+        out += std::string("camera player") + (camera.moves ? " moves" : "") + (camera.zooms ? " zooms" : "") + (camera.rotates ? " rotates" : "") +
+               (camera.entry_point ? " entry point" : "") + "\n";
+    }
     if (level.rain != 0 || !level.rain_visible) out += "rain " + bits(level.rain) + (level.rain_visible ? " shown\n" : " hidden\n");
     if (level.update_on_pause) out += "mission updates on pause\n";
     for (std::size_t i = 0; i < level.weather.size(); ++i) {
@@ -5985,6 +6240,10 @@ std::string Session::capture() const {
     for (const Entity entity : world.selection) out += " " + spawn_of(entity);
     out += world.objects_selectable ? "\n" : " objects not selectable\n";
     for (const State::Order& order : state.pending) {
+        if (order.view || order.enters) {
+            out += "pending " + std::to_string(order.due_ms) + (order.view ? " view " + bits(*order.view) : std::string(" jump to the entry point")) + "\n";
+            continue;
+        }
         if (order.selects) {
             out += "pending " + std::to_string(order.due_ms) + " select";
             for (const std::string& name : order.names) out += " '" + name + "'";

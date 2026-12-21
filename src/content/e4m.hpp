@@ -205,10 +205,13 @@ struct E4mStoppingPoint : E4mShape {
     std::string path;  // "none", or for a halting car the path it follows.
 };
 
-// A camera location that mission scripts move the camera to by name.
+// A view of the map: its start view, or a camera location that mission scripts move the camera to
+// by name. Where the eye is; the heading it looks along in degrees, 0 along x and 90 along y; how
+// far below the horizon it looks, in degrees; and its roll, 0 on every installed map.
 struct E4mCamera {
     std::string name;
     std::array<float, 3> position;
+    float yaw = 0, pitch = 0, roll = 0;
 };
 
 // Civilian talk: message IDs from Lang/<language>/talk.xml.
@@ -278,6 +281,7 @@ struct E4mMap {
     std::vector<E4mWaitingPoint> waiting_points;
     std::vector<E4mAmbientSound> ambient_sounds;
     std::vector<E4mCamera> cameras;
+    E4mCamera start_view;  // Unnamed.
     std::vector<E4mMessageGroup> message_groups;
     std::string default_message_group;  // Not always one of message_groups.
     std::vector<E4mPoint> bridge_points;    // Where a pontoon bridge can be laid.

@@ -270,12 +270,18 @@ E4mAmbientSound ambient_sound(ByteReader& reader) {
     return result;
 }
 
-// The start view, then the named camera locations. Each view is a position and three values.
+// The start view, then the named camera locations: each a position, a yaw, a pitch and a roll.
 void cameras(ByteReader& reader, E4mMap& map) {
-    reader.skip(24);
+    const auto angles = [&](E4mCamera& camera) {
+        camera.yaw = reader.f32();
+        camera.pitch = reader.f32();
+        camera.roll = reader.f32();
+    };
+    map.start_view.position = {reader.f32(), reader.f32(), reader.f32()};
+    angles(map.start_view);
     records(reader, 29, "camera", [&] {
         E4mCamera camera{.name = narrow(reader), .position = {reader.f32(), reader.f32(), reader.f32()}};
-        reader.skip(12);
+        angles(camera);
         map.cameras.push_back(std::move(camera));
     });
 }

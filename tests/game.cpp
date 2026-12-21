@@ -4368,6 +4368,164 @@ TEST_CASE("In freeplay a called unit comes at once, and the base holds only so m
     CHECK(world.money == 4020);
 }
 
+TEST_CASE("Scripts read and move the camera, a cutscene holds the player's view, and the player jumps to the entry point") {
+    const Root root("openem4-game-camera");
+    prepare_dispatch(root);
+    // Written for this test: a mission that reads the camera and a camera location, starts a
+    // cutscene with a transition to that location and goes back when it ends, then takes the
+    // player's freedom to move the camera and gives the entry point back.
+    root.write("Game/Mission/scene.script", R"(
+float gY;
+float gRoll;
+float gPitch;
+float gYaw;
+float gTowerX;
+float gTowerYaw;
+float gMidX;
+bool gRunning;
+int gFinished;
+int gJumped;
+object Scene : MissionScript
+{
+	void Start()
+	{
+		Vector eye = Camera::Get();
+		gY = eye.y;
+		float roll; float pitch; float yaw;
+		Camera::GetRotation(roll, pitch, yaw);
+		gRoll = roll; gPitch = pitch; gYaw = yaw;
+		Vector at;
+		Camera::GetTransition("tower", at, yaw, pitch, roll);
+		gTowerX = at.x; gTowerYaw = yaw;
+		Mission::StartCutScene();
+		Mission::ShowBlackBars();
+		Camera::StartTransition("TOWER", 2.f);
+		Mission::StartSingleTimer("Mid", 1.f);
+		Mission::StartSingleTimer("Lock", 6.f);
+		Mission::StartSingleTimer("Open", 7.f);
+	}
+	void OnTimer(const char *timer, float time)
+	{
+		if (timer == "Mid") { Vector eye = Camera::Get(); gMidX = eye.x; gRunning = Mission::IsCutSceneRunning(); }
+		if (timer == "Lock") Camera::DisableCameraXYMovement();
+		if (timer == "Open") Camera::EnableEntryPoint();
+	}
+	void OnCameraTransitionFinished()
+	{
+		gFinished = gFinished + 1;
+		if (gFinished == 1) { Mission::HideBlackBars(); Mission::EndCutScene(true, 1.f); }
+	}
+	void OnJumpToEntryPoint() { gJumped = gJumped + 1; }
+};
+)");
+    root.write("Game/Command/camera.script", R"(
+object Swing : CommandScript
+{
+	Swing() { SetValidTargets(ACTOR_FLOOR); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Mission::StartCutScene();
+		Mission::CloseBlackBars(0.f, 2.f);
+		Camera::DisableCameraRotation();
+		Camera::StartTransition("tower", 1.f);
+		Camera::SetCameraToLocation("tower");
+		Missing();
+	}
+};
+object Lost : CommandScript { Lost() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Camera::StartTransition("nowhere", 1.f); } };
+)");
+    content::E4mMap map = depot();
+    map.start_view = {"", {0, -1000, 1218}, 90, 45, 0};
+    map.cameras = {{"tower", {1000, 0, 218}, 180, 60, 0}};
+    game::Session session({root.path}, map, "mod:Maps/depot.e4m");
+    session.load_commands();
+    session.load_mission("mod:Scripts/Game/Mission/scene.script");
+    const game::World& world = session.world();
+    const auto hex = [](float value) { char text[16]; std::snprintf(text, sizeof text, "%08x", static_cast<unsigned>(std::bit_cast<std::uint32_t>(value))); return std::string(text); };
+    const auto camera_lines = [&] {
+        std::vector<std::string> lines;
+        for (const std::string& line : world.trace) {
+            for (const std::string_view word : {"camera ", "the camera", "cutscene", "black bars", "view", "jump", "enter Scene::OnCamera", "enter Scene::OnJump"}) {
+                if (line.find(word) != std::string::npos) { lines.push_back(line); break; }
+            }
+        }
+        return lines;
+    };
+
+    // The player's view waits for the cutscene and for the transition back that ends it.
+    session.set_camera({.eye = {100, 200, 1218}, .yaw = 0, .pitch = 30}, 500);
+    session.set_camera({.eye = {100, 200, 1218}, .yaw = 0, .pitch = 30}, 2500);
+    session.set_camera({.eye = {100, 200, 1218}, .yaw = 90, .pitch = 45}, 4000);
+    session.jump_to_entry(4500);
+    session.call("pumper", 500, 0, 5000);
+    session.jump_to_entry(5500);
+    session.jump_to_entry(6500);
+    session.jump_to_entry(7500);
+
+    // Where the map starts the view, and the location the mission names without its case.
+    session.run_until(1000);
+    std::string capture = session.capture();
+    CHECK(global(capture, "gY") == "gY = float " + hex(-1000));
+    CHECK(global(capture, "gRoll") == "gRoll = float " + hex(0));
+    CHECK(global(capture, "gPitch") == "gPitch = float " + hex(45));
+    CHECK(global(capture, "gYaw") == "gYaw = float " + hex(90));
+    CHECK(global(capture, "gTowerX") == "gTowerX = float " + hex(1000));
+    CHECK(global(capture, "gTowerYaw") == "gTowerYaw = float " + hex(180));
+    // Halfway through a transition that stops smoothly, the eye has come three quarters of the way.
+    CHECK(global(capture, "gMidX") == "gMidX = float " + hex(750));
+    CHECK(global(capture, "gRunning") == "gRunning = true");
+    CHECK(capture.find("\ncutscene running\ncamera at ") != std::string::npos);
+    CHECK(capture.find("\ncamera transition 0 until 2000 smooth stop\n") != std::string::npos);
+    CHECK(capture.find("\ncamera bars shown since 0 over " + hex(3) + " black " + hex(0) + "\ncamera player moves zooms rotates\n") != std::string::npos);
+
+    session.run_until(8000);
+    CHECK(camera_lines() == std::vector<std::string>{
+                "0.000 cutscene starts",
+                "0.000 black bars shown over 3.000 s",
+                "0.000 camera transition to 'TOWER' over 2.000 s",
+                "0.500 the player's view refused: a cutscene runs",
+                "2.000 camera transition ended",
+                "2.000 enter Scene::OnCameraTransitionFinished() [load 2]",
+                "2.000 black bars hidden over 3.000 s",
+                "2.000 cutscene ends",
+                "2.000 camera transition back over 1.000 s",
+                "2.500 the player's view refused: a camera transition runs",
+                "3.000 camera transition ended",
+                "3.000 enter Scene::OnCameraTransitionFinished() [load 2]",
+                "4.000 the player's view from (100.00, 200.00, 1218.00), yaw 90.000, pitch 45.000",
+                "4.500 the jump to the entry point refused: no unit has been called",
+                // To look at the call's target from the view's height and angles.
+                "5.500 the jump to the entry point of call 1: the view from (500.00, -2000.00, 1218.00)",
+                "5.500 enter Scene::OnJumpToEntryPoint() [load 2]",
+                "6.000 the player may not move the camera",
+                "6.500 the jump to the entry point refused: the player may not move the camera",
+                "7.000 the player may jump to the entry point",
+                "7.500 the jump to the entry point of call 1: the view from (500.00, -2000.00, 1218.00)",
+                "7.500 enter Scene::OnJumpToEntryPoint() [load 2]",
+            });
+    capture = session.capture();
+    CHECK(global(capture, "gFinished") == "gFinished = int 2");
+    CHECK(global(capture, "gJumped") == "gJumped = int 2");
+    CHECK(capture.find("\ncamera bars hidden since 2000 over " + hex(3) + " black " + hex(0) + "\ncamera player zooms rotates entry point\n") != std::string::npos);
+
+    // A failed callback takes back what it did to the camera.
+    std::size_t start = world.trace.size();
+    issue_now(session, "Swing", "clerk", 0, 0);
+    CHECK(std::ranges::contains(lines_from(world, start, false), std::string("black bars closed over 3.000 s, black for 2.000 s")));
+    CHECK(lines_from(world, start, false).back().starts_with("rollback "));
+    CHECK(session.capture() == capture);
+    start = world.trace.size();
+    issue_now(session, "Lost", "clerk", 0, 0);
+    CHECK(std::ranges::any_of(lines_from(world, start, false), [](const std::string& line) { return line.ends_with(": no camera location is named 'nowhere' in 'Camera::StartTransition'"); }));
+
+    // Orders not yet due are kept.
+    session.set_camera({.eye = {0, 0, 1218}, .yaw = 90, .pitch = 45}, 9000);
+    session.jump_to_entry(9500);
+    capture = session.capture();
+    CHECK(capture.find("\npending 9000 view at ") != std::string::npos);
+    CHECK(capture.find("\npending 9500 jump to the entry point\n") != std::string::npos);
+}
+
 TEST_CASE("Scripts create vehicles and persons, place them, charge for them and select them, and a failed callback undoes all of it") {
     const Root root("openem4-game-buying");
     prepare_dispatch(root);
@@ -7746,8 +7904,6 @@ object Show : CommandScript
 		Game::CloseHelpTextWindow();
 		Audio::PlaySoundtrack("1");
 		Audio::SetMusicLevel(0.5f);
-		Camera::StartTransition("cs0", 1.f);
-		Mission::ShowBlackBars();
 		ScriptInterface::BlinkActionButton("EmptyCar");
 		ScriptInterface::BlinkCrewButton("RW", true);
 		gRunning = ScriptInterface::IsCurrentCommand("Pull") || ScriptInterface::IsEquipmentMenuOpen() || ScriptInterface::IsFireDepartmentVehicleSelected("RW");
@@ -8951,8 +9107,6 @@ TEST_CASE("Presentation is traced and changes nothing, the HUD answers that noth
               "1.500 present Game::CloseHelpTextWindow()",
               "1.500 present Audio::PlaySoundtrack('1')",
               "1.500 present Audio::SetMusicLevel(0.500)",
-              "1.500 present Camera::StartTransition('cs0', 1.000)",
-              "1.500 present Mission::ShowBlackBars()",
               "1.500 present ScriptInterface::BlinkActionButton('EmptyCar')",
               "1.500 present ScriptInterface::BlinkCrewButton('RW', true)",
               "1.500 log '?logged'",

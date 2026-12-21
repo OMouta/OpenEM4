@@ -553,11 +553,48 @@ struct Objective {
     bool accomplished = false;
 };
 
+// A view of the map, as the map's camera records give it (content::E4mCamera): where the eye is,
+// the heading it looks along in degrees, 0 along x and 90 along y, how far below the horizon it
+// looks in degrees, and its roll.
+struct View {
+    Vec3 eye{};
+    float yaw = 0, pitch = 0, roll = 0;
+    bool operator==(const View&) const = default;
+};
+
+// The camera that scripts read and move (Camera::) and the player's view moves
+// (Session::set_camera), with the black bars and the player's freedom to move it.
+struct SceneCamera {
+    View view;  // Where it is while no transition runs.
+    // A transition a script started, from `from` at start_ms to `to` at end_ms, eased at an end
+    // given as smooth; none runs while end_ms is -1. Its end calls the mission's
+    // OnCameraTransitionFinished.
+    View from, to;
+    std::int64_t start_ms = 0, end_ms = -1;
+    bool start_smooth = false, stop_smooth = true;
+    // Where the camera was when the cutscene running started, for EndCutScene to go back to.
+    View before_cutscene;
+    // The black bars at the top and bottom of the view: hidden, shown, or closed into a black
+    // screen that holds for black_s once closed. Each change runs over bars_s from bars_ms.
+    enum class Bars : std::uint8_t { hidden, shown, closed };
+    Bars bars = Bars::hidden;
+    std::int64_t bars_ms = 0;
+    float bars_s = 0, black_s = 0;
+    // What the player may do to the view (Camera::Enable... and Disable...), and whether the jump
+    // to the entry point is allowed while it may not move.
+    bool moves = true, zooms = true, rotates = true, entry_point = false;
+    bool operator==(const SceneCamera&) const = default;
+};
+
+// Where the camera is at a time: along its transition, or at its view.
+View camera_at(const SceneCamera& camera, double ms);
+
 // What scripts and the run set that belongs to the level rather than to an object.
 struct Level {
     std::vector<Objective> objectives;  // In the order added.
     // Whether a cutscene runs (Mission::StartCutScene and EndCutScene).
     bool cutscene = false;
+    SceneCamera camera;
     // The rain's intensity and whether it shows (Weather). No map is read for its weather, so it
     // starts with no rain (chosen without evidence, probe 39).
     float rain = 0;
@@ -711,6 +748,9 @@ struct World {
     std::int64_t money = 0;
     // Where called vehicles enter the map and returning ones leave it, as the map stores them.
     std::vector<content::E4mEntryExit> gates;
+    // The map's start view, where the camera starts, and its camera locations.
+    View start_view;
+    std::vector<content::E4mCamera> camera_locations;
     // The facing each map object was placed with, by the map's ID: what an object that has not
     // turned faces (Faces holds it once it turns).
     std::map<std::uint32_t, Facing> placed_facings;

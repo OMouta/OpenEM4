@@ -316,8 +316,8 @@ TEST_CASE("Installed campaign missions run as far as the world answers their cal
         // The script's own slip: it sets the second marauders through the first ones' array, past
         // those it filled. A call on a null person is probe 7's.
         {"m20", "20", false, "0.000 error mod:Scripts/Game/Mission/20.script:423:50: the person is null in 'Person::SetNeverResort'"},
-        // The camera's position.
-        {"tutorial", "tutorial", true, "0.600 error mod:Scripts/Game/Mission/tutorial.script:656:27: function 'Camera::Get()' is not declared or registered"},
+        // Whether a spoken comment is playing.
+        {"tutorial", "tutorial", true, "0.900 error mod:Scripts/Game/Mission/tutorial.script:619:34: function 'Mission::IsCommentPlaying()' is not declared or registered"},
         // The script's own slip: GetRandomValue(0, MAX_MINEFIELDS + 1) can draw one past its
         // minefields.
         {"d01", "d01", false, "0.000 error mod:Scripts/Game/Mission/d01.script:520:19: index 10 is outside an array of 10"},

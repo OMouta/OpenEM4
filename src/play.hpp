@@ -14,7 +14,8 @@ struct PlayOptions {
     int speed = 1;
     std::size_t workers = 0;  // Threads that load and help frames; 0 for one fewer than the hardware threads.
     bool vsync = true;
-    float yaw = 35, pitch = 55;
+    // Where the camera starts, if not at the map's start view.
+    std::optional<float> yaw, pitch;
     std::optional<scene::Vec3> target;
     std::optional<float> distance;
     // A scripted run, without a window: the file of input it gives, the simulated seconds it runs
@@ -34,7 +35,9 @@ struct PlayOptions {
 // selected and the units that can be called; choosing one, the next left click gives its target.
 // Middle drag orbits, right drag slides the view and the wheel zooms. The keys Specs/keys.xml binds
 // move, tilt and zoom the view, pause, set the speed, send the selection home and jump to squad
-// units (play.cpp lists those built); Ctrl with a right click adds to the selection.
+// units and the entry point (play.cpp lists those built); Ctrl with a right click adds to the
+// selection. The view starts at the map's start view, and shows the session's camera while a
+// cutscene or a script's camera transition runs; the player's view goes to the session as orders.
 //
 // With a script, plays without a window: each line gives the simulated time it waits for, then
 // input as a player would give it, which goes through the same handling as the window's. Prints

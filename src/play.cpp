@@ -62,6 +62,29 @@ std::string float_text(float value) {
     return text;
 }
 
+// The player's camera as a view of the map: its eye, the heading from the eye toward the target
+// and how far below the horizon it looks.
+game::View view_of(const scene::OrbitCamera& camera) {
+    return {.eye = camera.eye(), .yaw = std::remainder(camera.yaw_degrees + 180, 360.0f), .pitch = camera.pitch_degrees, .roll = 0};
+}
+
+// A camera that shows a view of the map, looking at where its line of sight meets the ground, or
+// at a point as far ahead as the eye is high if it meets none. Roll is not shown.
+scene::OrbitCamera orbit_of(const game::View& view, const game::Heights& heights) {
+    const float yaw = view.yaw * std::numbers::pi_v<float> / 180, pitch = view.pitch * std::numbers::pi_v<float> / 180;
+    const scene::Vec3 ahead{std::cos(pitch) * std::cos(yaw), std::cos(pitch) * std::sin(yaw), -std::sin(pitch)};
+    float distance = std::max(std::abs(view.eye[2]), 100.0f);
+    if (const std::optional<scene::Vec3> hit = scene::ground_hit({view.eye, ahead}, [&](float x, float y) { return game::ground_height(heights, x, y); }, 50000)) {
+        distance = std::max(std::hypot((*hit)[0] - view.eye[0], (*hit)[1] - view.eye[1], (*hit)[2] - view.eye[2]), 1.0f);
+    }
+    scene::OrbitCamera camera;
+    for (int axis = 0; axis < 3; ++axis) camera.target[axis] = view.eye[axis] + ahead[axis] * distance;
+    camera.distance = distance;
+    camera.yaw_degrees = view.yaw + 180;
+    camera.pitch_degrees = view.pitch;
+    return camera;
+}
+
 // Where the world has an object at a tick, and the way its model's x axis faces seen from above,
 // in radians, if it faces any way.
 struct Pose {
@@ -180,6 +203,11 @@ struct Play {
     // The view and input, in window units.
     scene::OrbitCamera camera;
     float width = 1, height = 1;
+    // The session's camera as the view last showed it, and the player's view as last sent to the
+    // session or taken from it, with the tick boundary it was sent for.
+    game::View seen;
+    game::View sent;
+    std::int64_t sent_due = -1;
     struct Press {
         Uint8 button;
         float x, y;
@@ -443,7 +471,8 @@ struct Play {
     void order(const std::string& option, Give&& give) {
         const game::World& state = world();
         const std::int64_t due = state.now_ms + state.step_ms;
-        const std::string text = option.substr(0, option.find(' ')) + " " + seconds_text(due) + option.substr(option.find(' '));
+        const std::size_t space = std::min(option.find(' '), option.size());
+        const std::string text = option.substr(0, space) + " " + seconds_text(due) + option.substr(space);
         try {
             give(due);
         } catch (const std::exception& error) {
@@ -570,15 +599,17 @@ struct Play {
             hud_down.reset();
             return;
         }
+        // What the scripts let the player do to the view (Camera::Enable... and Disable...).
+        const game::SceneCamera& held = world().level.camera;
         if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && !press) {
             press = Press{.button = event.button.button, .x = event.button.x, .y = event.button.y, .dragged = false};
         } else if (event.type == SDL_EVENT_MOUSE_MOTION && press) {
             if (std::hypot(event.motion.x - press->x, event.motion.y - press->y) > click_slop) press->dragged = true;
-            if (press->button == SDL_BUTTON_MIDDLE) {
+            if (press->button == SDL_BUTTON_MIDDLE && held.rotates) {
                 camera.orbit(-event.motion.xrel * 0.4f, 0);
                 tilt_to(camera.pitch_degrees + event.motion.yrel * 0.4f);
             }
-            if (press->button == SDL_BUTTON_RIGHT && press->dragged) camera.pan(event.motion.xrel, event.motion.yrel, height);
+            if (press->button == SDL_BUTTON_RIGHT && press->dragged && held.moves) camera.pan(event.motion.xrel, event.motion.yrel, height);
         } else if (event.type == SDL_EVENT_MOUSE_BUTTON_UP && press && event.button.button == press->button) {
             const Press released = *press;
             press.reset();
@@ -588,14 +619,16 @@ struct Play {
         } else if (event.type == SDL_EVENT_MOUSE_WHEEL && scroll.from_trackpad(event.wheel.x, event.wheel.y, event.wheel.timestamp)) {
             // As the viewer: the ground follows two fingers, and with Alt held the view orbits.
             if (SDL_GetModState() & SDL_KMOD_ALT) {
-                camera.orbit(event.wheel.x * 4, 0);
-                tilt_to(camera.pitch_degrees + event.wheel.y * 4);
-            } else {
+                if (held.rotates) {
+                    camera.orbit(event.wheel.x * 4, 0);
+                    tilt_to(camera.pitch_degrees + event.wheel.y * 4);
+                }
+            } else if (held.moves) {
                 camera.pan(-event.wheel.x * 10, event.wheel.y * 10, height);
             }
-        } else if (event.type == SDL_EVENT_MOUSE_WHEEL && event.wheel.y != 0) {
+        } else if (event.type == SDL_EVENT_MOUSE_WHEEL && event.wheel.y != 0 && held.zooms) {
             zoom_to(camera.distance * std::pow(0.9f, event.wheel.y));
-        } else if (event.type == SDL_EVENT_PINCH_UPDATE && event.pinch.scale > 0) {
+        } else if (event.type == SDL_EVENT_PINCH_UPDATE && event.pinch.scale > 0 && held.zooms) {
             zoom_to(camera.distance / event.pinch.scale);
         }
     }
@@ -648,9 +681,10 @@ struct Play {
 
     // A key pressed: the action keys.xml binds to it. Built: SwitchPause and SpeedOne to
     // SpeedThree, as the navigator's pause and speed buttons; SendHome, which sends the selection
-    // home; JumpToSquad and JumpToIdleSquad. Left out: Entry, CenterCamZ, ToggleRotate, the groups,
-    // OnKey7 to OnKey0, OnVoice, SwitchObjectives, the departments, ToggleBL, Kill, Burn, SaveGame,
-    // LoadGame and Chat. Up, Down, Left, Right, the tilts and the zooms act while held.
+    // home; JumpToSquad and JumpToIdleSquad; Entry, the jump to the entry point. Left out:
+    // CenterCamZ, ToggleRotate, the groups, OnKey7 to OnKey0, OnVoice, SwitchObjectives, the
+    // departments, ToggleBL, Kill, Burn, SaveGame, LoadGame and Chat. Up, Down, Left, Right, the
+    // tilts and the zooms act while held.
     void key_pressed(SDL_Scancode code) {
         const auto found = key_actions.find(code);
         if (found == key_actions.end()) return;
@@ -662,9 +696,36 @@ struct Play {
             press_button("speed " + std::to_string(hud_speeds[speed - std::begin(speeds)]));
         } else if (action == "SendHome" && (!world().selection.empty() || selecting)) {
             order("--home 'selection'", [&](std::int64_t due) { session.send_home("selection", due); });
-        } else if (action == "JumpToSquad" || action == "JumpToIdleSquad") {
+        } else if ((action == "JumpToSquad" || action == "JumpToIdleSquad") && world().level.camera.moves) {
             jump_to_squad(action == "JumpToIdleSquad");
+        } else if (action == "Entry") {
+            order("--entry", [&](std::int64_t due) { session.jump_to_entry(due); });
         }
+    }
+
+    // Whether a cutscene or a script's camera transition holds the camera: the view shows the
+    // session's camera then, and the player's input does not move it.
+    bool camera_held() { return world().level.cutscene || world().level.camera.end_ms >= 0; }
+
+    // Once a frame, after the ticks: while the session holds the camera, or once a script has
+    // moved it, the view shows the session's camera, between ticks along its transition; else a
+    // view the player has moved goes to the session as a --camera order, one a tick boundary.
+    void follow_camera() {
+        const game::World& state = world();
+        const game::View now = game::camera_at(state.level.camera, static_cast<double>(state.now_ms) + between() * static_cast<double>(state.step_ms));
+        if (camera_held() || (now != seen && now != sent)) {
+            camera = orbit_of(now, heights);
+            sent = view_of(camera);
+        }
+        seen = now;
+        const game::View player = view_of(camera);
+        if (player == sent || camera_held() || state.now_ms < sent_due) return;
+        const std::int64_t due = state.now_ms + state.step_ms;
+        session.set_camera(player, due);
+        replay += " --camera " + seconds_text(due) + " " + float_text(player.eye[0]) + " " + float_text(player.eye[1]) + " " + float_text(player.eye[2]) + " " +
+                  float_text(player.yaw) + " " + float_text(player.pitch);
+        sent = player;
+        sent_due = due;
     }
 
     // The installed em4.cfg's e4_mincampitch, e4_maxcampitch, e4_mincamz and e4_maxcamz: the
@@ -687,10 +748,11 @@ struct Play {
     // steeper or flatter, ZoomIn and ZoomOut halve or double its distance a second (rates and
     // the tilts' sense chosen without evidence, probe 52: e4_scrollspeed's unit is not known).
     void move_camera(float seconds) {
+        const game::SceneCamera& held = world().level.camera;
         const auto axis = [&](std::string_view plus, std::string_view minus) { return (action_held(plus) ? 1.0f : 0.0f) - (action_held(minus) ? 1.0f : 0.0f); };
-        camera.move(axis("Up", "Down") * camera.distance * seconds, axis("Right", "Left") * camera.distance * seconds);
-        if (const float tilt = axis("TiltCamDown", "TiltCamUp"); tilt != 0) tilt_to(camera.pitch_degrees + tilt * 30 * seconds);
-        if (const float zoom = axis("ZoomOut", "ZoomIn"); zoom != 0) zoom_to(camera.distance * std::pow(2.0f, zoom * seconds));
+        if (held.moves) camera.move(axis("Up", "Down") * camera.distance * seconds, axis("Right", "Left") * camera.distance * seconds);
+        if (const float tilt = axis("TiltCamDown", "TiltCamUp"); tilt != 0 && held.rotates) tilt_to(camera.pitch_degrees + tilt * 30 * seconds);
+        if (const float zoom = axis("ZoomOut", "ZoomIn"); zoom != 0 && held.zooms) zoom_to(camera.distance * std::pow(2.0f, zoom * seconds));
     }
 
     // Centres the view on the next squad unit after the last jumped to, in spawn order: a person
@@ -956,6 +1018,25 @@ struct Play {
         }
     }
 
+    // The session's black bars, under the HUD: the missions call ScriptInterface::HideInterface
+    // before CloseBlackBars. em4.cfg's e4_blackbar_height of 128 units at the top and the bottom,
+    // sliding in or out over their time; closing, they meet in the middle, hold for their black
+    // time, then clear at once (chosen without evidence, probe 56).
+    void black_bars(ImDrawList& list) {
+        const game::World& state = world();
+        const game::SceneCamera& held = state.level.camera;
+        const double now = static_cast<double>(state.now_ms) + between() * static_cast<double>(state.step_ms);
+        const float done = held.bars_s > 0 ? static_cast<float>(std::clamp((now - static_cast<double>(held.bars_ms)) / (held.bars_s * 1000.0), 0.0, 1.0)) : 1.0f;
+        constexpr float full = 128;
+        float bar = 0;
+        if (held.bars == game::SceneCamera::Bars::shown) bar = full * done;
+        else if (held.bars == game::SceneCamera::Bars::hidden) bar = full * (1 - done);
+        else if (now < static_cast<double>(held.bars_ms) + (held.bars_s + held.black_s) * 1000.0) bar = full + (height / 2 - full) * done;
+        if (bar <= 0) return;
+        list.AddRectFilled({0, 0}, {width, bar}, IM_COL32_BLACK);
+        list.AddRectFilled({0, height - bar}, {width, height}, IM_COL32_BLACK);
+    }
+
     // The HUD from the game's UI files, under the panel and the selection marks.
     void hud() {
         hud_buttons.clear();
@@ -963,6 +1044,7 @@ struct Play {
         buttons.clear();
         read_trace();
         ImDrawList& list = *ImGui::GetBackgroundDrawList();
+        black_bars(list);
         vehicle_browser(list);
         navigator(list);
         help_text(list);
@@ -1038,27 +1120,14 @@ struct Play {
         });
     }
 
-    // Where the camera starts: as the options say; else over the persons and vehicles the player
-    // may select, else over the map's triggers, which mark where its mission happens, else over the
-    // whole scene.
+    // Where the camera starts: at the session's camera, which starts at the map's start view, but
+    // as far as the options say otherwise; the first frame then sends that view to the session.
     void place_camera() {
-        camera = view.framing_camera();
-        std::vector<scene::Vec3> points;
-        for (const Entity entity : world().spawned) {
-            if (world().registry.all_of<game::Selectable>(entity)) points.push_back(world().registry.get<game::Position>(entity).value);
-        }
-        for (std::size_t i = 0; points.empty() && i < world().triggers.size(); ++i) {
-            for (const auto& [x, y] : world().triggers[i].outline) points.push_back({x, y, game::ground_height(heights, x, y)});
-        }
-        if (!points.empty()) {
-            camera.target = {};
-            for (const scene::Vec3& point : points) {
-                for (int axis = 0; axis < 3; ++axis) camera.target[axis] += point[axis] / static_cast<float>(points.size());
-            }
-            camera.distance = 3000;
-        }
-        camera.yaw_degrees = options.yaw;
-        camera.pitch_degrees = options.pitch;
+        seen = world().level.camera.view;
+        camera = orbit_of(seen, heights);
+        sent = view_of(camera);
+        if (options.yaw) camera.yaw_degrees = *options.yaw;
+        if (options.pitch) camera.pitch_degrees = *options.pitch;
         if (options.target) camera.target = *options.target;
         if (options.distance) camera.distance = *options.distance;
     }
@@ -1107,7 +1176,7 @@ std::optional<float> number_in(const std::string& word) {
 // and for the scene to have loaded what the world holds, then gives its input one event a frame,
 // the simulation held at that time until the input and two more frames are through. A click on an
 // object first centres the camera on it, as a player scrolls to it, and clicks a point that picks
-// it. Lines:
+// it; while the scripts hold the camera or forbid moving it, the camera stays. Lines:
 //   <seconds> click <object>          left click on the object, named as --run names objects
 //   <seconds> click <x> <y>           left click on the ground at (x, y)
 //   <seconds> right <object>          right click on the object
@@ -1137,7 +1206,9 @@ struct Script {
     bool busy() const { return !input.empty() || settle > 0; }
     bool done() const { return next == lines.size() && !busy(); }
 
-    void centre(scene::Vec3 point) { play.camera.target = point; }
+    void centre(scene::Vec3 point) {
+        if (!play.camera_held() && play.world().level.camera.moves) play.camera.target = point;
+    }
 
     scene::Vec3 ground(float x, float y) const { return {x, y, game::ground_height(play.heights, x, y)}; }
 
@@ -1297,6 +1368,7 @@ void play_script(Play& play) {
             const std::int64_t until = script.busy() || script.due() ? world.now_ms : script.next < script.lines.size() ? std::min(end, script.lines[script.next].ms) : end;
             play.advance(interval, until);
             play.sync();
+            play.follow_camera();
         }
         if (!script.capture.empty()) {
             gpu.submit_frame(commands);
@@ -1376,6 +1448,7 @@ int play(const PlayOptions& options) {
                                  state.sync();
                                  // A long stall, such as a window drag, must not turn into one huge step.
                                  if (!overlay.wants_keyboard()) state.move_camera(std::min(static_cast<float>(last_frame ? now - last_frame : 0) / 1.0e9f, 0.1f));
+                                 state.follow_camera();
                                  last_frame = now;
                                  if (sound) {
                                      const scene::Vec3 eye = state.camera.eye(), target = state.camera.target;

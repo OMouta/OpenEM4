@@ -78,6 +78,7 @@ constexpr const char* usage =
     "          [--issue <seconds> <command> <object> (<x> <y> | <target>)]... [--move <seconds> <object> <x> <y>]...\n"
     "          [--select <seconds> (<object>[,<object>...] | none)]... [--call <seconds> <unit> <x> <y>]...\n"
     "          [--home <seconds> <object>]... [--cancel <seconds> (<call> | <object>)]... [--burn <seconds> <object>]...\n"
+    "          [--camera <seconds> <x> <y> <z> <yaw> <pitch>]... [--entry <seconds>]...\n"
     "          --for <seconds> [--frames <per second> | --frames irregular] [--speed <n>] [--workers <n>]\n"
     "          [--triggers origin|shape] [--campaign <seconds>] [--freeplay <seed>] [--report <seconds>] [--digest]\n"
     "      Run scripts headless on a map such as mod:Maps/m01.e4m: load every command script and\n"
@@ -88,8 +89,11 @@ constexpr const char* usage =
     "      --call time, call the unit of that ID in the unit files to (x, y), as the vehicle\n"
     "      browser's SEND TO would; calls are numbered from 1. At each --home time, send the vehicle\n"
     "      back to base. At each --cancel time, cancel the call of that number, or the object's\n"
-    "      orders. At each --burn time, set the object burning as the scripts' Burn does. --issue,\n"
-    "      --move, --home and --cancel to the object 'selection' go to each object selected then.\n"
+    "      orders. At each --burn time, set the object burning as the scripts' Burn does. At each\n"
+    "      --camera time, move the camera to the player's view: the eye at (x, y, z), looking along\n"
+    "      the heading yaw in degrees and pitch degrees below the horizon. At each --entry time, jump\n"
+    "      to the entry point as the Home key does. --issue, --move, --home and --cancel to the\n"
+    "      object 'selection' go to each object selected then.\n"
     "      Print the trace after the given simulated time, then the host functions run, the route\n"
     "      jobs with their cost, the fire steps' cost and, on a map with navigation, the collision\n"
     "      world's bodies and the time ticks spend in it. Exit 1 if a callback failed.\n"
@@ -117,7 +121,11 @@ constexpr const char* usage =
     "      the first object selected and the units that can be called; after choosing one, left\n"
     "      click its target. Middle drag orbits, right drag slides the view and the wheel zooms. The\n"
     "      keys of Specs/keys.xml move, tilt and zoom the view, pause, set the speed, send the\n"
-    "      selection home and jump to squad units; Ctrl with a right click adds to the selection.\n"
+    "      selection home, jump to squad units and to the entry point; Ctrl with a right click adds\n"
+    "      to the selection. The view starts at the map's start view, or where --yaw, --pitch,\n"
+    "      --target and --distance put it, and goes to the session as --camera orders. While a\n"
+    "      cutscene or a script's camera transition runs, it shows the scripts' camera. Black bars\n"
+    "      show as the scripts set them.\n"
     "      F1 shows the debug overlay. On exit, print every order given as the --run options that\n"
     "      give it.\n"
     "      --script plays without a window, giving the input the file lists at its simulated times\n"
@@ -354,6 +362,8 @@ int run_scenario(const std::vector<std::string_view>& args, const Choice& choice
         bool selects = false;
         bool calls = false;  // A --call, whose object is the unit.
         bool homes = false, cancels = false, burns = false;
+        std::optional<game::View> view;  // A --camera's.
+        bool enters = false;  // An --entry.
     };
     std::vector<std::filesystem::path> roots;
     std::string mission;
@@ -407,6 +417,18 @@ int run_scenario(const std::vector<std::string_view>& args, const Choice& choice
         } else if (args[i] == "--home" || args[i] == "--cancel") {
             const bool home = args[i] == "--home";
             orders.push_back({std::atof(value().c_str()), {}, value(), 0, 0, {}, {}, false, false, home, !home});
+        } else if (args[i] == "--camera") {
+            Order order{std::atof(value().c_str()), {}, {}, 0, 0};
+            game::View view;
+            for (float& axis : view.eye) axis = std::strtof(value().c_str(), nullptr);
+            view.yaw = std::strtof(value().c_str(), nullptr);
+            view.pitch = std::strtof(value().c_str(), nullptr);
+            order.view = view;
+            orders.push_back(order);
+        } else if (args[i] == "--entry") {
+            Order order{std::atof(value().c_str()), {}, {}, 0, 0};
+            order.enters = true;
+            orders.push_back(order);
         } else if (args[i] == "--select") {
             Order order{std::atof(value().c_str()), {}, {}, 0, 0, {}, {}, true};
             const std::string names = value();
@@ -455,7 +477,9 @@ int run_scenario(const std::vector<std::string_view>& args, const Choice& choice
     for (const Order& order : orders) {
         // A --cancel of a whole number cancels that call; of a name, that object's orders.
         const bool call_number = !order.object.empty() && std::ranges::all_of(order.object, [](char c) { return c >= '0' && c <= '9'; });
-        if (order.burns) session.burn(order.object, ms(order.at));
+        if (order.view) session.set_camera(*order.view, ms(order.at));
+        else if (order.enters) session.jump_to_entry(ms(order.at));
+        else if (order.burns) session.burn(order.object, ms(order.at));
         else if (order.cancels && call_number) session.cancel_call(static_cast<std::uint32_t>(std::atol(order.object.c_str())), ms(order.at));
         else if (order.cancels) session.cancel(order.object, ms(order.at));
         else if (order.homes) session.send_home(order.object, ms(order.at));

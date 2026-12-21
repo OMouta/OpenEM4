@@ -64,6 +64,24 @@ void touch_level(World& world) {
     ++world.journal->changes;
 }
 
+// The eye moves in a straight line and the angles evenly, the yaw the shorter way round. A smooth
+// start sets off slowly and a smooth stop slows to a halt, both together as smoothstep (chosen
+// without evidence, probe 56).
+View camera_at(const SceneCamera& camera, double ms) {
+    if (camera.end_ms < 0) return camera.view;
+    const double length = static_cast<double>(camera.end_ms - camera.start_ms);
+    const float t = length <= 0 ? 1 : static_cast<float>(std::clamp((ms - static_cast<double>(camera.start_ms)) / length, 0.0, 1.0));
+    const float eased = camera.start_smooth && camera.stop_smooth ? t * t * (3 - 2 * t) : camera.stop_smooth ? t * (2 - t) : camera.start_smooth ? t * t : t;
+    const View& from = camera.from;
+    const View& to = camera.to;
+    View now = to;
+    for (int axis = 0; axis < 3; ++axis) now.eye[axis] = from.eye[axis] + (to.eye[axis] - from.eye[axis]) * eased;
+    now.yaw = from.yaw + std::remainder(to.yaw - from.yaw, 360.0f) * eased;
+    now.pitch = from.pitch + (to.pitch - from.pitch) * eased;
+    now.roll = from.roll + (to.roll - from.roll) * eased;
+    return now;
+}
+
 namespace {
 // Keeps a list of entities in spawn order.
 void insert_in_order(const Registry& registry, std::vector<Entity>& list, Entity entity) {
@@ -671,6 +689,8 @@ void clear(World& world) {
     world.money = 0;
     world.objects_selectable = true;
     std::vector<content::E4mEntryExit>().swap(world.gates);
+    world.start_view = {};
+    std::vector<content::E4mCamera>().swap(world.camera_locations);
     world.placed_facings.clear();
     std::vector<Entity>().swap(world.leaving);
     std::vector<Timer>().swap(world.timers);

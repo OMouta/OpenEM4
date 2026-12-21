@@ -38,8 +38,8 @@ struct Command {
 };
 
 // A presentation call a script made, which a world without a window traces and otherwise ignores:
-// music, sound, speech, the camera, black bars, help texts and the HUD. The sound player
-// (src/audio) consumes them; nothing in the world reads them back.
+// music, sound, speech, help texts and the HUD. The sound player (src/audio) consumes them;
+// nothing in the world reads them back.
 struct Presented {
     std::int64_t ms = 0;  // Simulated time of the call.
     std::string call;     // As "Audio::PlaySample".
@@ -146,6 +146,14 @@ public:
     // by a drive to its exit, after which it leaves the map with its occupants. A person is
     // refused, traced.
     void send_home(std::string_view object, std::optional<std::int64_t> at_ms = {});
+    // Moves the camera to the player's view at the boundary, which a cutscene or a script's
+    // camera transition running then refuses, traced. Scripts read it with Camera::Get and
+    // GetRotation.
+    void set_camera(const View& view, std::optional<std::int64_t> at_ms = {});
+    // The player's jump to the entry point, the Home key: at the boundary the view goes to look at
+    // the target of the last unit called, and the mission's OnJumpToEntryPoint is called
+    // (session.cpp gives the rule and when it is refused).
+    void jump_to_entry(std::optional<std::int64_t> at_ms = {});
     // Cancels an object's orders at the boundary: every action in its queue is removed, a started
     // one aborted where the object stands.
     void cancel(std::string_view object, std::optional<std::int64_t> at_ms = {});
