@@ -54,6 +54,12 @@ std::vector<HudButton> objectives_buttons(std::span<const content::UiPlaced> win
     return out;
 }
 
+std::vector<HudButton> result_buttons(std::span<const content::UiPlaced> result) {
+    std::vector<HudButton> out;
+    if (const content::UiPlaced* button = content::find(result, "btnNextMission")) out.push_back({"next", *button});
+    return out;
+}
+
 const std::string* tooltip_at(std::span<const content::UiPlaced> drawn, float x, float y) {
     for (auto entry = drawn.rbegin(); entry != drawn.rend(); ++entry) {
         const std::string* tooltip = entry->element->attribute("tooltip");

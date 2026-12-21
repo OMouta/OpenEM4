@@ -233,6 +233,10 @@ struct Play {
     std::vector<std::string> more_commands;  // The selected object's commands past the navigator's slots.
     bool objectives_open = false;            // The objectives window.
     std::vector<content::UiPlaced> tooltips;  // The HUD's elements that have a tooltip, as last drawn.
+    // The campaign mission the player continued into from the success dialog, which play() loads,
+    // and whether the session said none follows.
+    std::optional<content::CampaignMission> next_up;
+    bool no_next = false;
     // The last hint, by name, and when it came; the trace lines looked at for hints.
     std::string hint;
     std::int64_t hint_ms = 0;
@@ -657,6 +661,9 @@ struct Play {
             ++browser_first;
         } else if (key == "objectives") {
             objectives_open = !objectives_open;
+        } else if (key == "next" && !next_up && !no_next) {
+            next_up = session.next_mission();
+            no_next = !next_up;
         }
     }
 
@@ -1022,16 +1029,47 @@ struct Play {
         add_buttons(std::move(added));
     }
 
+    // What the session's score lines give, read from the trace as the fail reason is: the score,
+    // the money spent, and the ratings of the time, the budget, the property and the persons.
+    struct Scored {
+        std::string score, spent;
+        float time = 0, budget = 0, things = 0, persons = 0;
+    };
+    Scored scored() {
+        Scored out;
+        for (const std::string& line : world().trace) {
+            int score = 0;
+            float efficiency = 0;
+            if (const std::size_t at = line.find(" score "); at != std::string::npos &&
+                std::sscanf(line.c_str() + at, " score %d: efficiency %f, time %f, budget %f, things %f, persons %f", &score, &efficiency, &out.time, &out.budget,
+                            &out.things, &out.persons) == 6) {
+                out.score = std::to_string(score) + "%";
+            }
+            if (const std::size_t at = line.find(" score: "); at != std::string::npos) {
+                if (const std::size_t budget = line.find(", budget ", at); budget != std::string::npos) {
+                    out.spent = std::to_string(std::llround(std::atof(line.c_str() + budget + 9)));
+                }
+            }
+        }
+        return out;
+    }
+
     // How the mission ended, in MissionSucceeded.xml or MissionFailed.xml at the window's centre:
-    // the title, the fail reason and the time. Their buttons lead to menus, which are not built,
-    // and the score is not drawn: the trace gives it and its rows. MissionSucceeded.xml names a
-    // white image for its background, which the original must replace; MissionResult/background.dds is drawn.
-    // The place and the image are chosen (probe 52).
+    // the title, the fail reason and the time; on success also the budget spent, the scales of the
+    // time, budget, persons and property ratings the session scored, the efficiency as its score,
+    // and the button that continues the campaign into the mission the session names, disabled
+    // once it has said none follows. Left out: the images grading each rating and the medal, as no
+    // file says how a rating grades into bad, medium and good, and the buttons that lead to menus,
+    // which are not built. MissionSucceeded.xml names a white image for its background, which the
+    // original must replace; MissionResult/background.dds is drawn. The place, the image, how a
+    // rating fills its scale and the efficiency in percent are chosen (probe 52).
     void outcome(ImDrawList& list) {
         const bool succeeded = session.outcome() == game::Outcome::succeeded;
         const content::UiElement* dialog = painter.dialog(succeeded ? "base:UI/Game/MissionResult/MissionSucceeded.xml" : "base:UI/Game/MissionResult/MissionFailed.xml");
         if (!dialog) return;
         const std::vector<content::UiPlaced> placed = content::place(*dialog, std::round((width - 1024) / 2), std::round((height - 768) / 2));
+        // Its bmpUnclick covers the screen: clicks do not reach the world.
+        hud_areas.push_back(placed.front());
         std::string reason;
         for (const std::string& line : world().trace) {
             const std::size_t at = line.find(" fail reason '");
@@ -1040,11 +1078,30 @@ struct Play {
             if (end != std::string::npos) reason = line.substr(at + 14, end - at - 14);
         }
         const std::string time = clock_text(world().now_ms);
+        const Scored score = succeeded ? scored() : Scored{};
+        const std::pair<std::string_view, float> scales[]{
+            {"bmpTimeScale", score.time}, {"bmpBudgetScale", score.budget}, {"bmpPersonDmgScale", score.persons}, {"bmpPropertyDmgScale", score.things}};
         for (const content::UiPlaced& entry : placed) {
             const std::string* own = entry.element->attribute("id");
             const std::string id = own ? *own : std::string();
             const std::string_view kind = entry.element->kind;
-            if (kind == "button" || (id.starts_with("bmp") && id != "bmpBackground") || id == "textMedal" || id == "messagetext" || id == "textEfficiency") continue;
+            if (const auto scale = std::ranges::find(scales, id, &std::pair<std::string_view, float>::first); scale != std::end(scales)) {
+                // The first imagewidth texels of progress.dds hold its lit colours; a rating shows
+                // that share of them, a texel a unit.
+                const std::string* file = entry.element->attribute("image");
+                const UiPainter::Image* image = file ? painter.image(*file) : nullptr;
+                const float wide = entry.element->number("imagewidth") * std::clamp(scale->second, 0.0f, 1.0f);
+                if (image && wide > 0) {
+                    const float tall = entry.height > 0 ? entry.height : image->height;
+                    UiPainter::draw_image(list, *image, {entry.x, entry.y}, {entry.x + wide, entry.y + tall}, IM_COL32_WHITE, {image->width, tall});
+                }
+                continue;
+            }
+            if (id == "btnNextMission" && succeeded) {
+                draw(list, entry, no_next ? "disabled" : state_of("next", false));
+                continue;
+            }
+            if (kind == "button" || (id.starts_with("bmp") && id != "bmpBackground") || id == "textMedal" || id == "messagetext") continue;
             if (id == "bmpBackground" && succeeded) {
                 if (const UiPainter::Image* image = painter.image("base:UI/Game/MissionResult/background.dds")) {
                     UiPainter::draw_image(list, *image, {entry.x, entry.y}, {entry.x + image->width, entry.y + image->height});
@@ -1053,10 +1110,15 @@ struct Play {
                 draw(list, entry, "normal", &reason);
             } else if (id == "textTime") {
                 draw(list, entry, "normal", &time);
+            } else if (id == "textBudget") {
+                draw(list, entry, "normal", &score.spent);
+            } else if (id == "textEfficiency") {
+                draw(list, entry, "normal", &score.score);
             } else {
                 draw(list, entry);
             }
         }
+        if (succeeded) add_buttons(result_buttons(placed));
     }
 
     // The tooltip of the HUD element under the mouse: its game string in arial_8_bold, on a dark
@@ -1220,7 +1282,11 @@ std::vector<Line> read_script(const std::string& file) {
         if (!(words >> first) || first.starts_with('#')) continue;
         Line line{.ms = std::llround(std::atof(first.c_str()) * 1000), .words = {}, .number = number};
         for (std::string word; words >> word;) line.words.push_back(word);
-        if (line.words.empty() || (!lines.empty() && line.ms < lines.back().ms)) throw std::runtime_error(file + ":" + std::to_string(number) + ": a time and an action, in time order");
+        // Once the success dialog's button continues into the next mission, times count in it.
+        const bool continued = !lines.empty() && lines.back().words == std::vector<std::string>{"button", "next"};
+        if (line.words.empty() || (!lines.empty() && !continued && line.ms < lines.back().ms)) {
+            throw std::runtime_error(file + ":" + std::to_string(number) + ": a time and an action, in time order");
+        }
         lines.push_back(std::move(line));
     }
     return lines;
@@ -1248,7 +1314,9 @@ std::optional<float> number_in(const std::string& word) {
 //   <seconds> up <name>               releases a key
 //   <seconds> drag <x> <y> <x> <y>    left drag from one ground point to another
 //   <seconds> button <key>            left click on a HUD button: pause, speed <n>, command <name>,
-//                                     unit <ID>, browser up, browser down or objectives
+//                                     unit <ID>, browser up, browser down, objectives, or next,
+//                                     which continues the campaign; the lines after it give times
+//                                     in the next mission
 //   <seconds> look <x> <y>            centres the camera on the ground at (x, y)
 //   <seconds> capture <file.png>      writes the frame to a PNG
 // Lines starting with # are comments.
@@ -1383,11 +1451,12 @@ void save_png(const Gpu& gpu, std::uint32_t width, std::uint32_t height, const s
     SDL_Log("Wrote %s", file.c_str());
 }
 
-// Plays without a window, driven by the script. Returns once the script is through and the
-// simulated time reached, or the mission has ended with no line left due.
-void play_script(Play& play) {
+// Plays without a window, driven by the script's lines. Returns once they are through and the
+// simulated time reached, or the mission has ended with no line left due; or, once the player has
+// continued the campaign, with the lines not yet run.
+std::vector<Line> play_script(Play& play, std::vector<Line> lines) {
     const PlayOptions& options = play.options;
-    Script script{.play = play, .lines = read_script(options.script), .next = 0, .input = {}, .settle = 0, .capture = {}};
+    Script script{.play = play, .lines = std::move(lines), .next = 0, .input = {}, .settle = 0, .capture = {}};
     Gpu& gpu = play.gpu;
     play.width = static_cast<float>(options.width);
     play.height = static_cast<float>(options.height);
@@ -1419,6 +1488,10 @@ void play_script(Play& play) {
             } else if (script.settle > 0) {
                 --script.settle;
             }
+            if (play.next_up) {
+                SDL_SubmitGPUCommandBuffer(commands);
+                break;
+            }
             play.move_camera(static_cast<float>(std::chrono::duration<double>(interval).count()));
             // Once the mission has ended or a line paused it, time stands, and lines not yet due never are.
             const bool stands = play.session.outcome() != game::Outcome::running || play.session.paused();
@@ -1444,15 +1517,19 @@ void play_script(Play& play) {
     }
     SDL_WaitForGPUIdle(gpu.device);
     SDL_ReleaseGPUTexture(gpu.device, target);
-    if (script.next < script.lines.size()) SDL_Log("%zu script lines not run: time stood at %s s", script.lines.size() - script.next, seconds_text(play.world().now_ms).c_str());
     SDL_Log("Drew %zu frames to %s s", frames, seconds_text(play.world().now_ms).c_str());
+    if (play.next_up) return {script.lines.begin() + static_cast<std::ptrdiff_t>(script.next), script.lines.end()};
+    if (script.next < script.lines.size()) SDL_Log("%zu script lines not run: time stood at %s s", script.lines.size() - script.next, seconds_text(play.world().now_ms).c_str());
+    return {};
 }
 }
 
 int play(const PlayOptions& options) {
     const bool scripted = !options.script.empty();
-    const content::E4mMap map =
-        content::reading(options.map, [&] { return content::read_e4m(content::read_file(content::find_logical(options.roots, options.map))); });
+    const auto read_map = [&](const std::string& name) {
+        return content::reading(name, [&] { return content::read_e4m(content::read_file(content::find_logical(options.roots, name))); });
+    };
+    content::E4mMap map = read_map(options.map);
     const unsigned threads = std::thread::hardware_concurrency();
     const std::size_t workers = options.workers > 0 ? options.workers : threads > 1 ? threads - 1 : 1;
     // Route jobs run apart from loading, whose jobs wait for frames: a tick waiting for its routes
@@ -1467,21 +1544,61 @@ int play(const PlayOptions& options) {
     if (!scripted && !options.vsync) gpu.present_without_vsync();
     const SDL_GPUTextureFormat color_format = scripted ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM : SDL_GetGPUSwapchainTextureFormat(gpu.device, gpu.window);
     jobs::Scheduler scheduler(workers);
-    ModelView view(gpu, color_format, scheduler);
     // Its figures show on F1. Without a window it takes the script's input itself.
     Overlay overlay(gpu, color_format, scripted ? nullptr : gpu.window);
     overlay.set_visible(false);
     UiPainter painter(gpu.device, options.roots);
-    Play state(options, gpu, view, scheduler, session, map, overlay, painter);
+    // The mission played: after a continuation, the next campaign mission's map and script, the
+    // camera at its start view.
+    PlayOptions current = options;
+    std::optional<ModelView> view;
+    std::optional<Play> state;
+    view.emplace(gpu, color_format, scheduler);
+    state.emplace(current, gpu, *view, scheduler, session, map, overlay, painter);
+
+    // What a mission did, printed as it is left, as --run --campaign prints each mission: without
+    // a window its trace, the host functions it executed and its digest; its orders as --run options.
+    bool failed = false;
+    const auto report = [&] {
+        if (scripted) {
+            for (const std::string& line : session.world().trace) std::printf("%s\n", line.c_str());
+            for (const auto& [signature, count] : session.executed()) std::printf("executed %zu %s\n", count, signature.c_str());
+            if (options.digest) {
+                const std::string capture = session.capture();
+                std::printf("digest %016llx of %zu bytes at %.3f s\n", static_cast<unsigned long long>(game::digest(capture)), capture.size(),
+                            static_cast<double>(session.world().now_ms) / 1000);
+            }
+        }
+        std::printf("replay:%s\n", state->replay.c_str());
+        failed = failed || session.failed();
+    };
+    // On into the campaign mission the player continued to: its world loaded into the session as
+    // --run --campaign loads it, and its map drawn anew.
+    const auto go_on = [&] {
+        const content::CampaignMission next = *state->next_up;
+        report();
+        SDL_WaitForGPUIdle(gpu.device);
+        state.reset();
+        view.reset();
+        map = read_map(next.map);
+        session.load_world(options.roots, map, next.map);
+        session.load_commands();
+        if (!next.script.empty()) session.load_mission(next.script);
+        current.map = next.map;
+        current.mission = next.script;
+        current.yaw.reset();
+        current.pitch.reset();
+        current.target.reset();
+        current.distance.reset();
+        view.emplace(gpu, color_format, scheduler);
+        state.emplace(current, gpu, *view, scheduler, session, map, overlay, painter);
+    };
 
     if (scripted) {
-        play_script(state);
-        for (const std::string& line : session.world().trace) std::printf("%s\n", line.c_str());
-        for (const auto& [signature, count] : session.executed()) std::printf("executed %zu %s\n", count, signature.c_str());
-        if (options.digest) {
-            const std::string capture = session.capture();
-            std::printf("digest %016llx of %zu bytes at %.3f s\n", static_cast<unsigned long long>(game::digest(capture)), capture.size(),
-                        static_cast<double>(session.world().now_ms) / 1000);
+        for (std::vector<Line> lines = read_script(options.script);;) {
+            lines = play_script(*state, std::move(lines));
+            if (!state->next_up) break;
+            go_on();
         }
     } else {
         SDL_SetWindowTitle(gpu.window, ("OpenEM4 - " + options.map).c_str());
@@ -1494,32 +1611,38 @@ int play(const PlayOptions& options) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Playing without sound: %s", error.what());
         }
         Uint64 last_frame = 0;
-        gpu.present_loop([&](const SDL_Event& event) { state.handle(event); },
+        gpu.present_loop([&](const SDL_Event& event) { state->handle(event); },
                          [&](SDL_GPUCommandBuffer* commands, SDL_GPUTexture* surface, Uint32 pixels_wide, Uint32 pixels_high) {
+                             if (state->next_up) {
+                                 go_on();
+                                 SDL_SetWindowTitle(gpu.window, ("OpenEM4 - " + current.map).c_str());
+                                 if (sound) sound->load_map(map);
+                                 last_frame = 0;
+                             }
                              int wide = 0, high = 0;
                              SDL_GetWindowSize(gpu.window, &wide, &high);
-                             state.width = static_cast<float>(std::max(wide, 1));
-                             state.height = static_cast<float>(std::max(high, 1));
-                             state.load_step(commands);
-                             if (state.map_loaded && !state.bound) state.begin();
+                             state->width = static_cast<float>(std::max(wide, 1));
+                             state->height = static_cast<float>(std::max(high, 1));
+                             state->load_step(commands);
+                             if (state->map_loaded && !state->bound) state->begin();
                              const Uint64 now = SDL_GetTicksNS();
-                             if (state.bound) {
+                             if (state->bound) {
                                  // Ticks start with the first frame after the map has loaded.
-                                 state.advance(std::chrono::nanoseconds(last_frame ? now - last_frame : 0), std::numeric_limits<std::int64_t>::max());
-                                 state.sync();
+                                 state->advance(std::chrono::nanoseconds(last_frame ? now - last_frame : 0), std::numeric_limits<std::int64_t>::max());
+                                 state->sync();
                                  // A long stall, such as a window drag, must not turn into one huge step.
-                                 if (!overlay.wants_keyboard()) state.move_camera(std::min(static_cast<float>(last_frame ? now - last_frame : 0) / 1.0e9f, 0.1f));
-                                 state.follow_camera();
+                                 if (!overlay.wants_keyboard()) state->move_camera(std::min(static_cast<float>(last_frame ? now - last_frame : 0) / 1.0e9f, 0.1f));
+                                 state->follow_camera();
                                  last_frame = now;
                                  if (sound) {
-                                     const scene::Vec3 eye = state.camera.eye(), target = state.camera.target;
+                                     const scene::Vec3 eye = state->camera.eye(), target = state->camera.target;
                                      sound->set_listener(eye, {target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]});
                                      sound->pump(session);
                                  }
                              }
-                             state.record(commands, surface, pixels_wide, pixels_high);
+                             state->record(commands, surface, pixels_wide, pixels_high);
                          });
     }
-    std::printf("replay:%s\n", state.replay.c_str());
-    return session.failed() ? 1 : 0;
+    report();
+    return failed ? 1 : 0;
 }
