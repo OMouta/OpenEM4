@@ -8580,6 +8580,142 @@ TEST_CASE("A person ignoring energy feels no fire's heat until it stops, and a v
     CHECK(has("PopIgnoreEnergy on #802 'stoic', which ignores no energy, is not implemented"));
 }
 
+namespace {
+// Written for these tests: moves to frames, a path's start and speed, an object's speed, an open
+// house's entrance and the persons in it, a turn with a third number, a switched animation, and an
+// object taken off the ground.
+constexpr std::string_view frame_orders = R"(
+bool gFBusy;
+float gFPathSpeed;
+float gFStartX;
+int gFEntrance;
+int gFTentEntrance;
+int gFNonSquadInside;
+int gFSquadInside;
+int gFListed;
+bool gFSwitching;
+object Slide : CommandScript { Slide() { SetValidTargets(ACTOR_PERSON | ACTOR_OBJECT); } void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject frame(Target); Caller->PushActionMoveToPoint(ACTION_NEWLIST, &frame, 2.f); gFBusy = Caller->HasAnyAction(); } };
+object Tumble : CommandScript { Tumble() { SetValidTargets(ACTOR_PERSON | ACTOR_OBJECT); } void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject frame(Target); Caller->PushActionMoveToPoint(ACTION_NEWLIST, &frame, 2.f, 3.5f); } };
+object Lay : CommandScript
+{
+	Lay() { SetValidTargets(ACTOR_OBJECT); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Path drift;
+		ActorList paths = Game::GetActors(ACTOR_PATH);
+		for (int i = 0; i < paths.GetNumActors(); i++)
+		{
+			Actor *actor = paths.GetActor(i);
+			if (actor->HasName("Drift")) drift = Path(actor);
+		}
+		GameObject o(Target);
+		Vector start = drift.GetStartPosition();
+		o.SetPosition(start);
+		o.SetObjectPath(&drift);
+		o.SetSpeed(drift.GetPathSpeed() * 2.f);
+		gFPathSpeed = drift.GetPathSpeed();
+		gFStartX = start.x;
+	}
+};
+object Rush : CommandScript { Rush() { SetValidTargets(ACTOR_PERSON); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->SetSpeed(3.f); } };
+object Enter : CommandScript
+{
+	Enter() { SetValidTargets(ACTOR_OPEN_HOUSE); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		OpenHouse h(Target);
+		gFEntrance = h.GetEntranceDoorID();
+		Person p(Caller);
+		p.SetEnteredHouseID(h.GetID());
+		gFNonSquadInside = h.NumNonSquadPersonsInside();
+		gFSquadInside = h.NumSquadPersonsInside();
+		PersonList inside = h.GetNonSquadPersonsInside();
+		gFListed = inside.GetNumPersons();
+		h.SetDoorCollision(gFEntrance, false);
+	}
+};
+object AskTent : CommandScript { AskTent() { SetValidTargets(ACTOR_OPEN_HOUSE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { OpenHouse h(Target); gFTentEntrance = h.GetEntranceDoorID(); } };
+object Fidget : CommandScript { Fidget() { SetValidTargets(ACTOR_PERSON); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionTurnTo(ACTION_NEWLIST, Target, 0.5f); Caller->PushActionSwitchAnim(ACTION_APPEND, "cough"); } };
+object AskSwitch : CommandScript { AskSwitch() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { gFSwitching = Caller->IsCurrentAction("EActionSwitchAnim"); } };
+object Unground : CommandScript { Unground() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Vector at = Caller->GetPosition(); Caller->SetPosition(Vector(at.x, at.y, -500.f)); Caller->SetPlacementNone(); Caller->UpdatePlacement(); } };
+)";
+
+// Hears the speed of each move to a frame that ends, as mission 11 does.
+constexpr std::string_view frame_mission = R"(
+float gFHeard;
+object Frames : MissionScript
+{
+	Frames() {}
+	ActionCallbackResult OnPostAction(const char *Action, ActionCallback *Data)
+	{
+		if (StrCompare(Action, "EActionMoveToPoint") == 0) gFHeard = Data->Parameters[0].fValue;
+		return ACTION_CONTINUE;
+	}
+};
+)";
+}
+
+// None of these rules is observed in the original (probes 50 and 53); the tests pin what
+// world.hpp and session.cpp state.
+TEST_CASE("An object moves to a frame at its own speed and is set on a path from its start at a speed a script gives; an open house's entrance and the persons put in it are found, and an object is taken off the ground") {
+    const Root root("openem4-game-frames");
+    prepare_rails(root);
+    root.write("Game/Command/frames.script", frame_orders);
+    root.write("Game/Mission/frames.script", frame_mission);
+    const Element closed{"Door", {}, {{"Entrance", 0}}};
+    const Element entrance{"Door", {}, {{"Entrance", 1}}};
+    const Element doors{"Doors", {{"Child", {closed}, {{"ID", 31}}}, {"Child", {entrance}, {{"ID", 32}}}}, {}};
+    put(root, "Prototypes/booth.e4p", element_file("mod:Prototypes/booth.e4p", {"Prototype", {doors}, {}}));
+    content::E4mMap map = rail_yard();
+    content::E4mObject booth = map.objects.back();
+    booth.id = 812;
+    booth.name = "booth";
+    booth.prototype = "mod:Prototypes/booth.e4p";
+    booth.position = {1000, 3000, -782};
+    map.objects.push_back(booth);
+    game::Session session({root.path}, map, "yard");
+    session.load_commands();
+    session.load_mission("mod:Scripts/Game/Mission/frames.script");
+    const game::World& world = session.world();
+
+    // The crate goes the 500 units to the blocker at 2 path units, 100 a second; the spark is put
+    // at Drift's start and follows it at twice its speed of 2, 200 a second, over its 1,000 units.
+    session.issue("Slide", "crate", "blocker", 1000);
+    session.issue("Tumble", "holder", "blocker", 1000);
+    session.issue("Lay", "cougher", "spark", 1000);
+    session.issue("Rush", "crew", "crew", 1000);
+    session.run_until(3500);
+    REQUIRE_FALSE(session.failed());
+    CHECK(position(session, "crate") == game::Vec3{250, -1000, -782});
+    session.run_until(7000);
+    CHECK(position(session, "crate") == game::Vec3{500, -1000, -782});
+    CHECK(position(session, "spark") == game::Vec3{1000, -1000, -782});
+    const auto has = [&](std::string_view line) { return with_word(world.trace, line).size() == 1; };
+    CHECK(has("1.000 start #804 'crate' action 1 move to #805 'blocker' at (500.00, -1000.00, -782.00) speed 2.00"));
+    CHECK(has("6.000 finish #804 'crate' action 1 move to point"));
+    CHECK(has("1.000 #806 'holder' move to point's fourth argument 3.500 is not read"));
+    CHECK(has("1.000 #810 'spark' speed 4.000"));
+    CHECK(has("6.000 path end #810 'spark' 'Drift': stops"));
+    CHECK(has("1.000 #809 'crew' speed 3.000 is not read: it follows no path"));
+
+    issue_now(session, "Enter", "crew", "booth");
+    issue_now(session, "AskTent", "crew", "tent");
+    issue_now(session, "Fidget", "cougher", "crew");
+    issue_now(session, "AskSwitch", "cougher", 0.f, 0.f);
+    issue_now(session, "Unground", "crate", 0.f, 0.f);
+    REQUIRE_FALSE(session.failed());
+    const std::string capture = session.capture();
+    for (const char* kept : {"gFBusy = true", "gFPathSpeed = float 40000000", "gFStartX = float 00000000", "gFHeard = float 40000000", "gFEntrance = int 32", "gFTentEntrance = int 0",
+                             "gFNonSquadInside = int 1", "gFSquadInside = int 0", "gFListed = int 1", "gFSwitching = true"}) {
+        CHECK(global(capture, std::string_view(kept).substr(0, std::string_view(kept).find(' '))) == kept);
+    }
+    CHECK(has("7.000 door 32 of #812 'booth' collision off: no door collides here"));
+    CHECK(has("7.000 #807 'cougher' turn's third argument 0.500 is not read"));
+    CHECK(has("7.000 #804 'crate' stays where it is: its placement is none"));
+    CHECK(position(session, "crate") == game::Vec3{500, -1000, -500});
+    CHECK(entity_line(capture, "crate").find(" unplaced") != std::string::npos);
+}
+
 TEST_CASE("Trains, held and animated persons, a squad, particle effects and doors give the same trace and captures serially and on any number of workers, at any frame rate") {
     const Root root("openem4-game-rails-workers");
     prepare_rails(root);

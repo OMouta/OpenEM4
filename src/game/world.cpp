@@ -38,6 +38,7 @@ void touch(World& world, Entity entity) {
     saved.hidden = registry.all_of<Hidden>(entity);
     if (const auto* faces = registry.try_get<Faces>(entity)) saved.faces = *faces;
     saved.highlighted = registry.all_of<Highlighted>(entity);
+    saved.unplaced = registry.all_of<Unplaced>(entity);
     if (const auto* blocking = registry.try_get<Blocking>(entity)) saved.blocking = *blocking;
     if (const auto* pulling = registry.try_get<Pulling>(entity)) saved.pulling = *pulling;
     if (const auto* pulled = registry.try_get<Pulled>(entity)) saved.pulled = *pulled;
@@ -130,13 +131,18 @@ std::string describe(const Action& action) {
     case Action::Type::aim: return "aim";
     case Action::Type::end_aim: return "end aiming";
     case Action::Type::draw: return action.flag ? "draw a pistol" : "put the pistol away";
+    case Action::Type::move_to_point: {
+        char speed[32];
+        std::snprintf(speed, sizeof speed, "%.2f", action.path_speed);
+        return "move to " + action.object_label + " at " + text(action.target) + " speed " + speed;
+    }
     case Action::Type::delete_owner: break;
     }
     return "delete owner";
 }
 
 constexpr const char* type_names[]{"move", "wait", "execute", "delete owner", "enter", "leave", "turn", "equip", "unequip", "heal", "lift", "load", "arrest", "use", "extinguish", "cool",
-                                   "show or hide", "put in base", "pick up", "drop", "unload", "check connector", "pull", "stop pull", "use path", "nop", "interrupt anim", "shoot", "aim", "end aim", "draw"};
+                                   "show or hide", "put in base", "pick up", "drop", "unload", "check connector", "pull", "stop pull", "use path", "nop", "interrupt anim", "shoot", "aim", "end aim", "draw", "move to point"};
 
 std::string queue(const std::deque<Action>& actions) {
     std::string text = "[";
@@ -1711,7 +1717,9 @@ bool settle_pass(World& world) {
                 action.path_reverse = along.reverse;
             }
             if (!quiet) note(world, "start " + who + " " + describe(action));
-            if (action.type == Action::Type::wait || action.type == Action::Type::use_path || action.type == Action::Type::nop || action.type == Action::Type::interrupt_anim) break;
+            if (action.type == Action::Type::wait || action.type == Action::Type::use_path || action.type == Action::Type::nop || action.type == Action::Type::interrupt_anim ||
+                action.type == Action::Type::move_to_point)
+                break;
             if (action.type == Action::Type::execute) {
                 // Its command runs while it is the current action, and it ends when the command
                 // returns: the original calls OnPreAction, the command's PushActions and
@@ -1888,7 +1896,7 @@ void progress(World& world, Entity entity, bool& tried) {
         auto* following = world.registry.try_get<PathFollow>(entity);
         if (!following) return;
         const PathLine& line = world.navigation->paths[following->path];
-        if (!follow(world, entity, *following, line.speed, tried)) return;
+        if (!follow(world, entity, *following, following->speed > 0 ? following->speed : line.speed, tried)) return;
         // At the open end of a forward or backward path the object is deleted if the path says so
         // and otherwise stops following it.
         const bool deletes = path_deletes(world, following->path);
@@ -1924,6 +1932,20 @@ void progress(World& world, Entity entity, bool& tried) {
             for (std::size_t i = 0; i < 3; ++i) {
                 const double moved = route.offset[i] * fraction;
                 position[i] = static_cast<float>(route.from[i] + moved);
+            }
+        }
+    } else if (action.type == Action::Type::move_to_point) {
+        const Route line = straight_route(RouteQuery{action.from, action.target, {}, {}, nullptr, nullptr, content::MoverClass::anything});
+        const double rate = static_cast<double>(action.path_speed) * world.path_speed_unit;
+        const double travelled = rate * static_cast<double>(world.now_ms - action.started_ms) / 1000;
+        done = travelled >= line.length;
+        if (done) {
+            position = line.to;
+        } else {
+            const double fraction = travelled / line.length;
+            for (std::size_t i = 0; i < 3; ++i) {
+                const double moved = line.offset[i] * fraction;
+                position[i] = static_cast<float>(line.from[i] + moved);
             }
         }
     } else if (action.type == Action::Type::heal) {
@@ -2374,6 +2396,8 @@ std::size_t rollback(World& world) {
         else registry.remove<Faces>(entity);
         if (saved.highlighted) registry.emplace_or_replace<Highlighted>(entity);
         else registry.remove<Highlighted>(entity);
+        if (saved.unplaced) registry.emplace_or_replace<Unplaced>(entity);
+        else registry.remove<Unplaced>(entity);
         if (saved.blocking) registry.emplace_or_replace<Blocking>(entity, *saved.blocking);
         else registry.remove<Blocking>(entity);
         if (saved.pulling) registry.emplace_or_replace<Pulling>(entity, *saved.pulling);

@@ -146,10 +146,13 @@ struct Action {
     // shoot fires at its object until it cannot (gangster.hpp states the rules); aim, end_aim and
     // draw end as they start: aim and end_aim start and end a rifleman's aiming, and draw draws a
     // pistol, or with flag unset puts it away.
-    enum class Type : std::uint8_t { move, wait, execute, delete_owner, enter, leave, turn, equip, unequip, heal, lift, load, arrest, use, extinguish, cool, show_hide, put_in_base, pick_up, drop, unload, check_connector, pull, stop_pull, use_path, nop, interrupt_anim, shoot, aim, end_aim, draw };
+    // move_to_point goes in a straight line to where its object, a frame, stood when it was pushed,
+    // at its own speed in path speed units (path_speed), and ends there (chosen without evidence,
+    // probe 50).
+    enum class Type : std::uint8_t { move, wait, execute, delete_owner, enter, leave, turn, equip, unequip, heal, lift, load, arrest, use, extinguish, cool, show_hide, put_in_base, pick_up, drop, unload, check_connector, pull, stop_pull, use_path, nop, interrupt_anim, shoot, aim, end_aim, draw, move_to_point };
     std::uint32_t id = 0;  // In push order, from 1.
     Type type = Type::wait;
-    Vec3 target{};                 // A move's destination.
+    Vec3 target{};                 // A move's destination, or the point a move_to_point makes for.
     bool flag = false;             // A move's third argument or an execute's fifth, whose meanings are unknown.
     std::int64_t remaining_ms = 0;  // What a wait has left to run.
     // What an execute runs: the command, its target and childID. Also the object an enter, leave,
@@ -183,7 +186,7 @@ struct Action {
     std::shared_ptr<const Route> route;
     std::uint32_t next = 0;  // On a route over streets, the point of its via it drives toward.
     // A use_path's path (Navigation::paths), the speed it was given in the path's units, 0 for the
-    // path's own, and once started where along it the object is.
+    // path's own, and once started where along it the object is. A move_to_point's speed.
     std::uint32_t path = 0;
     float path_speed = 0;
     std::uint32_t path_next = 0;
@@ -284,6 +287,9 @@ struct Hidden {};
 // An object a script has highlighted (SetHighlighted), which the original draws outlined. Kept so
 // that a change is traced once, not on every call.
 struct Highlighted {};
+// An object a script took off the ground (SetPlacementNone): UpdatePlacement leaves it where it
+// is. Nothing else here puts objects on the ground (chosen without evidence, probe 53).
+struct Unplaced {};
 // An object a script has set falling (rigid.hpp states the rules): whether its body is dynamic
 // yet, and the rotation, a quaternion (x, y, z, w), and rest its body had after the last step.
 struct Falling {
@@ -463,6 +469,7 @@ struct PathFollow {
     std::uint32_t path = 0;  // Into Navigation::paths.
     bool reverse = false;    // Making for the path's points in reverse order.
     std::uint32_t next = 0;  // The point it makes for.
+    float speed = 0;         // In the path's units as SetSpeed gave it; 0 for the path's own.
 };
 
 // A train's waggons (Vehicle::AddTrainWaggon, trains.cpp), in the order coupled, each drawn after
@@ -610,6 +617,7 @@ struct Saved {
     std::optional<Heat> heat;
     std::optional<Hose> hose;
     bool highlighted = false;
+    bool unplaced = false;
     std::optional<Blocking> blocking;
     std::optional<Pulling> pulling;
     std::optional<Pulled> pulled;

@@ -293,29 +293,25 @@ TEST_CASE("Installed campaign missions run as far as the world answers their cal
         {"m02", "2", true, {}},
         {"m03", "3", true, {}},
         {"m04", "4", true, {}},
-        // A turn with a third number.
-        {"m05", "5", true, "4.800 error mod:Scripts/Game/Mission/5.script:531:26: 'Person::PushActionTurnTo' takes (int, Vector) or (int, Actor*), not (int, Person*, float)"},
-        // The persons in an open house.
-        {"m06", "6", true, "1.000 error mod:Scripts/Game/Mission/6.script:1266:44: method 'OpenHouse::NumNonSquadPersonsInside()' is not registered"},
+        {"m05", "5", true, {}},
+        {"m06", "6", true, {}},
         // A tanker's explosion is no fire child here.
         {"m07", "7", false, "0.000 error mod:Scripts/Game/Mission/7.script:180:49: the fire object is null in 'FireObject::SetActive'"},
-        // A path's start.
-        {"m08", "8", true, "25.000 error mod:Scripts/Game/Mission/8.script:1192:66: method 'Path::GetStartPosition()' is not registered"},
+        // A barrel that appears: what its number gives is not established.
+        {"m08", "8", true, "38.000 error mod:Scripts/Game/Mission/8.script:1108:29: method 'GameObject::PushActionAppear(int, float)' is not registered"},
         {"m09", "9", true, {}},
         {"m10", "10", true, {}},
-        // The persons in an open house.
-        {"m11", "11", true, "1.000 error mod:Scripts/Game/Mission/11.script:637:67: method 'OpenHouse::GetSquadPersonsInside()' is not registered"},
+        {"m11", "11", true, {}},
         {"m12", "12", true, {}},
         {"m13", "13", true, {}},
-        // A move to a frame.
-        {"m14", "14", true, "0.100 error mod:Scripts/Game/Mission/14.script:712:39: method 'GameObject::PushActionMoveToPoint(int, GameObject*, float, float)' is not registered"},
+        {"m14", "14", true, {}},
         // Whether a person is inside the map: the map's bounds are not read.
         {"m15", "15", true, "1.000 error mod:Scripts/Game/Mission/15.script:571:51: method 'Person::IsInsideMap()' is not registered"},
         {"m16", "16", true, {}},
         // Contamination, which nothing here does.
         {"m17", "17", false, "0.000 error mod:Scripts/Game/Mission/17.script:334:52: method 'GameObject::SetContaminationArea(int, float)' is not registered"},
-        // An open house's doors.
-        {"m18", "18", false, "0.000 error mod:Scripts/Game/Mission/18.script:449:51: method 'OpenHouse::GetEntranceDoorID()' is not registered"},
+        // The injured count without its bool, which probe 46 decides.
+        {"m18", "18", true, "0.050 error mod:Scripts/Game/Mission/18.script:1825:46: 'Game::GetNumInjuredPersonNotOnTransport' takes (bool), not ()"},
         {"m19", "19", true, {}},
         // The script's own slip: it sets the second marauders through the first ones' array, past
         // those it filled. A call on a null person is probe 7's.

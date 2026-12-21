@@ -304,19 +304,21 @@ Tool tool_of(std::int32_t value) {
 // Put in base has no name in the installed scripts, nor have using a path, doing nothing, ending
 // an aim and drawing a pistol. An interrupting animation is EActionSwitchAnim: missions 2 and 19
 // push a cough with PushActionInterruptAnim only while IsCurrentAction("EActionSwitchAnim") is
-// false.
+// false. Moving to a frame is EActionMoveToPoint, its name to mission 11's OnPostAction
+// (chosen for IsCurrentAction, probe 50).
 constexpr std::string_view action_names[]{"EActionMove", "EActionWait", "", "", "EActionEnterCar", "EActionLeaveCar", "EActionTurnTo", "EActionGetEquipment", "EActionRemoveEquipment", "EActionTreatPerson", "EActionLiftPerson", "EActionPutInCar", "EActionArrestPerson", "EActionUseEquipment", "EActionExtinguish", "EActionCool",
-                                          "EActionShowHide", "", "EActionPickUp", "EActionDrop", "EActionUnloadPerson", "", "EActionPull", "EActionStopPulling", "", "", "EActionSwitchAnim", "EActionShoot", "EActionPrepareAim", "", ""};
-static_assert(std::size(action_names) == static_cast<std::size_t>(Action::Type::draw) + 1);
+                                          "EActionShowHide", "", "EActionPickUp", "EActionDrop", "EActionUnloadPerson", "", "EActionPull", "EActionStopPulling", "", "", "EActionSwitchAnim", "EActionShoot", "EActionPrepareAim", "", "", "EActionMoveToPoint"};
+static_assert(std::size(action_names) == static_cast<std::size_t>(Action::Type::move_to_point) + 1);
 
 // The names a mission's OnPreAction, OnPostAction and OnAbortAction receive, in the order of
 // Action::Type: those IsCurrentAction takes, but EActionFindPath for a move and
 // EActionExecuteCommand for an execute action, as the original passed them (inventory section 8,
 // first probe run). A deleted owner hears nothing, and the original's names for putting in base
 // and checking a connector are not known, nor those of using a path and doing nothing (probe 50),
-// ending an aim and drawing a pistol.
+// ending an aim and drawing a pistol. Mission 11's OnPostAction names EActionMoveToPoint and
+// reads its speed.
 constexpr std::string_view callback_names[]{"EActionFindPath", "EActionWait", "EActionExecuteCommand", "", "EActionEnterCar", "EActionLeaveCar", "EActionTurnTo", "EActionGetEquipment", "EActionRemoveEquipment", "EActionTreatPerson", "EActionLiftPerson", "EActionPutInCar", "EActionArrestPerson", "EActionUseEquipment", "EActionExtinguish", "EActionCool",
-                                            "EActionShowHide", "", "EActionPickUp", "EActionDrop", "EActionUnloadPerson", "", "EActionPull", "EActionStopPulling", "", "", "EActionSwitchAnim", "EActionShoot", "EActionPrepareAim", "", ""};
+                                            "EActionShowHide", "", "EActionPickUp", "EActionDrop", "EActionUnloadPerson", "", "EActionPull", "EActionStopPulling", "", "", "EActionSwitchAnim", "EActionShoot", "EActionPrepareAim", "", "", "EActionMoveToPoint"};
 static_assert(std::size(callback_names) == std::size(action_names));
 
 // Lists of persons a script holds, as GetPassengers returns them, are kept per world and shared
@@ -430,6 +432,8 @@ struct Session::State {
         // The IDs of the children under its Doors element, in the file's order: an open house's
         // doors.
         std::vector<std::int32_t> door_ids;
+        // The first of them whose Door element has Entrance 1, or 0 if none has.
+        std::int32_t entrance_door = 0;
     };
     std::map<std::string, Prototype> prototypes;  // By logical path.
     // The .vmo files animations are read from, by logical path, null where none is found.
@@ -1051,7 +1055,11 @@ struct Session::State {
                 for (const content::E4pElement& group : file.root.children) {
                     if (group.name != "Doors") continue;
                     for (const content::E4pElement& child : group.children) {
-                        if (child.name == "Child") read.door_ids.push_back(integer_attribute(child, "ID").value_or(-1));
+                        if (child.name != "Child") continue;
+                        const std::int32_t id = integer_attribute(child, "ID").value_or(-1);
+                        read.door_ids.push_back(id);
+                        const bool entrance = std::ranges::any_of(child.children, [](const content::E4pElement& door) { return door.name == "Door" && integer_attribute(door, "Entrance") == 1; });
+                        if (entrance && read.entrance_door == 0) read.entrance_door = id;
                     }
                 }
                 if (std::vector<Door> connectors = connectors_of(file.root); !connectors.empty()) read.connectors = std::make_shared<const std::vector<Door>>(std::move(connectors));
@@ -1464,10 +1472,11 @@ struct Session::State {
     // ID; getting in and out and loading, the vehicle's ID; treating, lifting, arresting and
     // picking up, the person's; extinguishing, cooling, turning toward, pulling and shooting, the
     // object's; getting equipment, the giver's ID and the EQUIP_ value; using it, the target's
-    // ID, the childID and the EQUIP_ value; nothing else. The first probe run gave those of moves, waits,
-    // execute actions, getting in, treating, arresting and cooling (inventory section 8, probe
-    // 12); the others are chosen to match. Mission 01 reads the vehicle's ID of getting out, the
-    // person's of lifting and the EQUIP_ values of getting and using equipment.
+    // ID, the childID and the EQUIP_ value; moving to a frame, its speed, its bits in iValue and
+    // the value in fValue, as mission 11 reads it; nothing else. The first probe run gave those of
+    // moves, waits, execute actions, getting in, treating, arresting and cooling (inventory
+    // section 8, probe 12); the others are chosen to match. Mission 01 reads the vehicle's ID of
+    // getting out, the person's of lifting and the EQUIP_ values of getting and using equipment.
     void tell_actions() {
         std::vector<ActionEvent> events;
         events.swap(world.action_events);
@@ -1522,6 +1531,10 @@ struct Session::State {
                 set(0, id);
                 set(1, action.child);
                 set(2, equip_value(action.tool));
+                break;
+            case Action::Type::move_to_point:
+                set(0, std::bit_cast<std::int32_t>(action.path_speed));
+                std::get<script::Record>(parameters[0]).store->slots[1] = action.path_speed;
                 break;
             default: break;
             }
@@ -3692,9 +3705,24 @@ void Session::State::register_host() {
     // SetPosition and mission 13 on its sunk cars (chosen without evidence, probe 38).
     add("void GameObject::UpdatePlacement()", [this](HostCall& call) -> Value {
         const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+        if (world.registry.all_of<Unplaced>(entity)) {
+            note(world, label(world, entity) + " stays where it is: its placement is none");
+            return {};
+        }
         Vec3 at = world.registry.get<Position>(entity).value;
         at[2] = ground(at[0], at[1]);
         place(world, entity, at);
+        return {};
+    });
+    // Missions 8 and 14 take objects they move below or off the ground so, and the tutorial a
+    // marker (Unplaced).
+    add("void GameObject::SetPlacementNone()", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+        if (world.registry.all_of<Unplaced>(entity)) return {};
+        touch(world, entity);
+        changed(world);
+        world.registry.emplace<Unplaced>(entity);
+        note(world, "placement of " + label(world, entity) + " none");
         return {};
     });
     // Writes a free position near the one given into it and returns true, or leaves it and returns
@@ -4471,6 +4499,23 @@ void Session::State::register_mission_host() {
         if (i < 0 || static_cast<std::size_t>(i) >= doors->size()) throw HostError("door " + std::to_string(i) + " of " + label(world, house) + ", which has " + std::to_string(doors->size()));
         return (*doors)[static_cast<std::size_t>(i)];
     });
+    // Whether a door collides, as mission 18 lets its plane's entrance stop no one. The walkable
+    // ground leaves open houses' doors out, so no door collides here and the call is traced
+    // (set_door).
+    add("void OpenHouse::SetDoorCollision(int, bool)", [this, house_doors](HostCall& call) -> Value {
+        const auto [house, doors] = house_doors(call);
+        const std::int32_t door = call.integer(0);
+        if (!std::ranges::contains(*doors, door)) throw HostError(std::to_string(door) + " is no door of " + label(world, house));
+        note(world, "door " + std::to_string(door) + " of " + label(world, house) + " collision " + (call.boolean(1) ? "on" : "off") + ": no door collides here");
+        return {};
+    });
+    // The entrance is the door whose Door element in the prototype has Entrance 1, 0 when none
+    // has, as the entering commands test it. Of bank_k's two the first is taken (chosen without
+    // evidence, probe 53).
+    add("int OpenHouse::GetEntranceDoorID()", [this, house_doors](HostCall& call) -> Value {
+        const Entity house = house_doors(call).first;
+        return prototype_of(world.registry.get<Identity>(house).prototype).entrance_door;
+    });
     for (const bool open : {true, false}) {
         add(open ? "void OpenHouse::OpenDoor(int)" : "void OpenHouse::CloseDoor(int)", [this, house_doors, open](HostCall& call) -> Value {
             const auto [house, doors] = house_doors(call);
@@ -4479,6 +4524,27 @@ void Session::State::register_mission_host() {
             set_door(world, house, door, open);
             return {};
         });
+    }
+    // The persons in an open house, squad members or not (squad_now), in spawn order: those a
+    // script put in it by its ID (SetEnteredHouseID), as GetEnteredHouseID answers. No one walks
+    // into a house here, and the persons the map places inside one are not in it (chosen without
+    // evidence, probe 53).
+    const auto occupants = [this](HostCall& call, bool squad) {
+        const Entity house = placed_at(std::get<script::Object>(call.self).handle, "the open house");
+        if (kind(house) != Kind::open_house) throw HostError(label(world, house) + " is not an open house");
+        const auto id = static_cast<std::int32_t>(world.registry.get<Identity>(house).map_id);
+        std::vector<Entity> found;
+        for (const Entity entity : world.spawned) {
+            const Traits* traits = world.registry.try_get<Traits>(entity);
+            if (kind(entity) == Kind::person && traits && traits->house == id && squad_now(entity) == squad) found.push_back(entity);
+        }
+        return found;
+    };
+    for (const bool squad : {true, false}) {
+        add(squad ? "PersonList OpenHouse::GetSquadPersonsInside()" : "PersonList OpenHouse::GetNonSquadPersonsInside()",
+            [this, occupants, squad](HostCall& call) -> Value { return list_of(occupants(call, squad)); });
+        add(squad ? "int OpenHouse::NumSquadPersonsInside()" : "int OpenHouse::NumNonSquadPersonsInside()",
+            [occupants, squad](HostCall& call) -> Value { return static_cast<std::int32_t>(occupants(call, squad).size()); });
     }
 
     add("bool Path::IsValid()", [](HostCall& call) -> Value { return std::get<script::Object>(call.self).handle.type != 0; });
@@ -4811,6 +4877,57 @@ void Session::State::register_mission_host() {
         return data ? data->value : 0;
     });
 
+    // A turn with a third number, as mission 5 turns its customers to the dealer with 0.5 and
+    // mission 14 its helicopter with 20: what the number changes is not established, so the turn
+    // is the two-argument one and the number is traced (chosen without evidence, probe 50).
+    add("void GameObject::PushActionTurnTo(int, Actor*, float)", [this](HostCall& call) -> Value {
+        const Entity entity = self(call);
+        if (kind(entity) != Kind::person && kind(entity) != Kind::vehicle) throw HostError(label(world, entity) + " cannot turn");
+        const Entity target = placed_at(call.handle(1), "the target");
+        note(world, label(world, entity) + " turn's third argument " + number(call.real(2)) + " is not read");
+        push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::turn, .object = target, .object_label = label(world, target)});
+        return {};
+    });
+    add("void GameObject::PushActionTurnTo(int, Vector, float)", [this](HostCall& call) -> Value {
+        const Entity entity = self(call);
+        if (kind(entity) != Kind::person && kind(entity) != Kind::vehicle) throw HostError(label(world, entity) + " cannot turn");
+        note(world, label(world, entity) + " turn's third argument " + number(call.real(2)) + " is not read");
+        push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::turn, .target = point_of(call.arguments[1]), .to_point = true});
+        return {};
+    });
+    // An animation played as an action. PushActionInterruptAnim's action is EActionSwitchAnim to
+    // IsCurrentAction (missions 2 and 19), so this one is that action too, and lasts as long
+    // (animation_ms; chosen without evidence, probe 50).
+    add("void GameObject::PushActionSwitchAnim(int, const char*)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+        const std::int64_t ms = animation_ms(entity, call.text(1));
+        push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::interrupt_anim, .remaining_ms = ms, .command = std::string(call.text(1))});
+        return {};
+    });
+
+    // A move to a frame, as missions 8, 11, 14 and 18 slide house parts, waggons and planes along
+    // the frames their maps place: to where the frame stands now, at the speed given in path speed
+    // units. The frame's rotation is not taken, nor is the object's SetSpeed read, and missions 8
+    // and 14 pass a fourth number whose meaning is not established, which is traced (chosen
+    // without evidence, probe 50).
+    const auto move_to_point = [this](HostCall& call) {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+        const Entity frame = placed_at(call.handle(1), "the frame");
+        const float speed = call.real(2);
+        if (!(speed > 0 && speed <= 1e4F)) throw HostError("a move to a frame at speed " + number(speed) + " is not implemented");
+        if (call.arguments.size() > 3) note(world, label(world, entity) + " move to point's fourth argument " + number(call.real(3)) + " is not read");
+        push(world, entity, insertion(call.integer(0)),
+             Action{.type = Action::Type::move_to_point, .target = world.registry.get<Position>(frame).value, .object = frame, .object_label = label(world, frame), .path_speed = speed});
+    };
+    add("void GameObject::PushActionMoveToPoint(int, GameObject*, float)", [move_to_point](HostCall& call) -> Value {
+        move_to_point(call);
+        return {};
+    });
+    add("void GameObject::PushActionMoveToPoint(int, GameObject*, float, float)", [move_to_point](HostCall& call) -> Value {
+        move_to_point(call);
+        return {};
+    });
+
     // A vector's length, as mission 6 measures distances: one IEEE operation a statement in
     // double, as the world's distances.
     add("float Vector::GetLen()", [](HostCall& call) -> Value {
@@ -4823,6 +4940,53 @@ void Session::State::register_mission_host() {
         const double zz = z * z;
         const double xy = xx + yy;
         return static_cast<float>(std::sqrt(xy + zz));
+    });
+
+    // A path's first point in its stored order, and its stored speed, as mission 8 starts objects
+    // on its paths.
+    const auto path_of = [this](const HostCall& call) -> const PathLine& {
+        const Handle handle = std::get<script::Object>(call.self).handle;
+        if (handle.type == 0) throw HostError("the path is null");
+        return world.navigation->paths.at(handle.index);
+    };
+    add("Vector Path::GetStartPosition()", [this, path_of](HostCall& call) -> Value {
+        const PathLine& line = path_of(call);
+        if (line.centre[0].empty()) throw HostError("path '" + line.name + "' has no points");
+        return make_vector(call, line.centre[0].front());
+    });
+    add("float Path::GetPathSpeed()", [path_of](HostCall& call) -> Value { return path_of(call).speed; });
+    // SetObjectPath with a Path a script holds, as with its name.
+    add("void GameObject::SetObjectPath(Path*)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+        if (kind(entity) == Kind::house || kind(entity) == Kind::open_house) throw HostError(label(world, entity) + " cannot follow a path");
+        const Handle path = call.handle(0);
+        touch(world, entity);
+        if (path.type == 0) {
+            world.registry.remove<PathFollow>(entity);
+            note(world, label(world, entity) + " leaves its path");
+            return {};
+        }
+        world.registry.emplace_or_replace<PathFollow>(entity, join_path(*world.navigation, path.index, kind(entity) == Kind::vehicle, world.registry.get<Position>(entity).value));
+        note(world, label(world, entity) + " follows '" + world.navigation->paths[path.index].name + "'");
+        return {};
+    });
+    // The speed an object follows its path at, in the path's units, as mission 8 gives each object
+    // its path's own. On an object following no path it is traced and nothing reads it: missions
+    // 11, 14 and 18 set it just before they move the object to frames at speeds of their own
+    // (chosen without evidence, probe 50).
+    add("void GameObject::SetSpeed(float)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+        const double speed = call.real(0);
+        if (!(speed > 0) || speed > 1e4) throw HostError("a speed of " + number(speed));
+        PathFollow* following = world.registry.try_get<PathFollow>(entity);
+        if (!following) {
+            note(world, label(world, entity) + " speed " + number(speed) + " is not read: it follows no path");
+            return {};
+        }
+        touch(world, entity);
+        following->speed = static_cast<float>(speed);
+        note(world, label(world, entity) + " speed " + number(speed));
+        return {};
     });
 
     // An engine setting from the player's em4.cfg. d01 asks only e4_detaillevel, to give its
@@ -5477,6 +5641,7 @@ std::string Session::capture() const {
         if (registry.all_of<Selectable>(entity)) out += " selectable";
         if (registry.all_of<Hidden>(entity)) out += " hidden";
         if (registry.all_of<Highlighted>(entity)) out += " highlighted";
+        if (registry.all_of<Unplaced>(entity)) out += " unplaced";
         if (const auto* traits = registry.try_get<Traits>(entity); traits && traits->role >= 0) out += " role " + std::to_string(traits->role);
         if (const auto* traits = registry.try_get<Traits>(entity); traits && traits->tool != Tool::none) out += " tool " + std::to_string(static_cast<int>(traits->tool));
         if (const auto* traits = registry.try_get<Traits>(entity)) {
@@ -5570,7 +5735,7 @@ std::string Session::capture() const {
             out += "\n";
         }
         if (const auto* following = registry.try_get<PathFollow>(entity)) {
-            out += "  path '" + world.navigation->paths[following->path].name + "'" + (following->reverse ? " reverse" : " forward") + " next " + std::to_string(following->next) + "\n";
+            out += "  path '" + world.navigation->paths[following->path].name + "'" + (following->reverse ? " reverse" : " forward") + " next " + std::to_string(following->next) + (following->speed > 0 ? " speed " + bits(following->speed) : "") + "\n";
         }
         if (const auto* actions = registry.try_get<Actions>(entity)) {
             for (const Action& action : actions->queue) {
@@ -5616,6 +5781,7 @@ std::string Session::capture() const {
                 case Action::Type::aim: out += " aim"; break;
                 case Action::Type::end_aim: out += " end aim"; break;
                 case Action::Type::draw: out += action.flag ? " draw" : " put away"; break;
+                case Action::Type::move_to_point: out += " move to point " + bits(action.target) + " frame " + spawn_of(action.object) + " speed " + bits(action.path_speed); break;
                 }
                 if (action.quiet) out += " quiet";
                 if (action.started) out += " started " + std::to_string(action.started_ms) + " from " + bits(action.from);
