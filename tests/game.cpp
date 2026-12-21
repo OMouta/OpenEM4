@@ -8869,6 +8869,72 @@ TEST_CASE("Scripts keep a number on an object, measure a vector, number the soun
     CHECK(game::compare_captures(capture, session.capture()) == "");
 }
 
+namespace {
+// Written for these tests: blue and special lights switched and read, as LA Mod's siren and
+// floodlight commands and Data's mission 7 do.
+constexpr std::string_view light_orders = R"(
+bool gLBlue;
+bool gLSpecial;
+object Flash : CommandScript
+{
+	Flash() { SetValidTargets(ACTOR_VEHICLE); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Vehicle v(Target);
+		v.EnableBlueLights(true);
+		v.EnableSpecialLights(true);
+		v.EnableSpecialLights(false);
+		gLBlue = v.IsBlueLightEnabled();
+		gLSpecial = v.IsSpecialLightEnabled();
+	}
+};
+object Signal : CommandScript { Signal() { SetValidTargets(ACTOR_OBJECT); } void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject o(Target); o.EnableSpecialLights(true); gLSpecial = o.IsSpecialLightEnabled(); } };
+object FlashBadly : CommandScript { FlashBadly() { SetValidTargets(ACTOR_VEHICLE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Vehicle v(Target); v.EnableBlueLights(false); Caller->PushActionFly(ACTION_APPEND); } };
+)";
+}
+
+TEST_CASE("Scripts switch an object's blue and special lights and read them back, a failed callback takes them back, and the player's key switches each selected vehicle's blue lights") {
+    const Root root("openem4-game-lights");
+    prepare_rails(root);
+    root.write("Game/Command/lights.script", light_orders);
+    game::Session session({root.path}, rail_yard(), "yard");
+    session.load_commands();
+    const game::World& world = session.world();
+
+    issue_now(session, "Flash", "crew", "carrier");
+    issue_now(session, "Signal", "crew", "crate");
+    REQUIRE_FALSE(session.failed());
+    std::string capture = session.capture();
+    CHECK(global(capture, "gLBlue") == "gLBlue = true");
+    CHECK(global(capture, "gLSpecial") == "gLSpecial = true");
+    CHECK(entity_line(capture, "carrier").find(" blue lights") != std::string::npos);
+    CHECK(entity_line(capture, "carrier").find(" special lights") == std::string::npos);
+    CHECK(entity_line(capture, "crate").find(" special lights") != std::string::npos);
+    CHECK(entity_line(capture, "waggon").find(" lights") == std::string::npos);
+    // A switch is traced when it changes the light, not when it leaves it as it was.
+    CHECK(with_word(world.trace, "lights of #808 'carrier'") == std::vector<std::string>{"0.000 blue lights of #808 'carrier' switched on by a script",
+                                                                                         "0.000 special lights of #808 'carrier' switched on by a script",
+                                                                                         "0.000 special lights of #808 'carrier' switched off by a script"});
+    // Switched off in a callback that fails, they are on again.
+    issue_now(session, "FlashBadly", "crew", "carrier");
+    CHECK(session.failed());
+    CHECK(game::compare_captures(capture, session.capture()) == "");
+
+    // The key, to the vehicle selected: its lights go off; to a person, refused; to the vehicle
+    // again, the lights come on.
+    session.select({"carrier"});
+    session.toggle_blue_lights("selection", world.now_ms + 50);
+    session.toggle_blue_lights("crew", world.now_ms + 50);
+    CHECK(session.capture().find("pending 50 blue lights selection\n") != std::string::npos);
+    session.run_until(50);
+    CHECK(with_word(world.trace, "0.050 blue lights of #808 'carrier' switched off by the player").size() == 1);
+    CHECK(with_word(world.trace, "0.050 switch the blue lights of #809 'crew' refused: it is not a vehicle").size() == 1);
+    CHECK(entity_line(session.capture(), "carrier").find(" lights") == std::string::npos);
+    session.toggle_blue_lights("carrier", 100);
+    session.run_until(100);
+    CHECK(entity_line(session.capture(), "carrier").find(" blue lights") != std::string::npos);
+}
+
 TEST_CASE("A person ignoring energy feels no fire's heat until it stops, and a vehicle's new maximum energy lowers its energy") {
     const Root root("openem4-game-endurance");
     prepare_fire_objects(root);

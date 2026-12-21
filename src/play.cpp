@@ -419,6 +419,12 @@ struct Play {
                 }
             }
             if (entry.instance == load::none) continue;
+            std::uint32_t lights = 0;
+            if (const auto* on = state.registry.try_get<game::Lights>(entity)) {
+                if (on->blue) lights |= 1u << static_cast<unsigned>(content::LightType::blue);
+                if (on->special) lights |= 1u << static_cast<unsigned>(content::LightType::special);
+            }
+            view.set_lights(entry.instance, lights);
             const Pose pose = pose_drawn(entity, identity.spawn, t);
             scene::Mat4 placed = entry.placement;
             if (pose.heading) placed = turned(*pose.heading - entry.placed_heading) * placed;
@@ -695,10 +701,11 @@ struct Play {
 
     // A key pressed: the action keys.xml binds to it. Built: SwitchPause and SpeedOne to
     // SpeedThree, as the navigator's pause and speed buttons; SendHome, which sends the selection
-    // home; JumpToSquad and JumpToIdleSquad; Entry, the jump to the entry point; SwitchObjectives,
-    // which opens and closes the objectives window. Left out: CenterCamZ, ToggleRotate, the groups,
-    // OnKey7 to OnKey0, OnVoice, the departments, ToggleBL, Kill, Burn, SaveGame, LoadGame and
-    // Chat. Up, Down, Left, Right, the tilts and the zooms act while held.
+    // home; ToggleBL, which switches the selected vehicles' blue lights; JumpToSquad and
+    // JumpToIdleSquad; Entry, the jump to the entry point; SwitchObjectives, which opens and closes
+    // the objectives window. Left out: CenterCamZ, ToggleRotate, the groups, OnKey7 to OnKey0,
+    // OnVoice, the departments, Kill, Burn, SaveGame, LoadGame and Chat. Up, Down, Left, Right,
+    // the tilts and the zooms act while held.
     void key_pressed(SDL_Scancode code) {
         const auto found = key_actions.find(code);
         if (found == key_actions.end()) return;
@@ -710,6 +717,8 @@ struct Play {
             press_button("speed " + std::to_string(hud_speeds[speed - std::begin(speeds)]));
         } else if (action == "SendHome" && (!world().selection.empty() || selecting)) {
             order("--home 'selection'", [&](std::int64_t due) { session.send_home("selection", due); });
+        } else if (action == "ToggleBL" && (!world().selection.empty() || selecting)) {
+            order("--blue-lights 'selection'", [&](std::int64_t due) { session.toggle_blue_lights("selection", due); });
         } else if ((action == "JumpToSquad" || action == "JumpToIdleSquad") && world().level.camera.moves) {
             jump_to_squad(action == "JumpToIdleSquad");
         } else if (action == "Entry") {

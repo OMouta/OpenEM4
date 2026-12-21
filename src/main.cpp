@@ -77,7 +77,7 @@ constexpr const char* usage =
     "  openem4 --run <map> --root <dir> [--root <dir>...] [--mission <logical>]\n"
     "          [--issue <seconds> <command> <object> (<x> <y> | <target>)]... [--move <seconds> <object> <x> <y>]...\n"
     "          [--select <seconds> (<object>[,<object>...] | none)]... [--call <seconds> <unit> <x> <y>]...\n"
-    "          [--home <seconds> <object>]... [--cancel <seconds> (<call> | <object>)]... [--burn <seconds> <object>]...\n"
+    "          [--home <seconds> <object>]... [--cancel <seconds> (<call> | <object>)]... [--burn <seconds> <object>]... [--blue-lights <seconds> <object>]...\n"
     "          [--camera <seconds> <x> <y> <z> <yaw> <pitch>]... [--entry <seconds>]...\n"
     "          --for <seconds> [--frames <per second> | --frames irregular] [--speed <n>] [--workers <n>]\n"
     "          [--triggers origin|shape] [--campaign <seconds>] [--freeplay <seed>] [--report <seconds>] [--digest]\n"
@@ -90,10 +90,11 @@ constexpr const char* usage =
     "      browser's SEND TO would; calls are numbered from 1. At each --home time, send the vehicle\n"
     "      back to base. At each --cancel time, cancel the call of that number, or the object's\n"
     "      orders. At each --burn time, set the object burning as the scripts' Burn does. At each\n"
+    "      --blue-lights time, switch the vehicle's blue lights off if they are on, else on. At each\n"
     "      --camera time, move the camera to the player's view: the eye at (x, y, z), looking along\n"
     "      the heading yaw in degrees and pitch degrees below the horizon. At each --entry time, jump\n"
-    "      to the entry point as the Home key does. --issue, --move, --home and --cancel to the\n"
-    "      object 'selection' go to each object selected then.\n"
+    "      to the entry point as the Home key does. --issue, --move, --home, --cancel and --blue-lights\n"
+    "      to the object 'selection' go to each object selected then.\n"
     "      Print the trace after the given simulated time, then the host functions run, the route\n"
     "      jobs with their cost, the fire steps' cost and, on a map with navigation, the collision\n"
     "      world's bodies and the time ticks spend in it. Exit 1 if a callback failed.\n"
@@ -365,6 +366,7 @@ int run_scenario(const std::vector<std::string_view>& args, const Choice& choice
         bool homes = false, cancels = false, burns = false;
         std::optional<game::View> view;  // A --camera's.
         bool enters = false;  // An --entry.
+        bool toggles_lights = false;  // A --blue-lights.
     };
     std::vector<std::filesystem::path> roots;
     std::string mission;
@@ -426,6 +428,10 @@ int run_scenario(const std::vector<std::string_view>& args, const Choice& choice
             view.pitch = std::strtof(value().c_str(), nullptr);
             order.view = view;
             orders.push_back(order);
+        } else if (args[i] == "--blue-lights") {
+            Order order{std::atof(value().c_str()), {}, value(), 0, 0};
+            order.toggles_lights = true;
+            orders.push_back(order);
         } else if (args[i] == "--entry") {
             Order order{std::atof(value().c_str()), {}, {}, 0, 0};
             order.enters = true;
@@ -481,6 +487,7 @@ int run_scenario(const std::vector<std::string_view>& args, const Choice& choice
         if (order.view) session.set_camera(*order.view, ms(order.at));
         else if (order.enters) session.jump_to_entry(ms(order.at));
         else if (order.burns) session.burn(order.object, ms(order.at));
+        else if (order.toggles_lights) session.toggle_blue_lights(order.object, ms(order.at));
         else if (order.cancels && call_number) session.cancel_call(static_cast<std::uint32_t>(std::atol(order.object.c_str())), ms(order.at));
         else if (order.cancels) session.cancel(order.object, ms(order.at));
         else if (order.homes) session.send_home(order.object, ms(order.at));

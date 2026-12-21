@@ -497,6 +497,8 @@ struct Session::State {
         // number; or the harness setting the caller burning, as the scripts' Burn does.
         bool homes = false, clears = false, burns = false;
         std::uint32_t cancels = 0;
+        // The player switching the caller's blue lights.
+        bool toggles_lights = false;
         // A caller or target that no object was named when the order was given, as a called unit
         // that has not arrived: looked up when it runs.
         std::string caller_name, target_name;
@@ -2919,10 +2921,10 @@ void Session::State::register_host() {
 
     // Questions both installed EnterCar scripts ask of every person or vehicle, about systems
     // this world does not have yet. Each answers what this world holds: nothing here
-    // contaminates, or switches a light, and a headless world has no keyboard. The map's
-    // per-object contamination and light switches are not read. The part that adds each system
-    // replaces its answer here; T08 item 4 replaced IsDestroyed and the energy, T09 pulling
-    // (pull).
+    // contaminates, or puts up a vehicle's light (IsLightOn), and a headless world has no
+    // keyboard. The map's per-object contamination and light switches are not read. The part that
+    // adds each system replaces its answer here; T08 item 4 replaced IsDestroyed and the energy,
+    // T09 pulling (pull) and the blue and special lights.
     add("bool Person::IsContaminated()", [this](HostCall& call) -> Value {
         self(call);
         return false;
@@ -2933,10 +2935,17 @@ void Session::State::register_host() {
         const Traits* traits = world.registry.try_get<Traits>(self(call));
         return traits ? equip_value(traits->tool) : std::int32_t{0};
     });
-    add("bool GameObject::IsBlueLightEnabled()", [this](HostCall& call) -> Value {
-        self(call);
-        return false;
-    });
+    // Blue and special lights are switched by scripts and the player (switch_lights), and show
+    // the prototype's lights of that type. Data's mission 7 switches its signals' special lights,
+    // its searchlight commands a vehicle's; LA Mod's commands switch vehicles' blue lights.
+    for (const bool blue : {true, false}) {
+        add(blue ? "void GameObject::EnableBlueLights(bool)" : "void GameObject::EnableSpecialLights(bool)", [this, blue](HostCall& call) -> Value {
+            switch_lights(world, placed_at(std::get<script::Object>(call.self).handle, "the object"), blue, call.boolean(0), "a script");
+            return {};
+        });
+        add(blue ? "bool GameObject::IsBlueLightEnabled()" : "bool GameObject::IsSpecialLightEnabled()",
+            [this, blue](HostCall& call) -> Value { return lights_on(world, self(call), blue); });
+    }
     add("bool Vehicle::IsLightOn()", [this](HostCall& call) -> Value {
         self(call);
         return false;
@@ -4648,8 +4657,8 @@ void Session::State::register_mission_host() {
             note(world, line + ")");
         };
     };
-    for (const char* signature : {"void GameObject::SetParticleEffectStrength(float)", "void GameObject::EnableSpecialLights(bool)",
-                                  "void GameObject::EnableHeadLights(bool)", "void Mission::SetCountDownColor(float, float, float)", "void Weather::SetFogColor(float, float, float)"}) {
+    for (const char* signature : {"void GameObject::SetParticleEffectStrength(float)", "void GameObject::EnableHeadLights(bool)",
+                                  "void Mission::SetCountDownColor(float, float, float)", "void Weather::SetFogColor(float, float, float)"}) {
         add(signature, [present = present(signature)](HostCall& call) -> Value {
             present(call);
             return {};
@@ -5517,7 +5526,12 @@ void Session::State::run(const Order& order) {
     // An order without a named object goes to each object selected when it runs, in the order
     // selected, as the player's click on the selection would.
     if (order.to_selection) {
-        const std::string what = !order.command.empty() ? order.command : order.homes ? "home" : order.clears ? "to cancel" : order.burns ? "to burn" : "to move";
+        const std::string what = !order.command.empty() ? order.command
+                                 : order.homes          ? "home"
+                                 : order.clears         ? "to cancel"
+                                 : order.burns          ? "to burn"
+                                 : order.toggles_lights ? "to switch blue lights"
+                                                        : "to move";
         if (world.selection.empty()) note(world, "order " + what + " to the selection: nothing is selected");
         for (const Entity entity : std::vector<Entity>(world.selection)) {
             if (!alive(world, entity)) continue;
@@ -5554,6 +5568,16 @@ void Session::State::run(const Order& order) {
     if (order.clears) {
         note(world, "cancel the orders of " + label(world, order.caller));
         clear_actions(world, order.caller);
+        return;
+    }
+    // The key switches each vehicle's lights by its own state, so a selection with some on and
+    // some off swaps them (chosen without evidence, probe 51).
+    if (order.toggles_lights) {
+        if (kind(order.caller) != Kind::vehicle) {
+            note(world, "switch the blue lights of " + label(world, order.caller) + " refused: it is not a vehicle");
+            return;
+        }
+        switch_lights(world, order.caller, true, !lights_on(world, order.caller, true), "the player");
         return;
     }
     if (order.burns) {
@@ -5843,6 +5867,13 @@ void Session::send_home(std::string_view object, std::optional<std::int64_t> at_
     state.queue(std::move(order));
 }
 
+void Session::toggle_blue_lights(std::string_view object, std::optional<std::int64_t> at_ms) {
+    State& state = *state_;
+    State::Order order = state.order_to(object, boundary(state.world, at_ms));
+    order.toggles_lights = true;
+    state.queue(std::move(order));
+}
+
 void Session::set_camera(const View& view, std::optional<std::int64_t> at_ms) {
     State& state = *state_;
     State::Order order{.due_ms = boundary(state.world, at_ms), .number = 0, .command = {}, .caller = state.floor, .caller_label = "floor", .target = state.floor,
@@ -6053,6 +6084,7 @@ std::string Session::capture() const {
             for (const std::int32_t door : doors->open) out += " door " + std::to_string(door) + " open";
         }
         if (const auto* user_data = registry.try_get<UserData>(entity)) out += " user data " + std::to_string(user_data->value);
+        if (const auto* lights = registry.try_get<Lights>(entity)) out += std::string(lights->blue ? " blue lights" : "") + (lights->special ? " special lights" : "");
         if (const auto* escape = registry.try_get<EscapePath>(entity)) out += " escape path '" + world.navigation->paths[escape->path].name + "'" + (escape->fleeing ? " fleeing" : "");
         const auto* cabin = registry.try_get<Cabin>(entity);
         if (cabin && cabin->set) out += " seats " + std::to_string(cabin->passenger_seats) + " " + std::to_string(cabin->transport_seats);
@@ -6258,8 +6290,8 @@ std::string Session::capture() const {
         // A caller or target not yet looked up is written by its name.
         const std::string caller = order.to_selection ? std::string("selection") : !order.caller_name.empty() ? "'" + order.caller_name + "'" : spawn_of(order.caller);
         const std::string target = !order.target_name.empty() ? "'" + order.target_name + "'" : spawn_of(order.target);
-        if (order.homes || order.clears || order.burns) {
-            out += "pending " + std::to_string(order.due_ms) + (order.homes ? " home " : order.burns ? " burn " : " cancel ") + caller + "\n";
+        if (order.homes || order.clears || order.burns || order.toggles_lights) {
+            out += "pending " + std::to_string(order.due_ms) + (order.homes ? " home " : order.burns ? " burn " : order.toggles_lights ? " blue lights " : " cancel ") + caller + "\n";
             continue;
         }
         out += "pending " + std::to_string(order.due_ms) + " '" + order.command + "' caller " + caller;

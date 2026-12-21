@@ -605,7 +605,8 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
     for (std::size_t i = 0; i < placed_lights_.size(); ++i) {
         const PlacedPart& placed = placed_parts_[placed_lights_[i].placed_part];
         if (instances_[placed.instance].hidden) continue;
-        if (!scene::light_on(models_[placed.model].parts[placed.part].lights[placed_lights_[i].light].light, lights, seconds)) continue;
+        const scene::LightSwitches switches{.night = lights.night, .types = lights.types | instances_[placed.instance].switched};
+        if (!scene::light_on(models_[placed.model].parts[placed.part].lights[placed_lights_[i].light].light, switches, seconds)) continue;
         if (scene::outside(view, placed_lights_[i].bounds)) {
             ++drawn_.culled_lights;
             continue;

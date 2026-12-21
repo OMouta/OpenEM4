@@ -146,6 +146,10 @@ public:
     // by a drive to its exit, after which it leaves the map with its occupants. A person is
     // refused, traced.
     void send_home(std::string_view object, std::optional<std::int64_t> at_ms = {});
+    // Switches a vehicle's blue lights off if they are on and on if not, as Specs/keys.xml's
+    // ToggleBL does to the selection: at the boundary, in the commands' turn. A person or object
+    // is refused, traced.
+    void toggle_blue_lights(std::string_view object, std::optional<std::int64_t> at_ms = {});
     // Moves the camera to the player's view at the boundary, which a cutscene or a script's
     // camera transition running then refuses, traced. Scripts read it with Camera::Get and
     // GetRotation.

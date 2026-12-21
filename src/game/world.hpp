@@ -508,6 +508,13 @@ struct UserData {
     std::int32_t value = 0;
 };
 
+// The lights a script or the player switched on (GameObject::EnableBlueLights and
+// EnableSpecialLights, and the ToggleBL key): a prototype's lights of type blue and special show
+// while they are on. Only objects with one on have it; the map's own light switches are not read.
+struct Lights {
+    bool blue = false, special = false;
+};
+
 // A trigger the map draws: an outline on the ground that reports the persons and vehicles
 // inside it to the mission, each tick (check_triggers states the test).
 struct Trigger {
@@ -667,6 +674,7 @@ struct Saved {
     std::optional<Emission> emission;
     std::optional<OpenDoors> doors;
     std::optional<UserData> user_data;
+    std::optional<Lights> lights;
 };
 
 // What a script callback changed, so that a callback that fails can be undone. Spawn, action and
@@ -981,6 +989,9 @@ void let_go(World& world, Entity person, std::string_view why);
 bool lies_on(const World& world, Entity object);
 // Highlights an object or takes the highlight off, traced when it changes.
 void set_highlighted(World& world, Entity entity, bool highlighted);
+// Switches an object's blue or special lights on or off, traced when they change, by whom.
+void switch_lights(World& world, Entity entity, bool blue, bool on, std::string_view by);
+bool lights_on(const World& world, Entity entity, bool blue);
 // Fleeing. set_escape_path gives a person the path it flees along; set_fleeing(true) removes its
 // actions and sets it following that path from the point of it nearest where it stands, as a
 // placed person follows its path, at the path's speed; set_fleeing(false) stops it where it

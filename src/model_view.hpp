@@ -61,6 +61,9 @@ public:
     // order the scene batched them in where they were placed, which decides only which of two
     // surfaces meeting at one depth shows.
     void pose(std::size_t instance, const scene::Mat4& world_from_model, bool shown);
+    // The light types switched on for one instance, as content::LightType bits, beside those every
+    // draw switches on: a vehicle's blue lights a script switched.
+    void set_lights(std::size_t instance, std::uint32_t types) { instances_.at(instance).switched = types; }
     // The box around an instance's parts where it stands now, in the pose their meshes were built
     // in; empty for one without a mesh.
     scene::Box bounds(std::size_t instance) const;
@@ -69,7 +72,8 @@ public:
     // in, not by their triangles: an animated person's box around every pose is several times
     // their size.
     std::vector<std::size_t> pick(const scene::Ray& ray) const;
-    // Draws the scene with every animation and flashing light at the given time.
+    // Draws the scene with every animation and flashing light at the given time, the lights of
+    // the types switched on for all and those switched on for each instance.
     void draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32 width, Uint32 height, const scene::OrbitCamera& camera, float seconds,
               const scene::LightSwitches& lights);
 
@@ -120,6 +124,7 @@ private:
         // What it placed in placed_parts_, placed_layers_, placed_lights_ and blended_surfaces_.
         Run parts, layers, lights, blended;
         bool hidden = false;
+        std::uint32_t switched = 0;  // Light types switched on for it alone (set_lights).
     };
 
     // A run of sprite vertices drawn with one texture, such as one corona.

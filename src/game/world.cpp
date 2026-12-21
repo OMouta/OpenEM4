@@ -51,6 +51,7 @@ void touch(World& world, Entity entity) {
     if (const auto* emission = registry.try_get<Emission>(entity)) saved.emission = *emission;
     if (const auto* doors = registry.try_get<OpenDoors>(entity)) saved.doors = *doors;
     if (const auto* user_data = registry.try_get<UserData>(entity)) saved.user_data = *user_data;
+    if (const auto* lights = registry.try_get<Lights>(entity)) saved.lights = *lights;
     world.journal->entities.emplace(entity, std::move(saved));
 }
 
@@ -1606,6 +1607,21 @@ void set_highlighted(World& world, Entity entity, bool highlighted) {
     note(world, std::string(highlighted ? "highlight " : "take the highlight off ") + label(world, entity));
 }
 
+bool lights_on(const World& world, Entity entity, bool blue) {
+    const Lights* lights = world.registry.try_get<Lights>(entity);
+    return lights && (blue ? lights->blue : lights->special);
+}
+
+void switch_lights(World& world, Entity entity, bool blue, bool on, std::string_view by) {
+    if (lights_on(world, entity, blue) == on) return;
+    touch(world, entity);
+    changed(world);
+    Lights& lights = world.registry.get_or_emplace<Lights>(entity);
+    (blue ? lights.blue : lights.special) = on;
+    if (!lights.blue && !lights.special) world.registry.remove<Lights>(entity);
+    note(world, std::string(blue ? "blue" : "special") + " lights of " + label(world, entity) + (on ? " switched on" : " switched off") + " by " + std::string(by));
+}
+
 void set_escape_path(World& world, Entity person, std::uint32_t path) {
     touch(world, person);
     changed(world);
@@ -2448,6 +2464,8 @@ std::size_t rollback(World& world) {
         else registry.remove<OpenDoors>(entity);
         if (saved.user_data) registry.emplace_or_replace<UserData>(entity, *saved.user_data);
         else registry.remove<UserData>(entity);
+        if (saved.lights) registry.emplace_or_replace<Lights>(entity, *saved.lights);
+        else registry.remove<Lights>(entity);
         // A body goes back with its object, as SetPosition or getting out moved it.
         if (world.collision && registry.all_of<Body>(entity)) carry(world, entity);
     }
