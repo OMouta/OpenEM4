@@ -153,7 +153,7 @@ struct Player::State {
     std::map<std::string, std::size_t> turns;  // The sample a command or reason gives next.
     bool paused = false;
 
-    std::uint64_t generation = 0;
+    std::optional<std::uint64_t> generation;  // Of the world last pumped; none after load_map.
     std::size_t consumed = 0;
     std::vector<Started> started;
     std::vector<std::string> diagnostics;
@@ -512,6 +512,7 @@ Player::~Player() = default;
 
 void Player::load_map(const content::E4mMap& map) {
     State& state = *state_;
+    state.generation.reset();
     state.ambients.clear();
     for (const content::E4mAmbientSound& ambient : map.ambient_sounds) {
         // The map names a file of Audio/Ambient, which the original's executable searches as

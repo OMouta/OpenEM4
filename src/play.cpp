@@ -5,6 +5,7 @@
 #include "content/keys.hpp"
 #include "game/collision.hpp"
 #include "game/navigation.hpp"
+#include "game/save.hpp"
 #include "game/session.hpp"
 #include "gpu.hpp"
 #include "hud.hpp"
@@ -29,6 +30,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <memory>
 #include <numbers>
 #include <set>
 #include <sstream>
@@ -168,12 +170,18 @@ std::optional<SDL_Scancode> scancode_of(std::string_view name) {
     return std::nullopt;
 }
 
+std::string path_text(const std::filesystem::path& path) {
+    const std::u8string text = path.u8string();
+    return {text.begin(), text.end()};
+}
+
 // The session, the scene drawn from it and the player's input.
 struct Play {
     const PlayOptions& options;
     Gpu& gpu;
     ModelView& view;
     jobs::Scheduler& scheduler;
+    jobs::Scheduler& routes;  // The session's route jobs, which a session resumed from the quick save takes.
     game::Session& session;
     const content::E4mMap& map;
     Overlay& overlay;
@@ -240,6 +248,13 @@ struct Play {
     // and whether the session said none follows.
     std::optional<content::CampaignMission> next_up;
     bool no_next = false;
+    // A session resumed from the quick save, with the map it was made on, which play() plays next.
+    struct Loaded {
+        std::unique_ptr<game::Session> session;
+        content::E4mMap map;
+        std::string map_name;
+    };
+    std::optional<Loaded> loaded;
     // The last hint, by name, and when it came; the trace lines looked at for hints.
     std::string hint;
     std::int64_t hint_ms = 0;
@@ -250,9 +265,9 @@ struct Play {
     std::set<SDL_Scancode> keys_held;
     std::uint64_t jumped = 0;
 
-    Play(const PlayOptions& options, Gpu& gpu, ModelView& view, jobs::Scheduler& scheduler, game::Session& session, const content::E4mMap& map,
-         Overlay& overlay, UiPainter& painter)
-        : options(options), gpu(gpu), view(view), scheduler(scheduler), session(session), map(map), overlay(overlay), painter(painter) {
+    Play(const PlayOptions& options, Gpu& gpu, ModelView& view, jobs::Scheduler& scheduler, jobs::Scheduler& routes, game::Session& session,
+         const content::E4mMap& map, Overlay& overlay, UiPainter& painter)
+        : options(options), gpu(gpu), view(view), scheduler(scheduler), routes(routes), session(session), map(map), overlay(overlay), painter(painter) {
         for (const SDL_GPUTextureFormat format : {SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM, SDL_GPU_TEXTUREFORMAT_BC2_RGBA_UNORM, SDL_GPU_TEXTUREFORMAT_BC3_RGBA_UNORM}) {
             if (SDL_GPUTextureSupportsFormat(gpu.device, format, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_SAMPLER)) sampled.push_back(format);
         }
@@ -703,9 +718,9 @@ struct Play {
     // SpeedThree, as the navigator's pause and speed buttons; SendHome, which sends the selection
     // home; ToggleBL, which switches the selected vehicles' blue lights; JumpToSquad and
     // JumpToIdleSquad; Entry, the jump to the entry point; SwitchObjectives, which opens and closes
-    // the objectives window. Left out: CenterCamZ, ToggleRotate, the groups, OnKey7 to OnKey0,
-    // OnVoice, the departments, Kill, Burn, SaveGame, LoadGame and Chat. Up, Down, Left, Right,
-    // the tilts and the zooms act while held.
+    // the objectives window; SaveGame and LoadGame, which write the quick save and go back to it.
+    // Left out: CenterCamZ, ToggleRotate, the groups, OnKey7 to OnKey0, OnVoice, the departments,
+    // Kill, Burn and Chat. Up, Down, Left, Right, the tilts and the zooms act while held.
     void key_pressed(SDL_Scancode code) {
         const auto found = key_actions.find(code);
         if (found == key_actions.end()) return;
@@ -725,7 +740,44 @@ struct Play {
             order("--entry", [&](std::int64_t due) { session.jump_to_entry(due); });
         } else if (action == "SwitchObjectives") {
             press_button("objectives");
+        } else if (action == "SaveGame") {
+            quick_save();
+        } else if (action == "LoadGame" && !next_up) {
+            quick_load();
         }
+    }
+
+    // The session as it stands between ticks, written over the quick save. A state a save cannot
+    // hold is refused in the panel, as an order is. One quick save, named quicksave in the saves
+    // folder (chosen without evidence of the original's, probe 57).
+    void quick_save() {
+        try {
+            game::write_save(options.quick_save, session.save());
+        } catch (const std::exception& error) {
+            message = error.what();
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Not saved: %s", error.what());
+            return;
+        }
+        message.clear();
+        SDL_Log("Saved %s at %s s", path_text(options.quick_save).c_str(), seconds_text(world().now_ms).c_str());
+    }
+
+    // The quick save resumed on the map it was made on, for play() to play in this session's
+    // place. A save that cannot be read or resumed is refused in the panel.
+    void quick_load() {
+        const std::string name = path_text(options.quick_save);
+        try {
+            const std::string bytes = game::read_save(options.quick_save);
+            std::string map_name = game::Session::saved_map(bytes, name);
+            content::E4mMap saved = content::reading(map_name, [&] { return content::read_e4m(content::read_file(content::find_logical(options.roots, map_name))); });
+            std::unique_ptr<game::Session> resumed = game::Session::resume(options.roots, saved, map_name, bytes, name, &routes);
+            loaded = Loaded{.session = std::move(resumed), .map = std::move(saved), .map_name = std::move(map_name)};
+        } catch (const std::exception& error) {
+            message = error.what();
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Not loaded: %s", error.what());
+            return;
+        }
+        SDL_Log("Loaded %s at %s s", name.c_str(), seconds_text(loaded->session->world().now_ms).c_str());
     }
 
     // Whether a cutscene or a script's camera transition holds the camera: the view shows the
@@ -1284,7 +1336,8 @@ struct Line {
     std::size_t number = 0;  // In the file, from 1.
 };
 
-std::vector<Line> read_script(const std::string& file) {
+// key_actions are the actions of keys.xml by key, as Play reads them.
+std::vector<Line> read_script(const std::string& file, const std::map<SDL_Scancode, std::string>& key_actions) {
     std::ifstream in(file);
     if (!in) throw std::runtime_error("Cannot read " + file);
     std::vector<Line> lines;
@@ -1295,8 +1348,15 @@ std::vector<Line> read_script(const std::string& file) {
         if (!(words >> first) || first.starts_with('#')) continue;
         Line line{.ms = std::llround(std::atof(first.c_str()) * 1000), .words = {}, .number = number};
         for (std::string word; words >> word;) line.words.push_back(word);
-        // Once the success dialog's button continues into the next mission, times count in it.
-        const bool continued = !lines.empty() && lines.back().words == std::vector<std::string>{"button", "next"};
+        // Once the success dialog's button continues into the next mission, or the key keys.xml binds
+        // to LoadGame goes back to the quick save, times count in the game that follows.
+        const auto goes_on = [&](const Line& last) {
+            if (last.words == std::vector<std::string>{"button", "next"}) return true;
+            const std::optional<SDL_Scancode> code = last.words.size() == 2 && last.words[0] == "key" ? scancode_of(last.words[1]) : std::nullopt;
+            const auto found = code ? key_actions.find(*code) : key_actions.end();
+            return found != key_actions.end() && found->second == "LoadGame";
+        };
+        const bool continued = !lines.empty() && goes_on(lines.back());
         if (line.words.empty() || (!lines.empty() && !continued && line.ms < lines.back().ms)) {
             throw std::runtime_error(file + ":" + std::to_string(number) + ": a time and an action, in time order");
         }
@@ -1322,7 +1382,9 @@ std::optional<float> number_in(const std::string& word) {
 //   <seconds> right <object>          right click on the object
 //   <seconds> right <x> <y>           right click on the ground at (x, y)
 //   <seconds> key <name>              presses and releases a key, named as Specs/keys.xml names
-//                                     it after "Keyboard0.", such as P, NP1, PgUp or LCtrl
+//                                     it after "Keyboard0.", such as P, NP1, PgUp or LCtrl; after
+//                                     the key bound to LoadGame, the lines give times in the game
+//                                     loaded
 //   <seconds> down <name>             presses a key and holds it
 //   <seconds> up <name>               releases a key
 //   <seconds> drag <x> <y> <x> <y>    left drag from one ground point to another
@@ -1478,7 +1540,7 @@ void save_png(const Gpu& gpu, std::uint32_t width, std::uint32_t height, const s
 
 // Plays without a window, driven by the script's lines. Returns once they are through and the
 // simulated time reached, or the mission has ended with no line left due; or, once the player has
-// continued the campaign, with the lines not yet run.
+// continued the campaign or loaded the quick save, with the lines not yet run.
 std::vector<Line> play_script(Play& play, std::vector<Line> lines) {
     const PlayOptions& options = play.options;
     Script script{.play = play, .lines = std::move(lines), .next = 0, .input = {}, .settle = 0, .capture = {}};
@@ -1527,7 +1589,7 @@ std::vector<Line> play_script(Play& play, std::vector<Line> lines) {
             } else if (script.settle > 0) {
                 --script.settle;
             }
-            if (play.next_up) {
+            if (play.next_up || play.loaded) {
                 SDL_SubmitGPUCommandBuffer(commands);
                 break;
             }
@@ -1557,7 +1619,7 @@ std::vector<Line> play_script(Play& play, std::vector<Line> lines) {
     SDL_WaitForGPUIdle(gpu.device);
     SDL_ReleaseGPUTexture(gpu.device, target);
     SDL_Log("Drew %zu frames to %s s", frames, seconds_text(play.world().now_ms).c_str());
-    if (play.next_up) return {script.lines.begin() + static_cast<std::ptrdiff_t>(script.next), script.lines.end()};
+    if (play.next_up || play.loaded) return {script.lines.begin() + static_cast<std::ptrdiff_t>(script.next), script.lines.end()};
     if (script.next < script.lines.size()) SDL_Log("%zu script lines not run: time stood at %s s", script.lines.size() - script.next, seconds_text(play.world().now_ms).c_str());
     return {};
 }
@@ -1574,10 +1636,11 @@ int play(const PlayOptions& options) {
     // Route jobs run apart from loading, whose jobs wait for frames: a tick waiting for its routes
     // must not wait behind them.
     jobs::Scheduler routes(workers);
-    game::Session session(options.roots, map, options.map, &routes);
-    session.load_commands();
-    if (!options.mission.empty()) session.load_mission(options.mission);
-    session.set_speed(options.speed);
+    // Replaced by the session a quick load resumes.
+    std::unique_ptr<game::Session> session = std::make_unique<game::Session>(options.roots, map, options.map, &routes);
+    session->load_commands();
+    if (!options.mission.empty()) session->load_mission(options.mission);
+    session->set_speed(options.speed);
 
     Gpu gpu(scripted);
     if (!scripted && !options.vsync) gpu.present_without_vsync();
@@ -1588,34 +1651,36 @@ int play(const PlayOptions& options) {
     overlay.set_visible(false);
     UiPainter painter(gpu.device, options.roots);
     // The mission played: after a continuation, the next campaign mission's map and script, the
-    // camera at its start view.
+    // camera at its start view; after a quick load, the save's map and the view it holds.
     PlayOptions current = options;
     std::optional<ModelView> view;
     std::optional<Play> state;
     view.emplace(gpu, color_format, scheduler);
-    state.emplace(current, gpu, *view, scheduler, session, map, overlay, painter);
+    state.emplace(current, gpu, *view, scheduler, routes, *session, map, overlay, painter);
 
     // What a mission did, printed as it is left, as --run --campaign prints each mission: without
     // a window its trace, the host functions it executed and its digest; its orders as --run options.
     bool failed = false;
     const auto report = [&] {
         if (scripted) {
-            for (const std::string& line : session.world().trace) std::printf("%s\n", line.c_str());
-            for (const auto& [signature, count] : session.executed()) std::printf("executed %zu %s\n", count, signature.c_str());
+            for (const std::string& line : session->world().trace) std::printf("%s\n", line.c_str());
+            for (const auto& [signature, count] : session->executed()) std::printf("executed %zu %s\n", count, signature.c_str());
             if (options.digest) {
-                const std::string capture = session.capture();
+                const std::string capture = session->capture();
                 std::printf("digest %016llx of %zu bytes at %.3f s\n", static_cast<unsigned long long>(game::digest(capture)), capture.size(),
-                            static_cast<double>(session.world().now_ms) / 1000);
+                            static_cast<double>(session->world().now_ms) / 1000);
             }
         }
         std::printf("replay:%s\n", state->replay.c_str());
         std::fflush(stdout);  // Before the next mission's loading logs.
-        failed = failed || session.failed();
+        failed = failed || session->failed();
     };
-    // On into the campaign mission the player continued to: its world loaded into the session as
-    // --run --campaign loads it, and its map drawn anew.
+    // On into the campaign mission the player continued to, its world loaded into the session as
+    // --run --campaign loads it, or into the session resumed from the quick save, whose orders
+    // replay with --resume; its map drawn anew.
     const auto go_on = [&] {
-        const content::CampaignMission next = *state->next_up;
+        const std::optional<content::CampaignMission> next = state->next_up;
+        std::optional<Play::Loaded> loaded = std::move(state->loaded);
         // The window keeps its size.
         current.width = static_cast<std::uint32_t>(state->width);
         current.height = static_cast<std::uint32_t>(state->height);
@@ -1624,24 +1689,32 @@ int play(const PlayOptions& options) {
         SDL_WaitForGPUIdle(gpu.device);
         state.reset();
         view.reset();
-        map = read_map(next.map);
-        session.load_world(options.roots, map, next.map);
-        session.load_commands();
-        if (!next.script.empty()) session.load_mission(next.script);
-        current.map = next.map;
-        current.mission = next.script;
+        if (loaded) {
+            session = std::move(loaded->session);
+            map = std::move(loaded->map);
+            current.map = loaded->map_name;
+            current.mission.clear();
+        } else {
+            map = read_map(next->map);
+            session->load_world(options.roots, map, next->map);
+            session->load_commands();
+            if (!next->script.empty()) session->load_mission(next->script);
+            current.map = next->map;
+            current.mission = next->script;
+        }
         current.yaw.reset();
         current.pitch.reset();
         current.target.reset();
         current.distance.reset();
         view.emplace(gpu, color_format, scheduler);
-        state.emplace(current, gpu, *view, scheduler, session, map, overlay, painter);
+        state.emplace(current, gpu, *view, scheduler, routes, *session, map, overlay, painter);
+        if (loaded) state->replay = " --resume " + path_text(options.quick_save.filename());
     };
 
     if (scripted) {
-        for (std::vector<Line> lines = read_script(options.script);;) {
+        for (std::vector<Line> lines = read_script(options.script, state->key_actions);;) {
             lines = play_script(*state, std::move(lines));
-            if (!state->next_up) break;
+            if (!state->next_up && !state->loaded) break;
             go_on();
         }
     } else {
@@ -1657,7 +1730,7 @@ int play(const PlayOptions& options) {
         Uint64 last_frame = 0;
         gpu.present_loop([&](const SDL_Event& event) { state->handle(event); },
                          [&](SDL_GPUCommandBuffer* commands, SDL_GPUTexture* surface, Uint32 pixels_wide, Uint32 pixels_high) {
-                             if (state->next_up) {
+                             if (state->next_up || state->loaded) {
                                  go_on();
                                  SDL_SetWindowTitle(gpu.window, ("OpenEM4 - " + current.map).c_str());
                                  if (sound) sound->load_map(map);
@@ -1681,7 +1754,7 @@ int play(const PlayOptions& options) {
                                  if (sound) {
                                      const scene::Vec3 eye = state->camera.eye(), target = state->camera.target;
                                      sound->set_listener(eye, {target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]});
-                                     sound->pump(session);
+                                     sound->pump(*session);
                                  }
                              }
                              state->record(commands, surface, pixels_wide, pixels_high);

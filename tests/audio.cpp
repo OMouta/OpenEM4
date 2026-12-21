@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <numbers>
 #include <string>
 #include <string_view>
@@ -396,6 +397,41 @@ object Beep : MissionScript
     CHECK(player.diagnostics().empty());
     session.unload_world();
     CHECK(session.presented().empty());
+}
+
+TEST_CASE("After load_map, a session resumed from a save with its world's generation is heard from its first call") {
+    const Root root("openem4-audio-resume");
+    prepare_sounds(root);
+    root.write("Scripts/Game/Mission/beep.script", bytes_of(R"(
+object Beep : MissionScript
+{
+	Beep() {}
+	void Start() { Mission::StartSingleTimer("Beep", 1.f); }
+	void OnTimer(const char *timer, float time) { Audio::PlaySample("mod:Audio/FX/beep.wav"); }
+	void Update() {}
+};
+)"));
+    game::Session session({root.path}, content::E4mMap{}, "none");
+    session.load_mission("mod:Scripts/Game/Mission/beep.script");
+    audio::Player player({root.path});
+    const auto play_to = [&](game::Session& played, std::int64_t ms) {
+        for (std::int64_t at = played.world().now_ms + 50; at <= ms; at += 50) {
+            played.run_until(at);
+            player.pump(played);
+        }
+    };
+    play_to(session, 500);
+    const std::string saved = session.save();
+    play_to(session, 2000);
+    REQUIRE(player.started().size() == 1);
+    // The beep was heard after the save, so it is heard again from it.
+    const std::unique_ptr<game::Session> resumed = game::Session::resume({root.path}, content::E4mMap{}, "none", saved, "beep save");
+    REQUIRE(resumed->generation() == session.generation());
+    player.load_map(content::E4mMap{});
+    play_to(*resumed, 2000);
+    REQUIRE(player.started().size() == 2);
+    CHECK(player.started()[1].file == player.started()[0].file);
+    CHECK(player.diagnostics().empty());
 }
 
 TEST_CASE("Music follows the soundtrack's levels: a transition starts or fades into its piece, a level without one waits, and pieces end as their next says") {

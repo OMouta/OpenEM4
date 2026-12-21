@@ -132,8 +132,9 @@ constexpr const char* usage =
     "      the first object selected and the units that can be called; after choosing one, left\n"
     "      click its target. Middle drag orbits, right drag slides the view and the wheel zooms. The\n"
     "      keys of Specs/keys.xml move, tilt and zoom the view, pause, set the speed, send the\n"
-    "      selection home, jump to squad units and to the entry point; Ctrl with a right click adds\n"
-    "      to the selection. The view starts at the map's start view, or where --yaw, --pitch,\n"
+    "      selection home, jump to squad units and to the entry point, and save to and load from\n"
+    "      quicksave in the saves folder, which --run --resume also takes; Ctrl with a right click\n"
+    "      adds to the selection. The view starts at the map's start view, or where --yaw, --pitch,\n"
     "      --target and --distance put it, and goes to the session as --camera orders. While a\n"
     "      cutscene or a script's camera transition runs, it shows the scripts' camera. Black bars\n"
     "      show as the scripts set them.\n"
@@ -758,6 +759,7 @@ PlayOptions parse_play_options(const std::vector<std::string_view>& args, const 
         throw std::runtime_error(usage);
     }
     if (options.roots.empty()) options.roots = profile_roots(choice);
+    options.quick_save = install::user_folders(user_folder()).saves / "quicksave";
     return options;
 }
 }

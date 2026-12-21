@@ -28,6 +28,8 @@ struct PlayOptions {
     std::uint32_t width = 1280, height = 800;
     float density = 1;
     bool digest = false;
+    // The quick save, which keys.xml's SaveGame writes and LoadGame goes back to.
+    std::filesystem::path quick_save;
 };
 
 // Plays a map in a window: the session's ticks run in the frame loop at game speed, the scene
@@ -36,10 +38,11 @@ struct PlayOptions {
 // ground orders the selection there with MoveTo. A panel lists the commands of the first object
 // selected and the units that can be called; choosing one, the next left click gives its target.
 // Middle drag orbits, right drag slides the view and the wheel zooms. The keys Specs/keys.xml binds
-// move, tilt and zoom the view, pause, set the speed, send the selection home and jump to squad
-// units and the entry point (play.cpp lists those built); Ctrl with a right click adds to the
-// selection. The view starts at the map's start view, and shows the session's camera while a
-// cutscene or a script's camera transition runs; the player's view goes to the session as orders.
+// move, tilt and zoom the view, pause, set the speed, send the selection home, jump to squad
+// units and the entry point, and write and load the quick save (play.cpp lists those built); Ctrl
+// with a right click adds to the selection. The view starts at the map's start view, and shows
+// the session's camera while a cutscene or a script's camera transition runs; the player's view
+// goes to the session as orders.
 //
 // With a script, plays without a window: each line gives the simulated time it waits for, then
 // input as a player would give it, which goes through the same handling as the window's. Prints

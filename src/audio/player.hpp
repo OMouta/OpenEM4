@@ -50,7 +50,9 @@ public:
     Player(const Player&) = delete;
     Player& operator=(const Player&) = delete;
 
-    // Starts the map's ambient sounds, replacing those playing.
+    // Starts the map's ambient sounds, replacing those playing. The next pump takes the session's
+    // presentation calls from the first, as after a load: a session resumed from a save holds the
+    // world generation it was saved with.
     void load_map(const content::E4mMap& map);
     // Applies the presentation calls the session has made since the last pump, follows its world
     // and moves the music and comments on. When the session has loaded or unloaded a world since,
