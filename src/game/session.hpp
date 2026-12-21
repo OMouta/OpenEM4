@@ -118,6 +118,8 @@ public:
     // numbers seeded with seed: one seed gives one run. Throws std::runtime_error on a campaign
     // mission and content::Error for a parameter file missing or unreadable.
     void start_freeplay(std::uint32_t seed);
+    // Freeplay's events once started, else null.
+    const Freeplay* freeplay_events() const;
     // Issues a command as a click on the floor at (x, y) would; the ground gives z. It is stamped
     // with the first tick boundary at or after at_ms, by default the current time, and runs there
     // after the actions and timers of that time (session.cpp states the order). A name no object

@@ -65,3 +65,7 @@ bool move_with_keys(scene::OrbitCamera& camera, float seconds);
 // to orbit, drag with the right or middle button to slide the view over the ground, scroll to
 // zoom, and move with WASD or the arrow keys. Shift moves faster. F1 shows or hides the debug overlay.
 void view_scene(const ViewerOptions& options);
+
+// The memory the process holds now and the most it has held, in MiB: committed private memory on
+// Windows, resident memory on macOS.
+std::pair<double, double> process_memory();

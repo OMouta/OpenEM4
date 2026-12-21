@@ -25,9 +25,6 @@
 #include <mach/mach.h>
 #endif
 
-namespace {
-// The memory the process holds now and the most it has held, in MiB: committed private memory on
-// Windows, resident memory on macOS.
 std::pair<double, double> process_memory() {
     constexpr double mib = 1 << 20;
 #ifdef _WIN32
@@ -42,6 +39,7 @@ std::pair<double, double> process_memory() {
 #endif
 }
 
+namespace {
 void capture_frame(const Gpu& gpu, const ViewerOptions& options, const std::function<void(SDL_GPUCommandBuffer*, SDL_GPUTexture*)>& draw) {
     std::vector<Uint8> pixels = gpu.render_offscreen(options.width, options.height, draw);
     SDL_Surface* surface = SDL_CreateSurfaceFrom(static_cast<int>(options.width), static_cast<int>(options.height), SDL_PIXELFORMAT_RGBA32, pixels.data(),

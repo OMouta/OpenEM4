@@ -5244,6 +5244,8 @@ std::optional<content::CampaignMission> Session::next_mission() {
 
 const std::map<std::uint32_t, std::int32_t>& Session::progress() const { return state_->progress; }
 
+const Freeplay* Session::freeplay_events() const { return state_->generator ? &*state_->generator : nullptr; }
+
 void Session::start_freeplay(std::uint32_t seed) {
     State& state = *state_;
     if (!state.freeplay) throw std::runtime_error("freeplay events need a freeplay map; this is campaign mission " + std::to_string(state.mission_index));

@@ -79,7 +79,7 @@ constexpr const char* usage =
     "          [--select <seconds> (<object>[,<object>...] | none)]... [--call <seconds> <unit> <x> <y>]...\n"
     "          [--home <seconds> <object>]... [--cancel <seconds> (<call> | <object>)]... [--burn <seconds> <object>]...\n"
     "          --for <seconds> [--frames <per second> | --frames irregular] [--speed <n>] [--workers <n>]\n"
-    "          [--triggers origin|shape] [--campaign <seconds>] [--freeplay <seed>] [--digest]\n"
+    "          [--triggers origin|shape] [--campaign <seconds>] [--freeplay <seed>] [--report <seconds>] [--digest]\n"
     "      Run scripts headless on a map such as mod:Maps/m01.e4m: load every command script and\n"
     "      the mission, if given, and run its Start. At each --issue time, give the command to the\n"
     "      object, named or as #<map ID>, as a click on the floor at (x, y) or on the target object,\n"
@@ -102,7 +102,9 @@ constexpr const char* usage =
     "      the next in Specs/campaign.xml's order and runs it for the given time, and so on while\n"
     "      each succeeds, printing each mission's trace and host functions in turn.\n"
     "      --freeplay starts freeplay's events on a freeplay map, with the scripts' random numbers\n"
-    "      seeded with seed.\n"
+    "      seeded with seed. --report prints, every given simulated seconds and at the end, the\n"
+    "      objects on the map, those burning, injured and dead, the incidents, the trace's length\n"
+    "      and the process's memory, before the trace.\n"
     "      --digest prints the state capture's digest last.\n"
     "  openem4 --play <map> --root <dir> [--root <dir>...] [--mission <logical>] [--speed <n>] [--workers <n>]\n"
     "          [--yaw <degrees>] [--pitch <degrees>] [--target <x> <y> <z>] [--distance <units>] [--no-vsync]\n"
@@ -311,6 +313,34 @@ void drive(game::Session& session, std::string_view rate, std::int64_t end) {
     while (session.world().now_ms < end) session.frame(interval, end);
 }
 
+// --report's line: what the map holds and what the process does, which a long run must not grow
+// without bound.
+void print_report(game::Session& session) {
+    const game::World& world = session.world();
+    std::size_t burning = 0, injured = 0, dead = 0;
+    for (const game::Entity entity : world.spawned) {
+        if (game::burns(world, entity)) ++burning;
+        if (const auto* traits = world.registry.try_get<game::Traits>(entity); traits && traits->injured) ++(traits->dead ? dead : injured);
+    }
+    std::size_t running = 0;
+    std::uint32_t started = 0, solved = 0, failed = 0;
+    long long points = 0;
+    if (const game::Freeplay* events = session.freeplay_events()) {
+        running = events->incidents.size();
+        for (const game::EventKind& kind : events->kinds) {
+            started += kind.started;
+            solved += kind.solved;
+            failed += kind.failed;
+        }
+        points = events->points;
+    }
+    const auto [memory, peak] = process_memory();
+    std::printf("report %.3f s: %zu objects, %zu burning, %zu injured, %zu dead; incidents %u started, %zu running, %u solved, %u failed, %lld points; "
+                "trace %zu lines; memory %.1f MiB, most %.1f MiB\n",
+                static_cast<double>(world.now_ms) / 1000, world.spawned.size(), burning, injured, dead, started, running, solved, failed, points, world.trace.size(), memory, peak);
+    std::fflush(stdout);
+}
+
 // Returns 1 if a callback failed.
 int run_scenario(const std::vector<std::string_view>& args, const Choice& choice) {
     struct Order {
@@ -335,6 +365,7 @@ int run_scenario(const std::vector<std::string_view>& args, const Choice& choice
     bool digest = false;
     bool trigger_shapes = true;
     std::optional<std::uint32_t> seed;  // Freeplay's events, with --freeplay.
+    double report = -1;
     for (std::size_t i = 2; i < args.size(); ++i) {
         const auto value = [&]() -> std::string {
             if (++i >= args.size()) throw std::runtime_error(std::string(args[i - 1]) + " needs a value\n" + usage);
@@ -401,6 +432,8 @@ int run_scenario(const std::vector<std::string_view>& args, const Choice& choice
             digest = true;
         } else if (args[i] == "--freeplay") {
             seed = static_cast<std::uint32_t>(std::strtoul(value().c_str(), nullptr, 10));
+        } else if (args[i] == "--report") {
+            report = std::atof(value().c_str());
         } else {
             throw std::runtime_error("Unknown argument " + std::string(args[i]) + "\n" + usage);
         }
@@ -431,9 +464,17 @@ int run_scenario(const std::vector<std::string_view>& args, const Choice& choice
         else session.issue(order.command, order.object, order.x, order.y, ms(order.at));
     }
     session.set_speed(speed);
+    const auto run_to = [&](std::int64_t until) {
+        if (frames.empty()) session.run_until(until);
+        else drive(session, frames, until);
+    };
     const auto advance = [&](double seconds) {
-        if (frames.empty()) session.run_until(ms(seconds));
-        else drive(session, frames, ms(seconds));
+        for (std::int64_t at = session.world().now_ms + ms(report); report > 0 && at < ms(seconds); at += ms(report)) {
+            run_to(at);
+            print_report(session);
+        }
+        run_to(ms(seconds));
+        if (report > 0) print_report(session);
     };
     advance(duration);
     // Loading the next mission starts the trace and the host functions' counts again, so each
