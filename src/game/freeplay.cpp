@@ -101,7 +101,7 @@ void fell(World& world, Entity person, std::string_view why) {
 // Starts an event of the kind on the map, or returns false if the map has no place for it.
 bool place(World& world, Freeplay& freeplay, std::size_t index) {
     EventKind& kind = freeplay.kinds[index];
-    Incident incident{freeplay.next_number, index, world.now_ms, {}, {}};
+    Incident incident{freeplay.next_number, index, world.now_ms, {}, {}, false};
     switch (kind.shape) {
     case EventShape::casualty: {
         const std::vector<Entity> people = bystanders(world);
@@ -156,7 +156,10 @@ bool place(World& world, Freeplay& freeplay, std::size_t index) {
     std::string at = names(world, incident.burning);
     if (!incident.casualties.empty()) at += (at.empty() ? "" : "; ") + names(world, incident.casualties);
     note(world, "freeplay: incident " + std::to_string(incident.number) + " " + kind.name + " at " + at);
-    for (const Entity object : incident.burning) burn(world, object, kind.name);
+    for (const Entity object : incident.burning) {
+        burn(world, object, kind.name);
+        incident.houses = incident.houses || house(world, object);
+    }
     for (const Entity person : incident.casualties) fell(world, person, kind.name);
     freeplay.incidents.push_back(std::move(incident));
     return true;
@@ -189,9 +192,77 @@ void generate(World& world, Freeplay& freeplay) {
         return;
     }
 }
+
+// An object that starts burning outside every incident belongs to the first whose burning fire
+// objects reach one of its own with their heat, in x and y (chosen without evidence, probe 55).
+void spread(World& world, Freeplay& freeplay, Entity entity) {
+    const Fire* fire = world.registry.try_get<Fire>(entity);
+    if (!fire) return;
+    for (const Incident& incident : freeplay.incidents) {
+        if (std::ranges::contains(incident.burning, entity)) return;
+    }
+    for (Incident& incident : freeplay.incidents) {
+        for (const Entity source : incident.burning) {
+            const Fire* from = alive(world, source) ? world.registry.try_get<Fire>(source) : nullptr;
+            if (!from) continue;
+            for (std::uint32_t i = 0; i < from->objects.size(); ++i) {
+                if (!from->objects[i].burning) continue;
+                const Vec3 heat = fire_place(world, {source, i, false});
+                const double reach = static_cast<double>(from->objects[i].outer) * from->objects[i].outer;
+                for (std::uint32_t j = 0; j < fire->objects.size(); ++j) {
+                    const Vec3 at = fire_place(world, {entity, j, false});
+                    const double dx = static_cast<double>(at[0]) - heat[0], dy = static_cast<double>(at[1]) - heat[1];
+                    if (dx * dx + dy * dy > reach) continue;
+                    incident.burning.push_back(entity);
+                    incident.houses = incident.houses || house(world, entity);
+                    note(world, "freeplay: incident " + std::to_string(incident.number) + " spreads to " + label(world, entity));
+                    return;
+                }
+            }
+        }
+    }
 }
 
-Freeplay make_freeplay(const World& world, const content::FreeplayParameters& parameters) {
+// What ends an event is its objective in Lang/en/events.xml: its fires put out and its casualties
+// carried off ("bring back to base"). It is lost at once, as ID_FREEPLAY_EVENT_FAILED reports one,
+// when a casualty dies or goes otherwise than carried off, or an object of it burns down; a won
+// event scores its points (ID_FREEPLAY_POINTS). When it is lost is chosen without evidence
+// (probe 55).
+void settle(World& world, Freeplay& freeplay) {
+    for (auto it = freeplay.incidents.begin(); it != freeplay.incidents.end();) {
+        Incident& incident = *it;
+        EventKind& kind = freeplay.kinds[incident.kind];
+        const std::string name = "freeplay: incident " + std::to_string(incident.number) + " " + kind.name;
+        std::string lost;
+        for (const Entity person : incident.casualties) {
+            if (!alive(world, person)) lost = "a casualty is gone and was not carried off alive";
+            else if (world.registry.get<Traits>(person).dead) lost = label(world, person) + " died";
+            if (!lost.empty()) break;
+        }
+        std::erase_if(incident.burning, [&](Entity object) { return !alive(world, object); });
+        for (const Entity object : incident.burning) {
+            if (lost.empty() && burnt_state(world, object) == 2) lost = label(world, object) + " burnt down";
+        }
+        if (!lost.empty()) {
+            ++kind.failed;
+            note(world, name + " failed: " + lost);
+            it = freeplay.incidents.erase(it);
+            continue;
+        }
+        if (!incident.casualties.empty() || std::ranges::any_of(incident.burning, [&](Entity object) { return burns(world, object); })) {
+            ++it;
+            continue;
+        }
+        const std::int64_t points = incident.houses ? kind.points : kind.points_no_houses;
+        freeplay.points += points;
+        ++kind.solved;
+        note(world, name + " solved: " + std::to_string(points) + " points, " + std::to_string(freeplay.points) + " in all");
+        it = freeplay.incidents.erase(it);
+    }
+}
+}
+
+Freeplay make_freeplay(const World& world, const content::FreeplayParameters& parameters, const content::FreeplayParameters& scores) {
     using content::value_named;
     Freeplay freeplay;
     const double factor = value_named(parameters.values, "GlobalEventFrequencyFactor").value_or(1);
@@ -206,6 +277,10 @@ Freeplay make_freeplay(const World& world, const content::FreeplayParameters& pa
             continue;
         }
         EventKind kind{event.name, found->second, std::max<std::int64_t>(0, thousandths(value_named(event.values, "AverageFrequency").value_or(0) * factor))};
+        std::string_view stem = event.name;
+        stem.remove_prefix(stem.starts_with("EFPEvent") ? 8 : 3);
+        kind.points = std::llround(value_named(scores.values, "Score" + std::string(stem)).value_or(0));
+        kind.points_no_houses = std::llround(value_named(scores.values, "Score" + std::string(stem) + "NoHouses").value_or(static_cast<double>(kind.points)));
         // In meters, as the file says; a meter is taken for range_unit map units, as the scripts'
         // ranges are (chosen without evidence, probe 55).
         if (kind.shape == EventShape::dropped_fire) freeplay.drop_reach = static_cast<float>(value_named(event.values, "MaxDropDistance").value_or(0)) * range_unit;
@@ -219,21 +294,41 @@ Freeplay make_freeplay(const World& world, const content::FreeplayParameters& pa
     return freeplay;
 }
 
-void freeplay_step(World& world, Freeplay& freeplay) { generate(world, freeplay); }
+void freeplay_step(World& world, Freeplay& freeplay, std::span<const FireEvent> fires) {
+    for (const FireEvent& event : fires) {
+        if (event.what == FireEvent::What::starts && alive(world, event.entity)) spread(world, freeplay, event.entity);
+    }
+    settle(world, freeplay);
+    generate(world, freeplay);
+}
+
+void carried_off(World& world, Freeplay& freeplay, Entity person) {
+    for (Incident& incident : freeplay.incidents) {
+        const auto at = std::ranges::find(incident.casualties, person);
+        if (at == incident.casualties.end()) continue;
+        // One that died stays, and its incident is lost once it has gone.
+        if (world.registry.get<Traits>(person).dead) return;
+        incident.casualties.erase(at);
+        note(world, "freeplay: incident " + std::to_string(incident.number) + ": " + label(world, person) + " carried off");
+        return;
+    }
+}
 
 std::string capture_freeplay(const World& world, const Freeplay& freeplay) {
     const auto spawn = [&](Entity entity) { return world.registry.valid(entity) ? std::to_string(world.registry.get<Identity>(entity).spawn) : std::string("deleted"); };
-    std::string out = "freeplay next " + std::to_string(freeplay.next_ms) + (freeplay.first ? " first" : "") + " incident " + std::to_string(freeplay.next_number) + "\n";
+    std::string out = "freeplay next " + std::to_string(freeplay.next_ms) + (freeplay.first ? " first" : "") + " incident " + std::to_string(freeplay.next_number) + " points " +
+                      std::to_string(freeplay.points) + "\n";
     for (const EventKind& kind : freeplay.kinds) {
         if (kind.started + kind.unplaced == 0) continue;
-        out += "freeplay kind " + kind.name + " started " + std::to_string(kind.started) + " unplaced " + std::to_string(kind.unplaced) + "\n";
+        out += "freeplay kind " + kind.name + " started " + std::to_string(kind.started) + " solved " + std::to_string(kind.solved) + " failed " + std::to_string(kind.failed) +
+               " unplaced " + std::to_string(kind.unplaced) + "\n";
     }
     for (const Incident& incident : freeplay.incidents) {
         out += "incident " + std::to_string(incident.number) + " " + freeplay.kinds[incident.kind].name + " from " + std::to_string(incident.started_ms) + " burning";
         for (const Entity object : incident.burning) out += " " + spawn(object);
         out += " casualties";
         for (const Entity person : incident.casualties) out += " " + spawn(person);
-        out += "\n";
+        out += incident.houses ? " houses\n" : "\n";
     }
     return out;
 }

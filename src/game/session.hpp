@@ -113,10 +113,10 @@ public:
     // The score of each campaign mission that has succeeded, by its index in Specs/campaign.xml, as
     // Save/campaignprogress.xml keeps them. Loading a world keeps them.
     const std::map<std::uint32_t, std::int32_t>& progress() const;
-    // Starts freeplay's events on a freeplay map, by the endless parameter file (freeplay.hpp
-    // states the rules), with the scripts' random numbers seeded with seed: one seed gives one run.
-    // Throws std::runtime_error on a campaign mission and content::Error for a parameter file
-    // missing or unreadable.
+    // Starts freeplay's events on a freeplay map, by the endless parameter file and the scores of
+    // Specs/freeplayparameters.xml (freeplay.hpp states the rules), with the scripts' random
+    // numbers seeded with seed: one seed gives one run. Throws std::runtime_error on a campaign
+    // mission and content::Error for a parameter file missing or unreadable.
     void start_freeplay(std::uint32_t seed);
     // Issues a command as a click on the floor at (x, y) would; the ground gives z. It is stamped
     // with the first tick boundary at or after at_ms, by default the current time, and runs there

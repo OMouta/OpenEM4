@@ -2040,6 +2040,13 @@ struct Session::State {
             note(world, "leave map " + label(world, vehicle) + " at " + text(world.registry.get<Position>(vehicle).value) + ", occupants " + std::to_string(occupants.size()));
             tell("OnMissionLeft", vehicle);
             for (const Entity occupant : occupants) tell("OnMissionLeft", occupant);
+            if (generator && alive(world, vehicle)) {
+                if (const Cabin* cabin = world.registry.try_get<Cabin>(vehicle)) {
+                    std::vector<Entity> leaving_with = cabin->passengers;
+                    leaving_with.insert(leaving_with.end(), cabin->transports.begin(), cabin->transports.end());
+                    for (const Entity person : leaving_with) carried_off(world, *generator, person);
+                }
+            }
             if (alive(world, vehicle)) remove_object(world, vehicle);
         }
     }
@@ -5241,7 +5248,7 @@ void Session::start_freeplay(std::uint32_t seed) {
     State& state = *state_;
     if (!state.freeplay) throw std::runtime_error("freeplay events need a freeplay map; this is campaign mission " + std::to_string(state.mission_index));
     const auto read = [&](std::string_view logical) { return content::read_freeplay_parameters(content::read_file(content::find_logical(state.roots, logical))); };
-    state.generator = make_freeplay(state.world, read("mod:Specs/fp_params_endless.xml"));
+    state.generator = make_freeplay(state.world, read("mod:Specs/fp_params_endless.xml"), read("mod:Specs/freeplayparameters.xml"));
     state.world.level.rand_state = seed;
     const Freeplay& freeplay = *state.generator;
     std::string not_generated;
@@ -5518,7 +5525,7 @@ void Session::State::tick() {
     if (world.level.countdown_end_ms >= 0 && world.now_ms >= world.level.countdown_end_ms) count_down();
     run_commands();
     update_mission();
-    if (generator) freeplay_step(world, *generator);
+    if (generator) freeplay_step(world, *generator, events);
     listen();
     if (!world.collision) return;
     // Measured only. A tick an unload ends early is not counted.

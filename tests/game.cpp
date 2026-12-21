@@ -8968,7 +8968,8 @@ TEST_CASE("Presentation is traced and changes nothing, the HUD answers that noth
 
 namespace {
 // Freeplay parameters written for these tests, in the installed files' layout: the given events,
-// the first 5 s in with the boost, the next no sooner than gap seconds after it.
+// the first 5 s in with the boost, the next no sooner than gap seconds after it, and the scores of
+// freeplayparameters.xml for a fall and a random fire.
 std::string freeplay_parameters(double gap, std::string_view events) {
     return "<freeplayparameters>\n<!-- written for the tests -->\n<MinDurationBetweenEvents value=\"" + std::to_string(gap) +
            "\"/><InitialEventWaitDuration value=\"5.0\"/><InitialEventFrequencyBoost value=\"100000.0\"/><GlobalEventFrequencyFactor value=\"1.0\"/>"
@@ -8983,6 +8984,7 @@ constexpr std::string_view other_events = "<EFPEventStroke><Enabled value=\"0\"/
 void prepare_freeplay(const Root& root, std::string_view parameters) {
     prepare_fire(root);
     put(root, "Specs/fp_params_endless.xml", parameters);
+    put(root, "Specs/freeplayparameters.xml", "<freeplayparameters><ScoreFall value=\"250\"/><ScoreRandomFire value=\"1500\"/><ScoreRandomFireNoHouses value=\"500\"/></freeplayparameters>");
 }
 
 // The freeplay lines of a trace.
@@ -9030,32 +9032,135 @@ TEST_CASE("Freeplay starts its events within the parameters' bounds, on what eac
     CHECK(starts[0] == 5.0);
     CHECK(starts.size() <= 20);
     for (std::size_t i = 1; i < starts.size(); ++i) CHECK(starts[i] - starts[i - 1] >= 30.0);
-    // Falls take the unnamed four, then find no place.
+    // Falls take the unnamed four, then find no place; the bales burn down unattended. The falls
+    // run at once: the first casualty would die at 638.8 s.
     std::vector<std::string> events;
     for (const std::string& line : first) {
-        if (line.find(" at #") != std::string::npos || line.find(" finds no place") != std::string::npos) events.push_back(line);
+        if (line.find(" freeplay: ") != std::string::npos && line.find("\n") == std::string::npos) events.push_back(line);
     }
     CHECK(events == std::vector<std::string>{
+              "0.000 freeplay: money 75000",
               "5.000 freeplay: incident 1 EFPRandomFire at #808 ''",
+              "45.000 freeplay: incident 1 EFPRandomFire failed: #808 '' burnt down",
               "73.800 freeplay: incident 2 EFPRandomFire at #807 ''",
+              "113.800 freeplay: incident 2 EFPRandomFire failed: #807 '' burnt down",
               "138.800 freeplay: incident 3 EFPEventFall at #803 ''",
               "175.250 freeplay: incident 4 EFPEventFall at #804 ''",
               "234.550 freeplay: incident 5 EFPEventFall at #801 ''",
               "305.950 freeplay: incident 6 EFPEventFall at #802 ''",
               "397.250 freeplay: incident 7 EFPRandomFire at #809 ''",
+              "437.250 freeplay: incident 7 EFPRandomFire failed: #809 '' burnt down",
               "510.200 freeplay: EFPEventFall finds no place",
           });
-    // The capture holds each incident.
-    const std::string& at_300 = first[first.size() - 5];
-    CHECK(at_300.ends_with("\nfreeplay next 264550 incident 6\n"
-                           "freeplay kind EFPEventFall started 3 unplaced 0\n"
-                           "freeplay kind EFPRandomFire started 2 unplaced 0\n"
-                           "incident 1 EFPRandomFire from 5000 burning 8 casualties\n"
-                           "incident 2 EFPRandomFire from 73800 burning 7 casualties\n"
-                           "incident 3 EFPEventFall from 138800 burning casualties 3\n"
-                           "incident 4 EFPEventFall from 175250 burning casualties 4\n"
-                           "incident 5 EFPEventFall from 234550 burning casualties 1\n"));
+    // Three incidents run at once at 300 s, four at 600 s, each in the capture.
+    const std::string& at_300 = first[first.size() - 6];
+    CHECK(at_300.find(
+        "\nfreeplay next 264550 incident 6 points 0\n"
+        "freeplay kind EFPEventFall started 3 solved 0 failed 0 unplaced 0\n"
+        "freeplay kind EFPRandomFire started 2 solved 0 failed 2 unplaced 0\n"
+        "incident 3 EFPEventFall from 138800 burning casualties 3\n"
+        "incident 4 EFPEventFall from 175250 burning casualties 4\n"
+        "incident 5 EFPEventFall from 234550 burning casualties 1\n") != std::string::npos);
+    CHECK(first.back().find("\nfreeplay next 540200 incident 8 points 0\n"
+                            "freeplay kind EFPEventFall started 4 solved 0 failed 0 unplaced 1\n"
+                            "freeplay kind EFPRandomFire started 3 solved 0 failed 3 unplaced 0\n"
+                            "incident 3 EFPEventFall from 138800 burning casualties 3\n"
+                            "incident 4 EFPEventFall from 175250 burning casualties 4\n"
+                            "incident 5 EFPEventFall from 234550 burning casualties 1\n"
+                            "incident 6 EFPEventFall from 305950 burning casualties 2\n") != std::string::npos);
     CHECK(play(8) != first);
+}
+
+// One unnamed bystander falls at 5 s. Seated in the tanker as a transport and sent home, it is
+// carried off as the tanker leaves the map, and the fall scores ScoreFall. Left where it fell, it
+// loses 2 life a second and dies at 505 s, and the fall is lost.
+TEST_CASE("A freeplay casualty carried off scores its event's points, and one that dies loses the event") {
+    const Root root("openem4-game-freeplay-fall");
+    prepare_freeplay(root, freeplay_parameters(1000, fall_event));
+    content::E4mMap map = fire_yard({{16, "", "bystander", 0, 0}, {8, "tanker", "tanker", 500, 0}});
+    map.entries_and_exits = {{true, content::VehicleKind::ground, {3000, 0, -782}, {1, 0, 0}, 0, 500}};
+    const auto play = [&](bool carried) {
+        game::Session session({root.path}, map, "mod:Maps/yard.e4m");
+        session.start_freeplay(1);
+        session.run_until(5000);
+        if (carried) {
+            game::seat(session.world(), session.find_object("#801"), session.find_object("tanker"), true, "the test");
+            session.send_home("tanker", 6000);
+        }
+        session.run_until(600000);
+        REQUIRE_FALSE(session.failed());
+        std::vector<std::string> lines = freeplay_lines(session.world());
+        for (const std::string& line : with_word(session.world().trace, "leave map")) lines.push_back(line);
+        lines.push_back(session.capture());
+        return lines;
+    };
+    std::vector<std::string> carried = play(true);
+    const std::string carried_capture = carried.back();
+    carried.pop_back();
+    CHECK(carried == std::vector<std::string>{
+              "0.000 freeplay: money 75000",
+              "0.000 freeplay events: seed 1, 1 kinds, 6000 thousandths of an event per 10 minutes, the first from 5000 ms; not generated: none",
+              "5.000 freeplay: incident 1 EFPEventFall at #801 ''",
+              "12.250 freeplay: incident 1: #801 '' carried off",
+              "12.250 freeplay: incident 1 EFPEventFall solved: 250 points, 250 in all",
+              "12.250 leave map #802 'tanker' at (3000.00, 0.00, -782.00), occupants 1",
+          });
+    CHECK(carried_capture.ends_with("\nfreeplay next 1005000 incident 2 points 250\nfreeplay kind EFPEventFall started 1 solved 1 failed 0 unplaced 0\n"));
+    std::vector<std::string> left = play(false);
+    const std::string left_capture = left.back();
+    left.pop_back();
+    CHECK(std::vector(left.begin() + 2, left.end()) == std::vector<std::string>{
+              "5.000 freeplay: incident 1 EFPEventFall at #801 ''",
+              "505.050 freeplay: incident 1 EFPEventFall failed: #801 '' died",
+          });
+    CHECK(left_capture.ends_with("\nfreeplay next 1005000 incident 2 points 0\nfreeplay kind EFPEventFall started 1 solved 0 failed 1 unplaced 0\n"));
+}
+
+// Random fires on a straw bale alone, which a firefighter puts out, and on a bale 190 from a
+// shed, a house, that catches from it and burns down unattended.
+TEST_CASE("A freeplay fire put out scores its event's points, one that spreads takes in what catches from it, and one burnt down loses the event") {
+    const Root root("openem4-game-freeplay-fire");
+    prepare_freeplay(root, freeplay_parameters(1000, fire_event));
+    {
+        game::Session session({root.path}, fire_yard({{2, "", "straw", 150}, {16, "crew", "firefighter", 0, 600}}), "mod:Maps/yard.e4m");
+        session.load_commands();
+        session.start_freeplay(1);
+        session.issue("Arm", "crew", 0, 0, 500);
+        session.issue("Spray", "crew", "#801", 6000);
+        session.run_until(120000);
+        REQUIRE_FALSE(session.failed());
+        CHECK(with_word(session.world().trace, "#801 '' fire 7") == std::vector<std::string>{
+                  "5.000 ignite #801 '' fire 7 (Straw): EFPRandomFire",
+                  "14.050 extinguish #801 '' fire 7 (Straw) by water, after 9.000 s burning",
+              });
+        // The bale is no house: ScoreRandomFireNoHouses.
+        CHECK(with_word(session.world().trace, "14.050 freeplay: incident 1 EFPRandomFire solved: 500 points, 500 in all").size() == 1);
+        CHECK(session.capture().find("\nfreeplay next 1005000 incident 2 points 500\nfreeplay kind EFPRandomFire started 1 solved 1 failed 0 unplaced 0\ncommand ") != std::string::npos);
+    }
+    {
+        game::Session session({root.path}, fire_yard({{2, "", "straw", 200}, {4, "", "shed", 450}}), "mod:Maps/yard.e4m");
+        session.start_freeplay(3);
+        session.run_until(30000);
+        CHECK(session.capture().ends_with("\nincident 1 EFPRandomFire from 5000 burning 2 1 casualties houses\n"));
+        session.run_until(300000);
+        REQUIRE_FALSE(session.failed());
+        std::vector<std::string> lines;
+        for (const std::string& line : session.world().trace) {
+            if (line.find(" freeplay: incident") != std::string::npos || line.find(" ignite ") != std::string::npos || line.find(" burn out ") != std::string::npos) lines.push_back(line);
+        }
+        // Seed 3 sets the shed burning; the bale catches from it and burns down first.
+        CHECK(lines == std::vector<std::string>{
+                  "5.000 freeplay: incident 1 EFPRandomFire at #802 ''",
+                  "5.000 ignite #802 '' fire 11 (Straw): EFPRandomFire",
+                  "5.000 ignite #802 '' fire 12 (Oak): EFPRandomFire",
+                  "19.200 ignite #801 '' fire 7 (Straw): heat",
+                  "19.200 freeplay: incident 1 spreads to #801 ''",
+                  "45.000 burn out #802 '' fire 11 (Straw) after 40.000 s",
+                  "59.200 burn out #801 '' fire 7 (Straw) after 40.000 s",
+                  "59.200 freeplay: incident 1 EFPRandomFire failed: #801 '' burnt down",
+                  "95.000 burn out #802 '' fire 12 (Oak) after 90.000 s",
+              });
+    }
 }
 
 // Four sheds (houses), a bale and ten bystanders for the earthquake, whose averages of 2 houses
