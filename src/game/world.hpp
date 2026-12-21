@@ -1288,6 +1288,11 @@ std::optional<Timer> fire_timer(World& world, std::uint64_t started_before);
 void touch(World& world, Entity entity);
 void changed(World& world);
 
+// An entity's components that a callback's undo and a save keep, and putting them back: those
+// saved are set, the others removed.
+Saved keep(const Registry& registry, Entity entity);
+void put_back(Registry& registry, Entity entity, Saved saved);
+
 // A callback's changes: begin records, commit keeps them and frees the slots of the entities it
 // deleted, rollback restores the world as it was at begin and returns how many changes it undid:
 // entities it deleted come back under their identifiers, entities it created are deleted, and

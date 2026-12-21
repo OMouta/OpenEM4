@@ -18,6 +18,7 @@
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/Collision/ShapeCast.h>
 #include <Jolt/Physics/PhysicsSystem.h>
+#include <Jolt/Physics/StateRecorderImpl.h>
 #include <Jolt/RegisterTypes.h>
 #include <algorithm>
 #include <cmath>
@@ -142,6 +143,25 @@ JPH::Quat rotation_of(Facing facing) {
 // hundredth of it, at most 1, is taken (chosen without evidence, probe 28).
 float jolt_friction(float friction) { return std::clamp(friction / 100, 0.0f, 1.0f); }
 
+// A falling body of a shape for an entity, where it stands.
+JPH::BodyCreationSettings falling_settings(const JPH::RefConst<JPH::Shape>& shape, const content::PhysicsMaterial& material, JPH::RVec3Arg position, JPH::QuatArg rotation,
+                                           std::uint64_t entity) {
+    JPH::BodyCreationSettings settings(shape, position, rotation, JPH::EMotionType::Dynamic, still_layer);
+    settings.mUserData = entity;
+    // Thin debris falls far in a 50 ms step; a cast keeps it from passing through what it meets.
+    settings.mMotionQuality = JPH::EMotionQuality::LinearCast;
+    // The prototypes' geoms give a mass, a friction (jolt_friction) and a bounce. The mass is
+    // taken as kilograms and the bounce as restitution. Without a mass Jolt's density of 1,000 kg
+    // per cubic metre gives one (all chosen without evidence, probe 28).
+    settings.mFriction = jolt_friction(material.friction);
+    settings.mRestitution = std::clamp(material.bounce, 0.0f, 1.0f);
+    if (material.mass > 0) {
+        settings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+        settings.mMassPropertiesOverride.mMass = material.mass;
+    }
+    return settings;
+}
+
 JPH::RefConst<JPH::Shape> made(const JPH::ShapeSettings& settings) {
     const JPH::ShapeSettings::ShapeResult result = settings.Create();
     if (result.HasError()) throw std::runtime_error("Jolt refused a shape: " + std::string(result.GetError()));
@@ -190,6 +210,33 @@ struct Collision::State {
     Touches touches;
     std::set<BodyPair> touching;  // After the last step.
     std::set<std::uint32_t> falling;  // The falling bodies' identifiers.
+    // Bodies get their identifiers here rather than from Jolt, by Jolt's own rule: the index freed
+    // last is reused first with its sequence number one up, else the next new index. A restored
+    // world then gives the bodies made after it the identifiers they would have had.
+    std::vector<std::uint8_t> sequences;
+    std::vector<std::uint32_t> freed;
+
+    JPH::BodyID make(const JPH::BodyCreationSettings& settings, JPH::EActivation activation) {
+        if (freed.empty() && sequences.size() == max_bodies) throw std::runtime_error("Jolt holds " + std::to_string(max_bodies) + " bodies and can take no more");
+        std::uint32_t index = static_cast<std::uint32_t>(sequences.size());
+        if (freed.empty()) {
+            sequences.push_back(0);
+        } else {
+            index = freed.back();
+            freed.pop_back();
+        }
+        const JPH::BodyID id(index, ++sequences[index]);
+        JPH::BodyInterface& bodies = system.GetBodyInterfaceNoLock();
+        if (!bodies.CreateBodyWithID(id, settings)) throw std::runtime_error("Jolt refused body " + std::to_string(id.GetIndexAndSequenceNumber()));
+        bodies.AddBody(id, activation);
+        return id;
+    }
+    void unmake(JPH::BodyID id) {
+        JPH::BodyInterface& bodies = system.GetBodyInterfaceNoLock();
+        bodies.RemoveBody(id);
+        bodies.DestroyBody(id);
+        freed.push_back(id.GetIndex());
+    }
 };
 
 Collision::Collision() {
@@ -225,20 +272,17 @@ std::uint32_t Collision::add(std::uint64_t entity, std::uint32_t shape, bool mov
     JPH::BodyCreationSettings settings(state_->made.at(shape), metres(position), mover ? rotation_of(facing) : rotation_of(rotation),
                                        mover ? JPH::EMotionType::Kinematic : JPH::EMotionType::Static, mover ? mover_layer : still_layer);
     settings.mUserData = entity;
-    const JPH::BodyID id = state_->system.GetBodyInterfaceNoLock().CreateAndAddBody(settings, JPH::EActivation::DontActivate);
-    if (id.IsInvalid()) throw std::runtime_error("Jolt holds " + std::to_string(max_bodies) + " bodies and can take no more");
+    const JPH::BodyID id = state_->make(settings, JPH::EActivation::DontActivate);
     ++(mover ? state_->movers : state_->stills);
     return id.GetIndexAndSequenceNumber();
 }
 
 void Collision::remove(std::uint32_t body) {
     const Timed timed{state_->cost};
-    JPH::BodyInterface& bodies = state_->system.GetBodyInterfaceNoLock();
     const JPH::BodyID id(body);
-    --(bodies.GetObjectLayer(id) == mover_layer ? state_->movers : state_->stills);
+    --(state_->system.GetBodyInterfaceNoLock().GetObjectLayer(id) == mover_layer ? state_->movers : state_->stills);
     state_->falling.erase(body);
-    bodies.RemoveBody(id);
-    bodies.DestroyBody(id);
+    state_->unmake(id);
 }
 
 void Collision::move(std::uint32_t body, Vec3 position, Facing facing) {
@@ -272,33 +316,17 @@ void Collision::ground(const Heights& heights) {
     const float root_half = std::sqrt(0.5f);
     JPH::BodyCreationSettings settings(made(field), JPH::RVec3::sZero(), JPH::Quat(root_half, 0, 0, root_half), JPH::EMotionType::Static, still_layer);
     settings.mUserData = ground_entity;
-    if (state_->system.GetBodyInterfaceNoLock().CreateAndAddBody(settings, JPH::EActivation::DontActivate).IsInvalid()) {
-        throw std::runtime_error("Jolt holds " + std::to_string(max_bodies) + " bodies and can take no more");
-    }
+    state_->make(settings, JPH::EActivation::DontActivate);
 }
 
 std::uint32_t Collision::fall(std::uint32_t body, std::uint32_t shape) {
     const Timed timed{state_->cost};
     JPH::BodyInterface& bodies = state_->system.GetBodyInterfaceNoLock();
     const JPH::BodyID old(body);
-    const content::PhysicsMaterial& material = state_->shapes.at(shape).material;
-    JPH::BodyCreationSettings settings(state_->made[shape], bodies.GetPosition(old), bodies.GetRotation(old), JPH::EMotionType::Dynamic, still_layer);
-    settings.mUserData = bodies.GetUserData(old);
-    // Thin debris falls far in a 50 ms step; a cast keeps it from passing through what it meets.
-    settings.mMotionQuality = JPH::EMotionQuality::LinearCast;
-    // The prototypes' geoms give a mass, a friction (jolt_friction) and a bounce. The mass is
-    // taken as kilograms and the bounce as restitution. Without a mass Jolt's density of 1,000 kg
-    // per cubic metre gives one (all chosen without evidence, probe 28).
-    settings.mFriction = jolt_friction(material.friction);
-    settings.mRestitution = std::clamp(material.bounce, 0.0f, 1.0f);
-    if (material.mass > 0) {
-        settings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
-        settings.mMassPropertiesOverride.mMass = material.mass;
-    }
-    bodies.RemoveBody(old);
-    bodies.DestroyBody(old);
-    const JPH::BodyID id = bodies.CreateAndAddBody(settings, JPH::EActivation::Activate);
-    if (id.IsInvalid()) throw std::runtime_error("Jolt holds " + std::to_string(max_bodies) + " bodies and can take no more");
+    const JPH::BodyCreationSettings settings =
+        falling_settings(state_->made.at(shape), state_->shapes[shape].material, bodies.GetPosition(old), bodies.GetRotation(old), bodies.GetUserData(old));
+    state_->unmake(old);
+    const JPH::BodyID id = state_->make(settings, JPH::EActivation::Activate);
     state_->falling.insert(id.GetIndexAndSequenceNumber());
     return id.GetIndexAndSequenceNumber();
 }
@@ -412,6 +440,78 @@ std::size_t Collision::movers() const { return state_->movers; }
 std::size_t Collision::stills() const { return state_->stills; }
 std::size_t Collision::shapes() const { return state_->shapes.size(); }
 const PhysicsCost& Collision::cost() const { return state_->cost; }
+
+CollisionState Collision::state() const {
+    const State& state = *state_;
+    const JPH::BodyInterface& bodies = state.system.GetBodyInterfaceNoLock();
+    CollisionState saved{.shapes = state.shapes, .ground = {}, .bodies = {}, .sequences = state.sequences, .freed = state.freed, .touching = {state.touching.begin(), state.touching.end()}, .jolt = {}};
+    std::map<const JPH::Shape*, std::uint32_t> shapes;
+    for (std::size_t i = 0; i < state.made.size(); ++i) shapes.emplace(state.made[i].GetPtr(), static_cast<std::uint32_t>(i));
+    JPH::BodyIDVector all;
+    state.system.GetBodies(all);
+    for (const JPH::BodyID& id : all) {
+        const std::uint64_t entity = bodies.GetUserData(id);
+        if (entity == ground_entity) {
+            saved.ground = id.GetIndexAndSequenceNumber();
+            continue;
+        }
+        const JPH::RVec3 at = bodies.GetPosition(id);
+        const JPH::Quat turn = bodies.GetRotation(id);
+        const auto motion = state.falling.contains(id.GetIndexAndSequenceNumber()) ? CollisionState::Motion::falling
+                            : bodies.GetObjectLayer(id) == mover_layer          ? CollisionState::Motion::mover
+                                                                                : CollisionState::Motion::still;
+        saved.bodies.push_back({.id = id.GetIndexAndSequenceNumber(), .entity = entity, .shape = shapes.at(bodies.GetShape(id).GetPtr()), .motion = motion,
+                                .position = {at.GetX(), at.GetY(), at.GetZ()}, .rotation = {turn.GetX(), turn.GetY(), turn.GetZ(), turn.GetW()}, .friction = bodies.GetFriction(id)});
+    }
+    JPH::StateRecorderImpl recorder;
+    state.system.SaveState(recorder);
+    saved.jolt = recorder.GetData();
+    return saved;
+}
+
+void Collision::restore(const CollisionState& saved) {
+    State& state = *state_;
+    JPH::BodyInterface& bodies = state.system.GetBodyInterfaceNoLock();
+    JPH::BodyIDVector all;
+    state.system.GetBodies(all);
+    std::optional<std::uint32_t> ground;
+    for (const JPH::BodyID& id : all) {
+        if (bodies.GetUserData(id) == ground_entity) {
+            ground = id.GetIndexAndSequenceNumber();
+            continue;
+        }
+        bodies.RemoveBody(id);
+        bodies.DestroyBody(id);
+    }
+    if (ground != saved.ground) throw std::runtime_error("the map's ground has another body than the saved one");
+    state.made.clear();
+    for (const BodyShape& shape : saved.shapes) state.made.push_back(jolt_shape(shape));
+    state.shapes = saved.shapes;
+    state.sequences = saved.sequences;
+    state.freed = saved.freed;
+    state.movers = state.stills = 0;
+    state.falling.clear();
+    for (const CollisionState::Body& body : saved.bodies) {
+        const JPH::RVec3 position(body.position[0], body.position[1], body.position[2]);
+        const JPH::Quat rotation(body.rotation[0], body.rotation[1], body.rotation[2], body.rotation[3]);
+        const JPH::RefConst<JPH::Shape>& shape = state.made.at(body.shape);
+        JPH::BodyCreationSettings settings = body.motion == CollisionState::Motion::falling ? falling_settings(shape, state.shapes[body.shape].material, position, rotation, body.entity)
+                                             : body.motion == CollisionState::Motion::mover ? JPH::BodyCreationSettings(shape, position, rotation, JPH::EMotionType::Kinematic, mover_layer)
+                                                                                            : JPH::BodyCreationSettings(shape, position, rotation, JPH::EMotionType::Static, still_layer);
+        settings.mUserData = body.entity;
+        settings.mFriction = body.friction;
+        const JPH::BodyID id(body.id);
+        if (!bodies.CreateBodyWithID(id, settings)) throw std::runtime_error("Jolt refused saved body " + std::to_string(body.id));
+        bodies.AddBody(id, JPH::EActivation::DontActivate);
+        ++(body.motion == CollisionState::Motion::mover ? state.movers : state.stills);
+        if (body.motion == CollisionState::Motion::falling) state.falling.insert(body.id);
+    }
+    state.touching = {saved.touching.begin(), saved.touching.end()};
+    JPH::StateRecorderImpl recorder;
+    recorder.WriteBytes(saved.jolt.data(), saved.jolt.size());
+    recorder.Rewind();
+    if (!state.system.RestoreState(recorder) || recorder.IsFailed()) throw std::runtime_error("Jolt refused the saved state of its bodies");
+}
 
 Facing facing_of(const std::array<float, 9>& rotation) {
     const auto facing = facing_along({rotation[0], rotation[3], 0});

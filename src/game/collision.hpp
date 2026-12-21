@@ -9,6 +9,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -54,6 +55,31 @@ using Facing = std::array<float, 2>;
 struct PhysicsCost {
     std::uint64_t casts = 0, steps = 0;
     std::chrono::nanoseconds total{}, worst_step{};
+};
+
+// A collision world as a save holds it: the shapes in the order made; every body but the ground's,
+// which loading the map makes again, as its identifier, entity, shape, motion, pose in Jolt's
+// metres and friction; the identifiers given and freed, so that bodies made later get the ones
+// they would have got; the pairs that touched after the last step; and what Jolt keeps from step
+// to step (speeds, sleep, contacts), as its state recorder writes it.
+struct CollisionState {
+    enum class Motion : std::uint8_t { still, mover, falling };
+    struct Body {
+        std::uint32_t id = 0;
+        std::uint64_t entity = 0;
+        std::uint32_t shape = 0;
+        Motion motion = Motion::still;
+        std::array<float, 3> position{};
+        std::array<float, 4> rotation{0, 0, 0, 1};
+        float friction = 0;
+    };
+    std::vector<BodyShape> shapes;
+    std::optional<std::uint32_t> ground;  // The ground's identifier.
+    std::vector<Body> bodies;             // By identifier.
+    std::vector<std::uint8_t> sequences;  // The last sequence number each index was given.
+    std::vector<std::uint32_t> freed;     // Indices free for reuse, the next one last.
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> touching;
+    std::string jolt;
 };
 
 class Collision {
@@ -115,6 +141,12 @@ public:
     std::size_t stills() const;
     std::size_t shapes() const;
     const PhysicsCost& cost() const;
+
+    CollisionState state() const;
+    // Puts a collision world made by loading the same map, with its ground and placed bodies, in
+    // the state given: its other bodies go, and those of the state are made. Throws
+    // std::runtime_error if the ground differs or Jolt refuses the state.
+    void restore(const CollisionState& state);
 
 private:
     struct State;

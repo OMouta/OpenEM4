@@ -1,6 +1,8 @@
 #include "content/e4m.hpp"
+#include "game/rigid.hpp"
 #include "game/session.hpp"
 #include "jobs/scheduler.hpp"
+#include "resume.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <algorithm>
 #include <array>
@@ -546,5 +548,30 @@ TEST_CASE("Falling and pushed objects give the same trace and capture at any fra
                 }
             }
         }
+    }
+}
+
+TEST_CASE("A world saved while bodies fall and a force is due resumes as if it had not stopped") {
+    const Root root("openem4-rigid-save");
+    prepare(root, collapse);
+    content::E4mMap map = site();
+    map.start_view = {};  // site() leaves it unset.
+    for (const std::size_t workers : {std::size_t{0}, std::size_t{4}}) {
+        INFO(workers << " workers");
+        jobs::Scheduler scheduler(workers);
+        game::Session session({root.path}, map, "site", &scheduler);
+        session.run_until(1000);
+        game::World& world = session.world();
+        game::unfreeze(world, session.find_object("beam"));
+        game::Vec3 at = position(session, "box");
+        at[2] += 50;
+        game::apply_force(world, session.find_object("box"), at, {400, 0, 0});
+        // The force is due at the next step.
+        check_resume(session, {root.path}, map, "site", 1300, &scheduler);
+        REQUIRE(session.capture().find("  falling") != std::string::npos);
+        // Mid-fall, and again once all has come to rest.
+        check_resume(session, {root.path}, map, "site", 8000, &scheduler);
+        CHECK(with_word(world.trace, "rest #201 'beam'").size() == 1);
+        check_resume(session, {root.path}, map, "site", 9000, &scheduler);
     }
 }

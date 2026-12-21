@@ -221,6 +221,25 @@ public:
     // platforms; it is not a save. What a pointer points at is not written, only its element.
     std::string capture() const;
 
+    // The session as it stands between ticks, as the bytes of a save file (game/save.hpp): the
+    // world with its entities, components, timers, triggers, level and camera; the collision
+    // world; the orders and calls pending, freeplay's events, the counts and what the trace was
+    // told once; and the map, script files and host types it was made with, by digest. What
+    // content gives (navigation, specs, prototypes, units) is read again on resume, and the
+    // trace and the presentation calls start empty. Throws std::runtime_error saying what a save
+    // would not hold, in a state it cannot (session.cpp, save_refusal).
+    std::string save();
+    // A session that goes on from a save as the saved one would have: the map loaded from roots
+    // and the saved script files loaded again, then what the save holds put back. name is how
+    // errors name the save. Throws content::Error naming it if it is damaged, of another version,
+    // or made from another map, other script files or another build's types, and as load does.
+    static std::unique_ptr<Session> resume(std::vector<std::filesystem::path> roots, const content::E4mMap& map, std::string_view map_name, std::string_view bytes,
+                                           std::string_view name, jobs::Scheduler* jobs = nullptr);
+    // Reads and checks a save as resume does, loading nothing. Throws content::Error.
+    static void check_save(std::string_view bytes, std::string_view name);
+    // The map a save was made on, to load it for resume. Throws content::Error.
+    static std::string saved_map(std::string_view bytes, std::string_view name);
+
 private:
     struct State;
     std::unique_ptr<State> state_;

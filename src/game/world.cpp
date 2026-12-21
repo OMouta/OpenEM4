@@ -19,9 +19,7 @@ std::string seconds(std::int64_t ms) {
 }
 }
 
-void touch(World& world, Entity entity) {
-    if (!world.journal || world.journal->entities.contains(entity)) return;
-    const Registry& registry = world.registry;
+Saved keep(const Registry& registry, Entity entity) {
     Saved saved{registry.get<Identity>(entity), registry.get<Position>(entity), {}, {}, {}, {}, registry.all_of<Selectable>(entity), {}};
     if (const auto* commands = registry.try_get<Commands>(entity)) saved.commands = *commands;
     if (const auto* actions = registry.try_get<Actions>(entity)) saved.actions = *actions;
@@ -52,7 +50,77 @@ void touch(World& world, Entity entity) {
     if (const auto* doors = registry.try_get<OpenDoors>(entity)) saved.doors = *doors;
     if (const auto* user_data = registry.try_get<UserData>(entity)) saved.user_data = *user_data;
     if (const auto* lights = registry.try_get<Lights>(entity)) saved.lights = *lights;
-    world.journal->entities.emplace(entity, std::move(saved));
+    return saved;
+}
+
+void put_back(Registry& registry, Entity entity, Saved saved) {
+    registry.emplace_or_replace<Identity>(entity, std::move(saved.identity));
+    registry.emplace_or_replace<Position>(entity, saved.position);
+    if (saved.commands) registry.emplace_or_replace<Commands>(entity, std::move(*saved.commands));
+    else registry.remove<Commands>(entity);
+    if (saved.actions) registry.emplace_or_replace<Actions>(entity, std::move(*saved.actions));
+    else registry.remove<Actions>(entity);
+    if (saved.cabin) registry.emplace_or_replace<Cabin>(entity, std::move(*saved.cabin));
+    else registry.remove<Cabin>(entity);
+    if (saved.inside) registry.emplace_or_replace<Inside>(entity, *saved.inside);
+    else registry.remove<Inside>(entity);
+    if (saved.selectable) registry.emplace_or_replace<Selectable>(entity);
+    else registry.remove<Selectable>(entity);
+    if (saved.traits) registry.emplace_or_replace<Traits>(entity, *saved.traits);
+    else registry.remove<Traits>(entity);
+    if (saved.armed) registry.emplace_or_replace<Armed>(entity, *saved.armed);
+    else registry.remove<Armed>(entity);
+    if (saved.flags) registry.emplace_or_replace<Flags>(entity, *saved.flags);
+    else registry.remove<Flags>(entity);
+    if (saved.holding) registry.emplace_or_replace<Holding>(entity, *saved.holding);
+    else registry.remove<Holding>(entity);
+    if (saved.held) registry.emplace_or_replace<Held>(entity, *saved.held);
+    else registry.remove<Held>(entity);
+    if (saved.fire) registry.emplace_or_replace<Fire>(entity, std::move(*saved.fire));
+    else registry.remove<Fire>(entity);
+    if (saved.heat) registry.emplace_or_replace<Heat>(entity, *saved.heat);
+    else registry.remove<Heat>(entity);
+    if (saved.hose) registry.emplace_or_replace<Hose>(entity, *saved.hose);
+    else registry.remove<Hose>(entity);
+    if (saved.hidden) registry.emplace_or_replace<Hidden>(entity);
+    else registry.remove<Hidden>(entity);
+    if (saved.faces) registry.emplace_or_replace<Faces>(entity, *saved.faces);
+    else registry.remove<Faces>(entity);
+    if (saved.highlighted) registry.emplace_or_replace<Highlighted>(entity);
+    else registry.remove<Highlighted>(entity);
+    if (saved.unplaced) registry.emplace_or_replace<Unplaced>(entity);
+    else registry.remove<Unplaced>(entity);
+    if (saved.blocking) registry.emplace_or_replace<Blocking>(entity, *saved.blocking);
+    else registry.remove<Blocking>(entity);
+    if (saved.pulling) registry.emplace_or_replace<Pulling>(entity, *saved.pulling);
+    else registry.remove<Pulling>(entity);
+    if (saved.pulled) registry.emplace_or_replace<Pulled>(entity, *saved.pulled);
+    else registry.remove<Pulled>(entity);
+    if (saved.escape) registry.emplace_or_replace<EscapePath>(entity, *saved.escape);
+    else registry.remove<EscapePath>(entity);
+    if (saved.path) registry.emplace_or_replace<PathFollow>(entity, *saved.path);
+    else registry.remove<PathFollow>(entity);
+    if (saved.falling) registry.emplace_or_replace<Falling>(entity, *saved.falling);
+    else registry.remove<Falling>(entity);
+    if (saved.body_settings) registry.emplace_or_replace<BodySettings>(entity, *saved.body_settings);
+    else registry.remove<BodySettings>(entity);
+    if (saved.train) registry.emplace_or_replace<Train>(entity, std::move(*saved.train));
+    else registry.remove<Train>(entity);
+    if (saved.coupled) registry.emplace_or_replace<Coupled>(entity, *saved.coupled);
+    else registry.remove<Coupled>(entity);
+    if (saved.emission) registry.emplace_or_replace<Emission>(entity, *saved.emission);
+    else registry.remove<Emission>(entity);
+    if (saved.doors) registry.emplace_or_replace<OpenDoors>(entity, std::move(*saved.doors));
+    else registry.remove<OpenDoors>(entity);
+    if (saved.user_data) registry.emplace_or_replace<UserData>(entity, *saved.user_data);
+    else registry.remove<UserData>(entity);
+    if (saved.lights) registry.emplace_or_replace<Lights>(entity, *saved.lights);
+    else registry.remove<Lights>(entity);
+}
+
+void touch(World& world, Entity entity) {
+    if (!world.journal || world.journal->entities.contains(entity)) return;
+    world.journal->entities.emplace(entity, keep(world.registry, entity));
 }
 
 void changed(World& world) {
@@ -2404,68 +2472,7 @@ std::size_t rollback(World& world) {
     Registry& registry = world.registry;
     for (auto& [entity, saved] : journal.entities) {
         if (made_by(journal, entity)) continue;
-        registry.emplace_or_replace<Identity>(entity, std::move(saved.identity));
-        registry.emplace_or_replace<Position>(entity, saved.position);
-        if (saved.commands) registry.emplace_or_replace<Commands>(entity, std::move(*saved.commands));
-        else registry.remove<Commands>(entity);
-        if (saved.actions) registry.emplace_or_replace<Actions>(entity, std::move(*saved.actions));
-        else registry.remove<Actions>(entity);
-        if (saved.cabin) registry.emplace_or_replace<Cabin>(entity, std::move(*saved.cabin));
-        else registry.remove<Cabin>(entity);
-        if (saved.inside) registry.emplace_or_replace<Inside>(entity, *saved.inside);
-        else registry.remove<Inside>(entity);
-        if (saved.selectable) registry.emplace_or_replace<Selectable>(entity);
-        else registry.remove<Selectable>(entity);
-        if (saved.traits) registry.emplace_or_replace<Traits>(entity, *saved.traits);
-        else registry.remove<Traits>(entity);
-        if (saved.armed) registry.emplace_or_replace<Armed>(entity, *saved.armed);
-        else registry.remove<Armed>(entity);
-        if (saved.flags) registry.emplace_or_replace<Flags>(entity, *saved.flags);
-        else registry.remove<Flags>(entity);
-        if (saved.holding) registry.emplace_or_replace<Holding>(entity, *saved.holding);
-        else registry.remove<Holding>(entity);
-        if (saved.held) registry.emplace_or_replace<Held>(entity, *saved.held);
-        else registry.remove<Held>(entity);
-        if (saved.fire) registry.emplace_or_replace<Fire>(entity, std::move(*saved.fire));
-        else registry.remove<Fire>(entity);
-        if (saved.heat) registry.emplace_or_replace<Heat>(entity, *saved.heat);
-        else registry.remove<Heat>(entity);
-        if (saved.hose) registry.emplace_or_replace<Hose>(entity, *saved.hose);
-        else registry.remove<Hose>(entity);
-        if (saved.hidden) registry.emplace_or_replace<Hidden>(entity);
-        else registry.remove<Hidden>(entity);
-        if (saved.faces) registry.emplace_or_replace<Faces>(entity, *saved.faces);
-        else registry.remove<Faces>(entity);
-        if (saved.highlighted) registry.emplace_or_replace<Highlighted>(entity);
-        else registry.remove<Highlighted>(entity);
-        if (saved.unplaced) registry.emplace_or_replace<Unplaced>(entity);
-        else registry.remove<Unplaced>(entity);
-        if (saved.blocking) registry.emplace_or_replace<Blocking>(entity, *saved.blocking);
-        else registry.remove<Blocking>(entity);
-        if (saved.pulling) registry.emplace_or_replace<Pulling>(entity, *saved.pulling);
-        else registry.remove<Pulling>(entity);
-        if (saved.pulled) registry.emplace_or_replace<Pulled>(entity, *saved.pulled);
-        else registry.remove<Pulled>(entity);
-        if (saved.escape) registry.emplace_or_replace<EscapePath>(entity, *saved.escape);
-        else registry.remove<EscapePath>(entity);
-        if (saved.path) registry.emplace_or_replace<PathFollow>(entity, *saved.path);
-        else registry.remove<PathFollow>(entity);
-        if (saved.falling) registry.emplace_or_replace<Falling>(entity, *saved.falling);
-        else registry.remove<Falling>(entity);
-        if (saved.body_settings) registry.emplace_or_replace<BodySettings>(entity, *saved.body_settings);
-        else registry.remove<BodySettings>(entity);
-        if (saved.train) registry.emplace_or_replace<Train>(entity, std::move(*saved.train));
-        else registry.remove<Train>(entity);
-        if (saved.coupled) registry.emplace_or_replace<Coupled>(entity, *saved.coupled);
-        else registry.remove<Coupled>(entity);
-        if (saved.emission) registry.emplace_or_replace<Emission>(entity, *saved.emission);
-        else registry.remove<Emission>(entity);
-        if (saved.doors) registry.emplace_or_replace<OpenDoors>(entity, std::move(*saved.doors));
-        else registry.remove<OpenDoors>(entity);
-        if (saved.user_data) registry.emplace_or_replace<UserData>(entity, *saved.user_data);
-        else registry.remove<UserData>(entity);
-        if (saved.lights) registry.emplace_or_replace<Lights>(entity, *saved.lights);
-        else registry.remove<Lights>(entity);
+        put_back(registry, entity, std::move(saved));
         // A body goes back with its object, as SetPosition or getting out moved it.
         if (world.collision && registry.all_of<Body>(entity)) carry(world, entity);
     }

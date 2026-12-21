@@ -11,6 +11,7 @@
 #include "game/freeplay.hpp"
 #include "game/gangster.hpp"
 #include "game/rigid.hpp"
+#include "game/save.hpp"
 #include "game/walk.hpp"
 #include <algorithm>
 #include <bit>
@@ -31,6 +32,21 @@
 #include <utility>
 
 namespace game {
+template <>
+struct EnumLast<Outcome> {
+    static constexpr Outcome value = Outcome::failed;
+};
+
+void io(Archive& a, script::Handle& handle) {
+    auto& [type, index, generation] = handle;
+    fields(a, type, index, generation);
+}
+
+void io(Archive& a, Command& command) {
+    auto& [name, load, valid_targets, settings] = command;
+    fields(a, name, load, valid_targets, settings);
+}
+
 namespace {
 using script::Handle;
 using script::HostCall;
@@ -401,6 +417,7 @@ struct Unloading {};
 struct Session::State {
     jobs::Scheduler serial{0};  // For route jobs when the session is given no scheduler.
     std::vector<std::filesystem::path> roots;
+    std::string map_name;  // As loaded, which a save names.
     content::GameStrings strings;  // The roots' English language files.
     World world;
     Entity floor{};  // What a click on the ground targets.
@@ -2166,6 +2183,84 @@ struct Session::State {
         case Call::Stage::cancelled: note(world, name + ": nothing to cancel"); break;
         }
     }
+
+    // ---- Saves (Session::save and resume) ----
+
+    // The members a save holds besides the world, the collision world, the prototypes' marks and
+    // the scripts' variables, in the order it holds them. The binding names every member, so that
+    // one added fails to compile here until a save holds it or this says why not. Not saved:
+    // serial, roots, strings, heights, host, units, kinds, freeplay, mission_index, spec_seats,
+    // animation_files, scoring and the type identifiers, which the content and the host give
+    // again; map_name and loads, which name what resuming loads again; runtime and loading, which
+    // loading makes; click, running and unload_asked, which hold nothing where a save is made
+    // (save_refusal); presented, the sound player's, which starts empty as the trace does;
+    // on_call, the harness's; fire_ref_index, made again from fire_refs; prototypes, read again,
+    // keeping what they told and their shapes (Marks).
+    auto saved_fields() {
+        [[maybe_unused]] auto& [serial, roots, map_name, strings, world, floor, heights, host, runtime, loads, loading, commands, by_name, missions, mission, mission_object, click,
+                                executed, presented, sounds, heard, sirens, failed, prototypes, animation_files, spec_seats, actor_lists, person_lists, object_lists, pending,
+                                units, kinds, freeplay, mission_index, base, generator, calls, next_order, counted_ms, issued, created, paused, speed, owed, running,
+                                unload_asked, on_call, actor, game_object, person, vehicle, command_script, mission_script, vector, move_result, virtual_object, actor_list,
+                                person_list, object_list, trigger_actor, path_actor, fire_object, fire_object_list, fire_refs, fire_ref_index, fire_lists, path_class,
+                                path_list, vehicle_list, open_house, open_house_list, path_lists, action_callback, outcome, updates, scoring, start_money, score, progress,
+                                mission_scoring, person_shape, vehicle_shape, trigger_calls, mission_calls] = *this;
+        return std::tie(floor, commands, by_name, missions, mission, mission_object, executed, sounds, heard, sirens, failed, actor_lists, person_lists, object_lists, pending,
+                        base, generator, calls, next_order, counted_ms, issued, created, paused, speed, owed, fire_refs, fire_lists, path_lists, outcome, updates,
+                        start_money, score, progress, person_shape, vehicle_shape, trigger_calls, mission_calls);
+    }
+
+    // What a prototype told the trace once and the shape its body got, which a save keeps of it.
+    struct Marks {
+        bool commands = false, class_ = false, boxes = false, physics = false, fire = false;
+        std::optional<std::uint32_t> shape;
+    };
+    friend void io(Archive& a, Marks& marks) {
+        auto& [commands, class_, boxes, physics, fire, shape] = marks;
+        fields(a, commands, class_, boxes, physics, fire, shape);
+    }
+    friend void io(Archive& a, ActorQuery& query) {
+        auto& [name, types] = query;
+        fields(a, name, types);
+    }
+    friend void io(Archive& a, Order& order) {
+        auto& [due_ms, number, command, caller, caller_label, target, target_label, point, child, scripted, selects, to_selection, names, call, arrives, homes, clears,
+               burns, cancels, toggles_lights, caller_name, target_name, view, enters] = order;
+        fields(a, due_ms, number, command, caller, caller_label, target, target_label, point, child, scripted, selects, to_selection, names, call, arrives, homes, clears,
+               burns, cancels, toggles_lights, caller_name, target_name, view, enters);
+    }
+    friend void io(Archive& a, Call& call) {
+        auto& [number, unit, id, target, stage, arrives_ms, charged, prototype, entry, space, loadspace, crew, vehicle] = call;
+        fields(a, number, unit, id, target);
+        auto raw = static_cast<std::uint8_t>(stage);
+        io(a, raw);
+        if (raw > static_cast<std::uint8_t>(Call::Stage::cancelled)) a.fail("a call's stage of " + std::to_string(raw));
+        stage = static_cast<Call::Stage>(raw);
+        fields(a, arrives_ms, charged, prototype, entry, space, loadspace, crew, vehicle);
+    }
+    friend void io(Archive& a, TriggerCall& call) {
+        auto& [at_ms, lines] = call;
+        fields(a, at_ms, lines);
+    }
+
+    // A save read and checked, which loads nothing: what resume puts back.
+    struct Decoded {
+        std::string map;
+        std::uint64_t map_digest = 0, host_digest = 0;
+        std::vector<std::string> roots;
+        // Each load: its logical name, the root that held it, and its file's digest.
+        std::vector<std::tuple<std::string, std::uint64_t, std::uint64_t>> loads;
+        std::unique_ptr<State> state = std::make_unique<State>();  // Its world and saved members.
+        std::optional<CollisionState> collision;
+        std::map<std::string, Marks> marks;
+    };
+    static Decoded decode(std::string_view bytes, std::string_view name);
+    // The digest of a file the roots hold, 0 for a name no root holds, as a map a test makes.
+    std::uint64_t file_digest(std::string_view logical) const;
+    // The names of the host's types in order, whose identifiers scripts' values and handles hold.
+    std::uint64_t host_digest() const;
+    std::optional<std::string> save_refusal() const;
+    std::string save();
+    void restore(Decoded&& decoded, std::string_view name);
 };
 
 void Session::State::load_world(std::vector<std::filesystem::path> search, const content::E4mMap& map, std::string_view map_name) {
@@ -2175,6 +2270,7 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
     failed = false;
     clear(world);
     roots = std::move(search);
+    this->map_name = map_name;
     heights = {map.height_columns, map.height_rows, map.heights};
     read_vehicle_spec();
     read_materials();
@@ -6349,6 +6445,185 @@ std::string Session::capture() const {
         }
     }
     return out;
+}
+
+namespace {
+template <typename To, typename From, std::size_t... i>
+void move_each(To to, From from, std::index_sequence<i...>) {
+    ((std::get<i>(to) = std::move(std::get<i>(from))), ...);
+}
+}
+
+std::uint64_t Session::State::file_digest(std::string_view logical) const {
+    std::filesystem::path file;
+    try {
+        file = content::find_logical(roots, logical);
+    } catch (const content::Error&) {
+        return 0;
+    }
+    const std::vector<std::byte> bytes = content::read_file(file);
+    return digest({reinterpret_cast<const char*>(bytes.data()), bytes.size()});
+}
+
+std::uint64_t Session::State::host_digest() const {
+    std::string names;
+    for (TypeId id = 1; host.type_name(id) != "?"; ++id) names += host.type_name(id) + "\n";
+    return digest(names);
+}
+
+// A save is made between ticks, where only the world's and the session's own state is in flight.
+std::optional<std::string> Session::State::save_refusal() const {
+    if (running > 0 || unload_asked) return "a script is running, and a save holds no script's call stack";
+    if (click) return "a command is being issued, which a save does not hold";
+    if (!loads.empty()) return "scripts are loaded, and a save does not hold their variables yet";
+    return world_refusal(world);
+}
+
+std::string Session::State::save() {
+    if (const std::optional<std::string> why = save_refusal()) throw std::runtime_error("the session cannot be saved now: " + *why);
+    Archive a;
+    // What the save was made from, which resume checks: the map and the script files by digest,
+    // and the host's types, whose identifiers script values hold. The roots are for messages.
+    std::string map = map_name;
+    std::uint64_t map_sum = file_digest(map_name), host_sum = host_digest();
+    std::vector<std::string> root_names;
+    for (const std::filesystem::path& root : roots) {
+        const std::u8string name = root.generic_u8string();
+        root_names.emplace_back(reinterpret_cast<const char*>(name.data()), name.size());
+    }
+    std::vector<std::tuple<std::string, std::uint64_t, std::uint64_t>> saved_loads;
+    for (const Load& load : loads) saved_loads.emplace_back(load.logical, load.root, file_digest(load.logical));
+    fields(a, map, map_sum, host_sum, root_names, saved_loads);
+    io_world(a, world);
+    std::optional<CollisionState> collision;
+    if (world.collision) collision = world.collision->state();
+    io(a, collision);
+    std::apply([&](auto&... member) { fields(a, member...); }, saved_fields());
+    std::map<std::string, Marks> marks;
+    for (const auto& [logical, read] : prototypes) marks.emplace(logical, Marks{read.told_commands, read.told_class, read.told_boxes, read.told_physics, read.told_fire, read.shape});
+    io(a, marks);
+    return seal(a.take());
+}
+
+Session::State::Decoded Session::State::decode(std::string_view bytes, std::string_view name) {
+    Archive a(unseal(bytes, name), std::string(name));
+    Decoded decoded;
+    fields(a, decoded.map, decoded.map_digest, decoded.host_digest, decoded.roots, decoded.loads);
+    State& saved = *decoded.state;
+    World& world = saved.world;
+    io_world(a, world);
+    io(a, decoded.collision);
+    const std::size_t entities = a.entities.size();
+    std::apply([&](auto&... member) { fields(a, member...); }, saved.saved_fields());
+    io(a, decoded.marks);
+    a.finish();
+
+    // What refers to what else the save holds.
+    const Registry& registry = world.registry;
+    const std::uint64_t slots = registry.storage<Entity>()->size();
+    for (std::size_t i = entities; i < a.entities.size(); ++i) {
+        if ((static_cast<std::uint64_t>(a.entities[i]) & 0xffffffffu) >= slots && a.entities[i] != Entity{}) a.fail("entity identifier " + std::to_string(static_cast<std::uint64_t>(a.entities[i])) + " names no slot");
+    }
+    if (saved.mission && *saved.mission >= decoded.loads.size()) a.fail("the mission is load " + std::to_string(*saved.mission) + " of " + std::to_string(decoded.loads.size()));
+    for (const Command& command : saved.commands) {
+        if (command.load >= decoded.loads.size()) a.fail("command " + command.name + " is of load " + std::to_string(command.load) + " of " + std::to_string(decoded.loads.size()));
+    }
+    for (const auto& [command, index] : saved.by_name) {
+        if (index >= saved.commands.size()) a.fail("command name " + command + " names command " + std::to_string(index) + " of " + std::to_string(saved.commands.size()));
+    }
+    const std::size_t shapes = decoded.collision ? decoded.collision->shapes.size() : 0;
+    const auto shape = [&](const std::optional<std::uint32_t>& index, const std::string& what) {
+        if (index && *index >= shapes) a.fail(what + " has shape " + std::to_string(*index) + " of " + std::to_string(shapes));
+    };
+    shape(saved.person_shape, "persons' bodies");
+    shape(saved.vehicle_shape, "vehicles' bodies");
+    for (const auto& [logical, marks] : decoded.marks) shape(marks.shape, "prototype " + logical);
+    // Each body is an entity's and each entity's body is in the collision world, the ground apart.
+    std::map<std::uint32_t, const CollisionState::Body*> bodies;
+    if (decoded.collision) {
+        for (const CollisionState::Body& body : decoded.collision->bodies) {
+            bodies.emplace(body.id, &body);
+            const auto entity = static_cast<Entity>(body.entity);
+            if (!registry.valid(entity) || !registry.all_of<Body>(entity) || registry.get<Body>(entity).id != body.id) a.fail("body " + std::to_string(body.id) + " is no entity's");
+        }
+    }
+    for (const Entity entity : world.spawned) {
+        const Body* body = registry.try_get<Body>(entity);
+        if (!body) continue;
+        const auto found = bodies.find(body->id);
+        if (found == bodies.end() || found->second->shape != body->shape) a.fail("entity " + std::to_string(static_cast<std::uint64_t>(entity)) + " has a body the collision world does not");
+    }
+    for (const FireRef& ref : saved.fire_refs) {
+        const Fire* fire = ref.loose ? nullptr : registry.valid(ref.entity) ? registry.try_get<Fire>(ref.entity) : nullptr;
+        if ((ref.loose && ref.index >= world.loose_fires.size()) || (fire && ref.index >= fire->objects.size())) a.fail("a fire object named by scripts is not there");
+    }
+    return decoded;
+}
+
+void Session::State::restore(Decoded&& decoded, std::string_view name) {
+    const auto fail = [&](const std::string& what) { return content::Error("save " + std::string(name) + ": " + what); };
+    if (decoded.map_digest != file_digest(map_name)) throw fail("the map " + map_name + " differs from the one it was made on");
+    if (decoded.host_digest != host_digest()) throw fail("it was made by a build whose scripts see other types");
+    for (const auto& [logical, root, sum] : decoded.loads) {
+        Load* loaded = nullptr;
+        guarded([&] { loaded = &load(logical); });
+        if (loaded->root != root || file_digest(logical) != sum) throw fail(logical + " differs from the file it was made with");
+    }
+    State& saved = *decoded.state;
+    if (saved.world.triggers.size() != world.triggers.size()) throw fail("it holds " + std::to_string(saved.world.triggers.size()) + " triggers and the map " + std::to_string(world.triggers.size()));
+    adopt(world, std::move(saved.world));
+    if (decoded.collision.has_value() != (world.collision != nullptr)) throw fail(decoded.collision ? "it holds bodies and the map has no collision world" : "it holds no bodies and the map has a collision world");
+    if (decoded.collision) {
+        try {
+            world.collision->restore(*decoded.collision);
+        } catch (const std::runtime_error& error) {
+            throw fail(error.what());
+        }
+    }
+    auto to = saved_fields();
+    move_each(to, saved.saved_fields(), std::make_index_sequence<std::tuple_size_v<decltype(to)>>{});
+    fire_ref_index.clear();
+    for (std::size_t i = 0; i < fire_refs.size(); ++i) fire_ref_index.emplace(std::tuple(static_cast<std::uint64_t>(fire_refs[i].entity), fire_refs[i].index, fire_refs[i].loose), static_cast<std::uint32_t>(i));
+    for (const auto& [logical, marks] : decoded.marks) {
+        Prototype& read = prototype_of(logical);
+        read.told_commands = marks.commands;
+        read.told_class = marks.class_;
+        read.told_boxes = marks.boxes;
+        read.told_physics = marks.physics;
+        read.told_fire = marks.fire;
+        read.shape = marks.shape;
+    }
+    std::erase_if(prototypes, [&](const auto& entry) { return !decoded.marks.contains(entry.first); });
+    // A route the job had found when the save was made, as a job already done.
+    for (const Entity entity : world.spawned) {
+        if (auto* actions = world.registry.try_get<Actions>(entity)) {
+            for (Action& action : actions->queue) {
+                if (action.requested) action.requested->job = world.jobs->submit([] {});
+            }
+        }
+    }
+    world.trace.clear();
+    presented.clear();
+}
+
+std::string Session::save() { return state_->save(); }
+
+std::unique_ptr<Session> Session::resume(std::vector<std::filesystem::path> roots, const content::E4mMap& map, std::string_view map_name, std::string_view bytes,
+                                         std::string_view name, jobs::Scheduler* jobs) {
+    State::Decoded decoded = State::decode(bytes, name);
+    if (decoded.map != map_name) throw content::Error("save " + std::string(name) + " was made on " + decoded.map + ", not " + std::string(map_name));
+    auto session = std::make_unique<Session>(std::move(roots), map, map_name, jobs);
+    session->state_->restore(std::move(decoded), name);
+    return session;
+}
+
+void Session::check_save(std::string_view bytes, std::string_view name) { State::decode(bytes, name); }
+
+std::string Session::saved_map(std::string_view bytes, std::string_view name) {
+    Archive a(unseal(bytes, name), std::string(name));
+    std::string map;
+    io(a, map);
+    return map;
 }
 
 std::uint64_t digest(std::string_view bytes) {
