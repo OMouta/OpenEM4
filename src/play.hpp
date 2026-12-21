@@ -32,7 +32,9 @@ struct PlayOptions {
 // selects a person or vehicle, a left drag selects those in its frame, and a right click on the
 // ground orders the selection there with MoveTo. A panel lists the commands of the first object
 // selected and the units that can be called; choosing one, the next left click gives its target.
-// Middle drag orbits, right drag slides the view, the wheel zooms and WASD or the arrow keys move.
+// Middle drag orbits, right drag slides the view and the wheel zooms. The keys Specs/keys.xml binds
+// move, tilt and zoom the view, pause, set the speed, send the selection home and jump to squad
+// units (play.cpp lists those built); Ctrl with a right click adds to the selection.
 //
 // With a script, plays without a window: each line gives the simulated time it waits for, then
 // input as a player would give it, which goes through the same handling as the window's. Prints

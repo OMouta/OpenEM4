@@ -2,6 +2,7 @@
 #include "audio/player.hpp"
 #include "content/e4m.hpp"
 #include "content/files.hpp"
+#include "content/keys.hpp"
 #include "game/collision.hpp"
 #include "game/navigation.hpp"
 #include "game/session.hpp"
@@ -113,6 +114,37 @@ SDL_Event mouse_button(Uint8 button, bool down, float x, float y) {
     return event;
 }
 
+SDL_Event key_event(SDL_Scancode code, bool down) {
+    SDL_Event event{};
+    event.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+    event.key.scancode = code;
+    event.key.key = SDL_GetKeyFromScancode(code, SDL_KMOD_NONE, false);
+    event.key.down = down;
+    return event;
+}
+
+// The key a name of Specs/keys.xml gives after "Keyboard0.": the names Data's file and Em4.exe's
+// own bindings use. "Enter" is taken as the keypad's and "Return" as the main key's (chosen
+// without evidence, probe 52).
+std::optional<SDL_Scancode> scancode_of(std::string_view name) {
+    if (name.size() == 1 && name[0] >= 'A' && name[0] <= 'Z') return static_cast<SDL_Scancode>(SDL_SCANCODE_A + (name[0] - 'A'));
+    if (name.size() == 1 && name[0] >= '1' && name[0] <= '9') return static_cast<SDL_Scancode>(SDL_SCANCODE_1 + (name[0] - '1'));
+    if (name.size() == 3 && name.starts_with("NP") && name[2] >= '1' && name[2] <= '9') return static_cast<SDL_Scancode>(SDL_SCANCODE_KP_1 + (name[2] - '1'));
+    if ((name.size() == 2 || name.size() == 3) && name[0] == 'F' && std::isdigit(static_cast<unsigned char>(name[1]))) {
+        const int number = std::atoi(name.data() + 1);
+        if (number >= 1 && number <= 12) return static_cast<SDL_Scancode>(SDL_SCANCODE_F1 + (number - 1));
+    }
+    static constexpr std::pair<std::string_view, SDL_Scancode> others[]{
+        {"0", SDL_SCANCODE_0},         {"NP0", SDL_SCANCODE_KP_0},     {"NP+", SDL_SCANCODE_KP_PLUS},  {"NP-", SDL_SCANCODE_KP_MINUS},
+        {"PgUp", SDL_SCANCODE_PAGEUP}, {"PgDown", SDL_SCANCODE_PAGEDOWN}, {"Home", SDL_SCANCODE_HOME}, {"Enter", SDL_SCANCODE_KP_ENTER},
+        {"Return", SDL_SCANCODE_RETURN}, {"LCtrl", SDL_SCANCODE_LCTRL}, {"RCtrl", SDL_SCANCODE_RCTRL}, {"Space", SDL_SCANCODE_SPACE},
+        {"Tab", SDL_SCANCODE_TAB},     {"Escape", SDL_SCANCODE_ESCAPE}};
+    for (const auto& [known, code] : others) {
+        if (known == name) return code;
+    }
+    return std::nullopt;
+}
+
 // The session, the scene drawn from it and the player's input.
 struct Play {
     const PlayOptions& options;
@@ -175,6 +207,11 @@ struct Play {
     std::string hint;
     std::int64_t hint_ms = 0;
     std::size_t trace_seen = 0;
+    // The actions of Specs/keys.xml by key, the keys held, and the spawn number of the unit the
+    // last jump to a squad unit went to.
+    std::map<SDL_Scancode, std::string> key_actions;
+    std::set<SDL_Scancode> keys_held;
+    std::uint64_t jumped = 0;
 
     Play(const PlayOptions& options, Gpu& gpu, ModelView& view, jobs::Scheduler& scheduler, game::Session& session, const content::E4mMap& map,
          Overlay& overlay, UiPainter& painter)
@@ -184,6 +221,7 @@ struct Play {
         }
         map_instances.assign(map.objects.size(), load::none);
         for (std::size_t i = 0; i < map.objects.size(); ++i) object_of_id.emplace(map.objects[i].id, i);
+        read_bindings();
         start_load({.prototype = {}, .map = options.map, .roots = options.roots, .animation = {}, .sampled = sampled, .prototypes = {}, .first = {}});
     }
     ~Play() {
@@ -463,6 +501,18 @@ struct Play {
             aim_unit.clear();
             return;
         }
+        // With Ctrl held, the person or vehicle clicked joins the selection: the tutorial's TUT41
+        // has the player "hold the Ctrl key on your keyboard and right-click on the sniper" to
+        // select it beside the marksman.
+        if (keys_held.contains(SDL_SCANCODE_LCTRL) || keys_held.contains(SDL_SCANCODE_RCTRL)) {
+            const std::optional<Entity> picked = entity_at(x, y);
+            if (!picked || !game::select_refusal(world(), *picked).empty()) return;
+            std::vector<std::string> names;
+            for (const Entity entity : world().selection) names.push_back(name_of(entity));
+            if (const std::string name = name_of(*picked); std::ranges::find(names, name) == names.end()) names.push_back(name);
+            select(names);
+            return;
+        }
         if (world().selection.empty() && !selecting) return;
         if (const std::optional<scene::Vec3> ground = ground_at(x, y)) {
             order("--issue 'MoveTo' 'selection' " + float_text((*ground)[0]) + " " + float_text((*ground)[1]),
@@ -498,8 +548,14 @@ struct Play {
             mouse_x = event.motion.x;
             mouse_y = event.motion.y;
         }
+        if (event.type == SDL_EVENT_KEY_UP) keys_held.erase(event.key.scancode);
         if (taken) {
             if (event.type == SDL_EVENT_MOUSE_BUTTON_UP) press.reset();
+            return;
+        }
+        if (event.type == SDL_EVENT_KEY_DOWN) {
+            keys_held.insert(event.key.scancode);
+            if (!event.key.repeat) key_pressed(event.key.scancode);
             return;
         }
         // A press on the HUD stays there: a left click on a button presses it when released on it.
@@ -518,7 +574,10 @@ struct Play {
             press = Press{.button = event.button.button, .x = event.button.x, .y = event.button.y, .dragged = false};
         } else if (event.type == SDL_EVENT_MOUSE_MOTION && press) {
             if (std::hypot(event.motion.x - press->x, event.motion.y - press->y) > click_slop) press->dragged = true;
-            if (press->button == SDL_BUTTON_MIDDLE) camera.orbit(-event.motion.xrel * 0.4f, event.motion.yrel * 0.4f);
+            if (press->button == SDL_BUTTON_MIDDLE) {
+                camera.orbit(-event.motion.xrel * 0.4f, 0);
+                tilt_to(camera.pitch_degrees + event.motion.yrel * 0.4f);
+            }
             if (press->button == SDL_BUTTON_RIGHT && press->dragged) camera.pan(event.motion.xrel, event.motion.yrel, height);
         } else if (event.type == SDL_EVENT_MOUSE_BUTTON_UP && press && event.button.button == press->button) {
             const Press released = *press;
@@ -528,12 +587,16 @@ struct Play {
             else if (released.button == SDL_BUTTON_RIGHT && !released.dragged) right_click(event.button.x, event.button.y);
         } else if (event.type == SDL_EVENT_MOUSE_WHEEL && scroll.from_trackpad(event.wheel.x, event.wheel.y, event.wheel.timestamp)) {
             // As the viewer: the ground follows two fingers, and with Alt held the view orbits.
-            if (SDL_GetModState() & SDL_KMOD_ALT) camera.orbit(event.wheel.x * 4, event.wheel.y * 4);
-            else camera.pan(-event.wheel.x * 10, event.wheel.y * 10, height);
+            if (SDL_GetModState() & SDL_KMOD_ALT) {
+                camera.orbit(event.wheel.x * 4, 0);
+                tilt_to(camera.pitch_degrees + event.wheel.y * 4);
+            } else {
+                camera.pan(-event.wheel.x * 10, event.wheel.y * 10, height);
+            }
         } else if (event.type == SDL_EVENT_MOUSE_WHEEL && event.wheel.y != 0) {
-            camera.zoom(std::pow(0.9f, event.wheel.y));
+            zoom_to(camera.distance * std::pow(0.9f, event.wheel.y));
         } else if (event.type == SDL_EVENT_PINCH_UPDATE && event.pinch.scale > 0) {
-            camera.zoom(1 / event.pinch.scale);
+            zoom_to(camera.distance / event.pinch.scale);
         }
     }
 
@@ -558,6 +621,98 @@ struct Play {
         } else if (key == "browser down") {
             ++browser_first;
         }
+    }
+
+    // The keyboard's bindings from Specs/keys.xml, the first root's that has one. Bindings of the
+    // mouse are left out: its buttons and wheel are handled apart.
+    void read_bindings() {
+        std::vector<content::KeyBinding> bindings;
+        try {
+            bindings = content::read_logical(options.roots, "mod:Specs/keys.xml", [](std::span<const std::byte> data) { return content::read_key_bindings(data); });
+        } catch (const content::Error& error) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Playing without key bindings: %s", error.what());
+            return;
+        }
+        for (const content::KeyBinding& binding : bindings) {
+            if (!binding.key.starts_with("Keyboard0.")) continue;
+            if (const std::optional<SDL_Scancode> code = scancode_of(std::string_view(binding.key).substr(10))) key_actions[*code] = binding.action;
+        }
+    }
+
+    bool action_held(std::string_view action) const {
+        return std::ranges::any_of(keys_held, [&](SDL_Scancode code) {
+            const auto found = key_actions.find(code);
+            return found != key_actions.end() && found->second == action;
+        });
+    }
+
+    // A key pressed: the action keys.xml binds to it. Built: SwitchPause and SpeedOne to
+    // SpeedThree, as the navigator's pause and speed buttons; SendHome, which sends the selection
+    // home; JumpToSquad and JumpToIdleSquad. Left out: Entry, CenterCamZ, ToggleRotate, the groups,
+    // OnKey7 to OnKey0, OnVoice, SwitchObjectives, the departments, ToggleBL, Kill, Burn, SaveGame,
+    // LoadGame and Chat. Up, Down, Left, Right, the tilts and the zooms act while held.
+    void key_pressed(SDL_Scancode code) {
+        const auto found = key_actions.find(code);
+        if (found == key_actions.end()) return;
+        const std::string& action = found->second;
+        constexpr std::string_view speeds[]{"SpeedOne", "SpeedTwo", "SpeedThree"};
+        if (action == "SwitchPause") {
+            press_button("pause");
+        } else if (const auto speed = std::ranges::find(speeds, action); speed != std::end(speeds)) {
+            press_button("speed " + std::to_string(hud_speeds[speed - std::begin(speeds)]));
+        } else if (action == "SendHome" && (!world().selection.empty() || selecting)) {
+            order("--home 'selection'", [&](std::int64_t due) { session.send_home("selection", due); });
+        } else if (action == "JumpToSquad" || action == "JumpToIdleSquad") {
+            jump_to_squad(action == "JumpToIdleSquad");
+        }
+    }
+
+    // The installed em4.cfg's e4_mincampitch, e4_maxcampitch, e4_mincamz and e4_maxcamz: the
+    // player tilts the view from 47 to 74 degrees below the horizon and raises it from 1,400 to
+    // 3,500 units, here measured above the point looked at (chosen without evidence, probe 52).
+    // A view outside them may move toward them, never further out.
+    static constexpr float min_pitch = 47, max_pitch = 74, min_height = 1400, max_height = 3500;
+
+    void tilt_to(float pitch) { camera.pitch_degrees = std::clamp(pitch, std::min(min_pitch, camera.pitch_degrees), std::max(max_pitch, camera.pitch_degrees)); }
+
+    void zoom_to(float distance) {
+        const float sine = std::sin(camera.pitch_degrees * std::numbers::pi_v<float> / 180);
+        if (sine <= 0) return;
+        const float now = camera.distance * sine;
+        camera.distance = std::clamp(distance * sine, std::min(min_height, now), std::max(max_height, now)) / sine;
+    }
+
+    // The camera keys held through a frame of the given real seconds: Up, Down, Left and Right
+    // slide the view its distance a second, TiltCamDown and TiltCamUp make it 30 degrees a second
+    // steeper or flatter, ZoomIn and ZoomOut halve or double its distance a second (rates and
+    // the tilts' sense chosen without evidence, probe 52: e4_scrollspeed's unit is not known).
+    void move_camera(float seconds) {
+        const auto axis = [&](std::string_view plus, std::string_view minus) { return (action_held(plus) ? 1.0f : 0.0f) - (action_held(minus) ? 1.0f : 0.0f); };
+        camera.move(axis("Up", "Down") * camera.distance * seconds, axis("Right", "Left") * camera.distance * seconds);
+        if (const float tilt = axis("TiltCamDown", "TiltCamUp"); tilt != 0) tilt_to(camera.pitch_degrees + tilt * 30 * seconds);
+        if (const float zoom = axis("ZoomOut", "ZoomIn"); zoom != 0) zoom_to(camera.distance * std::pow(2.0f, zoom * seconds));
+    }
+
+    // Centres the view on the next squad unit after the last jumped to, in spawn order: a person
+    // or vehicle the player may select, and for JumpToIdleSquad one with no action. Which unit the
+    // original takes and what it counts as idle are not known (chosen without evidence, probe 52).
+    void jump_to_squad(bool idle) {
+        const game::Registry& registry = world().registry;
+        std::optional<Entity> first, next;
+        for (const Entity entity : world().spawned) {
+            const game::Identity& identity = registry.get<game::Identity>(entity);
+            if (identity.kind != game::Kind::person && identity.kind != game::Kind::vehicle) continue;
+            if (!game::select_refusal(world(), entity).empty() || (idle && registry.all_of<game::Actions>(entity))) continue;
+            if (!first) first = entity;
+            if (identity.spawn > jumped) {
+                next = entity;
+                break;
+            }
+        }
+        const std::optional<Entity> unit = next ? next : first;
+        if (!unit) return;
+        jumped = registry.get<game::Identity>(*unit).spawn;
+        camera.target = registry.get<game::Position>(*unit).value;
     }
 
     // A button's state: pressed while a left press that began on it is held, true while what it
@@ -955,7 +1110,12 @@ std::optional<float> number_in(const std::string& word) {
 // it. Lines:
 //   <seconds> click <object>          left click on the object, named as --run names objects
 //   <seconds> click <x> <y>           left click on the ground at (x, y)
+//   <seconds> right <object>          right click on the object
 //   <seconds> right <x> <y>           right click on the ground at (x, y)
+//   <seconds> key <name>              presses and releases a key, named as Specs/keys.xml names
+//                                     it after "Keyboard0.", such as P, NP1, PgUp or LCtrl
+//   <seconds> down <name>             presses a key and holds it
+//   <seconds> up <name>               releases a key
 //   <seconds> drag <x> <y> <x> <y>    left drag from one ground point to another
 //   <seconds> button <key>            left click on a HUD button: pause, speed <n>, command <name>,
 //                                     unit <ID>, browser up or browser down
@@ -1039,9 +1199,14 @@ struct Script {
             return values;
         };
         settle = 2;
-        if (action == "click" && words.size() == 2) {
+        if ((action == "click" || action == "right") && words.size() == 2) {
             const Entity entity = play.session.find_object(words[1]);
-            click(SDL_BUTTON_LEFT, point_on(line, entity));
+            click(action == "click" ? SDL_BUTTON_LEFT : SDL_BUTTON_RIGHT, point_on(line, entity));
+        } else if ((action == "key" || action == "down" || action == "up") && words.size() == 2) {
+            const std::optional<SDL_Scancode> code = scancode_of(words[1]);
+            if (!code) throw std::runtime_error(where(line) + "no key is named '" + words[1] + "'");
+            if (action != "up") input.push_back(key_event(*code, true));
+            if (action != "down") input.push_back(key_event(*code, false));
         } else if (action == "click" || action == "right") {
             const std::vector<float> at = coordinates(1, 2);
             centre(ground(at[0], at[1]));
@@ -1122,6 +1287,7 @@ void play_script(Play& play) {
             } else if (script.settle > 0) {
                 --script.settle;
             }
+            play.move_camera(static_cast<float>(std::chrono::duration<double>(interval).count()));
             // Once the mission has ended or a line paused it, time stands, and lines not yet due never are.
             const bool stands = play.session.outcome() != game::Outcome::running || play.session.paused();
             if (!script.busy() && script.capture.empty() && (script.next == script.lines.size() || (stands && !script.due())) && (world.now_ms >= end || stands)) {
@@ -1209,7 +1375,7 @@ int play(const PlayOptions& options) {
                                  state.advance(std::chrono::nanoseconds(last_frame ? now - last_frame : 0), std::numeric_limits<std::int64_t>::max());
                                  state.sync();
                                  // A long stall, such as a window drag, must not turn into one huge step.
-                                 if (!overlay.wants_keyboard()) move_with_keys(state.camera, std::min(static_cast<float>(last_frame ? now - last_frame : 0) / 1.0e9f, 0.1f));
+                                 if (!overlay.wants_keyboard()) state.move_camera(std::min(static_cast<float>(last_frame ? now - last_frame : 0) / 1.0e9f, 0.1f));
                                  last_frame = now;
                                  if (sound) {
                                      const scene::Vec3 eye = state.camera.eye(), target = state.camera.target;

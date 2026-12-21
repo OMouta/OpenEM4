@@ -2,6 +2,7 @@
 #include "content/dialog.hpp"
 #include "content/files.hpp"
 #include "content/font.hpp"
+#include "content/keys.hpp"
 #include "content/strings.hpp"
 #include "heap.hpp"
 #include "hud_buttons.hpp"
@@ -369,4 +370,51 @@ TEST_CASE("The installed game UI files read and resolve") {
     REQUIRE(files == 57);
     REQUIRE(dialogs == 51);
     REQUIRE(elements == 1187);
+}
+
+TEST_CASE("A key bindings file reads as inputs and their actions, in file order") {
+    constexpr std::u16string_view keys_text =
+        u"<keys>\r\n      <binding key=\"Mouse0.Button0\" action=\"LeftClick\" />\r\n      <binding key=\"Keyboard0.PgUp\" action=\"TiltCamDown\" />\r\n"
+        u"      <!-- <binding key=\"Keyboard0.X\" action=\"Dropped\" /> -->\r\n      <binding key=\"Keyboard0.NP+\" action=\"ZoomIn\" />\r\n"
+        u"      <binding key=\"Keyboard0.Enter\" action=\"CenterCamZ\" />\r\n      <binding key=\"Keyboard0.Return\" action=\"CenterCamZ\" />\r\n</keys>\r\n";
+    const std::vector<content::KeyBinding> bindings = content::read_key_bindings(utf16(keys_text));
+    std::vector<std::string> read;
+    for (const content::KeyBinding& binding : bindings) read.push_back(binding.key + "=" + binding.action);
+    REQUIRE(read == std::vector<std::string>{"Mouse0.Button0=LeftClick", "Keyboard0.PgUp=TiltCamDown", "Keyboard0.NP+=ZoomIn", "Keyboard0.Enter=CenterCamZ",
+                                             "Keyboard0.Return=CenterCamZ"});
+    REQUIRE(content::read_key_bindings(utf16(u"<keys/>")).empty());
+
+    const auto error = [](std::u16string_view text) { return error_from([&] { content::read_key_bindings(utf16(text)); }); };
+    REQUIRE_THAT(error(u"<bindings></bindings>"), ContainsSubstring("not <keys>"));
+    REQUIRE_THAT(error(u"<keys><key key=\"Keyboard0.P\" action=\"SwitchPause\"/></keys>"), ContainsSubstring("not a <binding>"));
+    REQUIRE_THAT(error(u"<keys><binding key=\"Keyboard0.P\"/></keys>"), ContainsSubstring("without its key and action"));
+    REQUIRE_THAT(error(u"<keys><binding action=\"SwitchPause\"/></keys>"), ContainsSubstring("without its key and action"));
+    const std::vector<std::byte> fixture = utf16(keys_text);
+    REQUIRE(sweep(fixture, heap_for(fixture, 64), [](std::span<const std::byte> data) { content::read_key_bindings(data); }) == "");
+}
+
+// Needs a lawful installation, as above.
+TEST_CASE("The installed key bindings are those T09 lists") {
+    const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
+    if (!data_directory) SKIP("OPENEM4_GAME_DATA is not set");
+    const std::vector<std::filesystem::path> roots{data_directory};
+    const std::vector<content::KeyBinding> bindings =
+        content::read_logical(roots, "mod:Specs/keys.xml", [](const std::vector<std::byte>& data) { return content::read_key_bindings(data); });
+    REQUIRE(bindings.size() == 46);
+    const auto action_of = [&](std::string_view key) {
+        const auto found = std::ranges::find(bindings, key, &content::KeyBinding::key);
+        return found == bindings.end() ? std::string() : found->action;
+    };
+    REQUIRE(action_of("Keyboard0.W") == "Up");
+    REQUIRE(action_of("Keyboard0.PgUp") == "TiltCamDown");
+    REQUIRE(action_of("Keyboard0.Home") == "Entry");
+    REQUIRE(action_of("Keyboard0.NP0") == "SendHome");
+    REQUIRE(action_of("Keyboard0.NP3") == "SpeedThree");
+    REQUIRE(action_of("Keyboard0.P") == "SwitchPause");
+    REQUIRE(action_of("Keyboard0.Tab") == "SwitchObjectives");
+    REQUIRE(action_of("Keyboard0.Space") == "OnVoice");
+    REQUIRE(action_of("Mouse0.Z0+") == "ScrollUp");
+    // LA Mod ships no keys.xml, so Data's binds there too.
+    const char* la_mod = std::getenv("OPENEM4_LA_MOD");
+    if (la_mod) REQUIRE(!std::filesystem::exists(std::filesystem::path(la_mod) / "Specs" / "keys.xml"));
 }
