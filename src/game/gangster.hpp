@@ -32,6 +32,15 @@ bool behaviour_supported(std::int32_t behaviour);
 
 // A gangster's settings as the map gives them.
 Armed armed_of(const content::E4mGangster& block);
+// The BEHAVIOUR_ value of the map's behaviour index, the place of the box's item, or none past
+// the ten items. Em4.exe holds the box's ten labels together, as it holds the
+// BEHAVIOUR_GANGSTER_ names, both in one order; the index counts them from the end of it: 0
+// "Attack All", 1 "Attack Action Force", 2 "Guard Hostage", 3 "Guard Passage", 4 "Civil armed",
+// 5 "Civil unarmed", 6 "Throw stones", 7 "Fistfight", 8 "Attack squad smart", 9 "Throw
+// molotov". Mission 10 bears out 5: its factory owner, index 5, is taken for
+// BEHAVIOUR_GANGSTER_CIVILUNARMED before any script sets it. Counting from the start would make
+// it "Civil armed". The rest is the strings' order alone (chosen, probe 49).
+std::optional<std::int32_t> behaviour_of_map_index(std::uint32_t index);
 // A person's Armed, given the defaults first if it has none; touched for the callback running.
 Armed& arm(World& world, Entity person);
 

@@ -340,9 +340,10 @@ inline constexpr std::int32_t injure_shot = 3;
 struct Armed {
     float reaction_range = 20, shoot_range = 15, spread = 45, shoot_power = 100, sight_angle = 120, civils_flee_range = 30;
     std::int32_t shoot_frequency_ms = 1000;
-    // The map's behaviour index, the box's Behaviour; which BEHAVIOUR_ each is is not established,
-    // so nothing reads it (probe 49). 0 for a person the map gives none.
-    std::uint32_t map_behaviour = 0;
+    // The map's behaviour index, the box's Behaviour, which GetBehaviour answers through
+    // behaviour_of_map_index and the attacks do not read (probe 49). None for a person the map
+    // gives no gangster box.
+    std::optional<std::uint32_t> map_behaviour;
     // The BEHAVIOUR_ value a script set, an index into behaviour_names; -1 for none.
     std::int32_t behaviour = -1;
     bool never_resort = false, shoot_at_psychologist = false;

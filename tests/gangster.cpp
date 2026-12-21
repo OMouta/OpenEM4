@@ -307,7 +307,7 @@ TEST_CASE("A gangster set to attack the squad shoots the nearest officer in rang
     CHECK(global(capture, "gResorting") == "gResorting = true");
     // The walker resorts for 5 s after it last stood near the attacker, the cop after the last shot.
     CHECK(entity_lines(capture, "walker").ends_with(" resorts until 9000"));
-    CHECK(entity_lines(capture, "cop").find("  armed reaction 41a00000 range 41700000 spread 42340000 power 42c80000 frequency 1000 sight 42f00000 flee 41f00000 map behaviour 0 behaviour -1 resorts until 8100") !=
+    CHECK(entity_lines(capture, "cop").find("  armed reaction 41a00000 range 41700000 spread 42340000 power 42c80000 frequency 1000 sight 42f00000 flee 41f00000 map behaviour none behaviour -1 resorts until 8100") !=
           std::string::npos);
 
     // Allowed to, it shoots the psychologist next.
@@ -395,6 +395,81 @@ TEST_CASE("A van's role answers for its type, and a failed callback undoes the s
     const std::string capture = session.capture();
     CHECK(global(capture, "gType") == "gType = int 28");
     CHECK(entity_lines(capture, "van").find(" vehicle role 28") != std::string::npos);
+}
+
+// Written for these tests: a gangster's behaviour, the squad and the police among lists and near
+// an object, and persons by role.
+constexpr std::string_view survey_orders = R"(
+bool gGuarding;
+bool gAttacking;
+bool gWalkersSquad;
+bool gWalkersNonSquad;
+bool gShrinkSquad;
+bool gShrinkPolice;
+bool gCopsPolice;
+bool gSquadNear;
+bool gPoliceNear;
+bool gPoliceFurther;
+int gSquads;
+int gGangsters;
+int gCopBehaviour;
+
+object Survey : CommandScript
+{
+	Survey() { SetValidTargets(ACTOR_PERSON); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Person p(Caller);
+		gGuarding = p.GetBehaviour() == BEHAVIOUR_GANGSTER_GUARDPASSAGE;
+		GameObjectList walkers("walker");
+		GameObjectList shrinks("shrink");
+		GameObjectList cops("cop");
+		gWalkersSquad = walkers.ContainsSquad();
+		gWalkersNonSquad = walkers.ContainsNonSquad();
+		gShrinkSquad = shrinks.ContainsSquad();
+		gShrinkPolice = shrinks.ContainsPoliceSquad();
+		gCopsPolice = cops.ContainsPoliceSquad();
+		gSquadNear = Caller->IsSquadInRange(150.f);
+		gPoliceNear = Caller->IsPoliceSquadInRange(150.f);
+		gPoliceFurther = Caller->IsPoliceSquadInRange(350.f);
+		PersonList squad(ROLE_SQUAD);
+		gSquads = squad.GetNumPersons();
+		PersonList gangsters(ROLE_GANGSTER);
+		gGangsters = gangsters.GetNumPersons();
+		p.SetBehaviour(BEHAVIOUR_GANGSTER_ATTACKSQUAD);
+		gAttacking = p.GetBehaviour() == BEHAVIOUR_GANGSTER_ATTACKSQUAD;
+	}
+};
+object AskCop : CommandScript
+{
+	AskCop() { SetValidTargets(ACTOR_PERSON); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID) { Person p(Caller); gCopBehaviour = p.GetBehaviour(); }
+};
+)";
+
+TEST_CASE("A gangster's behaviour is the map's until a script sets one, lists and objects find the squad and the police by their unit files, and persons are listed by role") {
+    const Root root("openem4-gangster-survey");
+    prepare(root);
+    root.put("Scripts/Game/Command/survey.script", survey_orders);
+    root.put("Units/Personnel/Police/010COP/unit.xml",
+             "<unit id=\"COP\"><freeplay><missions value=\"22\"><prototypes><prototype name=\"mod:Prototypes/cop.e4p\" level=\"0\"/></prototypes>"
+             "<price value=\"25\" /><space value=\"1\" /></missions></freeplay></unit>");
+    game::Session session({root.path}, street(), "street");
+    session.load_commands();
+    const game::World& world = session.world();
+    // The crook's box holds the third item of Em4.exe's list, guarding a passage; the
+    // psychologist, 100 away, is of the squad but not the police; the cop, 300 away, is the
+    // police.
+    issue_now(session, "Survey", "crook", "crook");
+    REQUIRE_FALSE(session.failed());
+    const std::string capture = session.capture();
+    for (const char* kept : {"gGuarding = true", "gAttacking = true", "gWalkersSquad = false", "gWalkersNonSquad = true", "gShrinkSquad = true", "gShrinkPolice = false",
+                             "gCopsPolice = true", "gSquadNear = true", "gPoliceNear = false", "gPoliceFurther = true", "gSquads = int 4", "gGangsters = int 2"}) {
+        CHECK(global(capture, std::string_view(kept).substr(0, std::string_view(kept).find(' '))) == kept);
+    }
+    // A person with no gangster box and no behaviour set has none to answer.
+    issue_now(session, "AskCop", "cop", "cop");
+    CHECK(with_word(world.trace, "the behaviour of #702 'cop' is not known: no script set one and the map gives it no gangster box").size() == 1);
 }
 
 TEST_CASE("An attack gives the same trace and captures at any frame rate, game speed and worker count") {

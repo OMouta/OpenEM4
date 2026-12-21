@@ -70,6 +70,16 @@ Armed armed_of(const content::E4mGangster& block) {
     return armed;
 }
 
+std::optional<std::int32_t> behaviour_of_map_index(std::uint32_t index) {
+    constexpr std::string_view items[]{"ATTACKALL",   "ATTACKSQUAD", "GUARDHOSTAGE", "GUARDPASSAGE",        "CIVILARMED",
+                                       "CIVILUNARMED", "THROWSTONES", "FISTFIGHT",    "ATTACKSQUAD_SMART", "THROWMOLOTOV"};
+    if (index >= std::size(items)) return std::nullopt;
+    for (std::size_t i = 0; i < std::size(behaviour_names); ++i) {
+        if (behaviour_names[i] == "BEHAVIOUR_GANGSTER_" + std::string(items[index])) return static_cast<std::int32_t>(i);
+    }
+    return std::nullopt;
+}
+
 Armed& arm(World& world, Entity person) {
     touch(world, person);
     changed(world);

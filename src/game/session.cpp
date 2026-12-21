@@ -675,9 +675,37 @@ struct Session::State {
         const Prototype& read = prototype_of(logical);
         if (kind == Kind::person) return read.role == 2;
         if (kind != Kind::vehicle || !read.task_type) return false;
-        const std::int32_t type = *read.task_type;
+        return squad_type(*read.task_type);
+    }
+    static bool squad_type(std::int32_t type) {
         return type != 0 && type != 25 && type != 26 && type != 27 && type != 28 && std::ranges::any_of(vehicle_types, [&](const auto& named) { return named.second == type; });
     }
+    // Whether a person or vehicle is of the squad now: a person whose role, as GetRole answers it,
+    // is ROLE_SQUAD; a vehicle whose type, as GetVehicleType answers it, is a squad vehicle's.
+    bool squad_now(Entity entity) {
+        if (const Traits* traits = world.registry.try_get<Traits>(entity)) return traits->role == 2;
+        if (kind(entity) != Kind::vehicle) return false;
+        if (const Cabin* cabin = world.registry.try_get<Cabin>(entity); cabin && cabin->role) return squad_type(*cabin->role);
+        return squad(world.registry.get<Identity>(entity).prototype, Kind::vehicle);
+    }
+    // The department of a person or vehicle in lower case: the folder under Units/Personnel or
+    // Units/Vehicles of the first unit file of its kind to list its prototype, as person_type
+    // finds its kind. Data's files lie in Ambulance, Fire Department, Police and TEC. Empty where
+    // no file lists it.
+    std::string department(Entity entity) const {
+        const bool vehicle = kind(entity) == Kind::vehicle;
+        const std::string prototype = lower(world.registry.get<Identity>(entity).prototype);
+        for (const UnitFile& file : units) {
+            if (file.vehicle != vehicle || !std::ranges::any_of(file.unit.listed, [&](const std::string& listed) { return lower(listed) == prototype; })) continue;
+            const std::string path = lower(file.logical);
+            const std::size_t units_at = path.find("units/");
+            const std::size_t start = path.find('/', units_at + 6) + 1;
+            return path.substr(start, path.find('/', start) - start);
+        }
+        return {};
+    }
+    // A member of the squad from the police's unit files (department).
+    bool police_squad(Entity entity) { return squad_now(entity) && department(entity) == "police"; }
     // A fire object as a script value, sharing its handle with every earlier value naming it.
     Value fire_value(const FireRef& ref) {
         const auto key = std::tuple(static_cast<std::uint64_t>(ref.entity), ref.index, ref.loose);
@@ -4616,6 +4644,74 @@ void Session::State::register_mission_host() {
         call.write(0, std::string_view(text).substr(0, static_cast<std::size_t>(size - 1)));
         return static_cast<std::int32_t>(text.size());
     });
+
+    // Whether a list holds a member of the squad (squad_now), one of the police's (police_squad),
+    // or a person or vehicle that is not of the squad. Mods ask ContainsSquad of lists of vehicles
+    // alone, so squad vehicles count. An object deleted since the list was made counts as none,
+    // and an object that is neither person nor vehicle as no one (chosen without evidence, probe
+    // 53).
+    const auto list_holds = [this](HostCall& call, auto&& test) {
+        const Handle handle = std::get<script::Object>(call.self).handle;
+        if (handle.type == 0) return false;
+        return std::ranges::any_of(object_lists.at(handle.index), [&](const Handle& member) { return host.alive(member) && test(entity_of(member)); });
+    };
+    add("bool GameObjectList::ContainsSquad()", [this, list_holds](HostCall& call) -> Value { return list_holds(call, [this](Entity entity) { return squad_now(entity); }); });
+    add("bool GameObjectList::ContainsPoliceSquad()", [this, list_holds](HostCall& call) -> Value {
+        return list_holds(call, [this](Entity entity) { return police_squad(entity); });
+    });
+    add("bool GameObjectList::ContainsNonSquad()", [this, list_holds](HostCall& call) -> Value {
+        return list_holds(call, [this](Entity entity) { return (kind(entity) == Kind::person || kind(entity) == Kind::vehicle) && !squad_now(entity); });
+    });
+    // Whether a person of the squad, or of the police's, stands within the distance in map units
+    // of the object in x and y, outside any vehicle: d01 passes the range it gives SetShootRange in
+    // units of 50 to IsSquadInRange as it is. Squad vehicles do not count, as gangsters attack
+    // persons (chosen without evidence, probe 49).
+    const auto squad_in_range = [this](HostCall& call, bool police) {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+        const double range = call.real(0);
+        if (!std::isfinite(range)) throw HostError("a range of " + number(range));
+        const Vec3 at = world.registry.get<Position>(entity).value;
+        for (const Entity other : world.spawned) {
+            if (other == entity || kind(other) != Kind::person || world.registry.all_of<Inside>(other) || !(police ? police_squad(other) : squad_now(other))) continue;
+            const Vec3 there = world.registry.get<Position>(other).value;
+            const double x = static_cast<double>(there[0]) - at[0];
+            const double y = static_cast<double>(there[1]) - at[1];
+            const double xx = x * x;
+            const double yy = y * y;
+            if (xx + yy <= range * range) return true;
+        }
+        return false;
+    };
+    add("bool GameObject::IsSquadInRange(float)", [squad_in_range](HostCall& call) -> Value { return squad_in_range(call, false); });
+    add("bool GameObject::IsPoliceSquadInRange(float)", [squad_in_range](HostCall& call) -> Value { return squad_in_range(call, true); });
+
+    // The behaviour a script set, else the one the map's gangster box gives
+    // (behaviour_of_map_index). The civilians' and the squad's boxes are not read, so a person
+    // with neither fails.
+    add("int Person::GetBehaviour()", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the person");
+        if (kind(entity) != Kind::person) throw HostError(label(world, entity) + " is not a person");
+        const Armed* armed = world.registry.try_get<Armed>(entity);
+        if (armed && armed->behaviour >= 0) return armed->behaviour;
+        if (armed && armed->map_behaviour) {
+            if (const std::optional<std::int32_t> behaviour = behaviour_of_map_index(*armed->map_behaviour)) return *behaviour;
+            throw HostError("the map's behaviour " + std::to_string(*armed->map_behaviour) + " of " + label(world, entity) + " is no item of the gangster box");
+        }
+        throw HostError("the behaviour of " + label(world, entity) + " is not known: no script set one and the map gives it no gangster box");
+    });
+
+    // The persons whose role, as GetRole answers it, is the ROLE_ value, in spawn order, inside
+    // vehicles or not, as PersonList of a name lists them (chosen without evidence, probe 53).
+    add("PersonList(int)", [this](HostCall& call) -> Value {
+        const std::int32_t role = call.integer(0);
+        if (role < 1 || role > 5) throw HostError("role " + std::to_string(role) + " is not a ROLE_* constant");
+        std::vector<Entity> found;
+        for (const Entity entity : world.spawned) {
+            const Traits* traits = world.registry.try_get<Traits>(entity);
+            if (traits && traits->role == role) found.push_back(entity);
+        }
+        return list_of(found);
+    });
 }
 
 Session::Session(std::vector<std::filesystem::path> roots, const content::E4mMap& map, std::string_view map_name, jobs::Scheduler* jobs)
@@ -5296,7 +5392,7 @@ std::string Session::capture() const {
         if (const auto* armed = registry.try_get<Armed>(entity)) {
             out += "  armed reaction " + bits(armed->reaction_range) + " range " + bits(armed->shoot_range) + " spread " + bits(armed->spread) + " power " + bits(armed->shoot_power) +
                    " frequency " + std::to_string(armed->shoot_frequency_ms) + " sight " + bits(armed->sight_angle) + " flee " + bits(armed->civils_flee_range) + " map behaviour " +
-                   std::to_string(armed->map_behaviour) + " behaviour " + std::to_string(armed->behaviour);
+                   (armed->map_behaviour ? std::to_string(*armed->map_behaviour) : "none") + " behaviour " + std::to_string(armed->behaviour);
             if (armed->never_resort) out += " never resorts";
             if (armed->shoot_at_psychologist) out += " shoots psychologists";
             if (armed->primary) out += " primary " + spawn_of(*armed->primary);

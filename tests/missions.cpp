@@ -293,25 +293,26 @@ TEST_CASE("Installed campaign missions run as far as the world answers their cal
         {"m02", "2", true, {}},
         {"m03", "3", true, {}},
         {"m04", "4", true, {}},
-        // A list asked whether it holds police.
-        {"m05", "5", true, "1.000 error mod:Scripts/Game/Mission/5.script:394:34: method 'GameObjectList::ContainsPoliceSquad()' is not registered"},
+        // Whether a person stands in a trigger.
+        {"m05", "5", true, "4.800 error mod:Scripts/Game/Mission/5.script:519:104: method 'Person::IsCollidingWithTrigger(char[9])' is not registered"},
         // Weather's fog colour by component.
         {"m06", "6", false, "0.000 error mod:Scripts/Game/Mission/6.script:474:23: 'Weather::SetFogColor' takes (float, float, float), not (int, int)"},
         // A tanker's explosion is no fire child here.
         {"m07", "7", false, "0.000 error mod:Scripts/Game/Mission/7.script:180:49: the fire object is null in 'FireObject::SetActive'"},
-        // A list asked whether it holds a squad.
-        {"m08", "8", true, "1.000 error mod:Scripts/Game/Mission/8.script:1014:29: method 'GameObjectList::ContainsSquad()' is not registered"},
+        // A path's start.
+        {"m08", "8", true, "25.000 error mod:Scripts/Game/Mission/8.script:1192:66: method 'Path::GetStartPosition()' is not registered"},
         {"m09", "9", true, {}},
-        // The gangsters' behaviour, objects' user data and actions, and whether a person is inside the map.
-        {"m10", "10", true, "4.000 error mod:Scripts/Game/Mission/10.script:992:104: method 'Person::GetBehaviour()' is not registered"},
+        // A null object's ID.
+        {"m10", "10", true, "8.350 error mod:Scripts/Game/Mission/10.script:727:46: the object is null in 'GameObject::GetID'"},
+        // Objects' user data and actions, and whether a person is inside the map.
         {"m11", "11", false, "0.000 error mod:Scripts/Game/Mission/11.script:390:35: method 'GameObject::SetUserData(int)' is not registered"},
         {"m12", "12", true, {}},
         {"m13", "13", true, {}},
         {"m14", "14", true, "0.050 error mod:Scripts/Game/Mission/14.script:482:32: method 'GameObject::HasAnyAction()' is not registered"},
         {"m15", "15", true, "1.000 error mod:Scripts/Game/Mission/15.script:571:51: method 'Person::IsInsideMap()' is not registered"},
         {"m16", "16", true, {}},
-        // A list of persons by role.
-        {"m17", "17", false, "0.000 error mod:Scripts/Game/Mission/17.script:328:29: 'PersonList' takes (const char*), not (int)"},
+        // The contamination kinds.
+        {"m17", "17", false, "0.000 error mod:Scripts/Game/Mission/17.script:334:54: 'CONTAMINATION_ATOMIC' is not declared or registered"},
         // An open house's doors.
         {"m18", "18", false, "0.000 error mod:Scripts/Game/Mission/18.script:449:51: method 'OpenHouse::GetEntranceDoorID()' is not registered"},
         // A person's gender, and an action that ignores energy.
