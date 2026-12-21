@@ -38,6 +38,7 @@ struct Voice {
     Bus bus = Bus::sound;
     std::int32_t number = 0;
     std::optional<game::Entity> owner;  // The object it follows, as GameObject::AttachSound sets.
+    bool siren = false;                 // Its owner's siren, which stops when its blue lights go off.
 
     Voice() = default;
     Voice(const Voice&) = delete;
@@ -436,6 +437,16 @@ struct Player::State {
         } else if (name == "scream") {
             if (const auto file = spoken(voiced(screams, "mod:Specs/audioscreams.xml", "reason"), call)) {
                 if (Voice* voice = play_sample(*file, 0, point_of(call, 3), false)) voice->owner = call.object;
+            }
+        } else if (name == "siren") {
+            // A loop at the vehicle, following it until its blue lights go off or it is deleted.
+            const bool on = flag_of(call, 1);
+            std::erase_if(samples, [&](const auto& voice) { return voice->siren && voice->owner == call.object; });
+            if (on) {
+                if (Voice* voice = play_sample(text_of(call, 0), 0, point_of(call, 2), true)) {
+                    voice->owner = call.object;
+                    voice->siren = true;
+                }
             }
         } else if (name == "briefing") {
             const std::int32_t mission = integer_of(call, 0);

@@ -489,6 +489,76 @@ object Siren : MissionScript
     CHECK(player.playing() == 0);
 }
 
+// Data's sirens, which no script names: the engine sounds one at a vehicle while its blue lights
+// are on, whether a script or the player's key switched them.
+TEST_CASE("A vehicle's siren loops at it from the tick its blue lights go on, follows it, stops when they go off and ends with the vehicle") {
+    const Root root("openem4-audio-siren");
+    prepare_sounds(root);
+    root.write("Audio/FX/sirens/Emsiren01.wav", wav(rate, rate / 10, 0.5f));
+    root.write("Scripts/Game/Mission/lights.script", bytes_of(R"(
+object Lights : MissionScript
+{
+	Lights() {}
+	void Start()
+	{
+		Mission::StartSingleTimer("On", 1.f);
+		Mission::StartSingleTimer("Away", 2.f);
+		Mission::StartSingleTimer("Back", 3.f);
+		Mission::StartSingleTimer("Gone", 6.f);
+	}
+	void OnTimer(const char *timer, float time)
+	{
+		GameObjectList list = Game::GetGameObjects("van");
+		GameObject *van = list.GetObject(0);
+		switch (timer)
+		{
+			case "On": { van->EnableBlueLights(true); } break;
+			case "Away": { van->SetPosition(Vector(500.f, 9000.f, -782.f)); } break;
+			case "Back": { van->SetPosition(Vector(500.f, 500.f, -782.f)); } break;
+			case "Gone": { Game::RemoveGameObject(van); } break;
+		}
+	}
+	void Update() {}
+};
+)"));
+    game::Session session({root.path}, street({{8, "van"}}), "none");
+    session.load_mission("mod:Scripts/Game/Mission/lights.script");
+    const game::Entity van = session.find_object("van");
+    // The player's key, off at 4 s and on again at 5 s.
+    session.toggle_blue_lights("van", 4000);
+    session.toggle_blue_lights("van", 5000);
+    audio::Player player({root.path});
+    player.set_listener({500, 500, -782}, {0, 1, 0});
+    const std::vector<float> levels = play(session, player, 140);
+    INFO("diagnostics: " << Catch::Detail::stringify(player.diagnostics()));
+    CHECK_FALSE(session.failed());
+    CHECK(player.diagnostics().empty());
+
+    std::vector<std::string> calls;
+    for (const game::Presented& call : session.presented()) {
+        std::string line = std::to_string(call.ms) + " " + call.call;
+        if (call.call == "siren") line += std::get<bool>(call.arguments.at(1)) ? " on" : " off";
+        if (call.object) line += call.object == van ? " at the van" : " at another";
+        calls.push_back(line);
+    }
+    CHECK(calls == std::vector<std::string>{"1000 siren on at the van", "4000 siren off at the van", "5000 siren on at the van"});
+    std::vector<std::string> sounds;
+    for (const audio::Started& started : player.started()) sounds.push_back(std::to_string(started.frame * 1000 / rate) + " " + started.file);
+    CHECK(sounds == std::vector<std::string>{"1000 mod:Audio/FX/sirens/Emsiren01.wav", "5000 mod:Audio/FX/sirens/Emsiren01.wav"});
+
+    // Heard from 1 s; silent while the van is 8,500 units off, and heard again when it is back;
+    // silent from 4 s to 5 s, its lights off; gone with the van at 6 s.
+    CHECK(levels[19] == 0);
+    CHECK(levels[20] > 0.3f);
+    CHECK(levels[39] > 0.3f);
+    CHECK(std::ranges::all_of(levels.begin() + 41, levels.begin() + 60, [](float level) { return level == 0; }));
+    CHECK(std::ranges::all_of(levels.begin() + 61, levels.begin() + 80, [](float level) { return level > 0.3f; }));
+    CHECK(std::ranges::all_of(levels.begin() + 80, levels.begin() + 100, [](float level) { return level == 0; }));
+    CHECK(std::ranges::all_of(levels.begin() + 100, levels.begin() + 120, [](float level) { return level > 0.3f; }));
+    CHECK(std::ranges::all_of(levels.begin() + 121, levels.end(), [](float level) { return level == 0; }));
+    CHECK(player.playing() == 0);
+}
+
 TEST_CASE("Pausing the session pauses its sound where it was, music and samples alike, and resuming plays on") {
     const Root root("openem4-audio-pause");
     prepare_sounds(root);

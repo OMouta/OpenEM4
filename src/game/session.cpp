@@ -420,6 +420,7 @@ struct Session::State {
     std::vector<Presented> presented;
     std::int32_t sounds = 0;  // Sounds numbered by presentation calls that return int.
     std::vector<std::uint8_t> heard;  // By spawn number, the Harm a person was last seen in (listen).
+    std::vector<std::uint8_t> sirens;  // By spawn number, whether a vehicle's siren was last heard on (listen).
     bool failed = false;
     // What a prototype file gives the objects made from it, read once.
     struct Prototype {
@@ -962,12 +963,30 @@ struct Session::State {
         const Prototype& read = prototype_of(prototype);
         presented.push_back(Presented{.ms = world.now_ms, .call = "acknowledge", .arguments = {std::string(command), read.gender, read.voice}, .object = unit});
     }
+    // A vehicle sounds its siren while its blue lights are on: the executable holds
+    // "mod:Audio/FX/sirens/Emsiren01.wav" to 05 among its vehicle code beside EnableBlueLights,
+    // and LA Mod, which plays its own sirens, replaces 01 to 04 with silent files. Which of the
+    // five a vehicle sounds no file says; every vehicle sounds the first (chosen without evidence,
+    // probe 51). It is looked for at the end of each tick, with the screams.
+    static constexpr std::string_view siren_file = "mod:Audio/FX/sirens/Emsiren01.wav";
     // A person screams once for each of these it comes to be, by the reasons of
     // Specs/audioscreams.xml, looked for at the end of each tick. The world has
     // no event for the others: contamination, shot, collapse, push and zombie.
     enum Harm : std::uint8_t { harm_injured = 1, harm_dead = 2, harm_treated = 4, harm_carried = 8, harm_fleeing = 16 };
     void listen(bool loud = true) {
         for (const Entity entity : world.spawned) {
+            if (alive(world, entity) && kind(entity) == Kind::vehicle) {
+                const std::uint64_t spawn = world.registry.get<Identity>(entity).spawn;
+                if (spawn >= sirens.size()) sirens.resize(spawn + 1);
+                const bool on = lights_on(world, entity, true);
+                if (on == static_cast<bool>(sirens[spawn])) continue;
+                sirens[spawn] = on;
+                if (loud) {
+                    presented.push_back(Presented{.ms = world.now_ms, .call = "siren", .arguments = {std::string(siren_file), on, world.registry.get<Position>(entity).value},
+                                                  .object = entity});
+                }
+                continue;
+            }
             if (!alive(world, entity) || kind(entity) != Kind::person) continue;
             const auto* traits = world.registry.try_get<Traits>(entity);
             if (!traits) continue;
@@ -2406,6 +2425,7 @@ void Session::State::unload_world() {
     std::vector<Presented>().swap(presented);
     sounds = 0;
     std::vector<std::uint8_t>().swap(heard);
+    std::vector<std::uint8_t>().swap(sirens);
     base.clear();
     freeplay = true;
     mission_index = 0;
