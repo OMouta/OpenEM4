@@ -1570,6 +1570,7 @@ int play(const PlayOptions& options) {
             }
         }
         std::printf("replay:%s\n", state->replay.c_str());
+        std::fflush(stdout);  // Before the next mission's loading logs.
         failed = failed || session.failed();
     };
     // On into the campaign mission the player continued to: its world loaded into the session as
