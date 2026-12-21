@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <optional>
@@ -301,4 +302,12 @@ std::optional<std::string> world_refusal(const World& world);
 // name the save.
 std::string seal(std::string_view payload);
 std::string_view unseal(std::string_view bytes, std::string_view name);
+
+// Writes a save to file through a new file beside it, read back and compared before it takes
+// file's place, so that a write that fails or stops part way leaves what file held. Refuses bytes
+// that are not a whole save, so that a damaged one never replaces a good one. Throws
+// content::Error naming the file.
+void write_save(const std::filesystem::path& file, std::string_view bytes);
+// A save file's bytes, its header and digest checked. Throws content::Error naming the file.
+std::string read_save(const std::filesystem::path& file);
 }

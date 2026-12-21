@@ -251,6 +251,47 @@ TEST_CASE("A save names the map it was made on, its version and its digest") {
     CHECK_THROWS_AS(game::Session::check_save(longer, "a"), content::Error);
 }
 
+TEST_CASE("A save is written through a new file, so that a write that fails or stops part way leaves the save that was there") {
+    const Root root("openem4-save-files");
+    game::Session session({root.path}, lot(), "lot");
+    set_off(session);
+    const std::string first = session.save();
+    session.run_until(2000);
+    const std::string second = session.save();
+    REQUIRE(first != second);
+    const std::filesystem::path saves = root.path / "user" / "saves";
+    const std::filesystem::path file = saves / "slot", temporary = saves / "slot.new";
+    game::write_save(file, first);
+    CHECK(game::read_save(file) == first);
+    CHECK_FALSE(std::filesystem::exists(temporary));
+
+    // A write stopped before the new file took the old one's place, as by a crash, leaves half a
+    // new file and the old save as it was; the next write goes ahead.
+    std::ofstream(temporary, std::ios::binary).write(second.data(), static_cast<std::streamsize>(second.size() / 2));
+    CHECK(game::read_save(file) == first);
+    game::write_save(file, second);
+    CHECK(game::read_save(file) == second);
+    CHECK_FALSE(std::filesystem::exists(temporary));
+
+    // A write that fails leaves the old save: here the new file cannot be made, as a folder has its
+    // name.
+    std::filesystem::create_directory(temporary);
+    std::filesystem::create_directory(temporary / "taken");
+    CHECK_THROWS_AS(game::write_save(file, first), content::Error);
+    CHECK(game::read_save(file) == second);
+    std::filesystem::remove_all(temporary);
+
+    // A damaged save never replaces a good one, and a damaged file is diagnosed when read.
+    std::string damaged = first;
+    damaged[damaged.size() / 2] ^= 1;
+    const std::string named = file.string();
+    CHECK_THROWS_WITH(game::write_save(file, damaged), "save " + named + ": its bytes do not match its digest: it is damaged");
+    CHECK(game::read_save(file) == second);
+    std::ofstream(file, std::ios::binary | std::ios::trunc).write(damaged.data(), static_cast<std::streamsize>(damaged.size()));
+    CHECK_THROWS_WITH(game::read_save(file), "save " + named + ": its bytes do not match its digest: it is damaged");
+    CHECK_THROWS_AS(game::read_save(saves / "missing"), content::Error);
+}
+
 TEST_CASE("A save refuses while a callback's changes are recorded and for a component it does not hold") {
     const Root root("openem4-save-refusals");
     game::Session session({root.path}, lot(), "lot");

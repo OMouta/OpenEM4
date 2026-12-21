@@ -1,8 +1,10 @@
 #include "game/save.hpp"
+#include "content/files.hpp"
 #include "game/session.hpp"
 #include <entt/entity/snapshot.hpp>
 #include <algorithm>
 #include <cstring>
+#include <fstream>
 #include <limits>
 #include <stdexcept>
 
@@ -682,5 +684,51 @@ std::string_view unseal(std::string_view bytes, std::string_view name) {
     if (size != payload.size()) throw fail("its header gives " + std::to_string(size) + " bytes after it and " + std::to_string(payload.size()) + " follow");
     if (sum != digest(payload)) throw fail("its bytes do not match its digest: it is damaged");
     return payload;
+}
+
+namespace {
+std::string text(const std::filesystem::path& path) {
+    const std::u8string name = path.u8string();
+    return {reinterpret_cast<const char*>(name.data()), name.size()};
+}
+
+std::string file_bytes(const std::filesystem::path& file) {
+    const std::vector<std::byte> bytes = content::read_file(file);
+    return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
+}
+}
+
+void write_save(const std::filesystem::path& file, std::string_view bytes) {
+    unseal(bytes, text(file));
+    std::error_code error;
+    std::filesystem::create_directories(file.parent_path(), error);
+    if (error) throw content::Error("Cannot create " + text(file.parent_path()) + ": " + error.message());
+    std::filesystem::path temporary = file;
+    temporary += ".new";
+    const auto fail = [&](const std::string& what) {
+        std::filesystem::remove(temporary, error);
+        return content::Error(what);
+    };
+    {
+        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+        out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        out.close();
+        if (!out) throw fail("Cannot write " + text(temporary));
+    }
+    std::string written;
+    try {
+        written = file_bytes(temporary);
+    } catch (const content::Error& unread) {
+        throw fail(unread.what());
+    }
+    if (written != bytes) throw fail(text(temporary) + " does not read back as written");
+    std::filesystem::rename(temporary, file, error);
+    if (error) throw fail("Cannot replace " + text(file) + ": " + error.message());
+}
+
+std::string read_save(const std::filesystem::path& file) {
+    std::string bytes = file_bytes(file);
+    unseal(bytes, text(file));
+    return bytes;
 }
 }
