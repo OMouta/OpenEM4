@@ -231,6 +231,7 @@ struct Play {
     std::optional<std::string> hud_down;
     std::size_t browser_first = 0;  // The first unit the vehicle browser shows.
     std::vector<std::string> more_commands;  // The selected object's commands past the navigator's slots.
+    bool objectives_open = false;            // The objectives window.
     std::vector<content::UiPlaced> tooltips;  // The HUD's elements that have a tooltip, as last drawn.
     // The last hint, by name, and when it came; the trace lines looked at for hints.
     std::string hint;
@@ -654,6 +655,8 @@ struct Play {
             browser_first -= std::min<std::size_t>(browser_first, 1);
         } else if (key == "browser down") {
             ++browser_first;
+        } else if (key == "objectives") {
+            objectives_open = !objectives_open;
         }
     }
 
@@ -682,10 +685,10 @@ struct Play {
 
     // A key pressed: the action keys.xml binds to it. Built: SwitchPause and SpeedOne to
     // SpeedThree, as the navigator's pause and speed buttons; SendHome, which sends the selection
-    // home; JumpToSquad and JumpToIdleSquad; Entry, the jump to the entry point. Left out:
-    // CenterCamZ, ToggleRotate, the groups, OnKey7 to OnKey0, OnVoice, SwitchObjectives, the
-    // departments, ToggleBL, Kill, Burn, SaveGame, LoadGame and Chat. Up, Down, Left, Right, the
-    // tilts and the zooms act while held.
+    // home; JumpToSquad and JumpToIdleSquad; Entry, the jump to the entry point; SwitchObjectives,
+    // which opens and closes the objectives window. Left out: CenterCamZ, ToggleRotate, the groups,
+    // OnKey7 to OnKey0, OnVoice, the departments, ToggleBL, Kill, Burn, SaveGame, LoadGame and
+    // Chat. Up, Down, Left, Right, the tilts and the zooms act while held.
     void key_pressed(SDL_Scancode code) {
         const auto found = key_actions.find(code);
         if (found == key_actions.end()) return;
@@ -701,6 +704,8 @@ struct Play {
             jump_to_squad(action == "JumpToIdleSquad");
         } else if (action == "Entry") {
             order("--entry", [&](std::int64_t due) { session.jump_to_entry(due); });
+        } else if (action == "SwitchObjectives") {
+            press_button("objectives");
         }
     }
 
@@ -969,20 +974,52 @@ struct Play {
         }
     }
 
-    // The mission's objectives by their game strings, in the font ingame_defs.xml's defFont names
-    // with its spacing, open ones white and accomplished ones green, the colours basewindow.xml
-    // defines for them; right of the vehicle browser, as the objectives window is not built.
-    void objectives(ImDrawList& list) {
-        const UiPainter::Font* font = painter.font("base:Fonts/arial_8_bold");
-        if (!font) return;
-        float y = 56;
-        for (const game::Objective& objective : world().level.objectives) {
-            const std::string* text = session.strings().find(objective.name);
-            for (const std::string& line : UiPainter::lines(*font, text ? *text : objective.name, -6, 400)) {
-                UiPainter::draw_text(list, *font, line, {175, y}, objective.accomplished ? IM_COL32(0x50, 0xFF, 0x50, 0xFF) : IM_COL32_WHITE, -6);
-                y += font->height;
+    // The objectives window, BaseWindow/basewindow.xml, at the top of the window at its own x.
+    // Tab, keys.xml's SwitchObjectives, and its open or close button open and close it; it starts
+    // closed, raised so that its open button shows (chosen without evidence, probe 52). Of its
+    // pages only the objectives are built: each objective's game string in the colour the dialog
+    // defines as defObjectiveColorMission, and its state, ID_RUNNING or ID_SOLVED, in
+    // defRunningColorNormal or defSolvedColorNormal, defines the executable names. Left out, as no
+    // file gives their content: the page tabs, which carry no text and no page, the briefing text,
+    // the quests, tips, scores, map and message ticker, and an objective's points and buttons.
+    // Scripts are not told it is open: IsObjectivesWindowOpen stays false.
+    void objectives_window(ImDrawList& list) {
+        constexpr std::string_view name = "base:UI/Game/BaseWindow/basewindow.xml";
+        const content::UiElement* dialog = painter.dialog(name);
+        const content::UiDefines* defines = painter.defines(name);
+        if (!dialog || !defines) return;
+        const std::vector<content::UiPlaced> placed = content::place(*dialog, 0, objectives_top(*dialog, objectives_open));
+        std::vector<HudButton> added = objectives_buttons(placed, objectives_open);
+        if (objectives_open) hud_areas.push_back(placed.front());
+        else if (!added.empty()) hud_areas.push_back(added.front().placed);
+        const auto colour = [&](std::string_view define) -> std::string {
+            const auto found = defines->find(define);
+            if (found == defines->end()) return "ffffff";
+            for (const auto& [attribute, value] : found->second) {
+                if (attribute == "color") return value;
+            }
+            return "ffffff";
+        };
+        const std::vector<game::Objective>& shown = world().level.objectives;
+        for (const content::UiPlaced& entry : placed) {
+            const std::string* own = entry.element->attribute("id");
+            const std::string id = own ? *own : std::string();
+            if (id == "background") {
+                draw(list, entry);
+            } else if (id == (objectives_open ? "btnClose" : "btnOpen")) {
+                draw(list, entry, state_of("objectives", false));
+            } else if (id.starts_with("ob_text") || id.starts_with("ob_status")) {
+                const std::size_t row = static_cast<std::size_t>(std::atoi(id.c_str() + (id[3] == 't' ? 7 : 9)));
+                if (row >= shown.size()) continue;
+                const game::Objective& objective = shown[row];
+                const std::string* found = session.strings().find(id[3] == 't' ? objective.name : objective.accomplished ? "ID_SOLVED" : "ID_RUNNING");
+                content::UiElement style = *entry.element;
+                style.attributes.insert(style.attributes.begin(),
+                                        {"color", colour(id[3] == 't' ? "defObjectiveColorMission" : objective.accomplished ? "defSolvedColorNormal" : "defRunningColorNormal")});
+                painter.draw_text_in(list, style, entry, found ? *found : objective.name);
             }
         }
+        add_buttons(std::move(added));
     }
 
     // How the mission ended, in MissionSucceeded.xml or MissionFailed.xml at the window's centre:
@@ -1071,7 +1108,7 @@ struct Play {
         vehicle_browser(list);
         navigator(list);
         help_text(list);
-        objectives(list);
+        objectives_window(list);
         if (session.outcome() != game::Outcome::running) outcome(list);
         tooltip(list);
     }
@@ -1211,7 +1248,7 @@ std::optional<float> number_in(const std::string& word) {
 //   <seconds> up <name>               releases a key
 //   <seconds> drag <x> <y> <x> <y>    left drag from one ground point to another
 //   <seconds> button <key>            left click on a HUD button: pause, speed <n>, command <name>,
-//                                     unit <ID>, browser up or browser down
+//                                     unit <ID>, browser up, browser down or objectives
 //   <seconds> look <x> <y>            centres the camera on the ground at (x, y)
 //   <seconds> capture <file.png>      writes the frame to a PNG
 // Lines starting with # are comments.

@@ -30,6 +30,13 @@ std::size_t browser_rows(const content::UiPlaced& list);
 // prev and next.
 std::vector<HudButton> browser_buttons(std::span<const content::UiPlaced> browser, std::span<const std::string> units, std::size_t first);
 
+// Where the objectives window, BaseWindow/basewindow.xml, has its top: at the window's top while
+// open; closed, as far above it as its btnOpen lies below the dialog's top, so that only the row
+// of that button shows (chosen without evidence, probe 52).
+float objectives_top(const content::UiElement& window, bool open);
+// The objectives window's btnClose while it is open, else its btnOpen, under the key "objectives".
+std::vector<HudButton> objectives_buttons(std::span<const content::UiPlaced> window, bool open);
+
 // The button a point falls on, of those given; the last given first, as the last is drawn on top.
 const HudButton* button_at(std::span<const HudButton> buttons, float x, float y);
 // The game string a tooltip at a point shows: the tooltip attribute of the last of the elements

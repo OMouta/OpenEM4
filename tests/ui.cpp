@@ -347,6 +347,32 @@ TEST_CASE("A tooltip names the game string of the HUD element under the point") 
     REQUIRE(tooltip_at(placed, 164 + 33 + 21, 48 + 1) == nullptr);
 }
 
+TEST_CASE("The objectives window opens down from above the view") {
+    // Written for this test, as basewindow.xml lays these out.
+    const content::UiElement window = content::resolve(
+        content::read_ui(utf16(u"<dialog x=\"164\" width=\"610\" height=\"512\">"
+                               u"<button id=\"btnOpen\" x=\"255\" y=\"499\" width=\"95\" height=\"13\"><normal image=\"a.dds\"/></button>"
+                               u"<button id=\"btnClose\" x=\"255\" y=\"499\" width=\"95\" height=\"13\"><normal image=\"b.dds\"/></button>"
+                               u"<box id=\"boxObjectives\" x=\"33\" y=\"48\" width=\"542\" height=\"386\"><statictext id=\"ob_text0\" x=\"20\" width=\"330\" height=\"20\"/></box>"
+                               u"</dialog>"))
+            .root,
+        {});
+    // Closed, it is raised until only its open button's row shows at the top.
+    REQUIRE(objectives_top(window, true) == 0);
+    REQUIRE(objectives_top(window, false) == -499);
+    const std::vector<content::UiPlaced> closed = content::place(window, 0, objectives_top(window, false));
+    const std::vector<HudButton> open_button = objectives_buttons(closed, false);
+    REQUIRE(open_button.size() == 1);
+    REQUIRE(*open_button[0].placed.element->attribute("id") == "btnOpen");
+    REQUIRE(button_at(open_button, 164 + 255 + 1, 1)->key == "objectives");
+    REQUIRE(button_at(open_button, 164 + 255 + 1, 14) == nullptr);
+    const std::vector<content::UiPlaced> open = content::place(window, 0, objectives_top(window, true));
+    const std::vector<HudButton> close_button = objectives_buttons(open, true);
+    REQUIRE(*close_button[0].placed.element->attribute("id") == "btnClose");
+    REQUIRE(button_at(close_button, 164 + 255 + 1, 499 + 1)->key == "objectives");
+    REQUIRE(content::find(open, "ob_text0")->x == 164 + 33 + 20);
+}
+
 // Every file under Data/UI/Game, read with the stylesheets it names by base:. The loading screens
 // and IngamePage.xml are pages, another format, and two multiplayer dialogs call defines no file has.
 TEST_CASE("The installed game UI files read and resolve") {

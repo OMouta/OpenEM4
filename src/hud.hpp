@@ -41,6 +41,9 @@ public:
     // A dialog under UI, as "base:UI/Game/Navigator/navigator.xml", resolved with the defines of the
     // stylesheets it names, in order, and its own over theirs; null as for image.
     const content::UiElement* dialog(std::string_view logical);
+    // The defines a dialog resolved with, its own over its stylesheets', for those the executable
+    // names rather than the elements, such as the objectives window's colours; null as for dialog.
+    const content::UiDefines* defines(std::string_view logical);
     // Where the vehicle unit with this ID keeps its browser images, as
     // "mod:Units/Vehicles/Fire Department/010RW/", from the unit files of the roots; empty if
     // none has the ID.
@@ -77,6 +80,7 @@ private:
     std::map<std::string, Font> fonts_;
     std::map<std::string, bool> font_failed_;
     std::map<std::string, std::optional<content::UiElement>> dialogs_;  // By lower-case name; empty for one that failed.
+    std::map<std::string, content::UiDefines> dialog_defines_;          // Of those read, by lower-case name.
     std::map<std::string, std::string> unit_folders_;
     bool units_read_ = false;
 };

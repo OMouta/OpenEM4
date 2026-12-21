@@ -249,11 +249,17 @@ const content::UiElement* UiPainter::dialog(std::string_view logical) {
         for (const auto& [id, attributes] : file.defines) defines.insert_or_assign(id, attributes);
         kept = content::resolve(file.root, defines);
         content::place(*kept, 0, 0);  // Its numbers read, so drawing it cannot throw.
+        dialog_defines_[key] = std::move(defines);
     } catch (const content::Error& error) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Dialog not drawn: %s", error.what());
         kept.reset();
     }
     return kept ? &*kept : nullptr;
+}
+
+const content::UiDefines* UiPainter::defines(std::string_view logical) {
+    if (!dialog(logical)) return nullptr;
+    return &dialog_defines_.at(lower(logical));
 }
 
 std::string UiPainter::unit_folder(std::string_view id) {

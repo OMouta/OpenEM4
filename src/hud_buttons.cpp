@@ -41,6 +41,19 @@ std::vector<HudButton> browser_buttons(std::span<const content::UiPlaced> browse
     return out;
 }
 
+float objectives_top(const content::UiElement& window, bool open) {
+    if (open) return 0;
+    const std::vector<content::UiPlaced> placed = content::place(window, 0, 0);
+    const content::UiPlaced* button = content::find(placed, "btnOpen");
+    return button ? -button->y : 0;
+}
+
+std::vector<HudButton> objectives_buttons(std::span<const content::UiPlaced> window, bool open) {
+    std::vector<HudButton> out;
+    if (const content::UiPlaced* button = content::find(window, open ? "btnClose" : "btnOpen")) out.push_back({"objectives", *button});
+    return out;
+}
+
 const std::string* tooltip_at(std::span<const content::UiPlaced> drawn, float x, float y) {
     for (auto entry = drawn.rbegin(); entry != drawn.rend(); ++entry) {
         const std::string* tooltip = entry->element->attribute("tooltip");
