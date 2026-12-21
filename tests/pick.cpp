@@ -46,6 +46,30 @@ TEST_CASE("A point of the picture and the ray through it agree with the projecti
     REQUIRE_FALSE(scene::pixel_of(camera, width, height, along(middle, -10)));
 }
 
+TEST_CASE("A point of the window picks what the scene draws there at any size and pixel density") {
+    // The mouse and picking count in window units; the scene draws at the frame's pixels, which
+    // are density times as many, as on a display of high pixel density.
+    const scene::OrbitCamera camera{.target = {-700, 1100, -782}, .distance = 3000, .yaw_degrees = 35, .pitch_degrees = 55};
+    struct Window {
+        float width, height, density;
+    };
+    for (const Window window : {Window{1280, 800, 1}, Window{800, 600, 1}, Window{1024, 768, 2}, Window{1600, 900, 1.25f}}) {
+        const float pixels_wide = window.width * window.density, pixels_high = window.height * window.density;
+        // As ModelView::draw builds it at the frame's pixels.
+        const scene::Mat4 clip_from_world = scene::perspective(scene::OrbitCamera::vertical_fov_degrees * std::numbers::pi_v<float> / 180, pixels_wide / pixels_high, 60, 100000) *
+                                            scene::look_at(camera.eye(), camera.target, {0, 0, 1});
+        const std::array<float, 2> points[]{{window.width / 2, window.height / 2}, {10, 10}, {window.width - 1, window.height - 1}, {window.width * 0.3f, window.height * 0.8f}};
+        for (const auto& [x, y] : points) {
+            const scene::Vec3 point = along(pixel_ray(camera, window.width, window.height, x, y), 2500);
+            const scene::Mat4& m = clip_from_world;
+            float clip[4];
+            for (int row = 0; row < 4; ++row) clip[row] = m.at(row, 0) * point[0] + m.at(row, 1) * point[1] + m.at(row, 2) * point[2] + m.at(row, 3);
+            REQUIRE((clip[0] / clip[3] + 1) / 2 * pixels_wide == Approx(x * window.density).margin(0.05));
+            REQUIRE((1 - clip[1] / clip[3]) / 2 * pixels_high == Approx(y * window.density).margin(0.05));
+        }
+    }
+}
+
 TEST_CASE("A ray picks the smallest box it enters") {
     // A yard: a crane's boom whose box spans it, a vehicle under the boom, a person at the
     // vehicle's end partly inside its box, and a part without a mesh, whose box is empty.

@@ -200,9 +200,12 @@ struct Play {
     std::vector<std::optional<Pose>> before, after;
     std::uint64_t frame_number = 0;
 
-    // The view and input, in window units.
+    // The view and input, in window units. The HUD lays out in them too, a unit of a dialog a
+    // window unit: with several pixels a unit it draws larger in pixels, and the display scale
+    // Windows gives apart from the pixel density is not applied (chosen without evidence, probe 52).
     scene::OrbitCamera camera;
     float width = 1, height = 1;
+    float density = 1;  // Pixels a window unit, without a window as the script sets it.
     // The session's camera as the view last showed it, and the player's view as last sent to the
     // session or taken from it, with the tick boundary it was sent for.
     game::View seen;
@@ -1319,6 +1322,10 @@ std::optional<float> number_in(const std::string& word) {
 //                                     in the next mission
 //   <seconds> look <x> <y>            centres the camera on the ground at (x, y)
 //   <seconds> capture <file.png>      writes the frame to a PNG
+//   <seconds> size <width> <height> [<density>]
+//                                     resizes the window to that many window units, with that
+//                                     many pixels a unit, as a resize, a switch to fullscreen or a
+//                                     move to a display of other pixel density does
 // Lines starting with # are comments.
 struct Script {
     Play& play;
@@ -1327,6 +1334,7 @@ struct Script {
     std::deque<SDL_Event> input;
     int settle = 0;
     std::string capture;  // A PNG the frame is written to.
+    std::optional<std::array<float, 3>> size;  // A window size and density to change to.
 
     std::string where(const Line& line) const { return options_file() + ":" + std::to_string(line.number) + ": "; }
     const std::string& options_file() const { return play.options.script; }
@@ -1434,6 +1442,13 @@ struct Script {
             centre(ground(at[0], at[1]));
         } else if (action == "capture" && words.size() == 2) {
             capture = words[1];
+        } else if (action == "size" && (words.size() == 3 || words.size() == 4)) {
+            const std::vector<float> at = coordinates(1, words.size() - 1);
+            const float density = words.size() == 4 ? at[2] : play.density;
+            if (!(at[0] >= 16 && at[0] <= 8192 && at[1] >= 16 && at[1] <= 8192 && density >= 0.5f && density <= 4)) {
+                throw std::runtime_error(where(line) + "size takes 16 to 8192 units a side and 0.5 to 4 pixels a unit");
+            }
+            size = std::array<float, 3>{std::round(at[0]), std::round(at[1]), density};
         } else {
             throw std::runtime_error(where(line) + "unknown action '" + action + "'");
         }
@@ -1458,17 +1473,27 @@ std::vector<Line> play_script(Play& play, std::vector<Line> lines) {
     const PlayOptions& options = play.options;
     Script script{.play = play, .lines = std::move(lines), .next = 0, .input = {}, .settle = 0, .capture = {}};
     Gpu& gpu = play.gpu;
-    play.width = static_cast<float>(options.width);
-    play.height = static_cast<float>(options.height);
-    SDL_GPUTextureCreateInfo info{};
-    info.type = SDL_GPU_TEXTURETYPE_2D;
-    info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
-    info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
-    info.width = options.width;
-    info.height = options.height;
-    info.layer_count_or_depth = info.num_levels = 1;
-    SDL_GPUTexture* target = SDL_CreateGPUTexture(gpu.device, &info);
-    require(target, "Create frame target");
+    // The window pretended: input, picking and the HUD count in its units, and its frames have
+    // density times as many pixels.
+    SDL_GPUTexture* target = nullptr;
+    Uint32 pixels_wide = 0, pixels_high = 0;
+    const auto size_window = [&](float wide, float high, float density) {
+        play.width = wide;
+        play.height = high;
+        play.density = density;
+        play.overlay.set_density(density);
+        if (target) SDL_ReleaseGPUTexture(gpu.device, target);
+        SDL_GPUTextureCreateInfo info{};
+        info.type = SDL_GPU_TEXTURETYPE_2D;
+        info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+        info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+        info.width = pixels_wide = static_cast<Uint32>(std::lround(wide * density));
+        info.height = pixels_high = static_cast<Uint32>(std::lround(high * density));
+        info.layer_count_or_depth = info.num_levels = 1;
+        target = SDL_CreateGPUTexture(gpu.device, &info);
+        require(target, "Create frame target");
+    };
+    size_window(static_cast<float>(options.width), static_cast<float>(options.height), options.density);
     const std::chrono::nanoseconds interval(std::llround(1e9 / options.frames));
     const std::int64_t end = std::llround(options.seconds * 1000);
     std::size_t frames = 0;
@@ -1482,6 +1507,10 @@ std::vector<Line> play_script(Play& play, std::vector<Line> lines) {
             const bool still = play.session.paused() || play.session.outcome() != game::Outcome::running ||
                                play.session.owed() >= std::chrono::milliseconds(world.step_ms);
             if (!script.busy() && script.due() && still && !play.busy_loading()) script.start();
+            if (script.size) {
+                size_window((*script.size)[0], (*script.size)[1], (*script.size)[2]);
+                script.size.reset();
+            }
             if (!script.input.empty()) {
                 play.handle(script.input.front());
                 script.input.pop_front();
@@ -1506,13 +1535,13 @@ std::vector<Line> play_script(Play& play, std::vector<Line> lines) {
         }
         if (!script.capture.empty()) {
             gpu.submit_frame(commands);
-            save_png(gpu, options.width, options.height, script.capture, [&](SDL_GPUCommandBuffer* capture, SDL_GPUTexture* color) {
-                play.record(capture, color, options.width, options.height);
+            save_png(gpu, pixels_wide, pixels_high, script.capture, [&](SDL_GPUCommandBuffer* capture, SDL_GPUTexture* color) {
+                play.record(capture, color, pixels_wide, pixels_high);
             });
             script.capture.clear();
             continue;
         }
-        play.record(commands, target, options.width, options.height);
+        play.record(commands, target, pixels_wide, pixels_high);
         gpu.submit_frame(commands);
     }
     SDL_WaitForGPUIdle(gpu.device);
@@ -1577,6 +1606,10 @@ int play(const PlayOptions& options) {
     // --run --campaign loads it, and its map drawn anew.
     const auto go_on = [&] {
         const content::CampaignMission next = *state->next_up;
+        // The window keeps its size.
+        current.width = static_cast<std::uint32_t>(state->width);
+        current.height = static_cast<std::uint32_t>(state->height);
+        current.density = state->density;
         report();
         SDL_WaitForGPUIdle(gpu.device);
         state.reset();

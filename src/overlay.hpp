@@ -18,8 +18,9 @@ struct LoadFigures {
 };
 
 // A Dear ImGui panel over the viewer's frames, with frame times, the load's figures and what the
-// last frame drew. F1 shows or hides it. Without a window, as for a capture, it draws at the
-// target's size, and takes only the mouse events passed to take, as a scripted run gives them.
+// last frame drew. F1 shows or hides it. Without a window, as for a capture, it draws over the
+// whole target, a unit a pixel unless set_density says otherwise, and takes only the mouse events
+// passed to take, as a scripted run gives them.
 class Overlay {
 public:
     Overlay(const Gpu& gpu, SDL_GPUTextureFormat color_format, SDL_Window* window);
@@ -34,6 +35,9 @@ public:
     bool wants_keyboard() const;
     bool visible() const { return visible_; }
     void set_visible(bool visible) { visible_ = visible; }
+    // Without a window: the pixels a window unit has, as on a display of high pixel density. The
+    // overlay and its input then count in units and it draws at the target's pixels.
+    void set_density(float density) { density_ = density; }
     // Builds the overlay and draws it over color, after the scene's render pass. panel, if given,
     // adds windows of the caller's own; drawn with one, the overlay takes input while F1 hides its
     // figures, and must then be drawn every frame.
@@ -45,6 +49,7 @@ private:
     SDL_Window* window_;
     bool visible_ = true;
     bool panel_ = false;  // A panel has been drawn.
+    float density_ = 1;
     // Intervals between frames and the scene's CPU time, gathered a second at a time.
     Uint64 last_frame_ = 0, span_start_ = 0, span_slowest_ = 0;
     std::size_t span_frames_ = 0;

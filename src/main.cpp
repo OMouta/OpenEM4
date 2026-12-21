@@ -112,7 +112,8 @@ constexpr const char* usage =
     "      --digest prints the state capture's digest last.\n"
     "  openem4 --play <map> --root <dir> [--root <dir>...] [--mission <logical>] [--speed <n>] [--workers <n>]\n"
     "          [--yaw <degrees>] [--pitch <degrees>] [--target <x> <y> <z>] [--distance <units>] [--no-vsync]\n"
-    "          [--script <file> --for <seconds> [--frames <per second>] [--size <width> <height>] [--digest]]\n"
+    "          [--script <file> --for <seconds> [--frames <per second>] [--size <width> <height>] [--density <n>]\n"
+    "          [--digest]]\n"
     "      Play a map such as mod:Maps/m01.e4m in a window, with every command script and the\n"
     "      mission, if given, loaded as --run loads them. Time runs at game speed --speed, 1 by\n"
     "      default, from the first frame after the map has loaded. Left click selects a person or\n"
@@ -130,9 +131,9 @@ constexpr const char* usage =
     "      give it.\n"
     "      --script plays without a window, giving the input the file lists at its simulated times\n"
     "      (src/play.cpp describes its lines) while drawing --frames frames a second of pretended\n"
-    "      real time, 60 by default, at --size, 1280 by 800, until --for seconds or the mission's\n"
-    "      end. Then print what --run prints but the costs, the orders, and with --digest the\n"
-    "      state capture's digest.";
+    "      real time, 60 by default, at --size, 1280 by 800 window units, with --density pixels a\n"
+    "      unit, 1 by default, until --for seconds or the mission's end. Then print what --run\n"
+    "      prints but the costs, the orders, and with --digest the state capture's digest.";
 
 std::filesystem::path utf8_path(std::string_view text) { return std::u8string(text.begin(), text.end()); }
 
@@ -689,6 +690,10 @@ PlayOptions parse_play_options(const std::vector<std::string_view>& args, const 
         } else if (name == "--size") {
             options.width = static_cast<std::uint32_t>(std::atoi(text().c_str()));
             options.height = static_cast<std::uint32_t>(std::atoi(text().c_str()));
+            sized = true;
+        } else if (name == "--density") {
+            options.density = number();
+            if (!(options.density >= 0.5f && options.density <= 4)) throw std::runtime_error("--density takes 0.5 to 4 pixels a unit\n" + std::string(usage));
             sized = true;
         } else if (name == "--digest") {
             options.digest = true;

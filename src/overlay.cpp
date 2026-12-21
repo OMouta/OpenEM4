@@ -106,7 +106,8 @@ void Overlay::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32
         // Windows gives a display's scale apart from the pixel density; macOS gives it as the density.
         ImGui::GetStyle().FontScaleDpi = SDL_GetWindowDisplayScale(window_) / io.DisplayFramebufferScale.x;
     } else {
-        io.DisplaySize = {static_cast<float>(width), static_cast<float>(height)};
+        io.DisplaySize = {static_cast<float>(width) / density_, static_cast<float>(height) / density_};
+        io.DisplayFramebufferScale = {density_, density_};
         io.DeltaTime = interval > 0 ? static_cast<float>(static_cast<double>(interval) / 1e9) : 1.0f / 60;
     }
     ImGui_ImplSDLGPU3_NewFrame();

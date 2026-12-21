@@ -19,12 +19,14 @@ struct PlayOptions {
     std::optional<scene::Vec3> target;
     std::optional<float> distance;
     // A scripted run, without a window: the file of input it gives, the simulated seconds it runs
-    // to, the frames a second of real time it pretends to draw, the size of its pictures, and
-    // whether it prints the state capture's digest last.
+    // to, the frames a second of real time it pretends to draw, the size of the window it pretends
+    // to have, in window units, and the pixels a unit has there, and whether it prints the state
+    // capture's digest last.
     std::string script;
     double seconds = 0;
     double frames = 60;
     std::uint32_t width = 1280, height = 800;
+    float density = 1;
     bool digest = false;
 };
 
