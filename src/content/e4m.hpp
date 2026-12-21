@@ -224,6 +224,24 @@ struct E4mDecal {
     std::array<float, 3> position;
 };
 
+// A row of the editor's mission scoring table (UI/Dialogs/scoring.xml): its min, max and factor
+// in percent.
+struct E4mScoreRow {
+    std::int32_t min = 0, max = 0, factor = 0;
+};
+
+// The mission scoring table (editor manual section 10.4), in the dialog's rows. The factors add
+// up to 100 on every campaign, Deluxe and LA Mod mission map; every freeplay, multiplayer,
+// tutorial and campaign map holds zeros. medal is the dialog's MedalType, 0 none, 1 rescue,
+// 2 police, 3 fire department, 4 rescue dog, 5 civil protection, 6 final, and medal_score the
+// score it requires in percent: the missions and 90 of Specs/awards.xml.
+struct E4mScoring {
+    E4mScoreRow injuries, deaths, burnt_houses, burnt_vehicles, burnt_objects;
+    E4mScoreRow minutes;  // Time, in minutes.
+    E4mScoreRow budget;
+    std::int32_t medal = 0, medal_score = 0;
+};
+
 // A whole map. Fields without an established meaning are checked for shape and skipped.
 struct E4mMap {
     std::uint32_t revision;  // 291 in most base maps, 292 in Deluxe and mod maps.
@@ -265,6 +283,7 @@ struct E4mMap {
     std::vector<E4mPoint> bridge_points;    // Where a pontoon bridge can be laid.
     std::vector<E4mStoppingPoint> stopping_points;
     std::vector<E4mDecal> decals;
+    E4mScoring scoring;
 };
 
 // Throws Error for malformed input, for revisions other than 291 and 292, for object types and

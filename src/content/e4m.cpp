@@ -343,11 +343,21 @@ E4mDecal decal(ByteReader& reader) {
     return result;
 }
 
-// Everything after the decals: 24 values that are zero in every freeplay and multiplayer map,
-// 21 bytes of settings, a grid of bytes, a list of named records, 44 bytes, a list of named places
-// and 16 bytes. None of it has an established meaning.
-void skip_closing_data(ByteReader& reader) {
-    reader.skip(96 + 21);
+// Everything after the decals: the scoring table, as 23 signed values in the dialog's order, row by
+// row min, max and factor, then the medal and its score; a 24th value, 0 in every map but m08,
+// whose bits there are those of 1.0f; then 21 bytes of settings, a grid of bytes, a list of named
+// records, 44 bytes, a list of named places and 16 bytes. Only the table has an established
+// meaning: each value lines up with a field of UI/Dialogs/scoring.xml, as plan/TASKS.md T09 gives.
+void closing_data(ByteReader& reader, E4mMap& map) {
+    E4mScoring& scoring = map.scoring;
+    for (E4mScoreRow* row : {&scoring.injuries, &scoring.deaths, &scoring.burnt_houses, &scoring.burnt_vehicles, &scoring.burnt_objects, &scoring.minutes, &scoring.budget}) {
+        row->min = static_cast<std::int32_t>(reader.u32());
+        row->max = static_cast<std::int32_t>(reader.u32());
+        row->factor = static_cast<std::int32_t>(reader.u32());
+    }
+    scoring.medal = static_cast<std::int32_t>(reader.u32());
+    scoring.medal_score = static_cast<std::int32_t>(reader.u32());
+    reader.skip(4 + 21);
     const std::uint32_t columns = reader.u32();
     const std::uint32_t rows = reader.u32();
     if (std::uint64_t{columns} * rows > reader.remaining()) {
@@ -595,7 +605,7 @@ E4mMap read_e4m(std::span<const std::byte> data) {
     records(reader, record_min, "stopping point", [&] { map.stopping_points.push_back(stopping_point(reader)); });
     skip_point_lists(reader);
     records(reader, record_min, "decal", [&] { map.decals.push_back(decal(reader)); });
-    skip_closing_data(reader);
+    closing_data(reader, map);
     if (reader.remaining() != 0) reader.fail(std::to_string(reader.remaining()) + " bytes follow the last section");
     return map;
 }

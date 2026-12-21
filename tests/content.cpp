@@ -1401,8 +1401,11 @@ void map_sections(Bytes& file) {
     for (const std::uint16_t index : {0, 1, 3, 0, 3, 2}) file.u16(index);
     for (const float bound : {-64, -64, 8, 64, 64, 8}) file.f32(bound);
 
-    // 24 values, settings, a 3 by 2 grid of bytes, two named records, a named place and 16 bytes.
-    for (int i = 0; i < 24; ++i) file.u32(i % 5);
+    // The scoring table, row by row min, max and factor, then the medal and its score, a value with
+    // the bits of 1.0f as m08 holds; settings, a 3 by 2 grid of bytes, two named records, a named
+    // place and 16 bytes.
+    for (const std::int32_t value : {2, 5, 20, 0, 3, 30, 1, 4, 5, 0, 2, 10, 5, 30, 10, 6, 18, 10, 2500, 9000, 15, 3, 85}) file.u32(static_cast<std::uint32_t>(value));
+    file.f32(1);
     file.u8(1).f32(0.4f).f32(0.4f).f32(4.2f).f32(0.4f).u32(1);
     file.u32(3).u32(2).u8(0xFF).u8(0xFF).u8(0xFE).u8(0xFE).u8(1).u8(2);
     file.u32(2).narrow("Unnamed").u8(0).u32(0).u32(0xFFFFFFFE);
@@ -1665,6 +1668,18 @@ TEST_CASE("An authored map yields the sections that follow its placed objects") 
     REQUIRE(map.decals[0].id == 716);
     REQUIRE(map.decals[0].texture == "mod:/Textures/Decals/greenzones/gre_a_07.dds");
     REQUIRE(map.decals[0].position == std::array{-1753.0f, 959.0f, -782.0f});
+
+    const content::E4mScoring& scoring = map.scoring;
+    const auto row = [](const content::E4mScoreRow& row) { return std::array{row.min, row.max, row.factor}; };
+    REQUIRE(row(scoring.injuries) == std::array{2, 5, 20});
+    REQUIRE(row(scoring.deaths) == std::array{0, 3, 30});
+    REQUIRE(row(scoring.burnt_houses) == std::array{1, 4, 5});
+    REQUIRE(row(scoring.burnt_vehicles) == std::array{0, 2, 10});
+    REQUIRE(row(scoring.burnt_objects) == std::array{5, 30, 10});
+    REQUIRE(row(scoring.minutes) == std::array{6, 18, 10});
+    REQUIRE(row(scoring.budget) == std::array{2500, 9000, 15});
+    REQUIRE(scoring.medal == 3);
+    REQUIRE(scoring.medal_score == 85);
 
     SECTION("damaged sections name the record") {
         const auto start = [](std::uint32_t type, std::u16string_view name) {
@@ -1973,6 +1988,45 @@ TEST_CASE("A terrain file has its tile grid validated against its size and table
     changed = std::vector<std::byte>(header.begin(), header.end());
     changed[4] = std::byte{2};
     REQUIRE_THROWS_WITH(content::read_eft_layout(changed, good.size()), ContainsSubstring("EFT header starts with"));
+}
+
+// Needs a lawful installation. Set OPENEM4_GAME_DATA to its Data directory to run it. Read in the
+// dialog's order, mission 10's deaths and burnt houses end where its GetSuccessComment's own
+// thresholds start, the factors add up to 100 on every mission map, and the medals are those of
+// Specs/awards.xml's conditions.
+TEST_CASE("Installed mission maps hold a scoring table in the editor dialog's order") {
+    const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
+    if (!data_directory) SKIP("OPENEM4_GAME_DATA is not set");
+    const std::array roots{std::filesystem::path(data_directory)};
+    const auto scoring = [&](std::string_view name) { return content::read_e4m(content::read_file(content::find_logical(roots, "mod:Maps/" + std::string(name) + ".e4m"))).scoring; };
+    const auto row = [](const content::E4mScoreRow& row) { return std::array{row.min, row.max, row.factor}; };
+    const content::E4mScoring m01 = scoring("m01");
+    REQUIRE(row(m01.injuries) == std::array{2, 6, 25});
+    REQUIRE(row(m01.deaths) == std::array{0, 2, 35});
+    REQUIRE(row(m01.burnt_houses) == std::array{0, 0, 0});
+    REQUIRE(row(m01.burnt_vehicles) == std::array{0, 3, 10});
+    REQUIRE(row(m01.burnt_objects) == std::array{3, 40, 15});
+    REQUIRE(row(m01.minutes) == std::array{5, 15, 10});
+    REQUIRE(row(m01.budget) == std::array{2950, 7500, 5});
+    REQUIRE((m01.medal == 0 && m01.medal_score == 0));
+    const content::E4mScoring m10 = scoring("m10");
+    REQUIRE((m10.deaths.max == 5 && m10.burnt_houses.max == 10));
+
+    // By mission, the medal: 1 rescue, 2 police, 3 fire department, 4 rescue dog, 5 civil
+    // protection, 6 final, as awards.xml lists the first five's missions.
+    const std::map<std::string, std::int32_t> medals{{"m05", 2}, {"m06", 2}, {"m07", 4}, {"m09", 1}, {"m10", 3}, {"m11", 1}, {"m12", 3},
+                                                     {"m13", 5}, {"m14", 1}, {"m16", 3}, {"m17", 5}, {"m18", 2}, {"m20", 6}};
+    for (const char* name : {"m01", "m02", "m03", "m04", "m05", "m06", "m07", "m08", "m09", "m10", "m11", "m12", "m13", "m14", "m15", "m16", "m17", "m18", "m19",
+                             "m20", "d01", "d02", "d03"}) {
+        const content::E4mScoring table = scoring(name);
+        const content::E4mScoreRow rows[]{table.injuries, table.deaths, table.burnt_houses, table.burnt_vehicles, table.burnt_objects, table.minutes, table.budget};
+        CHECK(std::ranges::fold_left(rows, 0, [](std::int32_t sum, const content::E4mScoreRow& row) { return sum + row.factor; }) == 100);
+        const auto medal = medals.find(name);
+        CHECK(table.medal == (medal != medals.end() ? medal->second : 0));
+        CHECK(table.medal_score == (medal != medals.end() ? 90 : 0));
+    }
+    const content::E4mScoring tutorial = scoring("tutorial");
+    CHECK((tutorial.budget.max == 0 && tutorial.minutes.factor == 0 && tutorial.medal == 0));
 }
 
 TEST_CASE("A map finds its terrain across content roots in the order given") {
