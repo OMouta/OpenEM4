@@ -1,5 +1,6 @@
 #include "content/e4m.hpp"
 #include "content/files.hpp"
+#include "game/save.hpp"
 #include "game/session.hpp"
 #include "install/installation.hpp"
 #include "jobs/scheduler.hpp"
@@ -17,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -81,6 +83,7 @@ constexpr const char* usage =
     "          [--camera <seconds> <x> <y> <z> <yaw> <pitch>]... [--entry <seconds>]...\n"
     "          --for <seconds> [--frames <per second> | --frames irregular] [--speed <n>] [--workers <n>]\n"
     "          [--triggers origin|shape] [--campaign <seconds>] [--freeplay <seed>] [--report <seconds>] [--digest]\n"
+    "          [--save <seconds> <name>]... [--resume <name>]\n"
     "      Run scripts headless on a map such as mod:Maps/m01.e4m: load every command script and\n"
     "      the mission, if given, and run its Start. At each --issue time, give the command to the\n"
     "      object, named or as #<map ID>, as a click on the floor at (x, y) or on the target object,\n"
@@ -111,6 +114,12 @@ constexpr const char* usage =
     "      objects on the map, those burning, injured and dead, the incidents, the trace's length\n"
     "      and the process's memory, before the trace.\n"
     "      --digest prints the state capture's digest last.\n"
+    "      --save saves the session at that simulated time as name in the saves folder that\n"
+    "      --installations prints, and goes on; each save is printed after the host functions, with\n"
+    "      the number of trace lines before it. --resume goes on from such a save of the same map\n"
+    "      instead of loading the map's scripts. The save holds the mission, freeplay's events, the\n"
+    "      orders not yet run and the trigger rule, so --mission, --freeplay and --triggers are\n"
+    "      refused with it. --for is the simulated time to run to from the start of the saved run.\n"
     "  openem4 --play <map> --root <dir> [--root <dir>...] [--mission <logical>] [--speed <n>] [--workers <n>]\n"
     "          [--yaw <degrees>] [--pitch <degrees>] [--target <x> <y> <z>] [--distance <units>] [--no-vsync]\n"
     "          [--script <file> --for <seconds> [--frames <per second>] [--size <width> <height>] [--density <n>]\n"
@@ -374,13 +383,15 @@ int run_scenario(const std::vector<std::string_view>& args, const Choice& choice
     double duration = -1;
     double campaign = -1;  // How long each mission after the first runs, with --campaign.
     std::string frames;
-    int speed = 1;
+    std::optional<int> speed;
     const unsigned threads = std::thread::hardware_concurrency();
     long long workers = threads > 1 ? threads - 1 : 1;
     bool digest = false;
     bool trigger_shapes = true;
     std::optional<std::uint32_t> seed;  // Freeplay's events, with --freeplay.
     double report = -1;
+    std::vector<std::pair<double, std::string>> saves;  // Each --save's time and name.
+    std::string resume;
     for (std::size_t i = 2; i < args.size(); ++i) {
         const auto value = [&]() -> std::string {
             if (++i >= args.size()) throw std::runtime_error(std::string(args[i - 1]) + " needs a value\n" + usage);
@@ -465,22 +476,44 @@ int run_scenario(const std::vector<std::string_view>& args, const Choice& choice
             seed = static_cast<std::uint32_t>(std::strtoul(value().c_str(), nullptr, 10));
         } else if (args[i] == "--report") {
             report = std::atof(value().c_str());
+        } else if (args[i] == "--save") {
+            const double at = std::atof(value().c_str());
+            saves.emplace_back(at, value());
+        } else if (args[i] == "--resume") {
+            resume = value();
         } else {
             throw std::runtime_error("Unknown argument " + std::string(args[i]) + "\n" + usage);
         }
     }
     if (duration < 0 || workers < 0 || workers > 256) throw std::runtime_error(usage);
+    if (!resume.empty() && (!mission.empty() || seed || !trigger_shapes)) throw std::runtime_error("--resume takes the mission, freeplay's events and the trigger rule from the save; leave out --mission, --freeplay and --triggers");
+    // Saves go to the per-user saves folder under a plain name, never beside the game's files.
+    const auto save_file = [](const std::string& name) {
+        if (name.empty() || name == "." || name == ".." || std::filesystem::path(name).filename().string() != name) throw std::runtime_error("A save's name is a file name, not " + name);
+        return install::user_folders(user_folder()).saves / name;
+    };
+    std::ranges::stable_sort(saves, {}, &std::pair<double, std::string>::first);
+    for (const auto& [at, name] : saves) {
+        if (at > duration) throw std::runtime_error("--save " + name + " is after --for");
+        save_file(name);
+    }
     if (roots.empty()) roots = profile_roots(choice);
     const auto ms = [](double seconds) { return static_cast<std::int64_t>(std::llround(seconds * 1000)); };
 
     const std::string map(args[1]);
     const content::E4mMap e4m = content::reading(map, [&] { return content::read_e4m(content::read_file(content::find_logical(roots, map))); });
     jobs::Scheduler scheduler(static_cast<std::size_t>(workers));
-    game::Session session(roots, e4m, map, &scheduler);
-    if (!trigger_shapes) game::set_trigger_shapes(session.world(), false);
-    session.load_commands();
-    if (!mission.empty()) session.load_mission(mission);
-    if (seed) session.start_freeplay(*seed);
+    std::unique_ptr<game::Session> made;
+    if (!resume.empty()) {
+        made = game::Session::resume(roots, e4m, map, game::read_save(save_file(resume)), resume, &scheduler);
+    } else {
+        made = std::make_unique<game::Session>(roots, e4m, map, &scheduler);
+        if (!trigger_shapes) game::set_trigger_shapes(made->world(), false);
+        made->load_commands();
+        if (!mission.empty()) made->load_mission(mission);
+        if (seed) made->start_freeplay(*seed);
+    }
+    game::Session& session = *made;
     for (const Order& order : orders) {
         // A --cancel of a whole number cancels that call; of a name, that object's orders.
         const bool call_number = !order.object.empty() && std::ranges::all_of(order.object, [](char c) { return c >= '0' && c <= '9'; });
@@ -497,7 +530,7 @@ int run_scenario(const std::vector<std::string_view>& args, const Choice& choice
         else if (!order.target.empty()) session.issue(order.command, order.object, order.target, ms(order.at));
         else session.issue(order.command, order.object, order.x, order.y, ms(order.at));
     }
-    session.set_speed(speed);
+    if (speed) session.set_speed(*speed);
     const auto run_to = [&](std::int64_t until) {
         if (frames.empty()) session.run_until(until);
         else drive(session, frames, until);
@@ -510,6 +543,15 @@ int run_scenario(const std::vector<std::string_view>& args, const Choice& choice
         run_to(ms(seconds));
         if (report > 0) print_report(session);
     };
+    std::vector<std::string> saved;
+    for (const auto& [at, name] : saves) {
+        advance(at);
+        const std::filesystem::path file = save_file(name);
+        game::write_save(file, session.save());
+        char when[32];
+        std::snprintf(when, sizeof when, "%.3f", static_cast<double>(session.world().now_ms) / 1000);
+        saved.push_back("save " + name + " at " + when + " s after " + std::to_string(session.world().trace.size()) + " trace lines: " + utf8(file));
+    }
     advance(duration);
     // Loading the next mission starts the trace and the host functions' counts again, so each
     // mission's are printed before it, followed by what the campaign does next.
@@ -517,6 +559,8 @@ int run_scenario(const std::vector<std::string_view>& args, const Choice& choice
     for (;;) {
         for (const std::string& line : session.world().trace) std::printf("%s\n", line.c_str());
         for (const auto& [signature, count] : session.executed()) std::printf("executed %zu %s\n", count, signature.c_str());
+        for (const std::string& line : saved) std::printf("%s\n", line.c_str());
+        saved.clear();
         failed = failed || session.failed();
         if (campaign < 0) break;
         const std::size_t printed = session.world().trace.size();

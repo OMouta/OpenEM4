@@ -693,7 +693,7 @@ std::string text(const std::filesystem::path& path) {
 }
 
 std::string file_bytes(const std::filesystem::path& file) {
-    const std::vector<std::byte> bytes = content::read_file(file);
+    const std::vector<std::byte> bytes = content::reading(text(file), [&] { return content::read_file(file); });
     return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
 }
 }
