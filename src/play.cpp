@@ -749,7 +749,8 @@ struct Play {
 
     // The session as it stands between ticks, written over the quick save. A state a save cannot
     // hold is refused in the panel, as an order is. One quick save, named quicksave in the saves
-    // folder (chosen without evidence of the original's, probe 57).
+    // folder, written at any tick boundary, during a cutscene or a camera transition too (chosen
+    // without evidence of the original's, probe 57).
     void quick_save() {
         try {
             game::write_save(options.quick_save, session.save());
@@ -1651,7 +1652,8 @@ int play(const PlayOptions& options) {
     overlay.set_visible(false);
     UiPainter painter(gpu.device, options.roots);
     // The mission played: after a continuation, the next campaign mission's map and script, the
-    // camera at its start view; after a quick load, the save's map and the view it holds.
+    // camera at its start view; after a quick load, the save's map and the view it holds, looking
+    // at where that view meets the ground (chosen without evidence, probe 57).
     PlayOptions current = options;
     std::optional<ModelView> view;
     std::optional<Play> state;
