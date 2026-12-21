@@ -23,6 +23,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -8963,4 +8964,171 @@ TEST_CASE("Presentation is traced and changes nothing, the HUD answers that noth
     CHECK(orders_global(after, "gTicks") == "gTicks = int 1500");
     // Apart from the globals the command set, nothing changed.
     CHECK(before.substr(0, before.find("\nload ")) == after.substr(0, after.find("\nload ")));
+}
+
+namespace {
+// Freeplay parameters written for these tests, in the installed files' layout: the given events,
+// the first 5 s in with the boost, the next no sooner than gap seconds after it.
+std::string freeplay_parameters(double gap, std::string_view events) {
+    return "<freeplayparameters>\n<!-- written for the tests -->\n<MinDurationBetweenEvents value=\"" + std::to_string(gap) +
+           "\"/><InitialEventWaitDuration value=\"5.0\"/><InitialEventFrequencyBoost value=\"100000.0\"/><GlobalEventFrequencyFactor value=\"1.0\"/>"
+           "<StartBudget value=\"75000\"/>\n<events>" +
+           std::string(events) + "</events></freeplayparameters>";
+}
+constexpr std::string_view fall_event = "<EFPEventFall><Enabled value=\"1\"/><AverageFrequency value=\"6.0\"/></EFPEventFall>";
+constexpr std::string_view fire_event = "<EFPRandomFire><Enabled value=\"1\"/><AverageFrequency value=\"6.0\"/></EFPRandomFire>";
+constexpr std::string_view other_events = "<EFPEventStroke><Enabled value=\"0\"/><AverageFrequency value=\"6.0\"/></EFPEventStroke>"
+                                          "<EFPEventShopLifting><Enabled value=\"1\"/><AverageFrequency value=\"6.0\"/></EFPEventShopLifting>";
+
+void prepare_freeplay(const Root& root, std::string_view parameters) {
+    prepare_fire(root);
+    put(root, "Specs/fp_params_endless.xml", parameters);
+}
+
+// The freeplay lines of a trace.
+std::vector<std::string> freeplay_lines(const game::World& world) { return with_word(world.trace, " freeplay"); }
+}
+
+// Four unnamed bystanders, a named one and four straw bales 2,000 apart, too far for any fire to
+// reach another or a person. With 12 events in 10 minutes, at most one a tick, the first 5 s in
+// and the others 30 s apart or more, 10 minutes hold at most 20.
+TEST_CASE("Freeplay starts its events within the parameters' bounds, on what each may take, the same for one seed at any frame rate and worker count") {
+    const Root root("openem4-game-freeplay");
+    prepare_freeplay(root, freeplay_parameters(30, std::string(fall_event) + std::string(fire_event) + std::string(other_events)));
+    std::vector<OnYard> placed;
+    for (int i = 0; i < 4; ++i) placed.push_back({16, "", "bystander", static_cast<float>(i * 400), 3000});
+    placed.push_back({16, "watcher", "bystander", 2000, 3000});
+    for (int i = 0; i < 4; ++i) placed.push_back({2, "", "straw", static_cast<float>(i * 2000)});
+    const content::E4mMap map = fire_yard(placed);
+    const auto play = [&](std::uint32_t seed) {
+        return everywhere([&](jobs::Scheduler* jobs, const Drive& drive) {
+            game::Session session({root.path}, map, "mod:Maps/yard.e4m", jobs);
+            session.start_freeplay(seed);
+            drive.to(session, 300000);
+            std::vector<std::string> lines = freeplay_lines(session.world());
+            lines.push_back(session.capture());
+            drive.to(session, 600000);
+            REQUIRE_FALSE(session.failed());
+            const std::vector<std::string> more = freeplay_lines(session.world());
+            lines.insert(lines.end(), more.begin() + static_cast<std::ptrdiff_t>(lines.size() - 1), more.end());
+            lines.push_back(session.capture());
+            return lines;
+        });
+    };
+    const std::vector<std::string> first = play(7);
+    CHECK(first[1] == "0.000 freeplay events: seed 7, 2 kinds, 12000 thousandths of an event per 10 minutes, the first from 5000 ms; not generated: EFPEventStroke (disabled), EFPEventShopLifting");
+    std::vector<double> starts;
+    for (const std::string& line : first) {
+        if (line.find(" freeplay: incident ") == std::string::npos || line.find(" at #") == std::string::npos) continue;
+        starts.push_back(std::stod(line.substr(0, line.find(' '))));
+        const bool fall = line.find(" EFPEventFall at #80") != std::string::npos && line.find("''") != std::string::npos;
+        const bool fire = line.find(" EFPRandomFire at #80") != std::string::npos;
+        CHECK((fall || fire));
+        CHECK(line.find("watcher") == std::string::npos);
+    }
+    REQUIRE_FALSE(starts.empty());
+    CHECK(starts[0] == 5.0);
+    CHECK(starts.size() <= 20);
+    for (std::size_t i = 1; i < starts.size(); ++i) CHECK(starts[i] - starts[i - 1] >= 30.0);
+    // Falls take the unnamed four, then find no place.
+    std::vector<std::string> events;
+    for (const std::string& line : first) {
+        if (line.find(" at #") != std::string::npos || line.find(" finds no place") != std::string::npos) events.push_back(line);
+    }
+    CHECK(events == std::vector<std::string>{
+              "5.000 freeplay: incident 1 EFPRandomFire at #808 ''",
+              "73.800 freeplay: incident 2 EFPRandomFire at #807 ''",
+              "138.800 freeplay: incident 3 EFPEventFall at #803 ''",
+              "175.250 freeplay: incident 4 EFPEventFall at #804 ''",
+              "234.550 freeplay: incident 5 EFPEventFall at #801 ''",
+              "305.950 freeplay: incident 6 EFPEventFall at #802 ''",
+              "397.250 freeplay: incident 7 EFPRandomFire at #809 ''",
+              "510.200 freeplay: EFPEventFall finds no place",
+          });
+    // The capture holds each incident.
+    const std::string& at_300 = first[first.size() - 5];
+    CHECK(at_300.ends_with("\nfreeplay next 264550 incident 6\n"
+                           "freeplay kind EFPEventFall started 3 unplaced 0\n"
+                           "freeplay kind EFPRandomFire started 2 unplaced 0\n"
+                           "incident 1 EFPRandomFire from 5000 burning 8 casualties\n"
+                           "incident 2 EFPRandomFire from 73800 burning 7 casualties\n"
+                           "incident 3 EFPEventFall from 138800 burning casualties 3\n"
+                           "incident 4 EFPEventFall from 175250 burning casualties 4\n"
+                           "incident 5 EFPEventFall from 234550 burning casualties 1\n"));
+    CHECK(play(8) != first);
+}
+
+// Four sheds (houses), a bale and ten bystanders for the earthquake, whose averages of 2 houses
+// and 5 persons give 1 to 3 houses and 3 to 8 persons; a bystander with a bale 400 from it and
+// another 5,000 away for the cigarette, which reaches 10 m, 500 units.
+TEST_CASE("An earthquake burns from half to one and a half times its average of houses and injures as many persons, and a cigarette lights only what lies within its reach of a bystander") {
+    const Root quake_root("openem4-game-freeplay-quake");
+    prepare_freeplay(quake_root, freeplay_parameters(1000, "<EFPEarthquake><Enabled value=\"1\"/><AverageFrequency value=\"1.0\"/>"
+                                                           "<AverageNumberOfBurningHouses value=\"2\"/><AverageNumberOfInjuredPersons value=\"5\"/></EFPEarthquake>"));
+    std::vector<OnYard> town;
+    for (int i = 0; i < 4; ++i) town.push_back({4, "shed" + std::to_string(i), "shed", static_cast<float>(i * 3000), -3000});
+    town.push_back({2, "bale", "straw", 0, 0});
+    for (int i = 0; i < 10; ++i) town.push_back({16, "", "bystander", static_cast<float>(i * 400), 3000});
+    const content::E4mMap quake_map = fire_yard(town);
+    std::set<std::size_t> house_counts, person_counts;
+    for (std::uint32_t seed = 1; seed <= 20; ++seed) {
+        game::Session session({quake_root.path}, quake_map, "mod:Maps/yard.e4m");
+        session.start_freeplay(seed);
+        session.run_until(5000);
+        const std::vector<std::string> started = with_word(session.world().trace, "freeplay: incident 1 EFPEarthquake at ");
+        REQUIRE(started.size() == 1);
+        const std::string& line = started[0];
+        std::size_t houses = 0, persons = 0;
+        for (std::size_t at = line.find("'shed"); at != std::string::npos; at = line.find("'shed", at + 1)) ++houses;
+        for (std::size_t at = line.find("''"); at != std::string::npos; at = line.find("''", at + 1)) ++persons;
+        CHECK(line.find("'bale'") == std::string::npos);
+        house_counts.insert(houses);
+        person_counts.insert(persons);
+        CHECK(with_word(session.world().trace, " injure ").size() == persons);
+    }
+    CHECK(house_counts == std::set<std::size_t>{1, 2, 3});
+    CHECK(*person_counts.begin() >= 3);
+    CHECK(*person_counts.rbegin() <= 8);
+    CHECK(person_counts.size() > 2);
+
+    const Root cigarette_root("openem4-game-freeplay-cigarette");
+    prepare_freeplay(cigarette_root, freeplay_parameters(1000, "<EFPEventCigarette><Enabled value=\"1\"/><AverageFrequency value=\"3.0\"/><MaxDropDistance value=\"10.0\"/></EFPEventCigarette>"));
+    const content::E4mMap smoker_map = fire_yard({{16, "", "bystander", 0, 0}, {2, "near", "straw", 400, 0}, {2, "far", "straw", 5000, 0}});
+    for (std::uint32_t seed = 1; seed <= 10; ++seed) {
+        game::Session session({cigarette_root.path}, smoker_map, "mod:Maps/yard.e4m");
+        session.start_freeplay(seed);
+        session.run_until(5000);
+        CHECK(with_word(session.world().trace, "freeplay: incident 1 EFPEventCigarette at #802 'near'").size() == 1);
+    }
+}
+
+// Needs a lawful installation. Set OPENEM4_GAME_DATA to its Data directory to run it. Seed 1's
+// first 95 s: a random fire at 5 s, another at 54.15 s and an earthquake at 89 s.
+TEST_CASE("Data's freeplay starts the events of its endless parameters this world carries, one seed giving one run") {
+    const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
+    if (!data_directory) SKIP("OPENEM4_GAME_DATA is not set");
+    const std::vector<std::filesystem::path> roots{data_directory};
+    const content::E4mMap map = content::read_e4m(content::read_file(content::find_logical(roots, "mod:Maps/freeplay.e4m")));
+    const auto play = [&](std::uint32_t seed) {
+        game::Session session(roots, map, "mod:Maps/freeplay.e4m");
+        session.load_commands();
+        session.start_freeplay(seed);
+        session.run_until(95000);
+        REQUIRE_FALSE(session.failed());
+        return std::pair(freeplay_lines(session.world()), session.capture());
+    };
+    const auto [lines, capture] = play(1);
+    REQUIRE(lines.size() > 2);
+    CHECK(lines[1] == "0.000 freeplay events: seed 1, 9 kinds, 12600 thousandths of an event per 10 minutes, the first from 5000 ms; not generated: EFPEventFlashStrike, "
+                      "EFPEventShopLifting, EFPEventCarTheft, EFPEventCarAccident, EFPRabidDog, EFPEventTrafficLightFailure, EFPEventRailwayCrossingFailure, EFPRowdy, "
+                      "EFPBomber, EFPHostageTaking, EFPArsonist, EFPDemonstration, EFPBankRobbery, EFPPickpocketing, EFPEventSuicideDrowning, EFPEventSuicideTrack, "
+                      "EFPEventSuicideWindow, EFPEventCivilcarDefect, EFPGasExplosion, EFPEventShortCircuit, EFPRunningAmok, EFPBecomingMurderer");
+    CHECK(with_word(lines, " at #") == std::vector<std::string>{
+              "5.000 freeplay: incident 1 EFPRandomFire at #18299 'Unnamed'",
+              "54.150 freeplay: incident 2 EFPRandomFire at #77994 'Unnamed'",
+              "89.000 freeplay: incident 3 EFPEarthquake at #4496 'Unnamed', #62538 'Unnamed', #2902 'Unnamed'; #240753 'Unnamed', #240820 'Unnamed', #381728 'Unnamed', "
+              "#237118 'Unnamed', #175940 'Unnamed', #240798 'Unnamed'",
+          });
+    CHECK(play(1).second == capture);
+    CHECK(with_word(play(2).first, " at #") != with_word(lines, " at #"));
 }

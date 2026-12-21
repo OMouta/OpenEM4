@@ -8,6 +8,7 @@
 #include "content/units.hpp"
 #include "content/vmo.hpp"
 #include "content/xml.hpp"
+#include "game/freeplay.hpp"
 #include "game/gangster.hpp"
 #include "game/rigid.hpp"
 #include "game/walk.hpp"
@@ -501,6 +502,8 @@ struct Session::State {
     std::uint32_t mission_index = 0;
     // In freeplay, how many vehicles of each prototype the base holds, by lower-case prototype.
     std::map<std::string, std::int32_t> base;
+    // Freeplay's events, once the harness has started them (Session::start_freeplay).
+    std::optional<Freeplay> generator;
     // A unit called to a point: made at its tick boundary, when it is charged; travelling to its
     // entry point; arrived there with its vehicle; or refused or cancelled.
     struct Call {
@@ -2323,6 +2326,7 @@ void Session::State::unload_world() {
     base.clear();
     freeplay = true;
     mission_index = 0;
+    generator.reset();
     spec_seats.clear();
     click.reset();
     paused = false;
@@ -4789,11 +4793,7 @@ void Session::State::register_mission_host() {
     // C's rand as Microsoft's runtime computes it, which the original was most likely built with,
     // started from 1 at each load as that runtime starts it (chosen without evidence, probe 46).
     host.add_constant("Math::RANDMAX", std::int32_t{0x7fff});
-    add("int Math::rand()", [this](HostCall&) -> Value {
-        touch_level(world);
-        world.level.rand_state = world.level.rand_state * 214013u + 2531011u;
-        return static_cast<std::int32_t>((world.level.rand_state >> 16) & 0x7fff);
-    });
+    add("int Math::rand()", [this](HostCall&) -> Value { return next_rand(world); });
     // Injured persons, dead ones among them, outside any vehicle, as d02 counts those still to
     // be carried off. What its argument changes is not established and it is not read (probe 46).
     add("int Game::GetNumInjuredPersonNotOnTransport(bool)", [this](HostCall&) -> Value {
@@ -5237,6 +5237,19 @@ std::optional<content::CampaignMission> Session::next_mission() {
 
 const std::map<std::uint32_t, std::int32_t>& Session::progress() const { return state_->progress; }
 
+void Session::start_freeplay(std::uint32_t seed) {
+    State& state = *state_;
+    if (!state.freeplay) throw std::runtime_error("freeplay events need a freeplay map; this is campaign mission " + std::to_string(state.mission_index));
+    const auto read = [&](std::string_view logical) { return content::read_freeplay_parameters(content::read_file(content::find_logical(state.roots, logical))); };
+    state.generator = make_freeplay(state.world, read("mod:Specs/fp_params_endless.xml"));
+    state.world.level.rand_state = seed;
+    const Freeplay& freeplay = *state.generator;
+    std::string not_generated;
+    for (const std::string& name : freeplay.not_generated) not_generated += (not_generated.empty() ? "" : ", ") + name;
+    note(state.world, "freeplay events: seed " + std::to_string(seed) + ", " + std::to_string(freeplay.kinds.size()) + " kinds, " + std::to_string(freeplay.weight) +
+                          " thousandths of an event per 10 minutes, the first from " + std::to_string(freeplay.next_ms) + " ms; not generated: " + (not_generated.empty() ? "none" : not_generated));
+}
+
 void Session::State::queue(Order order) {
     order.number = next_order++;
     const auto after = std::ranges::upper_bound(pending, order.due_ms, {}, &Order::due_ms);
@@ -5505,6 +5518,7 @@ void Session::State::tick() {
     if (world.level.countdown_end_ms >= 0 && world.now_ms >= world.level.countdown_end_ms) count_down();
     run_commands();
     update_mission();
+    if (generator) freeplay_step(world, *generator);
     listen();
     if (!world.collision) return;
     // Measured only. A tick an unload ends early is not counted.
@@ -5990,6 +6004,7 @@ std::string Session::capture() const {
                std::to_string(call.charged) + " arrives " + std::to_string(call.arrives_ms) + " vehicle " +
                (call.stage == State::Call::Stage::arrived ? spawn_of(call.vehicle) : std::string("none")) + "\n";
     }
+    if (state.generator) out += capture_freeplay(world, *state.generator);
     for (std::size_t i = 0; i < state.commands.size(); ++i) {
         const Command& command = state.commands[i];
         out += "command " + std::to_string(i) + " '" + command.name + "' load " + std::to_string(command.load + 1) + " targets " + std::to_string(command.valid_targets);

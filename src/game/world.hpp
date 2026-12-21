@@ -955,6 +955,9 @@ void set_path_deletes(World& world, std::uint32_t path, bool deletes);
 // Counts a person's injury or death by its role for the mission conditions' counters (Level).
 // Inside a callback the level is kept as it was first (touch_level).
 void count_harm(World& world, Entity person, bool death);
+// The scripts' Math::rand: C's rand as Microsoft's runtime computes it, on the level's state.
+// Inside a callback the level is kept as it was first (touch_level).
+std::int32_t next_rand(World& world);
 // Inside a callback, keeps the level as it was before the callback first changed it, and counts a
 // change; outside one, does nothing.
 void touch_level(World& world);

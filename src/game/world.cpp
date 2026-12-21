@@ -1633,6 +1633,12 @@ void count_harm(World& world, Entity person, bool death) {
     ++(death ? world.level.deaths : world.level.injuries)[index];
 }
 
+std::int32_t next_rand(World& world) {
+    touch_level(world);
+    world.level.rand_state = world.level.rand_state * 214013u + 2531011u;
+    return static_cast<std::int32_t>((world.level.rand_state >> 16) & 0x7fff);
+}
+
 void set_tool(World& world, Entity person, Tool tool, std::string_view how) {
     touch(world, person);
     changed(world);

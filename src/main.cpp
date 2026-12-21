@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -78,7 +79,7 @@ constexpr const char* usage =
     "          [--select <seconds> (<object>[,<object>...] | none)]... [--call <seconds> <unit> <x> <y>]...\n"
     "          [--home <seconds> <object>]... [--cancel <seconds> (<call> | <object>)]... [--burn <seconds> <object>]...\n"
     "          --for <seconds> [--frames <per second> | --frames irregular] [--speed <n>] [--workers <n>]\n"
-    "          [--triggers origin|shape] [--campaign <seconds>] [--digest]\n"
+    "          [--triggers origin|shape] [--campaign <seconds>] [--freeplay <seed>] [--digest]\n"
     "      Run scripts headless on a map such as mod:Maps/m01.e4m: load every command script and\n"
     "      the mission, if given, and run its Start. At each --issue time, give the command to the\n"
     "      object, named or as #<map ID>, as a click on the floor at (x, y) or on the target object,\n"
@@ -100,6 +101,8 @@ constexpr const char* usage =
     "      origin tests its origin instead. --campaign goes on from a campaign mission that succeeds to\n"
     "      the next in Specs/campaign.xml's order and runs it for the given time, and so on while\n"
     "      each succeeds, printing each mission's trace and host functions in turn.\n"
+    "      --freeplay starts freeplay's events on a freeplay map, with the scripts' random numbers\n"
+    "      seeded with seed.\n"
     "      --digest prints the state capture's digest last.\n"
     "  openem4 --play <map> --root <dir> [--root <dir>...] [--mission <logical>] [--speed <n>] [--workers <n>]\n"
     "          [--yaw <degrees>] [--pitch <degrees>] [--target <x> <y> <z>] [--distance <units>] [--no-vsync]\n"
@@ -331,6 +334,7 @@ int run_scenario(const std::vector<std::string_view>& args, const Choice& choice
     long long workers = threads > 1 ? threads - 1 : 1;
     bool digest = false;
     bool trigger_shapes = true;
+    std::optional<std::uint32_t> seed;  // Freeplay's events, with --freeplay.
     for (std::size_t i = 2; i < args.size(); ++i) {
         const auto value = [&]() -> std::string {
             if (++i >= args.size()) throw std::runtime_error(std::string(args[i - 1]) + " needs a value\n" + usage);
@@ -395,6 +399,8 @@ int run_scenario(const std::vector<std::string_view>& args, const Choice& choice
             trigger_shapes = rule == "shape";
         } else if (args[i] == "--digest") {
             digest = true;
+        } else if (args[i] == "--freeplay") {
+            seed = static_cast<std::uint32_t>(std::strtoul(value().c_str(), nullptr, 10));
         } else {
             throw std::runtime_error("Unknown argument " + std::string(args[i]) + "\n" + usage);
         }
@@ -410,6 +416,7 @@ int run_scenario(const std::vector<std::string_view>& args, const Choice& choice
     if (!trigger_shapes) game::set_trigger_shapes(session.world(), false);
     session.load_commands();
     if (!mission.empty()) session.load_mission(mission);
+    if (seed) session.start_freeplay(*seed);
     for (const Order& order : orders) {
         // A --cancel of a whole number cancels that call; of a name, that object's orders.
         const bool call_number = !order.object.empty() && std::ranges::all_of(order.object, [](char c) { return c >= '0' && c <= '9'; });
