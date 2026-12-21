@@ -1879,6 +1879,244 @@ Value Runtime::call(Module& module, std::string_view object, std::string_view me
     return state_->call(*module.data_, object, method, arguments);
 }
 Value Runtime::call(Module& module, std::string_view function, std::span<const Value> arguments) { return state_->call(*module.data_, function, arguments); }
+namespace {
+// The static locals a statement declares, at any depth.
+void find_statics(const Statement& statement, std::vector<const Variable*>& found) {
+    std::visit(
+        [&](const auto& node) {
+            using Node = std::decay_t<decltype(node)>;
+            const auto inner = [&](const std::unique_ptr<Statement>& body) {
+                if (body) find_statics(*body, found);
+            };
+            if constexpr (std::is_same_v<Node, Declaration>) {
+                if (node.is_static) {
+                    for (const Variable& variable : node.variables) found.push_back(&variable);
+                }
+            } else if constexpr (std::is_same_v<Node, Block>) {
+                for (const Statement& each : node.statements) find_statics(each, found);
+            } else if constexpr (std::is_same_v<Node, If>) {
+                for (const Branch& branch : node.branches) inner(branch.body);
+                inner(node.otherwise);
+            } else if constexpr (std::is_same_v<Node, While>) {
+                inner(node.body);
+            } else if constexpr (std::is_same_v<Node, For>) {
+                inner(node.init);
+                inner(node.body);
+            } else if constexpr (std::is_same_v<Node, Switch>) {
+                for (const Statement& each : node.body) find_statics(each, found);
+            }
+        },
+        statement.node);
+}
+
+bool before(Location a, Location b) { return std::pair(a.line, a.column) < std::pair(b.line, b.column); }
+}
+
+Image Runtime::image(std::span<const Module* const> modules) const {
+    Image image;
+    std::unordered_map<const ModuleData*, std::uint32_t> module_index;
+    for (std::size_t i = 0; i < modules.size(); ++i) module_index.emplace(modules[i]->data_.get(), static_cast<std::uint32_t>(i));
+    std::vector<const Store*> stores;  // In the image's order.
+    std::unordered_map<const Store*, std::uint32_t> store_index;
+    std::unordered_map<const Chars*, std::uint32_t> chars_index;
+    const auto store_of = [&](const Store* store) {
+        const auto [found, added] = store_index.try_emplace(store, static_cast<std::uint32_t>(stores.size()));
+        if (added) stores.push_back(store);
+        return found->second;
+    };
+    const auto chars_of = [&](const Chars& chars) {
+        const auto [found, added] = chars_index.try_emplace(&chars, static_cast<std::uint32_t>(image.chars.size()));
+        if (added) image.chars.push_back({chars.text, chars.capacity, chars.constant, chars.account != nullptr});
+        return found->second;
+    };
+    const auto place = [&](const Place& place) { return Image::Place{store_of(place.store.get()), place.index}; };
+
+    for (const Module* module : modules) {
+        const ModuleData& data = *module->data_;
+        Image::Module& out = image.modules.emplace_back();
+        for (const auto& [name, at] : data.globals) out.globals.emplace_back(std::string(name), place(at));
+        std::ranges::sort(out.globals, {}, &std::pair<std::string, Image::Place>::first);
+        for (const auto& [name, why] : data.failed) out.failed.emplace_back(std::string(name), why);
+        std::ranges::sort(out.failed);
+        for (const std::shared_ptr<Store>& store : data.instance_stores) {
+            out.instances.push_back(store ? std::optional(store_of(store.get())) : std::nullopt);
+        }
+        for (const auto& [variable, at] : data.statics) out.statics.emplace_back(variable->where, place(at));
+        std::ranges::sort(out.statics, before, &std::pair<Location, Image::Place>::first);
+    }
+
+    // What the variables hold, store by store; a pointer's store once every store held is known.
+    std::vector<std::tuple<std::uint32_t, std::uint32_t, const Store*>> pointers;
+    for (std::uint32_t i = 0; i < stores.size(); ++i) {
+        const Store& store = *stores[i];
+        Image::Store out{.base = store.base, .constant = store.constant, .counted = store.account != nullptr};
+        if (const Layout* layout = store.layout) {
+            if (layout->host != 0) {
+                out.host = layout->host;
+            } else {
+                const auto found = module_index.find(layout->module);
+                if (found == module_index.end()) throw content::Error("a script variable holds a '" + layout->name + "' of a file not loaded");
+                out.module = found->second;
+                out.layout = layout->name;
+            }
+        }
+        for (std::uint32_t slot = 0; slot < store.slots.size(); ++slot) {
+            const Value& value = store.slots[slot];
+            out.slots.push_back(std::visit(
+                [&](const auto& x) -> Image::Value {
+                    using X = std::decay_t<decltype(x)>;
+                    if constexpr (std::is_same_v<X, String>) return Image::Text{x.chars ? std::optional(chars_of(*x.chars)) : std::nullopt};
+                    else if constexpr (std::is_same_v<X, CharArray>) return Image::Characters{chars_of(*x.chars)};
+                    else if constexpr (std::is_same_v<X, Record>) return Image::Fields{store_of(x.store.get())};
+                    else if constexpr (std::is_same_v<X, Array>) return Image::Elements{store_of(x.store.get())};
+                    else if constexpr (std::is_same_v<X, Pointer>) {
+                        const std::shared_ptr<Store> target = x.store.lock();
+                        if (!x.null && target) pointers.emplace_back(i, slot, target.get());
+                        return Image::Target{std::nullopt, x.index, x.null};
+                    } else {
+                        return x;
+                    }
+                },
+                value));
+        }
+        image.stores.push_back(std::move(out));
+    }
+    for (const auto& [store, slot, target] : pointers) {
+        const auto found = store_index.find(target);
+        if (found == store_index.end()) throw content::Error("a script variable points at a value that no script variable holds");
+        std::get<Image::Target>(image.stores[store].slots[slot]).store = found->second;
+    }
+    return image;
+}
+
+void Runtime::restore(std::span<Module* const> modules, const Image& image) {
+    State& state = *state_;
+    const auto fail = [](const std::string& what) { throw content::Error(what); };
+    if (image.modules.size() != modules.size()) fail("it holds the variables of " + std::to_string(image.modules.size()) + " files, not " + std::to_string(modules.size()));
+    const auto known = [&](const Object& object) {
+        for (const TypeId type : {object.type, object.handle.type}) {
+            if (type != 0 && state.host.type_name(type) == "?") fail("a script variable holds an object of type " + std::to_string(type) + ", which the host does not have");
+        }
+    };
+
+    std::vector<std::shared_ptr<Chars>> chars;
+    for (const Image::Chars& saved : image.chars) {
+        if (saved.text.size() >= saved.capacity || saved.text.find('\0') != std::string::npos) fail("a script string does not fit its " + std::to_string(saved.capacity) + " bytes");
+        std::shared_ptr<Chars> made;
+        if (saved.counted) {
+            made = state.new_chars(saved.capacity, {});
+        } else {
+            made = std::make_shared<Chars>();
+            made->capacity = saved.capacity;
+        }
+        made->text = saved.text;
+        made->constant = saved.constant;
+        chars.push_back(std::move(made));
+    }
+    std::vector<std::shared_ptr<Store>> stores;
+    for (const Image::Store& saved : image.stores) {
+        std::shared_ptr<Store> made;
+        if (saved.counted) {
+            made = state.new_store(saved.slots.size(), {});
+        } else {
+            made = std::make_shared<Store>();
+            made->slots.resize(saved.slots.size());
+        }
+        if (saved.host != 0) {
+            if (state.host.type_name(saved.host) == "?" || !state.host.type(saved.host).layout) fail("a script variable holds a struct of type " + std::to_string(saved.host) + ", which the host does not have");
+            made->layout = state.host.type(saved.host).layout.get();
+        } else if (saved.module) {
+            if (*saved.module >= modules.size()) fail("a script variable holds a '" + saved.layout + "' of file " + std::to_string(*saved.module) + " of " + std::to_string(modules.size()));
+            const ModuleData& data = *modules[*saved.module]->data_;
+            const auto found = data.classes.find(saved.layout);
+            if (found == data.classes.end()) fail(data.file + " has no class '" + saved.layout + "'");
+            made->layout = found->second.get();
+        } else if (!saved.layout.empty()) {
+            fail("a script variable holds a '" + saved.layout + "' of no file");
+        }
+        if (made->layout && made->layout->fields.size() != saved.slots.size()) fail("a script variable holds a '" + made->layout->name + "' of " + std::to_string(saved.slots.size()) + " fields");
+        known(saved.base);
+        made->base = saved.base;
+        made->constant = saved.constant;
+        stores.push_back(std::move(made));
+    }
+    const auto chars_at = [&](std::uint32_t index) {
+        if (index >= chars.size()) fail("a script variable names string " + std::to_string(index) + " of " + std::to_string(chars.size()));
+        return chars[index];
+    };
+    const auto store_at = [&](std::uint32_t index) {
+        if (index >= stores.size()) fail("a script variable names store " + std::to_string(index) + " of " + std::to_string(stores.size()));
+        return stores[index];
+    };
+    const auto place_at = [&](const Image::Place& place) {
+        std::shared_ptr<Store> store = store_at(place.store);
+        if (place.slot >= store->slots.size()) fail("a script variable is slot " + std::to_string(place.slot) + " of " + std::to_string(store->slots.size()));
+        return Place{std::move(store), place.slot};
+    };
+    for (std::size_t i = 0; i < stores.size(); ++i) {
+        const std::vector<Image::Value>& saved = image.stores[i].slots;
+        for (std::size_t slot = 0; slot < saved.size(); ++slot) {
+            stores[i]->slots[slot] = std::visit(
+                [&](const auto& x) -> Value {
+                    using X = std::decay_t<decltype(x)>;
+                    if constexpr (std::is_same_v<X, Image::Text>) return String{x.chars ? chars_at(*x.chars) : nullptr};
+                    else if constexpr (std::is_same_v<X, Image::Characters>) return CharArray{chars_at(x.chars)};
+                    else if constexpr (std::is_same_v<X, Image::Fields>) return Record{store_at(x.store)};
+                    else if constexpr (std::is_same_v<X, Image::Elements>) return Array{store_at(x.store)};
+                    else if constexpr (std::is_same_v<X, Image::Target>) {
+                        if (!x.store) return Pointer{{}, x.index, x.null};
+                        return Pointer{store_at(*x.store), x.index, false};
+                    } else if constexpr (std::is_same_v<X, Object>) {
+                        known(x);
+                        return x;
+                    } else {
+                        return x;
+                    }
+                },
+                saved[slot]);
+        }
+    }
+
+    for (std::size_t i = 0; i < modules.size(); ++i) {
+        ModuleData& data = *modules[i]->data_;
+        const Image::Module& saved = image.modules[i];
+        const auto differs = [&](const std::string& what) { fail(data.file + " loads with other " + what + " than it had when saved"); };
+        if (saved.globals.size() != data.globals.size()) differs("globals");
+        for (const auto& [name, at] : saved.globals) {
+            const auto found = data.globals.find(name);
+            if (found == data.globals.end()) differs("globals");
+            found->second = place_at(at);
+        }
+        if (saved.failed.size() != data.failed.size()) differs("failed globals");
+        for (const auto& [name, why] : saved.failed) {
+            const auto found = data.failed.find(name);
+            if (found == data.failed.end()) differs("failed globals");
+            found->second = why;
+        }
+        if (saved.instances.size() != data.instance_stores.size()) differs("objects");
+        for (std::size_t object = 0; object < saved.instances.size(); ++object) {
+            if (saved.instances[object].has_value() != (data.instance_stores[object] != nullptr)) differs("objects constructed");
+            if (!saved.instances[object]) continue;
+            data.instance_stores[object] = store_at(*saved.instances[object]);
+            data.instances[object].part = data.instance_stores[object]->base;
+        }
+        std::vector<const Variable*> declared;
+        for (const Item& item : data.script.items) {
+            const auto body = [&](const Function& function) {
+                for (const Statement& statement : function.body) find_statics(statement, declared);
+            };
+            if (const auto* function = std::get_if<Function>(&item)) body(*function);
+            if (const auto* owner = std::get_if<Class>(&item)) std::ranges::for_each(owner->methods, body);
+        }
+        data.statics.clear();
+        for (const auto& [where, at] : saved.statics) {
+            const auto found = std::ranges::find(declared, where, &Variable::where);
+            if (found == declared.end()) fail(data.file + " declares no static local at " + std::to_string(where.line) + ":" + std::to_string(where.column));
+            data.statics.emplace(*found, place_at(at));
+        }
+    }
+}
+
 Value Runtime::record(TypeId type) {
     const HostType& registered = state_->host.type(type);
     if (registered.form != HostType::Form::struct_) throw content::Error("'" + registered.name + "' is not a struct");

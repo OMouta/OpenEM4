@@ -37,11 +37,6 @@ struct EnumLast<Outcome> {
     static constexpr Outcome value = Outcome::failed;
 };
 
-void io(Archive& a, script::Handle& handle) {
-    auto& [type, index, generation] = handle;
-    fields(a, type, index, generation);
-}
-
 void io(Archive& a, Command& command) {
     auto& [name, load, valid_targets, settings] = command;
     fields(a, name, load, valid_targets, settings);
@@ -2252,6 +2247,7 @@ struct Session::State {
         std::unique_ptr<State> state = std::make_unique<State>();  // Its world and saved members.
         std::optional<CollisionState> collision;
         std::map<std::string, Marks> marks;
+        script::Image image;  // The scripts' variables.
     };
     static Decoded decode(std::string_view bytes, std::string_view name);
     // The digest of a file the roots hold, 0 for a name no root holds, as a map a test makes.
@@ -6475,12 +6471,25 @@ std::uint64_t Session::State::host_digest() const {
 std::optional<std::string> Session::State::save_refusal() const {
     if (running > 0 || unload_asked) return "a script is running, and a save holds no script's call stack";
     if (click) return "a command is being issued, which a save does not hold";
-    if (!loads.empty()) return "scripts are loaded, and a save does not hold their variables yet";
     return world_refusal(world);
 }
 
 std::string Session::State::save() {
     if (const std::optional<std::string> why = save_refusal()) throw std::runtime_error("the session cannot be saved now: " + *why);
+    // Every variable of every load as it stands. A mission's SerializeTo and SerializeFrom are not
+    // called: they choose among variables the image holds anyway, and mission 01's SerializeFrom
+    // sets mLastPlankHintTime from System::GetTickCount, wall time, which a resumed run must not
+    // depend on. Whether the original calls them when it saves and loads is probe 57's.
+    script::Image image;
+    if (runtime) {
+        std::vector<const script::Module*> modules;
+        for (const Load& load : loads) modules.push_back(load.module.get());
+        try {
+            image = runtime->image(modules);
+        } catch (const content::Error& error) {
+            throw std::runtime_error("the session cannot be saved now: " + std::string(error.what()));
+        }
+    }
     Archive a;
     // What the save was made from, which resume checks: the map and the script files by digest,
     // and the host's types, whose identifiers script values hold. The roots are for messages.
@@ -6502,6 +6511,7 @@ std::string Session::State::save() {
     std::map<std::string, Marks> marks;
     for (const auto& [logical, read] : prototypes) marks.emplace(logical, Marks{read.told_commands, read.told_class, read.told_boxes, read.told_physics, read.told_fire, read.shape});
     io(a, marks);
+    io(a, image);
     return seal(a.take());
 }
 
@@ -6516,6 +6526,7 @@ Session::State::Decoded Session::State::decode(std::string_view bytes, std::stri
     const std::size_t entities = a.entities.size();
     std::apply([&](auto&... member) { fields(a, member...); }, saved.saved_fields());
     io(a, decoded.marks);
+    io(a, decoded.image);
     a.finish();
 
     // What refers to what else the save holds.
@@ -6523,6 +6534,10 @@ Session::State::Decoded Session::State::decode(std::string_view bytes, std::stri
     const std::uint64_t slots = registry.storage<Entity>()->size();
     for (std::size_t i = entities; i < a.entities.size(); ++i) {
         if ((static_cast<std::uint64_t>(a.entities[i]) & 0xffffffffu) >= slots && a.entities[i] != Entity{}) a.fail("entity identifier " + std::to_string(static_cast<std::uint64_t>(a.entities[i])) + " names no slot");
+    }
+    if (decoded.image.modules.size() != decoded.loads.size()) a.fail("it holds the variables of " + std::to_string(decoded.image.modules.size()) + " files and loads " + std::to_string(decoded.loads.size()));
+    for (const script::Image::Store& store : decoded.image.stores) {
+        if (store.module && *store.module >= decoded.loads.size()) a.fail("a script variable holds a class of load " + std::to_string(*store.module) + " of " + std::to_string(decoded.loads.size()));
     }
     if (saved.mission && *saved.mission >= decoded.loads.size()) a.fail("the mission is load " + std::to_string(*saved.mission) + " of " + std::to_string(decoded.loads.size()));
     for (const Command& command : saved.commands) {
@@ -6568,6 +6583,15 @@ void Session::State::restore(Decoded&& decoded, std::string_view name) {
         Load* loaded = nullptr;
         guarded([&] { loaded = &load(logical); });
         if (loaded->root != root || file_digest(logical) != sum) throw fail(logical + " differs from the file it was made with");
+    }
+    if (runtime) {
+        std::vector<script::Module*> modules;
+        for (Load& load : loads) modules.push_back(load.module.get());
+        try {
+            runtime->restore(modules, decoded.image);
+        } catch (const content::Error& error) {
+            throw fail("its script variables: " + std::string(error.what()));
+        }
     }
     State& saved = *decoded.state;
     if (saved.world.triggers.size() != world.triggers.size()) throw fail("it holds " + std::to_string(saved.world.triggers.size()) + " triggers and the map " + std::to_string(world.triggers.size()));

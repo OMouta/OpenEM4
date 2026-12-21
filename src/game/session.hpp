@@ -223,11 +223,12 @@ public:
 
     // The session as it stands between ticks, as the bytes of a save file (game/save.hpp): the
     // world with its entities, components, timers, triggers, level and camera; the collision
-    // world; the orders and calls pending, freeplay's events, the counts and what the trace was
-    // told once; and the map, script files and host types it was made with, by digest. What
-    // content gives (navigation, specs, prototypes, units) is read again on resume, and the
-    // trace and the presentation calls start empty. Throws std::runtime_error saying what a save
-    // would not hold, in a state it cannot (session.cpp, save_refusal).
+    // world; every script variable of every load; the orders and calls pending, freeplay's
+    // events, the counts and what the trace was told once; and the map, script files and host
+    // types it was made with, by digest. What content gives (navigation, specs, prototypes,
+    // units) is read again on resume, and the trace and the presentation calls start empty.
+    // Throws std::runtime_error saying what a save would not hold, in a state it cannot
+    // (session.cpp, save_refusal).
     std::string save();
     // A session that goes on from a save as the saved one would have: the map loaded from roots
     // and the saved script files loaded again, then what the save holds put back. name is how

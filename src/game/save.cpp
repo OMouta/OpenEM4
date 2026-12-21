@@ -367,6 +367,90 @@ void io(Archive& a, Freeplay& freeplay) {
         if (incident.kind >= kinds.size()) a.fail("a freeplay incident has kind " + std::to_string(incident.kind) + " of " + std::to_string(kinds.size()));
     }
 }
+
+void io(Archive& a, script::Handle& handle) {
+    auto& [type, index, generation] = handle;
+    fields(a, type, index, generation);
+}
+
+void io(Archive& a, script::Object& object) {
+    auto& [type, handle] = object;
+    fields(a, type, handle);
+}
+
+void io(Archive& a, script::Location& where) {
+    auto& [line, column] = where;
+    fields(a, line, column);
+}
+
+void io(Archive& a, script::Image::Text& text) { io(a, text.chars); }
+void io(Archive& a, script::Image::Characters& characters) { io(a, characters.chars); }
+void io(Archive& a, script::Image::Fields& record) { io(a, record.store); }
+void io(Archive& a, script::Image::Elements& array) { io(a, array.store); }
+
+void io(Archive& a, script::Image::Target& target) {
+    auto& [store, index, null] = target;
+    fields(a, store, index, null);
+}
+
+void io(Archive& a, script::Image::Store& store) {
+    auto& [slots, host, module, layout, base, constant, counted] = store;
+    fields(a, slots, host, module, layout, base, constant, counted);
+}
+
+void io(Archive& a, script::Image::Chars& chars) {
+    auto& [text, capacity, constant, counted] = chars;
+    fields(a, text, capacity, constant, counted);
+    if (a.reading() && (text.size() >= capacity || text.find('\0') != std::string::npos)) a.fail("a script string does not fit its " + std::to_string(capacity) + " bytes");
+}
+
+void io(Archive& a, script::Image::Place& place) {
+    auto& [store, slot] = place;
+    fields(a, store, slot);
+}
+
+void io(Archive& a, script::Image::Module& module) {
+    auto& [globals, failed, instances, statics] = module;
+    fields(a, globals, failed, instances, statics);
+    if (!a.reading()) return;
+    const auto ordered = [&](const auto& entries, auto key) {
+        for (std::size_t i = 1; i < entries.size(); ++i) {
+            if (!(key(entries[i - 1]) < key(entries[i]))) a.fail("a script file's variables out of order or repeated");
+        }
+    };
+    ordered(globals, [](const auto& entry) { return entry.first; });
+    ordered(failed, [](const auto& entry) { return entry.first; });
+    ordered(statics, [](const auto& entry) { return std::pair(entry.first.line, entry.first.column); });
+}
+
+void io(Archive& a, script::Image& image) {
+    auto& [stores, chars, modules] = image;
+    fields(a, stores, chars, modules);
+    if (!a.reading()) return;
+    const auto store_at = [&](std::uint32_t index) -> const script::Image::Store& {
+        if (index >= stores.size()) a.fail("a script variable names store " + std::to_string(index) + " of " + std::to_string(stores.size()));
+        return stores[index];
+    };
+    const auto place = [&](const script::Image::Place& at) {
+        if (at.slot >= store_at(at.store).slots.size()) a.fail("a script variable is slot " + std::to_string(at.slot) + " of " + std::to_string(store_at(at.store).slots.size()));
+    };
+    for (const script::Image::Store& store : stores) {
+        for (const script::Image::Value& value : store.slots) {
+            if (const auto* text = std::get_if<script::Image::Text>(&value); text && text->chars && *text->chars >= chars.size()) a.fail("a script string names characters past the image's");
+            if (const auto* array = std::get_if<script::Image::Characters>(&value); array && array->chars >= chars.size()) a.fail("a script char array names characters past the image's");
+            if (const auto* record = std::get_if<script::Image::Fields>(&value)) store_at(record->store);
+            if (const auto* array = std::get_if<script::Image::Elements>(&value)) store_at(array->store);
+            if (const auto* target = std::get_if<script::Image::Target>(&value); target && target->store) store_at(*target->store);
+        }
+    }
+    for (const script::Image::Module& module : modules) {
+        for (const auto& [name, at] : module.globals) place(at);
+        for (const auto& [where, at] : module.statics) place(at);
+        for (const std::optional<std::uint32_t>& instance : module.instances) {
+            if (instance) store_at(*instance);
+        }
+    }
+}
 }
 
 namespace content {

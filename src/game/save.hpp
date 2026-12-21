@@ -2,6 +2,7 @@
 #include "content/error.hpp"
 #include "game/freeplay.hpp"
 #include "game/world.hpp"
+#include "script/runtime.hpp"
 #include <array>
 #include <bit>
 #include <chrono>
@@ -17,6 +18,7 @@
 #include <tuple>
 #include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 
 // OpenEM4's own saves: a header, then what Session::save writes (session.hpp says what a save
@@ -171,6 +173,20 @@ void io(Archive& a, std::set<T>& items) {
     }
 }
 
+inline void io(Archive&, std::monostate&) {}
+
+// Its alternative's index, then the alternative.
+template <typename... T>
+void io(Archive& a, std::variant<T...>& value) {
+    auto index = static_cast<std::uint8_t>(value.index());
+    io(a, index);
+    if (a.reading()) {
+        if (index >= sizeof...(T)) a.fail("alternative " + std::to_string(index) + " of " + std::to_string(sizeof...(T)));
+        [&]<std::size_t... i>(std::index_sequence<i...>) { ((index == i ? (void)value.template emplace<i>() : void()), ...); }(std::index_sequence_for<T...>{});
+    }
+    std::visit([&](auto& item) { io(a, item); }, value);
+}
+
 template <typename T>
 void io(Archive& a, std::optional<T>& value) {
     bool held = value.has_value();
@@ -255,6 +271,11 @@ void io(Archive& a, CollisionState& collision);
 void io(Archive& a, EventKind& kind);
 void io(Archive& a, Incident& incident);
 void io(Archive& a, Freeplay& freeplay);
+void io(Archive& a, script::Handle& handle);
+void io(Archive& a, script::Object& object);
+// Reading checks that what refers to a store or characters names one the image holds, and that
+// names come in order, each once. Whether the classes and types exist is for Runtime::restore.
+void io(Archive& a, script::Image& image);
 }
 namespace content {
 void io(game::Archive& a, RouterBox& box);

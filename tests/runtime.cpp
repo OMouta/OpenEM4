@@ -1,6 +1,7 @@
 #include "heap.hpp"
 #include "script/runtime.hpp"
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers.hpp>
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -1039,6 +1040,51 @@ TEST_CASE("A mod's file loads in place of the base file at the same logical path
     REQUIRE(std::get<std::int32_t>(runtime.call(*plain, "Which", {})) == 1);
     REQUIRE_THROWS_AS(runtime.load(both, "mod:Scripts/Game/Command/missing.script", 3), content::Error);
     REQUIRE_THROWS_AS(runtime.load(both, "mod:../outside.script", 3), content::Error);
+}
+
+TEST_CASE("An image of a module's variables restores them, with what they share, into the file loaded again") {
+    Fixture fixture;
+    constexpr std::string_view text = R"(
+struct Pair { int a; int b; };
+int gCount = 1;
+int gTable[3];
+int *gAt;
+int *gLost;
+Pair gPair;
+Vector gWhere;
+char gName[8] = "abc";
+ActionCallback *gKept;
+void Setup() { int local = 4; gLost = &local; gAt = &gTable[1]; }
+int Bump() { static int sCalls = 0; sCalls++; *gAt += sCalls; gPair.b += 2; gWhere.y += 1.5f; return sCalls; }
+int Read() { return gTable[1] * 100 + gPair.b * 10 + gCount; }
+float Height() { return gWhere.y; }
+const char *Name() { return gName; }
+int Lost() { return *gLost; }
+void Keep(ActionCallback *data) { gKept = data; }
+)";
+    script::Module& first = fixture.load(text);
+    fixture.call("Setup");
+    fixture.call("Bump");
+    fixture.call("Bump");
+    const script::Image image = fixture.runtime.image(std::array<const script::Module*, 1>{&first});
+    script::Module& second = fixture.load(text);
+    fixture.runtime.restore(std::array{&second}, image);
+    CHECK(fixture.integer("Read") == 341);
+    CHECK(std::get<float>(fixture.call("Height")) == 3.f);
+    CHECK(text_of(fixture.call("Name")) == "abc");
+    // The static goes on counting, and the pointer writes into the restored table.
+    CHECK(fixture.integer("Bump") == 3);
+    CHECK(fixture.integer("Read") == 661);
+    CHECK(std::get<std::int32_t>(fixture.runtime.call(first, "Read", {})) == 341);
+    CHECK(failure([&] { fixture.call("Lost"); }).message == "a pointer outlived the variable it pointed at");
+
+    // A pointer to what only the host keeps alive is no variable an image can hold.
+    const script::Lent loan(fixture.runtime.record(fixture.test.callback));
+    fixture.call("Keep", {loan.pointer()});
+    CHECK_THROWS_WITH(fixture.runtime.image(std::array<const script::Module*, 1>{&second}), "a script variable points at a value that no script variable holds");
+    // An image of other files does not fit.
+    script::Module& other = fixture.load("int gOther;", "other.script");
+    CHECK_THROWS_WITH(fixture.runtime.restore(std::array{&other}, image), "mod:Scripts/other.script has no class 'Pair'");
 }
 
 // Needs a lawful installation with Los Angeles Mod v2.1. Set OPENEM4_GAME_DATA to the Data

@@ -1,5 +1,6 @@
 #include "content/e4m.hpp"
 #include "content/error.hpp"
+#include "content/files.hpp"
 #include "game/save.hpp"
 #include "game/session.hpp"
 #include "heap.hpp"
@@ -10,7 +11,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <span>
 #include <stdexcept>
@@ -19,7 +22,7 @@
 #include <vector>
 
 namespace {
-// An empty content root in the temporary directory.
+// A content root in the temporary directory holding scripts written for these tests.
 struct Root {
     std::filesystem::path path;
     explicit Root(std::string_view name) : path(std::filesystem::temp_directory_path() / name) {
@@ -29,6 +32,11 @@ struct Root {
     ~Root() {
         std::error_code ignored;
         std::filesystem::remove_all(path, ignored);
+    }
+    void write(std::string_view name, std::string_view text) const {
+        const std::filesystem::path file = path / "Scripts" / name;
+        std::filesystem::create_directories(file.parent_path());
+        std::ofstream(file, std::ios::binary).write(text.data(), static_cast<std::streamsize>(text.size()));
     }
 };
 
@@ -68,6 +76,92 @@ void set_off(game::Session& session) {
     session.run_until(1250);
 }
 
+// Written for these tests: a mission whose variables hold every kind of value a script has, and
+// change at each timer; and a command that counts in a member and a global.
+constexpr std::string_view mission = R"(
+struct Note
+{
+	int count;
+	float weight;
+	char label[16];
+};
+int gCount = 3;
+float gRate;
+const char *gName = "start";
+char gBuffer[32];
+int gTable[4];
+int *gPointer;
+int *gLost;
+Vector gWhere;
+Note gNote;
+GameObject *gWalker;
+object Lot : MissionScript
+{
+	int mTicks;
+	int *mInto;
+	GameObject mVan;
+	Lot() {}
+	void Start()
+	{
+		int local = 5;
+		gLost = &local;
+		GameObjectList walkers = Game::GetGameObjects("walker");
+		gWalker = walkers.GetObject(0);
+		GameObjectList vans = Game::GetGameObjects("van");
+		mVan = *vans.GetObject(0);
+		gPointer = &gTable[2];
+		mInto = &gCount;
+		Mission::StartIntervalTimer("tick", 0.5f);
+		Mission::StartSingleTimer("late", 3.f);
+	}
+	void OnTimer(const char *timer, float time)
+	{
+		static int sFired = 0;
+		sFired++;
+		mTicks++;
+		*gPointer += sFired;
+		*mInto += Math::rand() % 7;
+		gRate = gRate * 0.5f + time;
+		snprintf(gBuffer, 32, "%s %d", timer, sFired);
+		gName = timer;
+		gNote.count = mTicks;
+		gNote.weight += 0.25f;
+		gWhere = mVan.GetPosition();
+		if (timer == "late")
+		{
+			gWalker->PushActionMove(ACTION_NEWLIST, Vector(-500, 0, -782), false);
+			Mission::StopTimer("tick");
+		}
+	}
+};
+)";
+constexpr std::string_view command = R"(
+int gTallied;
+object Tally : CommandScript
+{
+	int mTimes;
+	Tally() { SetValidTargets(ACTOR_FLOOR); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		mTimes++;
+		gTallied += mTimes * 10;
+		Caller->PushActionWait(ACTION_APPEND, 1.f);
+	}
+};
+)";
+
+// The mission and the command loaded, the command issued at 1 s and 2 s, the units set off as
+// set_off does.
+void start(const Root& root, game::Session& session) {
+    root.write("Game/Mission/lot.script", mission);
+    root.write("Game/Command/tally.script", command);
+    session.load_commands();
+    session.load_mission("mod:Scripts/Game/Mission/lot.script");
+    session.issue("Tally", "van", 0, 0, 1000);
+    session.issue("Tally", "van", 0, 0, 2000);
+    set_off(session);
+}
+
 std::string_view text(std::span<const std::byte> bytes) { return {reinterpret_cast<const char*>(bytes.data()), bytes.size()}; }
 std::span<const std::byte> bytes(std::string_view text) { return std::as_bytes(std::span(text.data(), text.size())); }
 
@@ -89,6 +183,37 @@ TEST_CASE("A session saved mid-move resumes as if it had not stopped, serial and
         check_resume(session, {root.path}, lot(), "lot", 20000, &scheduler);
         CHECK(session.world().registry.get<game::Position>(session.find_object("walker")).value == game::Vec3{-300, 0, -782});
     }
+}
+
+TEST_CASE("A session with scripts saved mid-run resumes as if it had not stopped, serial and with workers") {
+    const Root root("openem4-save-scripts");
+    for (const std::size_t workers : {std::size_t{0}, std::size_t{4}}) {
+        INFO(workers << " workers");
+        jobs::Scheduler scheduler(workers);
+        game::Session session({root.path}, lot(), "lot", &scheduler);
+        start(root, session);
+        // Before the second command and the single timer, after both, and once all is done.
+        check_resume(session, {root.path}, lot(), "lot", 2500, &scheduler);
+        check_resume(session, {root.path}, lot(), "lot", 4000, &scheduler);
+        check_resume(session, {root.path}, lot(), "lot", 20000, &scheduler);
+    }
+}
+
+TEST_CASE("A save refuses while a script runs") {
+    const Root root("openem4-save-running");
+    game::Session session({root.path}, lot(), "lot");
+    std::string refusal;
+    session.on_host_call([&](std::string_view signature, const script::HostCall&) {
+        if (signature != "void Mission::StopTimer(const char*)") return;
+        try {
+            session.save();
+        } catch (const std::runtime_error& error) {
+            refusal = error.what();
+        }
+    });
+    start(root, session);
+    session.run_until(3000);
+    CHECK(refusal == "the session cannot be saved now: a script is running, and a save holds no script's call stack");
 }
 
 // Scripts hold objects by identifier, which the capture does not show.
@@ -145,7 +270,7 @@ TEST_CASE("A save refuses while a callback's changes are recorded and for a comp
 TEST_CASE("Reading a save fails cleanly on every truncation and changed byte") {
     const Root root("openem4-save-sweep");
     game::Session session({root.path}, lot(), "lot");
-    set_off(session);
+    start(root, session);
     const std::string save = session.save();
     const auto check = [](std::span<const std::byte> data) { game::Session::check_save(text(data), "swept"); };
     // Reading makes a session's state, most of what a read holds.
@@ -160,3 +285,82 @@ TEST_CASE("Reading a save fails cleanly on every truncation and changed byte") {
     CHECK(sweep(bytes(payload), valid + page + heap_for(bytes(save), 8), [](std::span<const std::byte> data) { game::Session::check_save(game::seal(text(data)), "swept"); }) == "");
 }
 
+
+namespace {
+// Runs session to each of times in turn and saves there, then runs it to end_ms. Each save,
+// resumed and run to end_ms, must reach the same capture, outcome and score, with the trace the
+// uninterrupted run gave from the save on.
+void check_saves(game::Session& session, const std::vector<std::filesystem::path>& roots, const content::E4mMap& map, std::string_view map_name,
+                 const std::vector<std::int64_t>& times, std::int64_t end_ms, jobs::Scheduler* jobs) {
+    std::vector<std::pair<std::string, std::size_t>> saves;
+    for (const std::int64_t ms : times) {
+        session.run_until(ms);
+        saves.emplace_back(session.save(), session.world().trace.size());
+    }
+    session.run_until(end_ms);
+    const std::string capture = session.capture();
+    const std::vector<std::string>& trace = session.world().trace;
+    for (std::size_t i = 0; i < times.size(); ++i) {
+        INFO("saved at " << times[i] << " ms");
+        const std::unique_ptr<game::Session> resumed = game::Session::resume(roots, map, map_name, saves[i].first, "installed", jobs);
+        resumed->run_until(end_ms);
+        CHECK(resumed->world().trace == std::vector<std::string>(trace.begin() + static_cast<std::ptrdiff_t>(saves[i].second), trace.end()));
+        CHECK(first_difference(capture, resumed->capture()) == "");
+        CHECK(resumed->outcome() == session.outcome());
+        CHECK(resumed->score() == session.score());
+    }
+}
+
+content::E4mMap installed_map(const std::vector<std::filesystem::path>& roots, std::string_view logical) {
+    return content::read_e4m(content::read_file(content::find_logical(roots, logical)));
+}
+}
+
+// Needs a lawful installation. Set OPENEM4_GAME_DATA to the Data directory to run it. Mission 01's
+// orders are the T09 command line's: saved as the units arrive, during a treatment, as the
+// cutscene's camera moves, as its Collapse timer is due, while the debris falls, and while the
+// RTWs drive home with the injured on board.
+TEST_CASE("Installed mission 01's success run resumes from saves mid-action to the same end and score") {
+    const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
+    if (!data_directory) SKIP("OPENEM4_GAME_DATA is not set");
+    const std::vector<std::filesystem::path> roots{data_directory};
+    const content::E4mMap map = installed_map(roots, "mod:Maps/m01.e4m");
+    jobs::Scheduler scheduler(0);
+    game::Session session(roots, map, "mod:Maps/m01.e4m", &scheduler);
+    session.load_commands();
+    session.load_mission("mod:Scripts/Game/Mission/1.script");
+    session.call("RW", -780, 1080, 0);
+    session.call("RTW", -560, 1260, 0);
+    session.call("RTW", -720, 1040, 0);
+    for (const char* vehicle : {"#96308", "#96310", "#96313"}) session.issue("EmptyCar", vehicle, vehicle, 38000);
+    session.issue("Pull", "#96309", "Plank", 40000);
+    session.issue("Heal", "#96311", "Injured2", 40000);
+    session.issue("Heal", "#96314", "Injured", 51000);
+    session.issue("Lift", "#96312", "Injured2", 67000);
+    session.issue("Lift", "#96315", "Injured", 80000);
+    session.issue("EnterCar", "#96312", "#96310", 100000);
+    session.issue("EnterCar", "#96315", "#96313", 105000);
+    session.issue("EnterCar", "#96311", "#96310", 115000);
+    session.issue("EnterCar", "#96314", "#96313", 120000);
+    session.issue("GoHome", "#96310", "#96310", 130000);
+    session.issue("GoHome", "#96313", "#96313", 135000);
+    check_saves(session, roots, map, "mod:Maps/m01.e4m", {37000, 55000, 70500, 71200, 71400, 140000}, 300000, &scheduler);
+    CHECK(session.outcome() == game::Outcome::succeeded);
+    CHECK(session.world().now_ms == 152200);
+}
+
+// Needs a lawful installation, as above. Freeplay's seed 1 sets two houses burning by 54 s and an
+// earthquake at 89 s; saved while both fires spread and as the earthquake's persons flee, with
+// workers finding routes.
+TEST_CASE("Installed seeded freeplay resumes from saves mid-incident as if it had not stopped") {
+    const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
+    if (!data_directory) SKIP("OPENEM4_GAME_DATA is not set");
+    const std::vector<std::filesystem::path> roots{data_directory};
+    const content::E4mMap map = installed_map(roots, "mod:Maps/freeplay.e4m");
+    jobs::Scheduler scheduler(4);
+    game::Session session(roots, map, "mod:Maps/freeplay.e4m", &scheduler);
+    session.load_commands();
+    session.start_freeplay(1);
+    check_saves(session, roots, map, "mod:Maps/freeplay.e4m", {64000, 89500}, 110000, &scheduler);
+    CHECK(session.freeplay_events()->incidents.size() == 3);
+}

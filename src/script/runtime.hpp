@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -282,6 +283,61 @@ private:
     std::unique_ptr<ModuleData> data_;
 };
 
+// The variables of loaded modules as plain data, for a save: the stores and characters that
+// their globals, object instances and static locals reach, each once, so that values sharing one
+// share it again when restored. A value names a store or characters by index into the image.
+struct Image {
+    struct Text {
+        std::optional<std::uint32_t> chars;  // None for a null string.
+    };
+    struct Characters {
+        std::uint32_t chars = 0;
+    };
+    struct Fields {
+        std::uint32_t store = 0;
+    };
+    struct Elements {
+        std::uint32_t store = 0;
+    };
+    // A pointer: the store and slot it points at, none once what it pointed at is gone.
+    struct Target {
+        std::optional<std::uint32_t> store;
+        std::uint32_t index = 0;
+        bool null = true;
+    };
+    // Value's alternatives in Value's order.
+    using Value = std::variant<std::monostate, bool, std::int8_t, std::int16_t, std::uint16_t, std::int32_t, float, double, Text, Characters, Object, Fields,
+                               Elements, Target>;
+    struct Store {
+        std::vector<Value> slots;
+        // Its class: a host struct's type, or a script class by its module and name, or neither.
+        TypeId host = 0;
+        std::optional<std::uint32_t> module;
+        std::string layout;
+        Object base;
+        bool constant = false;
+        bool counted = true;  // Counted toward Limits::memory.
+    };
+    struct Chars {
+        std::string text;
+        std::uint64_t capacity = 0;
+        bool constant = false;
+        bool counted = true;
+    };
+    struct Place {
+        std::uint32_t store = 0, slot = 0;
+    };
+    struct Module {
+        std::vector<std::pair<std::string, Place>> globals;       // By name.
+        std::vector<std::pair<std::string, std::string>> failed;  // Globals whose initializer failed, and why, by name.
+        std::vector<std::optional<std::uint32_t>> instances;      // Each object's instance, none if it did not construct.
+        std::vector<std::pair<Location, Place>> statics;          // The static locals that have run, by where they are declared.
+    };
+    std::vector<Store> stores;
+    std::vector<Chars> chars;
+    std::vector<Module> modules;
+};
+
 class Runtime {
 public:
     Runtime(const Host& host, Limits limits = {});
@@ -302,6 +358,14 @@ public:
     // Calls a method of an object's instance, or a free function. Throws RuntimeError.
     Value call(Module& module, std::string_view object, std::string_view method, std::span<const Value> arguments);
     Value call(Module& module, std::string_view function, std::span<const Value> arguments);
+
+    // The variables of modules, made by this runtime, while none runs. Throws Error for a pointer
+    // to a value that no variable of theirs holds, which only the host can be keeping alive.
+    Image image(std::span<const Module* const> modules) const;
+    // Gives modules, loaded again from the files image was made of and in the same order, the
+    // variables image holds, replacing those loading gave them. Throws Error if image does not fit
+    // them.
+    void restore(std::span<Module* const> modules, const Image& image);
 
     // A default instance of a host struct.
     Value record(TypeId type);
