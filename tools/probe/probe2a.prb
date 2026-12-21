@@ -18832,3 +18832,4 @@ PRB P34 c9 2699 arrested 0 linked 0 state 0 o3 0
 PRB P34 S c9 2699 -18500 1000 -7810 n 0
 PRB P39 after 2700 Update
 PRB P39 after 2700 GetMissionState
+PRB P39 GetSuccessComment 2700 efficiency 333 things 733 persons 0
