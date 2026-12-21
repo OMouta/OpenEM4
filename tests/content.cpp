@@ -3096,6 +3096,59 @@ TEST_CASE("A unit file reads into the missions each block offers the unit in, it
     REQUIRE_THAT(error_from([] { content::read_start_budget(bytes_of("<freeplayparameters/>")); }), ContainsSubstring("has no StartBudget"));
 }
 
+TEST_CASE("A freeplay parameter file reads into its numeric values and its events' values, in file order") {
+    const content::FreeplayParameters parameters = content::read_freeplay_parameters(bytes_of(R"(<freeplayparameters>
+	<MinDurationBetweenEvents value = "30.0" />
+	<starttime value="7:30"/>
+	<Rating><UpperLimitEasy value = "35.0" /></Rating>
+	<CheatPenalityScaling value = ""/>
+	<ScoreFall value="250"/>
+	<events>
+		<!-- written for the tests -->
+		<EFPEventFall><Enabled value = "1" /><AverageFrequency value = "0.6" /><SupervisorStart value = "ID_SUPERV_EVENT17" /></EFPEventFall>
+		<EFPEarthquake><Enabled value = "0" /><AverageNumberOfBurningHouses value = "2" /></EFPEarthquake>
+	</events>
+</freeplayparameters>)"));
+    REQUIRE(parameters.values == content::NamedValues{{"MinDurationBetweenEvents", 30.0}, {"ScoreFall", 250.0}});
+    REQUIRE(parameters.events.size() == 2);
+    REQUIRE(parameters.events[0].name == "EFPEventFall");
+    REQUIRE(parameters.events[0].values == content::NamedValues{{"Enabled", 1.0}, {"AverageFrequency", 0.6}});
+    REQUIRE(parameters.events[1].values == content::NamedValues{{"Enabled", 0.0}, {"AverageNumberOfBurningHouses", 2.0}});
+    REQUIRE(content::value_named(parameters.values, "ScoreFall") == 250.0);
+    REQUIRE_FALSE(content::value_named(parameters.values, "starttime"));
+    REQUIRE_THAT(error_from([] { content::read_freeplay_parameters(bytes_of("<campaign/>")); }), ContainsSubstring("expected <freeplayparameters>"));
+}
+
+// Needs a lawful installation. Set OPENEM4_GAME_DATA to its Data directory to run it.
+TEST_CASE("Data's endless freeplay parameters time and weigh 31 events, and freeplayparameters.xml scores them") {
+    const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
+    if (!data_directory) SKIP("OPENEM4_GAME_DATA is not set");
+    const std::filesystem::path specs = std::filesystem::path(data_directory) / "Specs";
+    const content::FreeplayParameters endless = content::read_freeplay_parameters(content::read_file(specs / "fp_params_endless.xml"));
+    REQUIRE(content::value_named(endless.values, "MinDurationBetweenEvents") == 30.0);
+    REQUIRE(content::value_named(endless.values, "InitialEventWaitDuration") == 5.0);
+    REQUIRE(content::value_named(endless.values, "InitialEventFrequencyBoost") == 100000.0);
+    REQUIRE(content::value_named(endless.values, "GlobalEventFrequencyFactor") == 1.0);
+    REQUIRE(content::value_named(endless.values, "StartBudget") == 75000.0);
+    REQUIRE(content::value_named(endless.values, "MaxBudget") == 160000.0);
+    REQUIRE(content::value_named(endless.values, "Earnings") == 30000.0);
+    REQUIRE(endless.events.size() == 31);
+    REQUIRE(endless.events[0].name == "EFPEventFall");
+    REQUIRE(content::value_named(endless.events[0].values, "AverageFrequency") == 0.6);
+    REQUIRE(endless.events[7].name == "EFPRandomFire");
+    REQUIRE(content::value_named(endless.events[7].values, "AverageFrequency") == 5.0);
+    REQUIRE(endless.events[8].name == "EFPEventCigarette");
+    REQUIRE(content::value_named(endless.events[8].values, "MaxDropDistance") == 10.0);
+    REQUIRE(endless.events.back().name == "EFPEarthquake");
+    REQUIRE(content::value_named(endless.events.back().values, "AverageNumberOfBurningHouses") == 2.0);
+    REQUIRE(content::value_named(endless.events.back().values, "AverageNumberOfInjuredPersons") == 5.0);
+    const content::FreeplayParameters base = content::read_freeplay_parameters(content::read_file(specs / "freeplayparameters.xml"));
+    REQUIRE(content::value_named(base.values, "ScoreFall") == 250.0);
+    REQUIRE(content::value_named(base.values, "ScoreRandomFireNoHouses") == 500.0);
+    REQUIRE(content::value_named(base.values, "ScoreEarthquake") == 15000.0);
+    REQUIRE(base.events.size() == 45);
+}
+
 // Needs a lawful installation. Set OPENEM4_GAME_DATA to its Data directory, and OPENEM4_LA_MOD to
 // the Los Angeles Mod's, to run it.
 TEST_CASE("The installed unit files and campaign spec read, and LA Mod prices its own units") {

@@ -122,4 +122,43 @@ std::int32_t read_start_budget(std::span<const std::byte> data) {
     }
     throw Error("<" + root.name + "> has no StartBudget");
 }
+
+namespace {
+std::optional<double> number(std::string_view text) {
+    while (!text.empty() && text.front() == ' ') text.remove_prefix(1);
+    while (!text.empty() && text.back() == ' ') text.remove_suffix(1);
+    double value = 0;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (text.empty() || error != std::errc{} || end != text.data() + text.size()) return std::nullopt;
+    return value;
+}
+
+NamedValues values_under(const XmlElement& parent) {
+    NamedValues values;
+    for (const XmlElement& child : parent.children) {
+        const std::string* text = child.attribute("value");
+        if (!text) continue;
+        if (const std::optional<double> value = number(*text)) values.emplace_back(child.name, *value);
+    }
+    return values;
+}
+}
+
+FreeplayParameters read_freeplay_parameters(std::span<const std::byte> data) {
+    const XmlElement root = read_xml(data);
+    if (root.name != "freeplayparameters") throw Error("a freeplay parameter file starts with <" + root.name + ">, expected <freeplayparameters>");
+    FreeplayParameters parameters{values_under(root), {}};
+    for (const XmlElement& group : root.children) {
+        if (group.name != "events") continue;
+        for (const XmlElement& event : group.children) parameters.events.push_back({event.name, values_under(event)});
+    }
+    return parameters;
+}
+
+std::optional<double> value_named(const NamedValues& values, std::string_view name) {
+    for (const auto& [key, value] : values) {
+        if (key == name) return value;
+    }
+    return std::nullopt;
+}
 }

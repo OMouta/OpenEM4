@@ -4,6 +4,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -55,4 +56,22 @@ std::vector<std::pair<std::string, std::int32_t>> read_freeplay_base(std::span<c
 
 // A freeplay parameter file's StartBudget. Throws Error if it has none.
 std::int32_t read_start_budget(std::span<const std::byte> data);
+
+// A freeplay parameter file, Specs/fp_params_*.xml or Specs/freeplayparameters.xml: the value of
+// each element under the root, and each event under <events> with the values of its elements, all
+// in file order. Values that are not numbers are left out (starttime's "7:30", an event's
+// SupervisorStart), and so are Rating, IndividualScore, Timezones, Cleanup and Climate.
+using NamedValues = std::vector<std::pair<std::string, double>>;
+struct FreeplayEvent {
+    std::string name;  // The element's, which is the name of the event's class in Em4.exe: EFPRandomFire.
+    NamedValues values;
+};
+struct FreeplayParameters {
+    NamedValues values;
+    std::vector<FreeplayEvent> events;
+};
+// Throws Error for a root other than <freeplayparameters>.
+FreeplayParameters read_freeplay_parameters(std::span<const std::byte> data);
+// The first value of that name, or none.
+std::optional<double> value_named(const NamedValues& values, std::string_view name);
 }
