@@ -1022,3 +1022,84 @@ TEST_CASE("Installed sound files, comments and soundtracks decode") {
         }
     }
 }
+
+// Needs a lawful installation with Los Angeles Mod v2.1: set OPENEM4_GAME_DATA to its Data
+// directory and OPENEM4_LA_MOD to the mod's. On LA's freeplay map, LA's MoveTo drives the one
+// vehicle that holds VcmdAutoSirenOff, a police wreck, which runs VcmdSiren. The player's button
+// sounds the fire station's alarm with VcmdAlarm on its control panel, and LA's freeplay script,
+// which this engine does not run (T10), starts both stations with VcmdStart; an authored mission
+// runs both commands as LA's scripts do, with Game::ExecuteCommand.
+TEST_CASE("Installed LA Mod commands switch a car's blue lights and the fire stations' lights, and the stations' alarms are heard") {
+    const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
+    const char* mod_directory = std::getenv("OPENEM4_LA_MOD");
+    if (!data_directory || !mod_directory) SKIP("OPENEM4_GAME_DATA and OPENEM4_LA_MOD are not both set");
+    const Root root("openem4-audio-la-sirens");
+    root.write("Scripts/Game/Mission/station.script", bytes_of(R"(
+object Station : MissionScript
+{
+	Station() {}
+	void Start()
+	{
+		Mission::StartSingleTimer("Alarm", 5.f);
+		Mission::StartSingleTimer("Start", 6.f);
+	}
+	void OnTimer(const char *timer, float time)
+	{
+		GameObjectList panels = Game::GetGameObjects("fire_station_controlpanel");
+		GameObject *panel = panels.GetObject(0);
+		switch (timer)
+		{
+			case "Alarm": { Game::ExecuteCommand("VcmdAlarm", panel, panel); } break;
+			case "Start": { Game::ExecuteCommand("VcmdStart", panel, panel); } break;
+		}
+	}
+	void Update() {}
+};
+)"));
+    const std::vector<std::filesystem::path> roots{root.path, mod_directory, data_directory};
+    const content::E4mMap map = content::read_e4m(content::read_file(content::find_logical(roots, "mod:Maps/freeplay.e4m")));
+    game::Session session(roots, map, "mod:Maps/freeplay.e4m");
+    session.load_commands();
+    session.load_mission("mod:Scripts/Game/Mission/station.script");
+    session.issue("MoveTo", "#252475", 0, 0, 1000);
+    audio::Player player(roots);
+    player.set_listener({-4323.90f, 7251.87f, -783.90f}, {0, 1, 0});
+    const std::vector<float> levels = play(session, player, 160);
+    const game::World& world = session.world();
+    const auto has = [&](std::string_view line) { return std::ranges::find(world.trace, line) != world.trace.end(); };
+    const auto count = [&](std::string_view part) { return std::ranges::count_if(world.trace, [&](const std::string& line) { return line.contains(part); }); };
+
+    // VcmdSiren switches the wreck's blue lights on and attaches its sound to a hidden dummy, but
+    // the wreck's prototype is on none of its lists of sirens, so the sound is 0, none. The dummy's
+    // DummyUpdatePos pushes itself again as a new list each time it runs, which this world starts
+    // in the same tick, until the bound on commands fails it.
+    CHECK(has("1.000 blue lights of #252475 'ccar_2' switched on by a script"));
+    CHECK(has("1.000 user data of #252475 'ccar_2' set to 0"));
+    CHECK(has("1.000 present #454875 'HelpingObjekt_Hoppah' GameObject::AttachSound(0)"));
+    CHECK(count("1.000 enter DummyUpdatePos::PushActions") == 1023);
+    CHECK(has("1.000 error #454875 'HelpingObjekt_Hoppah' action 1025: more than 1024 commands issued by scripts at one tick boundary"));
+    CHECK(session.failed());
+    // VcmdAlarm lights the first station and attaches its alarm; VcmdStart the second, the first
+    // being lit. Each sends the stations' vehicles DummyCallCrew, which stops at
+    // IsCollidingWithVirtualObject.
+    CHECK(has("5.000 special lights of #8276 'fire_station' switched on by a script"));
+    CHECK(has("5.000 present #8276 'fire_station' GameObject::AttachSound(1)"));
+    CHECK(has("6.000 special lights of #29401 'fire_station2' switched on by a script"));
+    CHECK(has("6.000 present #29401 'fire_station2' GameObject::AttachSound(2)"));
+    CHECK(count("special lights of #8276") == 1);
+    CHECK(count("method 'Vehicle::IsCollidingWithVirtualObject(char[11])' is not registered") > 0);
+    CHECK(count("DummyCallCrew::PushActions(") > 0);
+
+    std::vector<std::string> sounds;
+    for (const audio::Started& started : player.started()) sounds.push_back(std::to_string(started.frame * 1000 / rate) + " " + started.file);
+    // MoveTo's answer and the wreck's siren, LA's silent Emsiren01, at 1 s; the alarms; and the
+    // gates VcmdStart opens, its new list on the first panel having replaced VcmdAlarm's.
+    CHECK(sounds == std::vector<std::string>{"1000 mod:Audio/Fx/voices/man/0/ACTION05.wav", "1000 mod:Audio/FX/sirens/Emsiren01.wav",
+                                             "5000 mod:Audio/FX/Misc/fire_alarm.wav", "6000 mod:Audio/FX/Misc/fire_alarm.wav",
+                                             "7500 mod:Audio/FX/Misc/fire_gate.wav", "7500 mod:Audio/FX/Misc/fire_gate.wav"});
+    // At the first station nothing is heard after the answer until its alarm at 5 s.
+    INFO("diagnostics: " << Catch::Detail::stringify(player.diagnostics()));
+    CHECK(player.diagnostics().empty());
+    CHECK(std::ranges::all_of(levels.begin() + 30, levels.begin() + 100, [](float level) { return level == 0; }));
+    CHECK(std::ranges::all_of(levels.begin() + 101, levels.end(), [](float level) { return level > 0.03f; }));
+}
