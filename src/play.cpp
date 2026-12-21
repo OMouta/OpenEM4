@@ -1046,7 +1046,7 @@ struct Play {
             if (const std::size_t at = line.find(" score "); at != std::string::npos &&
                 std::sscanf(line.c_str() + at, " score %d: efficiency %f, time %f, budget %f, things %f, persons %f", &score, &efficiency, &out.time, &out.budget,
                             &out.things, &out.persons) == 6) {
-                out.score = std::to_string(score) + "%";
+                out.score = std::to_string(score);
             }
             if (const std::size_t at = line.find(" score: "); at != std::string::npos) {
                 if (const std::size_t budget = line.find(", budget ", at); budget != std::string::npos) {
@@ -1060,12 +1060,13 @@ struct Play {
     // How the mission ended, in MissionSucceeded.xml or MissionFailed.xml at the window's centre:
     // the title, the fail reason and the time; on success also the budget spent, the scales of the
     // time, budget, persons and property ratings the session scored, the efficiency as its score,
-    // and the button that continues the campaign into the mission the session names, disabled
-    // once it has said none follows. Left out: the images grading each rating and the medal, as no
-    // file says how a rating grades into bad, medium and good, and the buttons that lead to menus,
-    // which are not built. MissionSucceeded.xml names a white image for its background, which the
-    // original must replace; MissionResult/background.dds is drawn. The place, the image, how a
-    // rating fills its scale and the efficiency in percent are chosen (probe 52).
+    // whose percent sign MissionResult/background.dds carries, and the button that continues the
+    // campaign into the mission the session names, disabled once it has said none follows. Left
+    // out: the images grading each rating and the medal, as no file says how a rating grades into
+    // bad, medium and good, and the buttons that lead to menus, which are not built.
+    // MissionSucceeded.xml names a white image for its background, which the original must
+    // replace; MissionResult/background.dds is drawn. The place, the image and how a rating fills
+    // its scale are chosen (probe 52).
     void outcome(ImDrawList& list) {
         const bool succeeded = session.outcome() == game::Outcome::succeeded;
         const content::UiElement* dialog = painter.dialog(succeeded ? "base:UI/Game/MissionResult/MissionSucceeded.xml" : "base:UI/Game/MissionResult/MissionFailed.xml");
