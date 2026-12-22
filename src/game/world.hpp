@@ -523,9 +523,9 @@ struct Coupled {
 };
 
 // A particle effect a script started or stopped (GameObject::StartParticleEffect and
-// StopParticleEffect): since when it runs, and when it was stopped, -1 while it runs. An effect
-// object without it runs since the map loaded (chosen without evidence, probe 50; effect_end states
-// when one has ended).
+// StopParticleEffect): since when it runs, less the time it stood stopped, and when it was
+// stopped, -1 while it runs. An effect object without it runs since the map loaded (effect_end
+// states when one has ended).
 struct Emission {
     std::int64_t started_ms = 0;
     std::int64_t stopped_ms = -1;
@@ -1163,12 +1163,13 @@ void couple(World& world, Entity train, Entity waggon);
 void uncouple(World& world, Entity train, Entity waggon, std::string_view why);
 void haul(World& world, Entity train);
 
-// When a particle effect has ended: when the last particle a layer emits has lived its longest
-// life. A layer emits from the effect's start plus its delay, a burst layer its max_particles at its
-// birth rate, a continuous one until the effect is stopped; one stopped before its delay emits
-// nothing. The longest life is the lifetime plus its variation, so no particle the original draws
-// can outlive it (chosen without evidence, probe 50). INT64_MAX while a continuous layer emits.
-std::int64_t effect_end(const content::Effect& effect, const Emission& emission);
+// When a particle effect that runs ends by itself: when the last particle a layer emits has lived
+// its longest life. A burst layer emits its max_particles at its birth rate from the effect's
+// start plus its delay. The longest life is the lifetime plus its variation, where the original
+// draws one between the two ends. INT64_MAX with a continuous layer. In the third probe run a
+// firework of 12.5 s and at most 1 more or less, stopped after 8 s and started again, ended 4 s
+// later: a stop holds the effect where it is.
+std::int64_t effect_end(const content::Effect& effect, std::int64_t started_ms);
 // A cutscene's start holds the timers running then with what is left of each, and its end lets
 // them run on, as in the third probe run. Timers started during it run.
 void hold_timers(World& world);

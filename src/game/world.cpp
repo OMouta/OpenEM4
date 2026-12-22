@@ -2860,25 +2860,16 @@ void release_timers(World& world) {
     }
 }
 
-std::int64_t effect_end(const content::Effect& effect, const Emission& emission) {
-    constexpr std::int64_t never = std::numeric_limits<std::int64_t>::max();
-    std::int64_t end = emission.stopped_ms >= 0 ? emission.stopped_ms : emission.started_ms;
+std::int64_t effect_end(const content::Effect& effect, std::int64_t started_ms) {
+    std::int64_t end = started_ms;
     for (const content::EffectLayer& layer : effect.layers) {
         const double longest = static_cast<double>(layer.lifetime) + std::abs(layer.lifetime_variation);
         if (layer.birth_rate <= 0 || layer.max_particles == 0 || longest <= 0) continue;
+        if (!layer.burst) return std::numeric_limits<std::int64_t>::max();
         const double delay_ms = static_cast<double>(layer.delay) * 1000;
-        const double first_ms = static_cast<double>(emission.started_ms) + delay_ms;
-        // The last particle's birth: the burst's last, or the stop.
-        double last_ms;
-        if (layer.burst) {
-            const double spread = static_cast<double>(layer.max_particles - 1) / layer.birth_rate;
-            last_ms = first_ms + spread * 1000;
-            if (emission.stopped_ms >= 0) last_ms = std::min(last_ms, static_cast<double>(emission.stopped_ms));
-        } else {
-            if (emission.stopped_ms < 0) return never;
-            last_ms = static_cast<double>(emission.stopped_ms);
-        }
-        if (last_ms < first_ms) continue;
+        const double first_ms = static_cast<double>(started_ms) + delay_ms;
+        const double spread = static_cast<double>(layer.max_particles - 1) / layer.birth_rate;
+        const double last_ms = first_ms + spread * 1000;
         const double ends_ms = last_ms + longest * 1000;
         end = std::max(end, static_cast<std::int64_t>(std::ceil(ends_ms)));
     }

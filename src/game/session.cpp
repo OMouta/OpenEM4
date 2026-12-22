@@ -4432,12 +4432,17 @@ void Session::State::register_host() {
         set_collision_mode(world, entity, *mode);
         return {};
     });
-    // A particle effect object starts and stops emitting (Emission), and HasParticleEffectEnded
-    // answers by effect_end: mission 10 starts each firework again once it has ended. Starting a
-    // running effect starts it again; stopping one stopped already changes nothing. On an object
-    // that is no particle effect both are presentation without a window, traced as the others are
+    // A particle effect object starts and stops emitting (Emission). HasParticleEffectEnded
+    // answers that one stopped or over (effect_end) has ended: mission 10 starts each firework
+    // again once it has. Starting one that a script stopped lets it run on from where it was;
+    // any other starts afresh. Stopping one stopped already changes nothing. On an object that is
+    // no particle effect both are presentation without a window, traced as the others are
     // (below).
-    const auto emit = [this](HostCall& call, bool start) {
+    const auto effect_over = [this](Entity entity) {
+        const Emission* emission = world.registry.try_get<Emission>(entity);
+        return effect_end(effect_of(entity), emission ? emission->started_ms : 0);
+    };
+    const auto emit = [this, effect_over](HostCall& call, bool start) {
         const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
         if (!prototype_of(world.registry.get<Identity>(entity).prototype).particle) {
             note(world, start ? "present GameObject::StartParticleEffect() on " + label(world, entity) : "present " + label(world, entity) + " StopParticleEffect()");
@@ -4447,8 +4452,13 @@ void Session::State::register_host() {
         if (!start && emission && emission->stopped_ms >= 0) return;
         touch(world, entity);
         changed(world);
-        if (start) world.registry.emplace_or_replace<Emission>(entity, world.now_ms, -1);
-        else world.registry.get_or_emplace<Emission>(entity).stopped_ms = world.now_ms;
+        if (start) {
+            const bool held = emission && emission->stopped_ms >= 0 && emission->stopped_ms < effect_over(entity);
+            const std::int64_t started = held ? emission->started_ms + world.now_ms - emission->stopped_ms : world.now_ms;
+            world.registry.emplace_or_replace<Emission>(entity, started, -1);
+        } else {
+            world.registry.get_or_emplace<Emission>(entity).stopped_ms = world.now_ms;
+        }
         note(world, "effect " + label(world, entity) + (start ? " starts" : " stops"));
     };
     add("void GameObject::StartParticleEffect()", [emit](HostCall& call) -> Value {
@@ -4459,10 +4469,10 @@ void Session::State::register_host() {
         emit(call, false);
         return {};
     });
-    add("bool GameObject::HasParticleEffectEnded()", [this](HostCall& call) -> Value {
+    add("bool GameObject::HasParticleEffectEnded()", [this, effect_over](HostCall& call) -> Value {
         const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
         const Emission* emission = world.registry.try_get<Emission>(entity);
-        return effect_end(effect_of(entity), emission ? *emission : Emission{}) <= world.now_ms;
+        return (emission && emission->stopped_ms >= 0) || effect_over(entity) <= world.now_ms;
     });
 
     // Pulling (World's pull). A person takes hold of an object that is no person or vehicle, as
