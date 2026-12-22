@@ -921,7 +921,7 @@ struct Session::State {
     // probe run); persons and vehicles are actors by GetType and are listed too. The order of
     // kinds sharing a name was not observed and is chosen: virtual objects, the map's own fire
     // objects (missions 18 and d03 reach theirs so), triggers and paths, each in the map's order,
-    // then objects in spawn order.
+    // then objects in spawn order, the map's by their IDs, as the original lists objects.
     // A list of a type holds the virtual objects and paths, in the map's order, then the objects
     // whose kind's ACTOR_ bit it has, in spawn order (the order chosen, probe 46).
     std::vector<Handle> listed(const HostCall& call) {
@@ -2548,7 +2548,12 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
     std::size_t counts[6]{};
     floor = spawn(world, Identity{.kind = Kind::floor}, {}, {});
     std::vector<std::pair<Entity, const content::E4mObject*>> placed_all, movers;
-    for (const content::E4mObject& placed : map.objects) {
+    // In the order of their IDs, not the file's: the original's lists of objects and persons are.
+    std::vector<const content::E4mObject*> by_id;
+    for (const content::E4mObject& placed : map.objects) by_id.push_back(&placed);
+    std::ranges::stable_sort(by_id, {}, &content::E4mObject::id);
+    for (const content::E4mObject* const each : by_id) {
+        const content::E4mObject& placed = *each;
         std::vector<std::string> commands = placed.commands.empty() ? commands_of(placed.prototype) : placed.commands;
         const Kind kind = kind_of(placed.type);
         ++counts[static_cast<int>(kind)];
@@ -3241,23 +3246,27 @@ void Session::State::register_host() {
     // A null handle reaches the host; for one the host deleted the runtime answers false, as the
     // original does.
     add("bool Actor::IsValid()", [](HostCall& call) -> Value { return std::get<script::Object>(call.self).handle.type != 0; });
-    // A null object's ID is -1, the number GetEnteredCarID and GetAimTargetID give for none:
+    // A path's and a virtual object's ID is the map's. A null object's is -1, the number
+    // GetEnteredCarID and GetAimTargetID give for none:
     // mission 10's OnStartBurning compares each burning object's ID with those of five objects it
     // looks for by name, and its map holds four (chosen without evidence, probe 7).
     add("int Actor::GetID()", [this](HostCall& call) -> Value {
         const Handle handle = std::get<script::Object>(call.self).handle;
         if (handle.type == 0) return std::int32_t{-1};
+        if (handle.type == virtual_object) return static_cast<std::int32_t>(world.navigation->areas.at(handle.index).id);
+        if (handle.type == path_actor) return static_cast<std::int32_t>(world.navigation->paths.at(handle.index).id);
         return static_cast<std::int32_t>(world.registry.get<Identity>(placed_at(handle, "the object")).map_id);
     });
     // A fire object stands where fire_place puts it: d03 asks it of the reactor's.
     add("Vector Actor::GetPosition()", [this](HostCall& call) -> Value {
         const Handle handle = std::get<script::Object>(call.self).handle;
         if (handle.type == fire_object) return make_vector(call, fire_place(world, fire_ref_at(handle, "the fire object")));
-        // A virtual object's is the middle of its outline's box at its lowest point, as mission 11
-        // aims at its gate (chosen without evidence, probe 46).
+        // A virtual object's is the middle of the box around its outline and height, and a path's the
+        // origin, as on the original.
+        if (handle.type == path_actor) return make_vector(call, {});
         if (handle.type == virtual_object) {
             const Area& area = world.navigation->areas.at(handle.index);
-            return make_vector(call, {(area.box[0] + area.box[2]) / 2, (area.box[1] + area.box[3]) / 2, area.bottom + 100});
+            return make_vector(call, {(area.box[0] + area.box[2]) / 2, (area.box[1] + area.box[3]) / 2, (area.bottom + 100 + area.top) / 2});
         }
         return make_vector(call, position_of(placed_at(handle, "the object")));
     });
@@ -4279,9 +4288,7 @@ void Session::State::register_host() {
     });
 
     // Lists of objects on the map: all of them, those of a name or with a prefix, compared without
-    // case, in spawn order, the floor in none (chosen without evidence, probe 38). The form that
-    // takes an int, which mission d02 calls with ACTOR_PERSON and d03 with TYPE_PERSON, is not
-    // registered: which of the two families it takes is not established.
+    // case, in spawn order, the map's by their IDs, as on the original; the floor in none.
     add("GameObjectList Game::GetGameObjects()", [this](HostCall&) -> Value { return objects_where([](const Identity&) { return true; }); });
     add("GameObjectList Game::GetGameObjects(const char*)", [this](HostCall& call) -> Value {
         const std::string name = lower(call.text(0));
@@ -5526,22 +5533,21 @@ void Session::State::register_mission_host() {
         call.store(1, object_list_of(found));
         return !found.empty();
     });
-    // The same for a virtual object of the name: the objects whose position it covers. Without
-    // types, as mission 13 calls it, objects of every kind (chosen without evidence, probe 46).
+    // The same for a virtual object of the name. Without types, as mission 13 calls it, objects of
+    // every kind: the original gave a traffic light whose arm reaches over the area.
     const auto collect_on_area = [this](HostCall& call, std::int32_t types) {
         const std::string name = lower(call.text(0));
-        std::vector<const Area*> areas;
+        std::vector<Trigger> areas;
         if (world.navigation) {
             for (const Area& area : world.navigation->areas) {
-                if (lower(area.name) == name) areas.push_back(&area);
+                if (lower(area.name) == name) areas.push_back({.name = area.name, .outline = area.outline, .bottom = area.bottom, .top = area.top});
             }
         }
         if (areas.empty()) throw HostError("no virtual object is named '" + std::string(call.text(0)) + "'");
         std::vector<Entity> found;
         for (const Entity entity : world.spawned) {
             if (entity == floor || !(actor_flag(kind(entity)) & types) || world.registry.all_of<Inside>(entity)) continue;
-            const Vec3 at = world.registry.get<Position>(entity).value;
-            if (std::ranges::any_of(areas, [&](const Area* area) { return covers(*area, at); })) found.push_back(entity);
+            if (std::ranges::any_of(areas, [&](const Trigger& area) { return in_trigger(world, area, entity); })) found.push_back(entity);
         }
         call.store(1, object_list_of(found));
     };

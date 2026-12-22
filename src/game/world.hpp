@@ -867,7 +867,7 @@ struct World {
     Registry registry;
     // Bumped by each load and unload. Work started under one generation is stale under another.
     std::uint64_t generation = 0;
-    std::vector<Entity> spawned;  // Live entities in spawn order.
+    std::vector<Entity> spawned;  // Live entities in spawn order, which is that of their IDs.
     // Live entities by lower-case name, each list in spawn order. Map names repeat.
     std::map<std::string, std::vector<Entity>> names;
     std::uint64_t next_spawn = 0;

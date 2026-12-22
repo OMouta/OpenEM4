@@ -383,7 +383,7 @@ Navigation build_navigation(const content::E4mMap& map, std::vector<content::Ter
     navigation.heights = {map.height_columns, map.height_rows, map.heights};
     for (const content::E4mVirtualObject& object : map.virtual_objects) {
         if (object.points.size() < 3) continue;
-        Area area{object.name, {}, std::numeric_limits<float>::max(), std::numeric_limits<float>::lowest(),
+        Area area{object.id, object.name, {}, std::numeric_limits<float>::max(), std::numeric_limits<float>::lowest(),
                   {std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest()}};
         for (const auto& point : object.points) {
             area.outline.push_back({point[0], point[1]});
@@ -401,7 +401,7 @@ Navigation build_navigation(const content::E4mMap& map, std::vector<content::Ter
 
     for (const content::E4mPath& path : map.paths) {
         if (path.points.size() < 2) continue;
-        PathLine line{path.name, path.mode, path.speed, path.delete_at_end, path.points, {}};
+        PathLine line{path.id, path.name, path.mode, path.speed, path.delete_at_end, path.points, {}};
         const std::vector<Vec3>& points = path.points;
         const std::size_t count = points.size();
         // The segment that leaves point k ends at the next one; the last point of an open path has

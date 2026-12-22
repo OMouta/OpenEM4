@@ -36,6 +36,7 @@ float ground_height(const Heights& heights, float x, float y);
 
 // An area a virtual object draws.
 struct Area {
+    std::uint32_t id = 0;  // The map's.
     std::string name;
     std::vector<std::array<float, 2>> outline;  // x and y of each point, in the map's order.
     // It applies to points inside the outline whose z lies from bottom to top: from 100 units below
@@ -93,6 +94,7 @@ struct Network {
 // to the right of each segment at its lane offset and turn where two segments' lanes cross, as
 // persons did on mission 01's paths in the third probe run.
 struct PathLine {
+    std::uint32_t id = 0;  // The map's.
     std::string name;
     content::PathMode mode = content::PathMode::forward;
     float speed = 0;  // As stored, around 2 for persons and 7 for vehicles.
