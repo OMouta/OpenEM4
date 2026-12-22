@@ -156,9 +156,9 @@ void io(Archive& a, Waiting& waiting) {
 
 void io(Archive& a, Cabin& cabin) {
     auto& [passenger_seats, transport_seats, set, gate, type, doors, passengers, transports, connectors, hoses, energy, max_energy, destroyed, smoking, smoke_level_s,
-           squad, role, top_speed] = cabin;
+           smoke_level, squad, role, top_speed] = cabin;
     fields(a, passenger_seats, transport_seats, set, gate, type, doors, passengers, transports, connectors, hoses, energy, max_energy, destroyed, smoking, smoke_level_s,
-           squad, role, top_speed);
+           smoke_level, squad, role, top_speed);
 }
 
 void io(Archive& a, Inside& inside) {

@@ -1166,6 +1166,33 @@ struct Session::State {
         }
     }
 
+    // Blows an object up, unless the mission's OnExplode answers false, which leaves it as it was.
+    void blow_up(Entity entity, std::string_view how) {
+        if (mission && loads[*mission].module->defines(mission_object, "OnExplode")) {
+            const std::optional<Value> result = ask("OnExplode", {handle_of(entity)}, label(world, entity));
+            const auto* answer = result ? std::get_if<bool>(&*result) : nullptr;
+            if (answer && !*answer) {
+                note(world, "explode " + label(world, entity) + " (" + std::string(how) + "): the mission stops it");
+                return;
+            }
+            if (!alive(world, entity)) return;
+        }
+        explode(world, entity, how);
+    }
+
+    // The smoke of smoking vehicles rises, and one that has reached the tenth level blows up.
+    void smoke() {
+        const std::vector<Entity> pass = world.spawned;
+        for (const Entity entity : pass) {
+            Cabin* cabin = alive(world, entity) ? world.registry.try_get<Cabin>(entity) : nullptr;
+            if (!cabin || !cabin->smoking || cabin->destroyed || cabin->smoke_level_s <= 0) continue;
+            cabin->smoke_level += static_cast<float>(world.step_ms) / 1000 / cabin->smoke_level_s;
+            if (cabin->smoke_level < 9.999f) continue;
+            cabin->smoking = false;
+            blow_up(entity, "its smoke reached the last level");
+        }
+    }
+
     // Gives an entity an action. The mission hears of the action it aborts or ends inside the
     // push, as on the original.
     void push(World&, Entity entity, Insert mode, Action action) {
@@ -1880,6 +1907,11 @@ struct Session::State {
                 if (role == 0) count = std::accumulate(counted.begin(), counted.end(), std::uint32_t{0});
                 return static_cast<std::int32_t>(count);
             }
+        }
+        if (name == "smoking vehicles") {
+            std::int32_t count = 0;
+            for (const auto [entity, cabin] : world.registry.view<Cabin>().each()) count += alive(world, entity) && cabin.smoking;
+            return count;
         }
         for (const char* contaminated : {"contaminated civils", "contaminated squads", "contaminated animals", "contaminated gangsters", "contaminated persons"}) {
             if (name == contaminated) return std::int32_t{0};
@@ -6032,6 +6064,7 @@ void Session::State::tick() {
         constexpr const char* callbacks[]{"OnStartBurning", "OnStopBurning", "OnExplode", "OnObjectFullburned"};
         tell(callbacks[static_cast<int>(event.what)], event.entity);
     }
+    smoke();
     if (world.level.countdown_end_ms >= 0 && world.now_ms >= world.level.countdown_end_ms) count_down();
     if (world.level.camera.end_ms >= 0 && world.now_ms > world.level.camera.end_ms) finish_transition();
     run_commands();

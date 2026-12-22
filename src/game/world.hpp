@@ -289,9 +289,11 @@ struct Cabin {
     float energy = 5000, max_energy = 5000;
     bool destroyed = false;
     // Smoking, as a script set it (Vehicle::SetSmoking), with the smoke level duration it gave. The
-    // smoke is shown only: whether a smoking vehicle comes to burn is not established (probe 46).
+    // smoke rises through ten levels of smoke_level_s each, and then it explodes: in the third
+    // probe run a car at 1 s a level exploded after 200 ticks and one at 100 s not within two
+    // minutes. A duration of 0, as nothing has set one, never ends (chosen without evidence).
     bool smoking = false;
-    float smoke_level_s = 0;
+    float smoke_level_s = 0, smoke_level = 0;
     // Persons it carries as its squad, outside its seats, in the order added (Vehicle::AddSquad),
     // as the tutorial loads the transport aid with its crew. They are inside it as occupants are;
     // taking one in needs no door, distance or free seat (chosen without evidence, probe 50).
