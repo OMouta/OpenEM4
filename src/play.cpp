@@ -108,6 +108,7 @@ struct Drawn {
     float placed_heading = 0;  // The heading that rotation gives.
     std::uint64_t seen = 0;    // The last frame it was alive.
     game::InHand hand;         // Of a person.
+    std::optional<game::Inside> inside;  // Of a person, where it sat in the last frame.
     scene::Mat4 posed;         // As last drawn.
     bool shown = false, posed_once = false;
     // Whether a stretcher team is drawn with its patient on the stretcher, and what draws it the
@@ -124,6 +125,34 @@ struct Extra {
     std::uint64_t seen = 0;  // The last frame that showed it, 0 once it is hidden.
 };
 constexpr std::size_t hand_slot = 0, spray_slot = 1, first_flame_slot = 2;
+
+// A door as drawn: how far it stands open, from 0 to 1, and until when something holds it open, in
+// the world's seconds.
+struct DoorDrawn {
+    float open = 0, until = 0;
+};
+constexpr float door_seconds = 0.5f;  // To open or close: open just as a person gets out (lengths::entered).
+
+// How a door's part is turned while it stands open so far.
+scene::Mat4 opened(const load::Part& part, float open) {
+    const content::DoorSwing& door = *part.child->door;
+    scene::Mat4 turn;
+    if (door.type == 1) {
+        // A roller shutter goes up from below.
+        turn.at(2, 2) = 1 - 0.95f * open;
+        turn.at(2, 3) = part.shape.high[2] * (1 - turn.at(2, 2));
+        return turn;
+    }
+    const float length = std::hypot(door.axis[0], door.axis[1], door.axis[2]);
+    if (length == 0) return turn;
+    const float x = door.axis[0] / length, y = door.axis[1] / length, z = door.axis[2] / length;
+    const float angle = door.angle * open * std::numbers::pi_v<float> / 180, c = std::cos(angle), s = std::sin(angle), rest = 1 - c;
+    turn.m = {c + x * x * rest,     y * x * rest + z * s, z * x * rest - y * s, 0,
+              x * y * rest - z * s, c + y * y * rest,     z * y * rest + x * s, 0,
+              x * z * rest + y * s, y * z * rest - x * s, c + z * z * rest,     0,
+              0, 0, 0, 1};
+    return turn;
+}
 
 // What the fire objects of a prototype show while they burn, by their index in game::Fire.
 struct Flames {
@@ -268,6 +297,10 @@ struct Play {
     // By the entity's spawn number, the slot of it the model fills, and its prototype.
     std::map<std::tuple<std::uint64_t, std::size_t, std::string>, Extra> extras;
     std::map<std::string, Flames> flames;  // By prototype.
+    // Doors not shut, by the vehicle's spawn number and the part of its model, and the time they
+    // were last moved.
+    std::map<std::pair<std::uint64_t, std::size_t>, DoorDrawn> doors;
+    float doors_at = 0;
 
     // The view and input, in window units.
     scene::OrbitCamera camera;
@@ -621,6 +654,78 @@ struct Play {
         }
     }
 
+    // The world's time between the last two ticks as drawn.
+    float seconds_drawn() {
+        const game::World& state = world();
+        return static_cast<float>(static_cast<double>(state.now_ms) / 1000 + between() * static_cast<double>(state.step_ms) / 1000);
+    }
+
+    // Holds a vehicle's door of a kind open for some seconds: the one nearest a point, or for one
+    // who gets out the one it comes out beside, with those of its group.
+    void hold_door(Entity vehicle, game::DoorKind kind, std::optional<game::Vec3> near, float seconds) {
+        const Drawn* entry = game::alive(world(), vehicle) ? shown_as(vehicle) : nullptr;
+        if (!entry) return;
+        const std::int32_t action = kind == game::DoorKind::equipment ? 1 : kind == game::DoorKind::rear ? 3 : 2;
+        const game::Vec3 at = near ? *near : game::door_point(world(), vehicle, kind);
+        const load::Model& model = view.model(entry->instance);
+        const auto is_door = [&](std::size_t part) { return model.parts[part].child && model.parts[part].child->door && model.parts[part].child->door->action == action; };
+        std::optional<std::size_t> nearest;
+        float best = 0;
+        for (std::size_t part = 0; part < model.parts.size(); ++part) {
+            if (!is_door(part)) continue;
+            const scene::Vec3 hinge = (entry->posed * model.parts[part].model_from_part).transform_point({0, 0, 0});
+            const float away = std::hypot(hinge[0] - at[0], hinge[1] - at[1]);
+            if (nearest && away >= best) continue;
+            nearest = part;
+            best = away;
+        }
+        if (!nearest) return;
+        const std::uint64_t spawn = world().registry.get<game::Identity>(vehicle).spawn;
+        const std::int32_t group = model.parts[*nearest].child->door->group;
+        for (std::size_t part = 0; part < model.parts.size(); ++part) {
+            if (part != *nearest && (group == 0 || !is_door(part) || model.parts[part].child->door->group != group)) continue;
+            DoorDrawn& door = doors[{spawn, part}];
+            door.until = std::max(door.until, seconds_drawn() + seconds);
+        }
+    }
+
+    // Opens the doors persons get in and out by and take their tools from, and shuts them behind
+    // them. How fast is chosen without evidence.
+    void draw_doors() {
+        const game::Registry& registry = world().registry;
+        for (const auto [entity, actions] : registry.view<game::Actions>().each()) {
+            if (actions.queue.empty() || !actions.queue.front().started || !registry.all_of<game::Traits>(entity)) continue;
+            const game::Action& action = actions.queue.front();
+            const game::Inside* inside = registry.try_get<game::Inside>(entity);
+            if (action.type == game::Action::Type::leave && inside) {
+                hold_door(inside->vehicle, inside->transport || inside->squad ? game::DoorKind::rear : game::DoorKind::passenger, {}, 0);
+            } else if (action.type == game::Action::Type::enter || action.type == game::Action::Type::equip) {
+                hold_door(action.object, action.type == game::Action::Type::enter ? game::DoorKind::passenger : game::DoorKind::equipment, registry.get<game::Position>(entity).value, 0);
+            }
+        }
+        // One whose seat changes without an action of its own, as a patient put into an ambulance.
+        for (const Entity entity : world().spawned) {
+            if (!registry.all_of<game::Traits>(entity)) continue;
+            Drawn& entry = drawn[registry.get<game::Identity>(entity).spawn];
+            const game::Inside* inside = registry.try_get<game::Inside>(entity);
+            const std::optional<game::Inside> now = inside ? std::optional(*inside) : std::nullopt;
+            const std::optional<game::Inside> last = std::exchange(entry.inside, now);
+            if (!bound || now.has_value() == last.has_value()) continue;
+            const game::Inside& seat = now ? *now : *last;
+            hold_door(seat.vehicle, seat.transport || seat.squad ? game::DoorKind::rear : game::DoorKind::passenger, {}, door_seconds);
+        }
+        const float now = seconds_drawn(), step = std::max(now - doors_at, 0.0f) / door_seconds;
+        doors_at = now;
+        std::erase_if(doors, [&](auto& drawn_door) {
+            auto& [of, door] = drawn_door;
+            const Drawn& entry = drawn[of.first];
+            if (entry.seen != frame_number || entry.instance == load::none) return true;
+            door.open = std::clamp(door.open + (now <= door.until ? step : -step), 0.0f, 1.0f);
+            view.pose_part(entry.instance, of.second, opened(view.model(entry.instance).parts[of.second], door.open), true);
+            return door.open == 0 && now > door.until;
+        });
+    }
+
     // Draws what persons have in the hand, where it was as last drawn: a frame behind the body.
     void draw_hands() {
         for (const std::uint64_t spawn : bound_spawns) {
@@ -745,6 +850,7 @@ struct Play {
             entry.shown = shown;
             entry.posed_once = true;
         }
+        draw_doors();
         draw_flames();
         draw_hands();
         draw_sprays();
@@ -2255,9 +2361,7 @@ struct Play {
 
     // Records one frame: loading, the world posed, the scene and the HUD.
     void record(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32 pixels_wide, Uint32 pixels_high) {
-        const game::World& state = world();
-        const float seconds = static_cast<float>(static_cast<double>(state.now_ms) / 1000 + between() * static_cast<double>(state.step_ms) / 1000);
-        view.draw(commands, color, pixels_wide, pixels_high, camera, seconds, {}, map_loaded && !world().level.cutscene ? rings() : std::vector<ModelView::Decal>());
+        view.draw(commands, color, pixels_wide, pixels_high, camera, seconds_drawn(), {}, map_loaded && !world().level.cutscene ? rings() : std::vector<ModelView::Decal>());
         const LoadFigures figures{.loaded = map_loaded && !busy_loading(), .nanoseconds = 0, .uploads = view.upload_stats()};
         overlay.draw(commands, color, pixels_wide, pixels_high, figures, view.draw_stats(), view.frame_times(), [&] {
             if (map_loaded) hud();

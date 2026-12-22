@@ -66,7 +66,7 @@ public:
     // surfaces meeting at one depth shows.
     void pose(std::size_t instance, const scene::Mat4& world_from_model, bool shown);
     // Turns a part of an instance in its own space and shows or hides it, whatever pose does to the
-    // whole: a cannon that aims, or a flame that is out.
+    // whole: a door that opens, a cannon that aims, or a flame that is out.
     void pose_part(std::size_t instance, std::size_t part, const scene::Mat4& turn, bool shown);
     // The model that draws an instance.
     const load::Model& model(std::size_t instance) const { return models_.at(instances_.at(instance).model); }

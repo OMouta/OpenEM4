@@ -51,7 +51,7 @@ What doesn't yet:
 - Only mission 1 has been played to its end. 15 missions stop in their first minute at an engine function OpenEM4 hasn't implemented.
 - In mission 1 the falling debris lands on the scaffolding. In the original it hits a barrel and starts a fire.
 - The HUD can't keep groups of units, and its bottom panels don't fold away.
-- Nobody is drawn holding their tools, and doors and gates don't move when a script opens them.
+- Doors and gates don't move when a script opens them.
 - The main menu only starts a new campaign. Freeplay, options, saved games and the rest are greyed out.
 - No installer or packaged builds. You build from source.
 

@@ -2327,7 +2327,9 @@ Bytes cart_prototype(std::u16string_view door_rotation = u"0.000 1.000 0.000 -1.
     file.string(u"Rotation", u"1.000 0.000 0.000 0.000 1.000 0.000 0.000 0.000 1.000").integer(u"Type", 2);
     file.u32(0);  // attributes of "Wheels"
     file.open(u"Doors", 2);
-    file.open(u"Child", 0).u32(5);
+    file.open(u"Child", 1);
+    file.open(u"Door", 0).u32(5).real(u"AxisZ", 1).integer(u"OpenAngle", -90).integer(u"Type", 0).integer(u"ActionType", 3).integer(u"GroupId", 1);
+    file.u32(5);
     file.string(u"Filename", u"mod:Prototypes/Props/crate.e4p").real(u"PosX", 100).real(u"PosY", -50).real(u"PosZ", 20);
     file.string(u"Rotation", door_rotation);
     file.open(u"Child", 0).u32(1).string(u"Filename", u"");  // An empty slot is skipped.
@@ -2404,6 +2406,12 @@ TEST_CASE("A prototype's children load with the placement the ambulance render c
     REQUIRE(tree.children[0].position == std::array{30.5f, -12.0f, 4.0f});
     REQUIRE(tree.children[1].group == "Doors");
     REQUIRE(tree.children[1].assets.model.vertices.size() == 5);
+    REQUIRE_FALSE(tree.children[0].door);
+    REQUIRE(tree.children[1].door);
+    REQUIRE(tree.children[1].door->axis == std::array{0.0f, 0.0f, 1.0f});
+    REQUIRE(tree.children[1].door->angle == -90);
+    REQUIRE(tree.children[1].door->action == 3);
+    REQUIRE(tree.children[1].door->group == 1);
 
     // The base game's door rotation. A door mesh hangs along -Y from its hinge at the origin.
     // On the ambulance this placement closes both doors flush with the body, so a point 10

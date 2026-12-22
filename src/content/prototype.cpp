@@ -260,7 +260,7 @@ std::vector<ChildPlacement> child_placements(const E4pFile& prototype, std::stri
             if (!reference || reference->empty()) continue;
 
             const std::string context = std::string(logical) + ": " + group.name + " child " + *reference;
-            ChildPlacement child{.group = group.name, .name = {}, .reference = *reference, .position = {}, .rotation = {}};
+            ChildPlacement child{.group = group.name, .name = {}, .reference = *reference, .position = {}, .rotation = {}, .door = {}};
             if (const E4pValue* name = entry.attribute("Name"); name && std::holds_alternative<std::string>(*name)) child.name = std::get<std::string>(*name);
             child.position = {number_attribute(entry, "PosX", context), number_attribute(entry, "PosY", context),
                               number_attribute(entry, "PosZ", context)};
@@ -278,6 +278,21 @@ std::vector<ChildPlacement> child_placements(const E4pFile& prototype, std::stri
                 ++count;
             }
             if (count != child.rotation.size()) throw Error(context + " has no Rotation of nine numbers");
+            for (const E4pElement& element : entry.children) {
+                if (element.name != "Door") continue;
+                const auto real = [&](std::string_view attribute) {
+                    const E4pValue* value = element.attribute(attribute);
+                    if (const float* number = value ? std::get_if<float>(value) : nullptr) return *number;
+                    const std::int32_t* number = value ? std::get_if<std::int32_t>(value) : nullptr;
+                    return number ? static_cast<float>(*number) : 0.0f;
+                };
+                const auto integer = [&](std::string_view attribute) {
+                    const E4pValue* value = element.attribute(attribute);
+                    const std::int32_t* number = value ? std::get_if<std::int32_t>(value) : nullptr;
+                    return number ? *number : 0;
+                };
+                child.door = {.axis = {real("AxisX"), real("AxisY"), real("AxisZ")}, .angle = real("OpenAngle"), .type = integer("Type"), .action = integer("ActionType"), .group = integer("GroupId")};
+            }
             children.push_back(std::move(child));
         }
     }

@@ -87,6 +87,15 @@ std::vector<std::string> adult_animations_once(Roots roots);
 // named it.
 PrototypeAssets load_prototype(Roots roots, std::string_view logical);
 
+// How a door of a vehicle or an object opens: its Door element. A number it lacks is 0.
+struct DoorSwing {
+    std::array<float, 3> axis{};  // Through the door's own origin.
+    float angle = 0;              // In degrees.
+    std::int32_t type = 0;        // 0 swings. 1 is on the lockers of fire engines, which have roller shutters.
+    std::int32_t action = 0;      // Who opens it: 1 one who takes equipment, 2 a passenger, 3 one who uses the rear.
+    std::int32_t group = 0;       // Doors with the same number open together, 0 opens alone.
+};
+
 // Where a prototype attaches another, such as a wheel or a door: a Child entry directly under one
 // of its top-level elements.
 struct ChildPlacement {
@@ -95,6 +104,7 @@ struct ChildPlacement {
     std::string reference;  // Logical path of the child prototype.
     std::array<float, 3> position;
     std::array<float, 9> rotation;  // The nine values in file order.
+    std::optional<DoorSwing> door;  // Of one that opens.
 };
 
 // The Child entries of the prototype read from logical, in file order. Throws Error naming the
