@@ -252,28 +252,27 @@ TEST_CASE("The settings file reads back what was written and rejects anything el
     Scratch scratch;
     const fs::path file = scratch.path / "user/settings.txt";
     CHECK(install::read_settings(file).game.empty());
-    const install::Settings written{scratch.path / u8"Sp\u00e9cial Games/EM4", "\xC3\x89t\xC3\xA9 Mod"};
+    const install::Settings written{scratch.path / u8"Sp\u00e9cial Games/EM4"};
     install::write_settings(file, written);
     CHECK(!fs::exists(scratch.path / "user/settings.txt.new"));
-    const install::Settings back = install::read_settings(file);
-    CHECK(back.game == written.game);
-    CHECK(back.profile == written.profile);
+    CHECK(install::read_settings(file).game == written.game);
 
     const auto rejects = [&](std::string_view text, std::string_view message) {
         INFO(text);
         scratch.write("user/settings.txt", text);
         CHECK_THROWS_WITH(install::read_settings(file), ContainsSubstring(std::string(message)));
     };
-    rejects("game=" + scratch.path.generic_string() + "\nprofile=b\nvolume=3\n", "line 3 is not a setting");
-    rejects("# remembered\n\nprofile=b\nprofile=c\n", "line 4 repeats a setting");
+    const std::string game = "game=" + scratch.path.generic_string() + "\n";
+    rejects(game + "volume=3\n", "line 2 is not a setting");
+    rejects("# remembered\n\n" + game + game, "line 4 repeats a setting");
     rejects("game=relative/folder\n", "line 1: the game folder is not an absolute path");
-    rejects("profile=\xFF\xFE\n", "line 1 is not UTF-8 text");
+    rejects("game=\xFF\xFE\n", "line 1 is not UTF-8 text");
     rejects("just text\n", "line 1 is not a setting");
     rejects(std::string(70'000, '#'), "larger than 65536 bytes");
     CHECK_THROWS_WITH(install::read_settings(file), ContainsSubstring("The settings file " + file.generic_string() + " cannot be used"));
 }
 
-TEST_CASE("Choosing an installation and profile remembers them in the settings") {
+TEST_CASE("Choosing an installation remembers it in the settings, and a profile is never remembered") {
     Scratch scratch;
     const fs::path game = author_installation(scratch, "Game");
     const fs::path user = scratch.path / "user";
@@ -292,22 +291,17 @@ TEST_CASE("Choosing an installation and profile remembers them in the settings")
     CHECK(selected.notes.empty());
     CHECK(!fs::exists(settings));
 
-    // A folder and a profile given are remembered; the name matches ignoring case.
+    // The profile's name matches ignoring case.
     selected = install::select(game, "a", user, none, editions);
     CHECK(selected.profile.name == "A");
     CHECK(selected.profile.roots == std::vector{game / "Mods/A", game / "Data"});
     CHECK(install::read_settings(settings).game == game);
-    CHECK(install::read_settings(settings).profile == "A");
 
-    // Then neither needs giving.
+    // Then the folder needs no giving, and without a profile it is the base game again.
     selected = install::select({}, {}, user, none, editions);
     CHECK(selected.installation.folder == game);
-    CHECK(selected.profile.name == "A");
-
-    // Another profile alone replaces the remembered one.
-    selected = install::select({}, "base", user, none, editions);
+    CHECK(selected.profile.name == "base");
     CHECK(selected.profile.roots == std::vector{game / "Data"});
-    CHECK(install::read_settings(settings).profile == "base");
 
     SECTION("A profile not in the installation is named with those that are") {
         CHECK_THROWS_WITH(install::select({}, "Gamma", user, none, editions), "No profile Gamma in " + game.generic_string() + "; its profiles are base, A, B");
@@ -324,27 +318,28 @@ TEST_CASE("Choosing an installation and profile remembers them in the settings")
         CHECK(install::read_settings(settings).game == game);
     }
     SECTION("A corrupt settings file is reported and left as it is") {
-        const std::string corrupt = "game=" + game.generic_string() + "\nprofile=A\n\x01\x02 garbage";
+        const std::string corrupt = "game=" + game.generic_string() + "\n\x01\x02 garbage";
         scratch.write("user/settings.txt", corrupt);
         selected = install::select(game, "B", user, none, editions);
         CHECK(selected.profile.name == "B");
         REQUIRE(selected.notes.size() == 2);
-        CHECK_THAT(selected.notes[0], ContainsSubstring("cannot be used: line 3 is not a setting; it is left as it is"));
-        CHECK(selected.notes[1] == "The choice is not remembered");
+        CHECK_THAT(selected.notes[0], ContainsSubstring("cannot be used: line 2 is not a setting; it is left as it is"));
+        CHECK(selected.notes[1] == "The game folder is not remembered");
         CHECK(read(settings) == corrupt);
     }
     SECTION("A read-only user folder is a diagnostic, and the run goes on") {
+        const fs::path other = author_installation(scratch, "Other");
         set_read_only(user, true);
         if (writable(user)) {
             set_read_only(user, false);
             SKIP("this account writes to read-only folders");
         }
-        selected = install::select(game, "B", user, none, editions);
+        selected = install::select(other, "B", user, none, editions);
         set_read_only(user, false);
         CHECK(selected.profile.name == "B");
         REQUIRE(selected.notes.size() == 1);
-        CHECK_THAT(selected.notes[0], ContainsSubstring("; the choice is not remembered"));
-        CHECK(install::read_settings(settings).profile == "base");
+        CHECK_THAT(selected.notes[0], ContainsSubstring("; the game folder is not remembered"));
+        CHECK(install::read_settings(settings).game == game);
     }
 }
 

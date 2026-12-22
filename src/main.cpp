@@ -41,7 +41,7 @@ On its own, openem4 starts the game: the intro, then the main menu.
 
 Which game to use, with or without a command:
   --game <folder>      Installation, the folder that holds Data. Remembered
-  --profile <name>     A mod's folder name, or base. Remembered
+  --profile <name>     Mod to play, by its folder name in Mods. The base game by default
   --root <folder>      Content folder to use instead. Repeat it, mod first, then Data
 
 openem4 <command> --help lists the command's options.

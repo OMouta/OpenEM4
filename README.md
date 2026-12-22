@@ -122,7 +122,7 @@ To play a mod, name its folder in `Mods`:
 openem4 --profile "Los Angeles Mod v2.1"
 ```
 
-The choice is remembered. `--profile base` goes back to the base game.
+Without `--profile` you always get the base game, so give each mod its own shortcut.
 
 Left click selects a person or vehicle, and a left drag selects several. Right click on the ground sends the selection there. For any other order, click its icon and then the target. Units are called the same way from the list on the left. Middle drag orbits, right drag slides the view, the wheel zooms and WASD moves.
 

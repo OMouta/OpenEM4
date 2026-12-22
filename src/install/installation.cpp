@@ -425,7 +425,7 @@ Settings read_settings(const fs::path& file) {
         const std::vector<std::byte> data = read_small(file, 64 * 1024);
         const std::string_view all(reinterpret_cast<const char*>(data.data()), data.size());
         Settings settings;
-        bool has_game = false, has_profile = false;
+        bool has_game = false;
         std::size_t number = 0;
         for (std::size_t start = 0; start < all.size();) {
             const std::size_t end = std::min(all.find('\n', start), all.size());
@@ -443,11 +443,8 @@ Settings read_settings(const fs::path& file) {
                 settings.game = utf8_path(value);
                 if (!settings.game.is_absolute()) throw Error(where + ": the game folder is not an absolute path");
                 has_game = true;
-            } else if (key == "profile" && !has_profile) {
-                settings.profile = value;
-                has_profile = true;
             } else {
-                throw Error(where + (key == "game" || key == "profile" ? " repeats a setting" : " is not a setting"));
+                throw Error(where + (key == "game" ? " repeats a setting" : " is not a setting"));
             }
         }
         return settings;
@@ -458,9 +455,7 @@ Settings read_settings(const fs::path& file) {
 
 void write_settings(const fs::path& file, const Settings& settings) {
     const std::string game = text(settings.game);
-    if (game.find_first_of("\r\n") != std::string::npos || settings.profile.find_first_of("\r\n") != std::string::npos) {
-        throw Error("The settings file cannot hold a name with a line break");
-    }
+    if (game.find_first_of("\r\n") != std::string::npos) throw Error("The settings file cannot hold a name with a line break");
     std::error_code error;
     fs::create_directories(file.parent_path(), error);
     if (error) throw Error("Cannot create " + text(file.parent_path()) + ": " + error.message());
@@ -468,7 +463,7 @@ void write_settings(const fs::path& file, const Settings& settings) {
     temporary += ".new";
     {
         std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-        out << "game=" << game << "\nprofile=" << settings.profile << "\n";
+        out << "game=" << game << "\n";
         out.close();
         if (!out) {
             fs::remove(temporary, error);
@@ -518,27 +513,24 @@ Selected select(const fs::path& game, std::string_view profile, const fs::path& 
         selected.installation = std::move(supported.front());
     }
 
-    const bool remembered = profile.empty() && !settings.profile.empty() && !settings.game.empty() && identity(settings.game) == identity(selected.installation.folder);
-    const std::string wanted = !profile.empty() ? std::string(profile) : remembered ? settings.profile : "base";
+    const std::string wanted = profile.empty() ? "base" : std::string(profile);
     const auto& profiles = selected.installation.profiles;
     const auto found = std::ranges::find_if(profiles, [&](const Profile& candidate) { return same_letters(candidate.name, wanted); });
     if (found == profiles.end()) {
         std::vector<std::string> names;
         for (const Profile& candidate : profiles) names.push_back(candidate.name);
-        throw Error("No profile " + wanted + (remembered ? ", the one the settings remember," : "") + " in " + text(selected.installation.folder) +
-                    "; its profiles are " + join(names, ", "));
+        throw Error("No profile " + wanted + " in " + text(selected.installation.folder) + "; its profiles are " + join(names, ", "));
     }
     selected.profile = *found;
 
-    if (!game.empty() || !profile.empty()) {
-        const Settings chosen{selected.installation.folder, selected.profile.name};
+    if (!game.empty()) {
         if (!readable) {
-            selected.notes.push_back("The choice is not remembered");
-        } else if (chosen.game != settings.game || chosen.profile != settings.profile) {
+            selected.notes.push_back("The game folder is not remembered");
+        } else if (selected.installation.folder != settings.game) {
             try {
-                write_settings(settings_file, chosen);
+                write_settings(settings_file, {selected.installation.folder});
             } catch (const Error& error) {
-                selected.notes.push_back(std::string(error.what()) + "; the choice is not remembered");
+                selected.notes.push_back(std::string(error.what()) + "; the game folder is not remembered");
             }
         }
     }

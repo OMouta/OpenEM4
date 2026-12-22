@@ -94,10 +94,10 @@ struct UserFolders {
 };
 UserFolders user_folders(const std::filesystem::path& user);
 
-// What the settings file remembers: the installation and the profile last chosen.
+// What the settings file remembers: the installation last chosen. Never the profile: a mod is
+// played only when asked for, so that a shortcut without one always starts the base game.
 struct Settings {
     std::filesystem::path game;
-    std::string profile;
 };
 
 // Reads a settings file, or returns empty settings if there is none. Throws content::Error naming
@@ -117,10 +117,9 @@ struct Selected {
 
 // Chooses the installation and profile to play. The installation is game if given, otherwise the
 // one the settings remember, otherwise the one supported installation among discovered. The
-// profile is profile if given, otherwise the one the settings remember for that installation,
-// otherwise base; names match ignoring ASCII case. A game or profile given is remembered in the
-// settings under user. Settings that cannot be read are not overwritten. Throws content::Error if
-// there is no supported installation to choose or the profile is not in it.
+// profile is profile if given, otherwise base; names match ignoring ASCII case. A game given is
+// remembered in the settings under user. Settings that cannot be read are not overwritten. Throws
+// content::Error if there is no supported installation to choose or the profile is not in it.
 Selected select(const std::filesystem::path& game, std::string_view profile, const std::filesystem::path& user, const Discovery& discovered,
                 std::span<const Edition> known = editions);
 }
