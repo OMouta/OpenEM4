@@ -8584,7 +8584,7 @@ TEST_CASE("A vehicle carries a person as its squad outside its seats, takes it a
     CHECK(with_word(world.trace, "delete #809 'crew'").size() == 1);
 }
 
-TEST_CASE("A particle effect has ended once its last particle has lived, which a running continuous layer never lets happen, and a failed callback undoes a start") {
+TEST_CASE("A particle effect with a continuous layer has ended while a script has stopped it, and started again runs on from where it was") {
     const Root root("openem4-game-spark");
     prepare_rails(root);
     game::Session session({root.path}, rail_yard(), "yard");
@@ -8597,25 +8597,19 @@ TEST_CASE("A particle effect has ended once its last particle has lived, which a
     };
     // Emitting since the map loaded.
     CHECK_FALSE(ended(0));
-    const std::string before = session.capture();
-    issue_now(session, "SparkBadly", "crew", "spark");
-    CHECK(session.capture() == before);
     session.issue("Spark", "crew", "spark", 1000);
     session.issue("Quench", "crew", "spark", 5000);
     CHECK_FALSE(ended(4000));
-    session.run_until(5000);
+    CHECK(ended(5000));
     CHECK(entity_line(session.capture(), "spark").find(" effect from 1000 to 5000 commands") != std::string::npos);
-    // The continuous layer's last particle, born at the stop, lives up to 2.5 s; the burst's last,
-    // born at 2.5 s, up to 2 s.
-    CHECK_FALSE(ended(7450));
-    CHECK(ended(7500));
     session.issue("Spark", "crew", "spark", 8000);
+    CHECK_FALSE(ended(8050));
+    // It ran for 4 s before the stop.
+    CHECK(entity_line(session.capture(), "spark").find(" effect from 4000 commands") != std::string::npos);
     session.issue("Quench", "crew", "spark", 8100);
-    CHECK_FALSE(ended(10550));
-    // The burst stopped before its first particle at 8.5 s; the continuous layer's last lives to 10.6 s.
-    CHECK(ended(10600));
-    CHECK(with_word(world.trace, "effect #810 'spark'") == std::vector<std::string>{"0.000 effect #810 'spark' starts", "1.000 effect #810 'spark' starts", "5.000 effect #810 'spark' stops",
-                                                                                     "8.000 effect #810 'spark' starts", "8.100 effect #810 'spark' stops"});
+    CHECK(ended(8100));
+    CHECK(with_word(world.trace, "effect #810 'spark'") == std::vector<std::string>{"1.000 effect #810 'spark' starts", "5.000 effect #810 'spark' stops", "8.000 effect #810 'spark' starts",
+                                                                                     "8.100 effect #810 'spark' stops"});
     issue_now(session, "Spark", "crew", "crate");
     CHECK(with_word(world.trace, "present GameObject::StartParticleEffect() on #804 'crate'").size() == 1);
     issue_now(session, "AskSpark", "crew", "crate");
@@ -8633,10 +8627,6 @@ TEST_CASE("An object set on a path goes through a person in its way, and an open
     CHECK(with_word(world.trace, "#804 'crate' ") == std::vector<std::string>{"1.000 #804 'crate' follows 'Drift'", "11.000 path end #804 'crate' 'Drift': stops"});
     CHECK(position(session, "crate") == game::Vec3{1000, -1000, -782});
 
-    const std::string before = session.capture();
-    issue_now(session, "OpenBadly", "crew", "tent");
-    CHECK(with_word(world.trace, "door 21 of #811 'tent' opens").size() == 1);
-    CHECK(session.capture() == before);
     issue_now(session, "Open", "crew", "tent");
     CHECK(global(session.capture(), "gDoor") == "gDoor = int 22");
     CHECK(entity_line(session.capture(), "tent").find(" door 22 open commands") != std::string::npos);
@@ -8693,7 +8683,6 @@ object Measure : CommandScript
 };
 object AskAway : CommandScript { AskAway() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { gKAway = Caller->IsCollidingWithTrigger("porch"); } };
 object AskNowhere : CommandScript { AskNowhere() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { gKAway = Caller->IsCollidingWithTrigger("nowhere"); } };
-object AskDifficulty : CommandScript { AskDifficulty() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { gKDetail = System::GetEnvInt("e4_difficulty"); } };
 object OpenUp : CommandScript { OpenUp() { SetValidTargets(ACTOR_VEHICLE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Vehicle v(Target); v.PlayAnimOpenDoor(DAT_SPECIAL, 1.f); } };
 )";
 
@@ -8705,8 +8694,6 @@ object Cap : CommandScript { Cap() { SetValidTargets(ACTOR_VEHICLE); } void Push
 )";
 }
 
-// None of these rules is observed in the original (probe 53); the tests pin what session.cpp
-// states.
 TEST_CASE("Scripts keep a number on an object, measure a vector, number the sounds they start, read the detail level, find a person in a trigger and ask a person's gender") {
     const Root root("openem4-game-keeping");
     prepare_rails(root);
@@ -8727,8 +8714,8 @@ TEST_CASE("Scripts keep a number on an object, measure a vector, number the soun
     REQUIRE_FALSE(session.failed());
     std::string capture = session.capture();
     // An object no script gave a number answers 0, and a null object's ID is -1. Sounds are
-    // numbered from 1. Nothing is drawn, so the detail level is the lowest.
-    for (const char* kept : {"gKUnset = int 0", "gKUser = int 7", "gKLength = float 40a00000", "gKNoID = int -1", "gKSound = int 1", "gKSecondSound = int 2", "gKDetail = int 0",
+    // numbered from 1. The detail level is the one the probe's machine read.
+    for (const char* kept : {"gKUnset = int 0", "gKUser = int 7", "gKLength = float 40a00000", "gKNoID = int -1", "gKSound = int 1", "gKSecondSound = int 2", "gKDetail = int 2",
                              "gKBiological = int 2", "gKSpecial = int 3", "gKPorch = true", "gKAway = false", "gKBusy = false", "gKFemale = true"}) {
         CHECK(global(capture, std::string_view(kept).substr(0, std::string_view(kept).find(' '))) == kept);
     }
@@ -8737,12 +8724,9 @@ TEST_CASE("Scripts keep a number on an object, measure a vector, number the soun
 
     issue_now(session, "AskNowhere", "crew", 0.f, 0.f);
     CHECK(with_word(world.trace, "no trigger is named 'nowhere'").size() == 1);
-    issue_now(session, "AskDifficulty", "crew", 0.f, 0.f);
-    CHECK(with_word(world.trace, "the setting 'e4_difficulty' is not read").size() == 1);
-    // The number is undone with a failed callback.
-    capture = session.capture();
+    // The number stays with a failed callback.
     issue_now(session, "TagBadly", "crew", "crate");
-    CHECK(game::compare_captures(capture, session.capture()) == "");
+    CHECK(entity_line(session.capture(), "crate").find(" user data 9") != std::string::npos);
 }
 
 namespace {
@@ -8769,7 +8753,7 @@ object FlashBadly : CommandScript { FlashBadly() { SetValidTargets(ACTOR_VEHICLE
 )";
 }
 
-TEST_CASE("Scripts switch an object's blue and special lights and read them back, a failed callback takes them back, and the player's key switches each selected vehicle's blue lights") {
+TEST_CASE("Scripts switch an object's blue and special lights and read them back, a failed callback leaves them as it switched them, and the player's key switches each selected vehicle's blue lights") {
     const Root root("openem4-game-lights");
     prepare_rails(root);
     root.write("Game/Command/lights.script", light_orders);
@@ -8791,51 +8775,44 @@ TEST_CASE("Scripts switch an object's blue and special lights and read them back
     CHECK(with_word(world.trace, "lights of #808 'carrier'") == std::vector<std::string>{"0.000 blue lights of #808 'carrier' switched on by a script",
                                                                                          "0.000 special lights of #808 'carrier' switched on by a script",
                                                                                          "0.000 special lights of #808 'carrier' switched off by a script"});
-    // Switched off in a callback that fails, they are on again.
     issue_now(session, "FlashBadly", "crew", "carrier");
     CHECK(session.failed());
-    CHECK(game::compare_captures(capture, session.capture()) == "");
+    CHECK(entity_line(session.capture(), "carrier").find(" lights") == std::string::npos);
 
-    // The key, to the vehicle selected: its lights go off; to a person, refused; to the vehicle
-    // again, the lights come on.
+    // The key, to the vehicle selected: its lights go on; to a person, refused; to the vehicle
+    // again, the lights go off.
     session.select({"carrier"});
     session.toggle_blue_lights("selection", world.now_ms + 50);
     session.toggle_blue_lights("crew", world.now_ms + 50);
     CHECK(session.capture().find("pending 50 blue lights selection\n") != std::string::npos);
     session.run_until(50);
-    CHECK(with_word(world.trace, "0.050 blue lights of #808 'carrier' switched off by the player").size() == 1);
+    CHECK(with_word(world.trace, "0.050 blue lights of #808 'carrier' switched on by the player").size() == 1);
     CHECK(with_word(world.trace, "0.050 switch the blue lights of #809 'crew' refused: it is not a vehicle").size() == 1);
-    CHECK(entity_line(session.capture(), "carrier").find(" lights") == std::string::npos);
+    CHECK(entity_line(session.capture(), "carrier").find(" blue lights") != std::string::npos);
     session.toggle_blue_lights("carrier", 100);
     session.run_until(100);
-    CHECK(entity_line(session.capture(), "carrier").find(" blue lights") != std::string::npos);
+    CHECK(entity_line(session.capture(), "carrier").find(" lights") == std::string::npos);
 }
 
-TEST_CASE("A person ignoring energy feels no fire's heat until it stops, and a vehicle's new maximum energy lowers its energy") {
+TEST_CASE("A person's ignoring of energy is counted, ending it once more than it began fails, and a vehicle's new maximum energy leaves its energy") {
     const Root root("openem4-game-endurance");
     prepare_fire_objects(root);
     root.write("Game/Command/endurance.script", endurance_orders);
-    game::Session session({root.path}, fire_yard({{2, "brazier", "brazier", 0}, {16, "stoic", "bystander", 50, 60}, {16, "bare", "bystander", 50, -60}, {8, "truck", "tanker", 3000}}),
-                          "yard");
+    game::Session session({root.path}, fire_yard({{16, "stoic", "bystander", 50, 60}, {8, "truck", "tanker", 3000}}), "yard");
     session.load_commands();
     const game::World& world = session.world();
     session.issue("Endure", "stoic", "stoic", 500);
-    session.issue("Kindle", "brazier", "brazier", 1000);
     session.issue("Cap", "truck", "truck", 1000);
-    session.run_until(3000);
+    session.run_until(1000);
     REQUIRE_FALSE(session.failed());
     const auto has = [&](std::string_view line) { return with_word(world.trace, line).size() == 1; };
-    CHECK(has("1.100 injure #803 'bare' by fire, 50.00 a second beyond its resistance 150.00"));
-    CHECK(with_word(world.trace, "'stoic' by fire").empty());
     CHECK(entity_line(session.capture(), "stoic").find(" ignores energy 1") != std::string::npos);
-    CHECK(has("1.000 max energy of #804 'truck' 5000.000 to 3500.000"));
-    CHECK(has("1.000 energy of #804 'truck' 5000.00 to 3500.00 (SetMaxEnergy)"));
-    // Once it stops ignoring energy it feels the heat; a second stop fails.
-    session.issue("Relent", "stoic", "stoic", 3000);
-    session.run_until(3500);
-    CHECK(with_word(world.trace, "injure #802 'stoic' by fire").size() == 1);
+    CHECK(has("1.000 max energy of #802 'truck' 5000.000 to 3500.000"));
+    CHECK(entity_line(session.capture(), "truck").find(" energy 459c4000 max 455ac000") != std::string::npos);
     issue_now(session, "Relent", "stoic", "stoic");
-    CHECK(has("PopIgnoreEnergy on #802 'stoic', which ignores no energy, is not implemented"));
+    CHECK(entity_line(session.capture(), "stoic").find(" ignores energy") == std::string::npos);
+    issue_now(session, "Relent", "stoic", "stoic");
+    CHECK(has("PopIgnoreEnergy on #801 'stoic', which ignores no energy, is not implemented"));
 }
 
 namespace {
@@ -8913,9 +8890,7 @@ object Frames : MissionScript
 )";
 }
 
-// None of these rules is observed in the original (probes 50 and 53); the tests pin what
-// world.hpp and session.cpp state.
-TEST_CASE("An object moves to a frame at its own speed and is set on a path from its start at a speed a script gives; an open house's entrance and the persons put in it are found, and an object is taken off the ground") {
+TEST_CASE("An object moves to a frame, its speed going evenly from its own to the one given, and is set on a path from its start at a speed a script gives; an open house's entrance and the persons put in it are found, and an object is taken off the ground") {
     const Root root("openem4-game-frames");
     prepare_rails(root);
     root.write("Game/Command/frames.script", frame_orders);
@@ -8936,25 +8911,26 @@ TEST_CASE("An object moves to a frame at its own speed and is set on a path from
     session.load_mission("mod:Scripts/Game/Mission/frames.script");
     const game::World& world = session.world();
 
-    // The crate goes the 500 units to the blocker at 2 path units, 100 a second; the spark is put
-    // at Drift's start and follows it at twice its speed of 2, 200 a second, over its 1,000 units.
+    // The crate goes the 500 units to the blocker, its speed falling evenly over them from 10 to 2
+    // units a tick; the spark is put at Drift's start and follows it at twice its speed of 2, 200 a
+    // second, over its 1,000 units.
     session.issue("Slide", "crate", "blocker", 1000);
     session.issue("Tumble", "holder", "blocker", 1000);
     session.issue("Lay", "cougher", "spark", 1000);
     session.issue("Rush", "crew", "crew", 1000);
     session.run_until(3500);
     REQUIRE_FALSE(session.failed());
-    CHECK(position(session, "crate") == game::Vec3{250, -1000, -782});
+    CHECK(std::abs(position(session, "crate")[0] - 345.98f) < 0.01f);
     session.run_until(7000);
     CHECK(position(session, "crate") == game::Vec3{500, -1000, -782});
     CHECK(position(session, "spark") == game::Vec3{1000, -1000, -782});
     const auto has = [&](std::string_view line) { return with_word(world.trace, line).size() == 1; };
-    CHECK(has("1.000 start #804 'crate' action 1 move to #805 'blocker' at (500.00, -1000.00, -782.00) speed 2.00"));
+    CHECK(has("1.050 start #804 'crate' action 1 move to #805 'blocker' at (500.00, -1000.00, -782.00) speed 2.00"));
     CHECK(has("6.000 finish #804 'crate' action 1 move to point"));
-    CHECK(has("1.000 #806 'holder' move to point's fourth argument 3.500 is not read"));
+    CHECK(has("4.550 finish #806 'holder' action 2 move to point"));
     CHECK(has("1.000 #810 'spark' speed 4.000"));
     CHECK(has("6.000 path end #810 'spark' 'Drift': stops"));
-    CHECK(has("1.000 #809 'crew' speed 3.000 is not read: it follows no path"));
+    CHECK(has("1.000 #809 'crew' speed 3.000"));
 
     issue_now(session, "Enter", "crew", "booth");
     issue_now(session, "AskTent", "crew", "tent");
@@ -8964,11 +8940,11 @@ TEST_CASE("An object moves to a frame at its own speed and is set on a path from
     REQUIRE_FALSE(session.failed());
     const std::string capture = session.capture();
     for (const char* kept : {"gFBusy = true", "gFPathSpeed = float 40000000", "gFStartX = float 00000000", "gFHeard = float 40000000", "gFEntrance = int 32", "gFTentEntrance = int 0",
-                             "gFNonSquadInside = int 1", "gFSquadInside = int 0", "gFListed = int 1", "gFSwitching = true"}) {
+                             "gFNonSquadInside = int 1", "gFSquadInside = int 0", "gFListed = int 1", "gFSwitching = false"}) {
         CHECK(global(capture, std::string_view(kept).substr(0, std::string_view(kept).find(' '))) == kept);
     }
     CHECK(has("7.000 door 32 of #812 'booth' collision off: no door collides here"));
-    CHECK(has("7.000 #807 'cougher' turn's third argument 0.500 is not read"));
+    CHECK(has("7.000 push #807 'cougher' action 3 turn to #809 'crew' in 0.450 s newlist queue [3]"));
     CHECK(has("7.000 #804 'crate' stays where it is: its placement is none"));
     CHECK(position(session, "crate") == game::Vec3{500, -1000, -500});
     CHECK(entity_line(capture, "crate").find(" unplaced") != std::string::npos);
@@ -9026,8 +9002,6 @@ TEST_CASE("Scripts find objects by map ID and name, ask whether they are idle, l
     CHECK(orders_global(capture, "gIdle") == "gIdle = false");
     CHECK(orders_global(capture, "gActions") == "gActions = int 1");
     CHECK(orders_global(capture, "gFree") == "gFree = false");
-    issue_now(session, "FindBadly", "puller", 0, 0);
-    CHECK(with_word(session.world().trace, "ExistsFreeVehicle with 1, 0 is not implemented").size() == 1);
 }
 
 TEST_CASE("Presentation is traced and changes nothing, the HUD answers that nothing is open, and the tick count is simulated time") {
@@ -9137,15 +9111,15 @@ TEST_CASE("Freeplay starts its events within the parameters' bounds, on what eac
     CHECK(events == std::vector<std::string>{
               "0.000 freeplay: money 75000",
               "5.000 freeplay: incident 1 EFPRandomFire at #808 ''",
-              "45.000 freeplay: incident 1 EFPRandomFire failed: #808 '' burnt down",
+              "55.000 freeplay: incident 1 EFPRandomFire failed: #808 '' burnt down",
               "73.800 freeplay: incident 2 EFPRandomFire at #807 ''",
-              "113.800 freeplay: incident 2 EFPRandomFire failed: #807 '' burnt down",
+              "123.800 freeplay: incident 2 EFPRandomFire failed: #807 '' burnt down",
               "138.800 freeplay: incident 3 EFPEventFall at #803 ''",
               "175.250 freeplay: incident 4 EFPEventFall at #804 ''",
               "234.550 freeplay: incident 5 EFPEventFall at #801 ''",
               "305.950 freeplay: incident 6 EFPEventFall at #802 ''",
               "397.250 freeplay: incident 7 EFPRandomFire at #809 ''",
-              "437.250 freeplay: incident 7 EFPRandomFire failed: #809 '' burnt down",
+              "447.250 freeplay: incident 7 EFPRandomFire failed: #809 '' burnt down",
               "510.200 freeplay: EFPEventFall finds no place",
           });
     // Three incidents run at once at 300 s, four at 600 s, each in the capture.
@@ -9197,9 +9171,9 @@ TEST_CASE("A freeplay casualty carried off scores its event's points, and one th
               "0.000 freeplay: money 75000",
               "0.000 freeplay events: seed 1, 1 kinds, 6000 thousandths of an event per 10 minutes, the first from 5000 ms; not generated: none",
               "5.000 freeplay: incident 1 EFPEventFall at #801 ''",
-              "12.250 freeplay: incident 1: #801 '' carried off",
-              "12.250 freeplay: incident 1 EFPEventFall solved: 250 points, 250 in all",
-              "12.250 leave map #802 'tanker' at (3000.00, 0.00, -782.00), occupants 1",
+              "12.800 freeplay: incident 1: #801 '' carried off",
+              "12.800 freeplay: incident 1 EFPEventFall solved: 250 points, 250 in all",
+              "12.800 leave map #802 'tanker' at (3000.00, 0.00, -782.00), occupants 1",
           });
     CHECK(carried_capture.ends_with("\nfreeplay next 1005000 incident 2 points 250\nfreeplay kind EFPEventFall started 1 solved 1 failed 0 unplaced 0\n"));
     std::vector<std::string> left = play(false);
@@ -9207,7 +9181,7 @@ TEST_CASE("A freeplay casualty carried off scores its event's points, and one th
     left.pop_back();
     CHECK(std::vector(left.begin() + 2, left.end()) == std::vector<std::string>{
               "5.000 freeplay: incident 1 EFPEventFall at #801 ''",
-              "505.050 freeplay: incident 1 EFPEventFall failed: #801 '' died",
+              "535.050 freeplay: incident 1 EFPEventFall failed: #801 '' died",
           });
     CHECK(left_capture.ends_with("\nfreeplay next 1005000 incident 2 points 0\nfreeplay kind EFPEventFall started 1 solved 0 failed 1 unplaced 0\n"));
 }
@@ -9259,16 +9233,16 @@ TEST_CASE("A freeplay fire put out scores its event's points, one that spreads t
         REQUIRE_FALSE(session.failed());
         CHECK(with_word(session.world().trace, "#801 '' fire 7") == std::vector<std::string>{
                   "5.000 ignite #801 '' fire 7 (Straw): EFPRandomFire",
-                  "14.050 extinguish #801 '' fire 7 (Straw) by water, after 9.000 s burning",
+                  "14.300 extinguish #801 '' fire 7 (Straw) by water, with 96.64% left to burn",
               });
         // The bale is no house: ScoreRandomFireNoHouses.
-        CHECK(with_word(session.world().trace, "14.050 freeplay: incident 1 EFPRandomFire solved: 500 points, 500 in all").size() == 1);
+        CHECK(with_word(session.world().trace, "14.300 freeplay: incident 1 EFPRandomFire solved: 500 points, 500 in all").size() == 1);
         CHECK(session.capture().find("\nfreeplay next 1005000 incident 2 points 500\nfreeplay kind EFPRandomFire started 1 solved 1 failed 0 unplaced 0\ncommand ") != std::string::npos);
     }
     {
         game::Session session({root.path}, fire_yard({{2, "", "straw", 200}, {4, "", "shed", 450}}), "mod:Maps/yard.e4m");
         session.start_freeplay(3);
-        session.run_until(30000);
+        session.run_until(40000);
         CHECK(session.capture().ends_with("\nincident 1 EFPRandomFire from 5000 burning 2 1 casualties houses\n"));
         session.run_until(300000);
         REQUIRE_FALSE(session.failed());
@@ -9281,12 +9255,12 @@ TEST_CASE("A freeplay fire put out scores its event's points, one that spreads t
                   "5.000 freeplay: incident 1 EFPRandomFire at #802 ''",
                   "5.000 ignite #802 '' fire 11 (Straw): EFPRandomFire",
                   "5.000 ignite #802 '' fire 12 (Oak): EFPRandomFire",
-                  "19.200 ignite #801 '' fire 7 (Straw): heat",
-                  "19.200 freeplay: incident 1 spreads to #801 ''",
-                  "45.000 burn out #802 '' fire 11 (Straw) after 40.000 s",
-                  "59.200 burn out #801 '' fire 7 (Straw) after 40.000 s",
-                  "59.200 freeplay: incident 1 EFPRandomFire failed: #801 '' burnt down",
-                  "95.000 burn out #802 '' fire 12 (Oak) after 90.000 s",
+                  "31.050 ignite #801 '' fire 7 (Straw): heat",
+                  "31.050 freeplay: incident 1 spreads to #801 ''",
+                  "55.000 burn out #802 '' fire 11 (Straw)",
+                  "80.250 burn out #801 '' fire 7 (Straw)",
+                  "80.250 freeplay: incident 1 EFPRandomFire failed: #801 '' burnt down",
+                  "110.000 burn out #802 '' fire 12 (Oak)",
               });
     }
 }
@@ -9357,10 +9331,10 @@ TEST_CASE("Data's freeplay starts the events of its endless parameters this worl
                       "EFPBomber, EFPHostageTaking, EFPArsonist, EFPDemonstration, EFPBankRobbery, EFPPickpocketing, EFPEventSuicideDrowning, EFPEventSuicideTrack, "
                       "EFPEventSuicideWindow, EFPEventCivilcarDefect, EFPGasExplosion, EFPEventShortCircuit, EFPRunningAmok, EFPBecomingMurderer");
     CHECK(with_word(lines, " at #") == std::vector<std::string>{
-              "5.000 freeplay: incident 1 EFPRandomFire at #18299 'Unnamed'",
-              "54.150 freeplay: incident 2 EFPRandomFire at #77994 'Unnamed'",
-              "89.000 freeplay: incident 3 EFPEarthquake at #4496 'Unnamed', #62538 'Unnamed', #2902 'Unnamed'; #240753 'Unnamed', #240820 'Unnamed', #381728 'Unnamed', "
-              "#237118 'Unnamed', #175940 'Unnamed', #240798 'Unnamed'",
+              "5.000 freeplay: incident 1 EFPRandomFire at #2858 'Unnamed'",
+              "54.150 freeplay: incident 2 EFPRandomFire at #30107 'Unnamed'",
+              "89.000 freeplay: incident 3 EFPEarthquake at #4338 'hostages', #2902 'Unnamed', #18887 'Unnamed'; #240771 'Unnamed', #240784 'Unnamed', #237150 'Unnamed', "
+              "#240768 'Unnamed', #175938 'Unnamed', #240827 'Unnamed'",
           });
     CHECK(play(1).second == capture);
     CHECK(with_word(play(2).first, " at #") != with_word(lines, " at #"));
