@@ -3,6 +3,7 @@
 #include "content/files.hpp"
 #include "content/font.hpp"
 #include "content/strings.hpp"
+#include "content/units.hpp"
 #include "imgui.h"
 #include <SDL3/SDL.h>
 #include <filesystem>
@@ -25,6 +26,7 @@ public:
         content::FontDef def;
         Image atlas;
         float height = 0;  // Of the first glyph's cell, which every installed font keeps for all.
+        float stretch = 1;  // How many units wide a texel shows (stretch_text).
     };
 
     UiPainter(SDL_GPUDevice* device, std::vector<std::filesystem::path> roots);
@@ -44,10 +46,15 @@ public:
     // The defines a dialog resolved with, its own over its stylesheets', for those the executable
     // names rather than the elements, such as the objectives window's colours; null as for dialog.
     const content::UiDefines* defines(std::string_view logical);
-    // Where the vehicle unit with this ID keeps its browser images, as
+    // Where the unit with this ID, in any case, keeps its images, as
     // "mod:Units/Vehicles/Fire Department/010RW/", from the unit files of the roots; empty if
     // none has the ID.
     std::string unit_folder(std::string_view id);
+    // What Specs/portraits.xml gives a prototype, or null.
+    const content::Portrait* portrait(std::string_view prototype);
+    // Draws text this many units wide a texel from now on, one high: a HUD stretched to the window
+    // more one way than the other keeps the shape of its letters so.
+    void stretch_text(float stretch);
 
     // Draws a placed element: a staticbitmap's image, a statictext's or em3blinktext's text, and a
     // button's image and text from its state child, as "highlighted", else its "normal" one. text
@@ -81,6 +88,8 @@ private:
     std::map<std::string, bool> font_failed_;
     std::map<std::string, std::optional<content::UiElement>> dialogs_;  // By lower-case name; empty for one that failed.
     std::map<std::string, content::UiDefines> dialog_defines_;          // Of those read, by lower-case name.
-    std::map<std::string, std::string> unit_folders_;
+    std::map<std::string, std::string> unit_folders_;  // By lower-case ID.
     bool units_read_ = false;
+    std::optional<std::map<std::string, content::Portrait>> portraits_;
+    float stretch_ = 1;
 };

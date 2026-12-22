@@ -3,11 +3,12 @@
 #include <cstddef>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // A button of the HUD under the key the stopgap panel gave the same order, which play scripts
 // name: "pause", "speed <n>", "command <name>" and "unit <ID>", the equipment menu's "equipment",
-// and the vehicle browser's "browser up" and "browser down".
+// the departments' keys, and the vehicle browser's "browser up", "browser down" and "browser close".
 struct HudButton {
     std::string key;
     content::UiPlaced placed;
@@ -17,7 +18,17 @@ struct HudButton {
 // without evidence of the original's rates (probe 52).
 inline constexpr int hud_speeds[] = {1, 2, 4};
 
-// The navigator's buttons, placed: btnSpeed0 to btnSpeed3, and the command slots button0 to
+// The navigator's four department buttons, each opening the vehicle browser on the units of a
+// folder of Units/Vehicles, and the action of Specs/keys.xml that does the same.
+struct Department {
+    std::string_view id, key, folder, action;
+};
+inline constexpr Department departments[]{{"btnFireDept", "fire department", "Fire Department", "SwitchBaseFireDept"},
+                                          {"btnPolice", "police", "Police", "SwitchBasePolice"},
+                                          {"btnAmbulance", "ambulance", "Ambulance", "SwitchBaseAmbulance"},
+                                          {"btnTHW", "tec", "TEC", "SwitchBaseTHW"}};
+
+// The navigator's buttons, placed: the departments', btnSpeed0 to btnSpeed3, and the command slots button0 to
 // button19 taking the commands in the order given, one each. With equipment to fetch, the first slot
 // holds the button of its menu, "equipment", and while that is open the pieces fill buttonEqu0 to
 // buttonEqu9, which lie where the other commands do, in their place.
@@ -29,8 +40,8 @@ std::vector<HudButton> navigator_buttons(std::span<const content::UiPlaced> navi
 std::vector<content::UiPlaced> browser_row(const content::UiPlaced& list, std::size_t row);
 // How many rows the list shows: its numDisplayElements.
 std::size_t browser_rows(const content::UiPlaced& list);
-// The vehicle browser's buttons: each row's btnSelect for the units from first on, and the list's
-// prev and next.
+// The vehicle browser's buttons: each row's btnSelect for the units from first on, the list's prev
+// and next, and btnClose.
 std::vector<HudButton> browser_buttons(std::span<const content::UiPlaced> browser, std::span<const std::string> units, std::size_t first);
 
 // Where the objectives window, BaseWindow/basewindow.xml, has its top: at the window's top while

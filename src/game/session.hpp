@@ -141,6 +141,8 @@ public:
     // numbers seeded with seed: one seed gives one run. Throws std::runtime_error on a campaign
     // mission and content::Error for a parameter file missing or unreadable.
     void start_freeplay(std::uint32_t seed);
+    // Whether the map is a freeplay one, as none of the campaign's is.
+    bool freeplay() const;
     // Freeplay's events once started, else null.
     const Freeplay* freeplay_events() const;
     // Issues a command as a click on the floor at (x, y) would; the ground gives z. It is stamped

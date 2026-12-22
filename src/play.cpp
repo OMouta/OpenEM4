@@ -210,11 +210,13 @@ struct Play {
     std::vector<std::optional<Pose>> before, after;
     std::uint64_t frame_number = 0;
 
-    // The view and input, in window units. The HUD lays out in them too, a unit of a dialog a
-    // window unit: with several pixels a unit it draws larger in pixels, and the display scale
-    // Windows gives apart from the pixel density is not applied (chosen without evidence, probe 52).
+    // The view and input, in window units.
     scene::OrbitCamera camera;
     float width = 1, height = 1;
+    // The HUD lays out in the units of the game's dialogs, a screen of 1024 by 768 stretched to the
+    // window both ways, as the original draws it at 1600 by 900. Its letters are only as much wider
+    // as they are higher.
+    static constexpr float hud_width = 1024, hud_height = 768;
     float density = 1;  // Pixels a window unit, without a window as the script sets it.
     // The session's camera as the view last showed it, and the player's view as last sent to the
     // session or taken from it, with the tick boundary it was sent for.
@@ -241,17 +243,16 @@ struct Play {
     std::vector<Entity> bar_units;
     std::int64_t bar_ms = -1;
     bool equipment_open = false;  // It shows the equipment menu.
-    std::string message;
+    std::string message;  // Why the last order or save was refused.
     std::string replay;  // The `openem4 run` options of every order given.
-    // The buttons of the HUD and the panel as last drawn, by key, and the panel's own rectangle.
-    std::map<std::string, std::array<float, 4>> buttons;
-    std::array<float, 4> panel_rect{};
-    // The HUD as last drawn: its buttons, the last drawn on top, and the dialogs it covers, which
-    // clicks do not pass through to the world. The key of the button a left press began on.
+    // The HUD as last drawn, in its units: its buttons, the last drawn on top, and the dialogs it
+    // covers, which clicks do not pass through to the world. The key of the button a left press
+    // began on.
     std::vector<HudButton> hud_buttons;
     std::vector<content::UiPlaced> hud_areas;
     std::optional<std::string> hud_down;
-    std::size_t browser_first = 0;  // The first unit the vehicle browser shows.
+    const Department* department = nullptr;  // The one whose units the vehicle browser shows, or null while it is closed.
+    std::size_t browser_first = 0;           // The first unit it shows.
     bool objectives_open = false;            // The objectives window.
     std::vector<content::UiPlaced> tooltips;  // The HUD's elements that have a tooltip, as last drawn.
     // The campaign mission the player continued into from the success dialog, which play() loads,
@@ -512,7 +513,7 @@ struct Play {
 
     // Gives an order for the next tick boundary, which the window's clicks fall on, as the
     // simulation next runs there: when the original applies a click within its step is not
-    // known. Logged as the `openem4 run` option that gives it; a refusal is shown in the panel.
+    // known. Logged as the `openem4 run` option that gives it; a refusal is shown in the infobar.
     template <typename Give>
     void order(const std::string& option, Give&& give) {
         const game::World& state = world();
@@ -742,12 +743,12 @@ struct Play {
         }
         // A press on the HUD stays there: a left click on a button presses it when released on it.
         if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && !press && !hud_down && over_hud(event.button.x, event.button.y)) {
-            const HudButton* on = button_at(hud_buttons, event.button.x, event.button.y);
+            const HudButton* on = hud_button(event.button.x, event.button.y);
             hud_down = event.button.button == SDL_BUTTON_LEFT && on ? on->key : std::string();
             return;
         }
         if (event.type == SDL_EVENT_MOUSE_BUTTON_UP && hud_down) {
-            const HudButton* on = button_at(hud_buttons, event.button.x, event.button.y);
+            const HudButton* on = hud_button(event.button.x, event.button.y);
             if (event.button.button == SDL_BUTTON_LEFT && on && on->key == *hud_down) press_button(on->key);
             hud_down.reset();
             return;
@@ -786,8 +787,18 @@ struct Play {
         }
     }
 
+    // A point of the window in the HUD's units.
+    std::array<float, 2> in_hud(float x, float y) const { return {x * hud_width / width, y * hud_height / height}; }
+
     bool over_hud(float x, float y) const {
-        return std::ranges::any_of(hud_areas, [&](const content::UiPlaced& area) { return area.contains(x, y); });
+        const std::array<float, 2> at = in_hud(x, y);
+        return std::ranges::any_of(hud_areas, [&](const content::UiPlaced& area) { return area.contains(at[0], at[1]); });
+    }
+
+    // The HUD's button at a point of the window, or null.
+    const HudButton* hud_button(float x, float y) const {
+        const std::array<float, 2> at = in_hud(x, y);
+        return button_at(hud_buttons, at[0], at[1]);
     }
 
     // What a HUD button does.
@@ -805,6 +816,12 @@ struct Play {
         } else if (key.starts_with("unit ")) {
             aim_unit = key.substr(5);
             aim_command.reset();
+        } else if (const auto chosen_department = std::ranges::find(departments, key, &Department::key); chosen_department != std::end(departments)) {
+            if (offers_of(*chosen_department).empty()) return;
+            department = department == chosen_department ? nullptr : chosen_department;
+            browser_first = 0;
+        } else if (key == "browser close") {
+            department = nullptr;
         } else if (key == "browser up") {
             browser_first -= std::min<std::size_t>(browser_first, 1);
         } else if (key == "browser down") {
@@ -853,9 +870,9 @@ struct Play {
     // SpeedThree, as the navigator's pause and speed buttons; SendHome, which sends the selection
     // home; ToggleBL, which switches the selected vehicles' blue lights; JumpToSquad and
     // JumpToIdleSquad; Entry, the jump to the entry point; SwitchObjectives, which opens and closes
-    // the objectives window; SaveGame and LoadGame, which write the quick save and go back to it.
-    // Left out: CenterCamZ, ToggleRotate, the groups, OnKey7 to OnKey0, OnVoice, the departments,
-    // Kill, Burn and Chat. Up, Down, Left, Right, the tilts and the zooms act while held.
+    // the objectives window; the departments', which open and close the vehicle browser; SaveGame and
+    // LoadGame, which write the quick save and go back to it. Left out: CenterCamZ, ToggleRotate, the
+    // groups, OnKey7 to OnKey0, OnVoice, Kill, Burn and Chat. Up, Down, Left, Right, the tilts and the zooms act while held.
     void key_pressed(SDL_Scancode code) {
         const auto found = key_actions.find(code);
         if (found == key_actions.end()) return;
@@ -875,6 +892,8 @@ struct Play {
             order("--entry", [&](std::int64_t due) { session.jump_to_entry(due); });
         } else if (action == "SwitchObjectives") {
             press_button("objectives");
+        } else if (const auto opened = std::ranges::find(departments, action, &Department::action); opened != std::end(departments)) {
+            press_button(std::string(opened->key));
         } else if (action == "SaveGame") {
             quick_save();
         } else if (action == "LoadGame" && !next_up) {
@@ -883,7 +902,7 @@ struct Play {
     }
 
     // The session as it stands between ticks, written over the quick save. A state a save cannot
-    // hold is refused in the panel, as an order is. One quick save, named quicksave in the saves
+    // hold is refused in the infobar, as an order is. One quick save, named quicksave in the saves
     // folder, written at any tick boundary, during a cutscene or a camera transition too (chosen
     // without evidence of the original's, probe 57).
     void quick_save() {
@@ -899,7 +918,7 @@ struct Play {
     }
 
     // The quick save resumed on the map it was made on, for play() to play in this session's
-    // place. A save that cannot be read or resumed is refused in the panel.
+    // place. A save that cannot be read or resumed is refused in the infobar.
     void quick_load() {
         const std::string name = path_text(options.quick_save);
         try {
@@ -1001,16 +1020,11 @@ struct Play {
     std::string_view state_of(const std::string& key, bool on) const {
         if (hud_down && *hud_down == key) return "pressed";
         if (on) return "true";
-        const HudButton* under = button_at(hud_buttons, mouse_x, mouse_y);
+        const HudButton* under = hud_button(mouse_x, mouse_y);
         return under && under->key == key ? "highlighted" : "normal";
     }
 
-    void add_buttons(std::vector<HudButton> added) {
-        for (HudButton& button : added) {
-            buttons[button.key] = {button.placed.x, button.placed.y, button.placed.x + button.placed.width, button.placed.y + button.placed.height};
-            hud_buttons.push_back(std::move(button));
-        }
-    }
+    void add_buttons(const std::vector<HudButton>& added) { hud_buttons.insert(hud_buttons.end(), added.begin(), added.end()); }
 
     // A command's icon in a state: the image its script names with SetIcon, else the one of its name,
     // else missing.dds, which Em4.exe names. The equipment menu's own is get.
@@ -1027,11 +1041,27 @@ struct Play {
         return found == bar.end() ? nullptr : &*found;
     }
 
+    // Minutes and seconds, as "01:12".
     static std::string clock_text(std::int64_t ms) {
         const std::int64_t seconds = std::max<std::int64_t>(ms, 0) / 1000;
         char text[32];
-        std::snprintf(text, sizeof text, "%lld:%02lld", static_cast<long long>(seconds / 60), static_cast<long long>(seconds % 60));
+        std::snprintf(text, sizeof text, "%02lld:%02lld", static_cast<long long>(seconds / 60), static_cast<long long>(seconds % 60));
         return text;
+    }
+
+    // An amount as the original writes it, "7.500,-".
+    static std::string money_text(std::int64_t amount) {
+        std::string text = std::to_string(std::abs(amount));
+        for (std::size_t at = text.size(); at > 3; at -= 3) text.insert(at - 3, ".");
+        return (amount < 0 ? "-" : "") + text + ",-";
+    }
+
+    // The units of a department the map offers, with their prices, in the order of their files.
+    std::vector<std::pair<std::string, std::int32_t>> offers_of(const Department& of) {
+        std::vector<std::pair<std::string, std::int32_t>> units = session.offers();
+        const std::string folder = "/Vehicles/" + std::string(of.folder) + "/";
+        std::erase_if(units, [&](const auto& unit) { return painter.unit_folder(unit.first).find(folder) == std::string::npos; });
+        return units;
     }
 
     // The last hint the trace has given since it was last looked at.
@@ -1051,14 +1081,15 @@ struct Play {
     // inside the window (chosen without evidence of how the original places it, probe 52). The
     // selected units' commands fill the command slots, those not possible now with their disabled
     // icon; if they are more than the 20 slots, those are left out first (chosen without evidence).
-    // MoveTo's icon is lit while no other command is chosen, as in the original. The speeds, the
-    // money, the time of day and a countdown show.
+    // MoveTo's icon is lit while no other command is chosen, as in the original. A department with
+    // no unit on the map has its button disabled. The clock shows how long a mission has run, and in
+    // freeplay the time of day; beside the lying figure is the number of casualties still there.
     void navigator(ImDrawList& list) {
         const content::UiElement* dialog = painter.dialog("base:UI/Game/Navigator/navigator.xml");
         if (!dialog) return;
         const game::World& state = world();
-        const std::vector<content::UiPlaced> placed = content::place(*dialog, 0, height - 170);
-        hud_areas.push_back({.element = dialog, .x = 0, .y = height - 170, .width = placed.front().width, .height = 170});
+        const std::vector<content::UiPlaced> placed = content::place(*dialog, 0, hud_height - 170);
+        hud_areas.push_back({.element = dialog, .x = 0, .y = hud_height - 170, .width = placed.front().width, .height = 170});
         refresh_bar();
         std::vector<std::string> commands, equipment;
         const bool crowded = std::ranges::count(bar, false, &game::Offer::equipment) > 20;
@@ -1069,13 +1100,18 @@ struct Play {
         const std::vector<HudButton> added = navigator_buttons(placed, commands, equipment, equipment_open);
         add_buttons(added);
         const content::GameStrings& strings = session.strings();
-        // The time of day as hours and minutes.
+        // The time of day as hours and minutes, which freeplay shows.
         const game::Level& level = state.level;
         const double day = level.day_s + static_cast<double>(state.now_ms - level.day_set_ms) / 1000 * level.time_speed;
         const auto minutes = static_cast<long long>(std::floor(day / 60));
         char time[16];
         std::snprintf(time, sizeof time, "%02lld:%02lld", (minutes / 60 % 24 + 24) % 24, (minutes % 60 + 60) % 60);
-        const std::string money = std::to_string(state.money), day_text = time;
+        const std::string money = money_text(state.money), clock = session.freeplay() ? std::string(time) : clock_text(state.now_ms);
+        const auto casualties = std::ranges::count_if(state.spawned, [&](Entity entity) {
+            const game::Traits* traits = state.registry.try_get<game::Traits>(entity);
+            return traits && traits->injured && !traits->dead;
+        });
+        const std::string victims = std::to_string(casualties);
         const std::string countdown = level.countdown_end_ms >= 0 ? clock_text(level.countdown_end_ms - state.now_ms) : std::string();
         const UiPainter::Font* label_font = painter.font("base:Fonts/arial_8_bold");
         for (const content::UiPlaced& entry : placed) {
@@ -1083,7 +1119,9 @@ struct Play {
             const std::string id = own ? *own : std::string();
             // The command slots are drawn below; the button that opens a closed navigator is not built.
             if (id.starts_with("button") || id == "btnOpen") continue;
-            if (id == "btnSpeed0") {
+            if (const auto found = std::ranges::find(departments, id, &Department::id); found != std::end(departments)) {
+                draw(list, entry, offers_of(*found).empty() ? "disabled" : state_of(std::string(found->key), department == found));
+            } else if (id == "btnSpeed0") {
                 draw(list, entry, state_of("pause", session.paused()));
             } else if (id.starts_with("btnSpeed") && id.size() == 9 && id[8] >= '1' && id[8] <= '3') {
                 const std::string key = "speed " + std::to_string(hud_speeds[id[8] - '1']);
@@ -1091,10 +1129,12 @@ struct Play {
             } else if (id == "budget") {
                 draw(list, entry, "normal", &money);
             } else if (id == "timeofday") {
-                draw(list, entry, "normal", &day_text);
+                draw(list, entry, "normal", &clock);
+            } else if (id == "survivors") {
+                draw(list, entry, "normal", &victims);
             } else if (id == "countdown" || id == "bmpCountdownBG") {
                 if (!countdown.empty()) draw(list, entry, "normal", id == "countdown" ? &countdown : nullptr);
-            } else if (id != "survivors") {
+            } else {
                 draw(list, entry);
             }
         }
@@ -1114,7 +1154,7 @@ struct Play {
             }
         }
         // The name of the command under the mouse, above it.
-        const HudButton* under = button_at(hud_buttons, mouse_x, mouse_y);
+        const HudButton* under = hud_button(mouse_x, mouse_y);
         if (under && (under->key == "equipment" || under->key.starts_with("command ")) && label_font) {
             const std::string name = under->key == "equipment" ? "GetEquipment" : under->key.substr(8);
             const std::string* text = strings.find(name);
@@ -1122,15 +1162,103 @@ struct Play {
         }
     }
 
-    // The vehicle browser at the top left: the units the map offers, in rows with their browser
-    // images and prices, the unaffordable ones in their disabled image. Every department in one
-    // list, the department buttons filtering nothing (both chosen, probe 52).
+    // The picture of a person or vehicle in its unit's folder: "big", or "icon" in a state, as "on".
+    // Null for one Specs/portraits.xml does not list, as a civilian.
+    const UiPainter::Image* picture(Entity entity, std::string_view size, std::string_view state = {}) {
+        const content::Portrait* portrait = painter.portrait(world().registry.get<game::Identity>(entity).prototype);
+        const std::string folder = portrait ? painter.unit_folder(portrait->unit) : std::string();
+        if (folder.empty()) return nullptr;
+        std::string name(size);
+        if (!portrait->big.empty()) name += "_" + portrait->big;
+        if (!state.empty()) name += "_" + std::string(state);
+        return painter.image(folder + name + ".dds");
+    }
+
+    // How much of its health a unit has, from 0 to 1.
+    float health_of(Entity entity) {
+        const game::Registry& registry = world().registry;
+        float share = 1;
+        if (const game::Cabin* cabin = registry.try_get<game::Cabin>(entity); cabin && cabin->max_energy > 0) share = cabin->energy / cabin->max_energy;
+        if (const game::Traits* traits = registry.try_get<game::Traits>(entity)) share = std::min(traits->health, traits->life) / world().max_life;
+        return std::clamp(share, 0.0f, 1.0f);
+    }
+
+    // The infobar at the bottom right, where the original draws it: against the navigator, 200 units
+    // right of the place infobar.xml gives. It shows the first unit selected, its picture with its
+    // health beside it, who sits in it and whom it transports, and under them its name and the
+    // command a right click gives, "Rescue ambulance - Move"; or why the last order was refused.
+    // Which of several units the original shows is not known. Left out: the pulse, the repair
+    // picture, the transport marks and the window's close button.
+    void infobar(ImDrawList& list) {
+        const content::UiElement* dialog = painter.dialog("base:UI/Game/InfoBar/infobar.xml");
+        if (!dialog) return;
+        const std::vector<content::UiPlaced> placed = content::place(*dialog, 200, 0);
+        hud_areas.push_back(placed.front());
+        const auto show = [&](std::string_view id, const std::string* text = nullptr) {
+            if (const content::UiPlaced* entry = content::find(placed, id)) draw(list, *entry, "normal", text);
+        };
+        show("bg");
+        show("btnClose");
+        std::string line = message;
+        const std::vector<Entity> units = selected();
+        if (!units.empty()) {
+            const Entity unit = units.front();
+            const game::Registry& registry = world().registry;
+            // A picture's texels at the element's size, and a bar of health, full from the bottom up.
+            const auto fill = [&](const content::UiPlaced* at, const UiPainter::Image* image) {
+                if (at && image) UiPainter::draw_image(list, *image, {at->x, at->y}, {at->x + at->width, at->y + at->height});
+            };
+            const auto bar = [&](const content::UiPlaced* at, float share) {
+                if (!at) return;
+                content::UiPlaced left = *at;
+                left.height = std::round(at->height * share);
+                left.y += at->height - left.height;
+                draw(list, left);
+            };
+            // The panels repeat each other's IDs, so an element is looked for in its own.
+            const auto panel = [&](std::string_view box) {
+                const content::UiPlaced* at = content::find(placed, box);
+                return at ? content::place(*at->element, at->x - at->element->number("x"), at->y - at->element->number("y")) : std::vector<content::UiPlaced>();
+            };
+            const std::vector<content::UiPlaced> selection = panel("selection");
+            fill(content::find(selection, "selected"), picture(unit, "big"));
+            bar(content::find(selection, "selstate"), health_of(unit));
+            const auto seats = [&](std::string_view box, const std::vector<Entity>& people) {
+                const std::vector<content::UiPlaced> parts = panel(box);
+                for (std::size_t i = 0; i < people.size(); ++i) {
+                    const UiPainter::Image* icon = picture(people[i], "icon", "on");
+                    fill(content::find(parts, "seat" + std::to_string(i)), icon ? icon : painter.image("base:UI/Game/InfoBar/icon_civil_on.dds"));
+                    bar(content::find(parts, "seat" + std::to_string(i) + "state"), health_of(people[i]));
+                }
+            };
+            if (const game::Cabin* cabin = registry.try_get<game::Cabin>(unit)) {
+                seats("passengers", cabin->passengers);
+                seats("transports", cabin->transports);
+            }
+            if (line.empty()) {
+                const game::Identity& identity = registry.get<game::Identity>(unit);
+                const content::Portrait* portrait = painter.portrait(identity.prototype);
+                const auto text_of = [&](const std::string& name) {
+                    const std::string* text = session.strings().find(name);
+                    return text ? *text : name;
+                };
+                line = (portrait ? text_of("ID_PORTRAIT_" + portrait->text) : identity.name) + " - " +
+                       text_of(aim_command ? session.commands()[*aim_command].name : "MoveTo");
+            }
+        }
+        show("infotext", &line);
+    }
+
+    // The vehicle browser at the top left, open on a department: the units of it the map offers, in
+    // rows with their browser images and prices, the unaffordable ones in their disabled image
+    // (chosen, probe 52).
     void vehicle_browser(ImDrawList& list) {
+        if (!department) return;
         const content::UiElement* dialog = painter.dialog("base:UI/Game/VehicleBrowser/VehicleBrowser.xml");
         if (!dialog) return;
         const std::vector<content::UiPlaced> placed = content::place(*dialog, 0, 0);
         hud_areas.push_back(placed.front());
-        const std::vector<std::pair<std::string, std::int32_t>> offers = session.offers();
+        const std::vector<std::pair<std::string, std::int32_t>> offers = offers_of(*department);
         const content::UiPlaced* list_placed = content::find(placed, "listVehicles");
         if (!list_placed) return;
         const std::size_t rows = browser_rows(*list_placed);
@@ -1140,7 +1268,10 @@ struct Play {
         add_buttons(browser_buttons(placed, units, browser_first));
         for (const content::UiPlaced& entry : placed) {
             const std::string* own = entry.element->attribute("id");
-            if (own && *own == "btnClose") continue;  // Closing the browser is not built.
+            if (own && *own == "btnClose") {
+                draw(list, entry, state_of("browser close", false));
+                continue;
+            }
             if (entry.element->kind == "prev" || entry.element->kind == "next") {
                 draw(list, entry, state_of(entry.element->kind == "prev" ? "browser up" : "browser down", false));
                 continue;
@@ -1171,14 +1302,13 @@ struct Play {
         }
     }
 
-    // The last hint's text in HelpTextWindow.xml, for 10 s. The dialog is placed as far above the
-    // window's bottom as it is above a 1024 by 768 screen's, and the hint is shown there rather
-    // than in the message ticker, whose background is not installed (both chosen, probe 52).
+    // The last hint's text in HelpTextWindow.xml, for 10 s, shown there rather than in the message
+    // ticker, whose background is not installed (chosen, probe 52).
     void help_text(ImDrawList& list) {
         if (hint.empty() || world().now_ms - hint_ms > 10000) return;
         const content::UiElement* dialog = painter.dialog("base:UI/Game/HelpTextWindow/HelpTextWindow.xml");
         if (!dialog) return;
-        const std::vector<content::UiPlaced> placed = content::place(*dialog, 0, height - 768);
+        const std::vector<content::UiPlaced> placed = content::place(*dialog, 0, 0);
         for (const content::UiPlaced& entry : placed) {
             const std::string* id = entry.element->attribute("id");
             draw(list, entry, "normal", id && *id == "helptext" ? &hint : nullptr);
@@ -1258,7 +1388,7 @@ struct Play {
         return out;
     }
 
-    // How the mission ended, in MissionSucceeded.xml or MissionFailed.xml at the window's centre:
+    // How the mission ended, in MissionSucceeded.xml or MissionFailed.xml:
     // the title, the fail reason and the time; on success also the budget spent, the scales of the
     // time, budget, persons and property ratings the session scored, the efficiency as its score,
     // whose percent sign MissionResult/background.dds carries, and the button that continues the
@@ -1267,13 +1397,13 @@ struct Play {
     // medal, as no file says how a rating grades into bad, medium and good, and the button that
     // repeats the mission, which is not built.
     // MissionSucceeded.xml names a white image for its background, which the original must
-    // replace; MissionResult/background.dds is drawn. The place, the image and how a rating fills
+    // replace; MissionResult/background.dds is drawn. The image and how a rating fills
     // its scale are chosen (probe 52).
     void outcome(ImDrawList& list) {
         const bool succeeded = session.outcome() == game::Outcome::succeeded;
         const content::UiElement* dialog = painter.dialog(succeeded ? "base:UI/Game/MissionResult/MissionSucceeded.xml" : "base:UI/Game/MissionResult/MissionFailed.xml");
         if (!dialog) return;
-        const std::vector<content::UiPlaced> placed = content::place(*dialog, std::round((width - 1024) / 2), std::round((height - 768) / 2));
+        const std::vector<content::UiPlaced> placed = content::place(*dialog, 0, 0);
         // Its bmpUnclick covers the screen: clicks do not reach the world.
         hud_areas.push_back(placed.front());
         std::string reason;
@@ -1335,7 +1465,8 @@ struct Play {
     // box below and right of the pointer, at once and without fading. No file gives the look or
     // the delay of a tooltip (chosen without evidence, probe 52).
     void tooltip(ImDrawList& list) {
-        const std::string* name = tooltip_at(tooltips, mouse_x, mouse_y);
+        const auto [mouse_across, mouse_down] = in_hud(mouse_x, mouse_y);
+        const std::string* name = tooltip_at(tooltips, mouse_across, mouse_down);
         const UiPainter::Font* font = name ? painter.font("base:Fonts/arial_8_bold") : nullptr;
         if (!font) return;
         const std::string* found = session.strings().find(*name);
@@ -1344,7 +1475,7 @@ struct Play {
         float wide = 0;
         for (const std::string& line : lines) wide = std::max(wide, UiPainter::text_width(*font, line, spacing));
         const float tall = font->height * static_cast<float>(lines.size());
-        const float x = std::max(std::min(mouse_x + 16, width - wide - 4), 4.0f), y = std::max(std::min(mouse_y + 20, height - tall - 4), 4.0f);
+        const float x = std::max(std::min(mouse_across + 16, hud_width - wide - 4), 4.0f), y = std::max(std::min(mouse_down + 20, hud_height - tall - 4), 4.0f);
         list.AddRectFilled({x - 3, y - 2}, {x + wide + 3, y + tall + 2}, IM_COL32(0, 0, 0, 0xC0));
         for (std::size_t i = 0; i < lines.size(); ++i) UiPainter::draw_text(list, *font, lines[i], {x, y + font->height * static_cast<float>(i)}, IM_COL32_WHITE, spacing);
     }
@@ -1362,56 +1493,36 @@ struct Play {
         float bar = 0;
         if (held.bars == game::SceneCamera::Bars::shown) bar = full * done;
         else if (held.bars == game::SceneCamera::Bars::hidden) bar = full * (1 - done);
-        else if (now < static_cast<double>(held.bars_ms) + (held.bars_s + held.black_s) * 1000.0) bar = full + (height / 2 - full) * done;
+        else if (now < static_cast<double>(held.bars_ms) + (held.bars_s + held.black_s) * 1000.0) bar = full + (hud_height / 2 - full) * done;
         if (bar <= 0) return;
-        list.AddRectFilled({0, 0}, {width, bar}, IM_COL32_BLACK);
-        list.AddRectFilled({0, height - bar}, {width, height}, IM_COL32_BLACK);
+        list.AddRectFilled({0, 0}, {hud_width, bar}, IM_COL32_BLACK);
+        list.AddRectFilled({0, hud_height - bar}, {hud_width, hud_height}, IM_COL32_BLACK);
     }
 
-    // The HUD from the game's UI files, under the panel and the selection marks.
+    // The HUD from the game's UI files, and over it the frame being dragged. Drawn every frame inside
+    // the overlay's Dear ImGui frame.
     void hud() {
         hud_buttons.clear();
         hud_areas.clear();
         tooltips.clear();
-        buttons.clear();
         read_trace();
         ImDrawList& list = *ImGui::GetBackgroundDrawList();
+        const float across = width / hud_width, down = height / hud_height;
+        painter.stretch_text(down / across);
+        const int first = list.VtxBuffer.Size;
         black_bars(list);
-        vehicle_browser(list);
         navigator(list);
+        infobar(list);
+        vehicle_browser(list);
         help_text(list);
         objectives_window(list);
         if (session.outcome() != game::Outcome::running) outcome(list);
         tooltip(list);
-    }
-
-    // What the HUD does not show: the selection, what a click is waiting for, and why an order was
-    // refused. Drawn every frame inside the overlay's
-    // Dear ImGui frame.
-    void panel() {
-        game::World& state = world();
-        hud();
-        const ImGuiIO& io = ImGui::GetIO();
-        ImGui::SetNextWindowPos({io.DisplaySize.x - 8, 8}, ImGuiCond_Always, {1, 0});
-        ImGui::SetNextWindowSizeConstraints({300, 0}, {300, io.DisplaySize.y - 16});
-        ImGui::SetNextWindowBgAlpha(0.75f);
-        constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
-                                           ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove;
-        if (ImGui::Begin("Play", nullptr, flags)) {
-            if (state.selection.empty()) ImGui::TextUnformatted("Nothing selected");
-            for (std::size_t i = 0; i < state.selection.size() && i < 6; ++i) ImGui::TextUnformatted(game::label(state, state.selection[i]).c_str());
-            if (state.selection.size() > 6) ImGui::Text("and %zu more", state.selection.size() - 6);
-            if (aim_command) ImGui::Text("Right-click the target of %s", session.commands()[*aim_command].name.c_str());
-            if (!aim_unit.empty()) ImGui::Text("Right-click where %s goes", aim_unit.c_str());
-            if (!message.empty()) ImGui::TextWrapped("%s", message.c_str());
-            const ImVec2 at = ImGui::GetWindowPos(), size = ImGui::GetWindowSize();
-            panel_rect = {at.x, at.y, at.x + size.x, at.y + size.y};
+        for (int i = first; i < list.VtxBuffer.Size; ++i) {
+            ImVec2& at = list.VtxBuffer[i].pos;
+            at = {at.x * across, at.y * down};
         }
-        ImGui::End();
-
-        // The frame being dragged.
-        ImDrawList* marks = ImGui::GetForegroundDrawList();
-        if (press && press->button == SDL_BUTTON_LEFT && press->dragged) marks->AddRect({press->x, press->y}, {mouse_x, mouse_y}, IM_COL32(255, 255, 255, 255));
+        if (press && press->button == SDL_BUTTON_LEFT && press->dragged) list.AddRect({press->x, press->y}, {mouse_x, mouse_y}, IM_COL32(255, 255, 255, 255));
     }
 
     // The ring under each unit selected, Textures/selector.dds, laid over the ground around the
@@ -1454,14 +1565,14 @@ struct Play {
         return out;
     }
 
-    // Records one frame: loading, the world posed, the scene and the panel.
+    // Records one frame: loading, the world posed, the scene and the HUD.
     void record(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32 pixels_wide, Uint32 pixels_high) {
         const game::World& state = world();
         const float seconds = static_cast<float>(static_cast<double>(state.now_ms) / 1000 + between() * static_cast<double>(state.step_ms) / 1000);
         view.draw(commands, color, pixels_wide, pixels_high, camera, seconds, {}, map_loaded ? rings() : std::vector<ModelView::Decal>());
         const LoadFigures figures{.loaded = map_loaded && !busy_loading(), .nanoseconds = 0, .uploads = view.upload_stats()};
         overlay.draw(commands, color, pixels_wide, pixels_high, figures, view.draw_stats(), view.frame_times(), [&] {
-            if (map_loaded) panel();
+            if (map_loaded) hud();
         });
     }
 
@@ -1547,9 +1658,10 @@ std::optional<float> number_in(const std::string& word) {
 //   <seconds> up <name>               releases a key
 //   <seconds> drag <x> <y> <x> <y>    left drag from one ground point to another
 //   <seconds> button <key>            left click on a HUD button: pause, speed <n>, command <name>,
-//                                     equipment, unit <ID>, browser up, browser down, objectives,
-//                                     or next, which continues the campaign; the lines after it
-//                                     give times in the next mission
+//                                     equipment, fire department, police, ambulance, tec, unit <ID>,
+//                                     browser up, browser down, browser close, objectives, or next,
+//                                     which continues the campaign; the lines after it give times
+//                                     in the next mission
 //   <seconds> look <x> <y>            centres the camera on the ground at (x, y)
 //   <seconds> capture <file.png>      writes the frame to a PNG
 //   <seconds> size <width> <height> [<density>]
@@ -1593,11 +1705,6 @@ struct Script {
         }
     }
 
-    bool over_panel(std::array<float, 2> at) const {
-        const std::array<float, 4>& rect = play.panel_rect;
-        return (at[0] >= rect[0] && at[0] <= rect[2] && at[1] >= rect[1] && at[1] <= rect[3]) || play.over_hud(at[0], at[1]);
-    }
-
     // A point of the view that picks the entity: its box's centre, else a point of a grid over
     // where its box shows.
     std::array<float, 2> point_on(const Line& line, Entity entity) {
@@ -1619,7 +1726,7 @@ struct Script {
             for (int column = 1; column < 8; ++column) candidates.push_back({low[0] + (high[0] - low[0]) * column / 8, low[1] + (high[1] - low[1]) * row / 8});
         }
         for (const std::array<float, 2>& at : candidates) {
-            if (!over_panel(at) && play.entity_at(at[0], at[1]) == entity) return at;
+            if (!play.over_hud(at[0], at[1]) && play.entity_at(at[0], at[1]) == entity) return at;
         }
         throw std::runtime_error(where(line) + "no point of the view picks '" + line.words[1] + "'");
     }
@@ -1665,10 +1772,10 @@ struct Script {
         } else if (action == "button" && words.size() >= 2) {
             std::string key = words[1];
             for (std::size_t i = 2; i < words.size(); ++i) key += " " + words[i];
-            const auto found = play.buttons.find(key);
-            if (found == play.buttons.end()) throw std::runtime_error(where(line) + "the HUD shows no button '" + key + "'");
-            const std::array<float, 4>& rect = found->second;
-            click(SDL_BUTTON_LEFT, {(rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2});
+            const auto found = std::ranges::find(play.hud_buttons, key, &HudButton::key);
+            if (found == play.hud_buttons.end()) throw std::runtime_error(where(line) + "the HUD shows no button '" + key + "'");
+            const content::UiPlaced& at = found->placed;
+            click(SDL_BUTTON_LEFT, {(at.x + at.width / 2) * play.width / Play::hud_width, (at.y + at.height / 2) * play.height / Play::hud_height});
         } else if (action == "look") {
             const std::vector<float> at = coordinates(1, 2);
             centre(ground(at[0], at[1]));

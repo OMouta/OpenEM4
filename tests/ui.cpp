@@ -368,6 +368,21 @@ TEST_CASE("A tooltip names the game string of the HUD element under the point") 
     REQUIRE(tooltip_at(placed, 164 + 33 + 21, 48 + 1) == nullptr);
 }
 
+TEST_CASE("The navigator's department buttons come before its others, and the browser has a close button") {
+    const content::UiFile navigator =
+        content::read_ui(utf16(u"<dialog><button id=\"btnSpeed0\" x=\"90\" width=\"10\" height=\"10\"/>"
+                               u"<button id=\"btnFireDept\" width=\"10\" height=\"10\"/><button id=\"btnTHW\" y=\"30\" width=\"10\" height=\"10\"/></dialog>"));
+    const std::vector<HudButton> buttons = navigator_buttons(content::place(navigator.root, 0, 0), {}, {}, false);
+    REQUIRE(buttons.size() == 3);
+    REQUIRE(button_at(buttons, 5, 5)->key == "fire department");
+    REQUIRE(button_at(buttons, 5, 35)->key == "tec");
+    REQUIRE(button_at(buttons, 95, 5)->key == "pause");
+
+    const content::UiFile browser = content::read_ui(utf16(u"<dialog><button id=\"btnClose\" x=\"152\" y=\"229\" width=\"13\" height=\"96\"/>"
+                                                           u"<em3vehiclelist id=\"listVehicles\" numDisplayElements=\"2\"/></dialog>"));
+    REQUIRE(button_at(browser_buttons(content::place(browser.root, 0, 0), {}, 0), 155, 230)->key == "browser close");
+}
+
 TEST_CASE("The objectives window opens down from above the view") {
     // Written for this test, as basewindow.xml lays these out.
     const content::UiElement window = content::resolve(

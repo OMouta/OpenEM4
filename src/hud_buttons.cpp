@@ -4,6 +4,9 @@
 std::vector<HudButton> navigator_buttons(std::span<const content::UiPlaced> navigator, std::span<const std::string> commands, std::span<const std::string> equipment,
                                          bool equipment_open) {
     std::vector<HudButton> out;
+    for (const Department& department : departments) {
+        if (const content::UiPlaced* button = content::find(navigator, department.id)) out.push_back({std::string(department.key), *button});
+    }
     if (const content::UiPlaced* pause = content::find(navigator, "btnSpeed0")) out.push_back({"pause", *pause});
     for (std::size_t i = 0; i < std::size(hud_speeds); ++i) {
         if (const content::UiPlaced* speed = content::find(navigator, "btnSpeed" + std::to_string(i + 1))) {
@@ -45,6 +48,7 @@ std::vector<HudButton> browser_buttons(std::span<const content::UiPlaced> browse
         if (placed.element->kind == "prev") out.push_back({"browser up", placed});
         if (placed.element->kind == "next") out.push_back({"browser down", placed});
     }
+    if (const content::UiPlaced* close = content::find(browser, "btnClose")) out.push_back({"browser close", *close});
     return out;
 }
 

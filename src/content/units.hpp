@@ -2,6 +2,7 @@
 #include "content/files.hpp"
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <span>
 #include <string>
@@ -39,6 +40,16 @@ struct Unit {
 
 // Throws Error for a root other than <unit> without an id, or a value that is not a whole number.
 Unit read_unit(std::span<const std::byte> data);
+
+// An entry of Specs/portraits.xml: what the HUD shows for a person or vehicle of a prototype, or
+// for a piece of equipment under its own name, which has no unit and whose big is a whole path.
+struct Portrait {
+    std::string unit;  // The ID of the unit whose folder holds its pictures, in any case.
+    std::string text;  // The game string of its name, after ID_PORTRAIT_.
+    std::string big;   // What the names of its pictures have between "big_" or "icon_" and the rest, as "fem_up"; empty for a vehicle's.
+};
+// By prototype in lower case. The first of two entries for one prototype counts.
+std::map<std::string, Portrait> read_portraits(std::span<const std::byte> data);
 
 // A mission of Specs/campaign.xml: its index, map and budget, its script, the video before it, if
 // any, and where it stands in the campaign: its place in order, if given, whether it ends the

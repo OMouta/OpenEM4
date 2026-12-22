@@ -3119,6 +3119,18 @@ TEST_CASE("A unit file reads into the missions each block offers the unit in, it
             std::vector<std::pair<std::string, std::int32_t>>{{"mod:a.e4p", 3}});
     REQUIRE(content::read_start_budget(bytes_of(start_budget_text)) == 75000);
     REQUIRE_THAT(error_from([] { content::read_start_budget(bytes_of("<freeplayparameters/>")); }), ContainsSubstring("has no StartBudget"));
+
+    // A person's entry, a vehicle's, one repeated and a piece of equipment, which has no unit.
+    const std::map<std::string, content::Portrait> portraits =
+        content::read_portraits(bytes_of("<portraits><portrait prototype=\"mod:P/Medic.e4p\" big=\"fem_up\" unit=\"MEDIC\" text=\"MEDICF\"/>"
+                                         "<portrait prototype=\"mod:V/pumper.e4p\" text=\"PUMPER\" unit=\"pumper\"/>"
+                                         "<portrait prototype=\"mod:p/medic.e4p\" unit=\"OTHER\" text=\"OTHER\"/>"
+                                         "<portrait prototype=\"HOSE\" big=\"mod:UI/hose.dds\" text=\"HOSE\"/></portraits>"));
+    REQUIRE(portraits.size() == 3);
+    REQUIRE((portraits.at("mod:p/medic.e4p").unit == "MEDIC" && portraits.at("mod:p/medic.e4p").text == "MEDICF" && portraits.at("mod:p/medic.e4p").big == "fem_up"));
+    REQUIRE((portraits.at("mod:v/pumper.e4p").unit == "pumper" && portraits.at("mod:v/pumper.e4p").big.empty()));
+    REQUIRE(portraits.at("hose").unit.empty());
+    REQUIRE_THAT(error_from([] { content::read_portraits(bytes_of("<units/>")); }), ContainsSubstring("expected <portraits>"));
 }
 
 TEST_CASE("A freeplay parameter file reads into its numeric values and its events' values, in file order") {
@@ -3212,6 +3224,9 @@ TEST_CASE("The installed unit files and campaign spec read, and LA Mod prices it
     REQUIRE((campaign[19].index == 20 && campaign[19].final && campaign[20].tutorial && campaign[20].order == 99999));
     REQUIRE(content::read_start_budget(content::read_file(std::filesystem::path(data_directory) / "Specs" / "fp_params_endless.xml")) == 75000);
     REQUIRE(content::read_freeplay_base(content::read_file(std::filesystem::path(data_directory) / "Specs" / "freeplaybase.xml")).size() == 25);
+    const auto portraits = [](const std::filesystem::path& root) { return content::read_portraits(content::read_file(root / "Specs" / "portraits.xml")); };
+    REQUIRE(portraits(data_directory).at("mod:prototypes/vehicles/ambulance/rtw.e4p").unit == "RTW");
+    REQUIRE(portraits(mod_directory).at("mod:prototypes/vehicles/02 la fire department/battalion_chief_vehicle.e4p").unit == "BCV");
 }
 
 TEST_CASE("An emitter file reads into layers, from curves or from start and end values") {

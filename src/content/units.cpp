@@ -2,6 +2,7 @@
 #include "content/error.hpp"
 #include "content/xml.hpp"
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <cstdlib>
@@ -85,6 +86,21 @@ Unit read_unit(std::span<const std::byte> data) {
         }
     }
     return unit;
+}
+
+std::map<std::string, Portrait> read_portraits(std::span<const std::byte> data) {
+    const XmlElement root = read_xml(data);
+    if (root.name != "portraits") throw Error("a portrait file starts with <" + root.name + ">, expected <portraits>");
+    std::map<std::string, Portrait> portraits;
+    for (const XmlElement& entry : root.children) {
+        if (entry.name != "portrait") continue;
+        std::string prototype = needed(entry, "prototype");
+        for (char& c : prototype) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        const std::string* big = entry.attribute("big");
+        const std::string* unit = entry.attribute("unit");
+        portraits.try_emplace(std::move(prototype), Portrait{.unit = unit ? *unit : std::string(), .text = needed(entry, "text"), .big = big ? *big : std::string()});
+    }
+    return portraits;
 }
 
 std::vector<CampaignMission> read_campaign(std::span<const std::byte> data) {

@@ -6966,6 +6966,7 @@ Entity Session::find_object(std::string_view name) const {
 World& Session::world() { return state_->world; }
 const std::vector<Load>& Session::loads() const { return state_->loads; }
 const std::vector<Command>& Session::commands() const { return state_->commands; }
+bool Session::freeplay() const { return state_->freeplay; }
 std::vector<Offer> Session::offered(Entity unit) { return state_->offered(unit); }
 bool Session::takes(std::size_t command, Entity unit, const std::variant<Entity, Vec3>& target) { return state_->taken(command, unit, target).has_value(); }
 std::optional<std::size_t> Session::fitting(Entity unit, const std::variant<Entity, Vec3>& target) {

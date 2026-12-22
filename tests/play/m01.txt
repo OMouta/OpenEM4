@@ -2,9 +2,12 @@
 # openem4 play mod:Maps/m01.e4m --root <Data> --mission mod:Scripts/Game/Mission/1.script
 #     --script tests/play/m01.txt --for 300
 
-# Four units called: a unit chosen in the browser, then a right click on the ground where it goes.
+# Four units called: a unit chosen in its department's list, then a right click on the ground where
+# it goes.
+0 button fire department
 0 button unit RW
 0 right -780 1080
+0 button ambulance
 0 button unit RTW
 0 right -560 1260
 0 button unit RTW

@@ -124,7 +124,7 @@ openem4 --profile "Los Angeles Mod v2.1"
 
 Without `--profile` you always get the base game, so give each mod its own shortcut.
 
-Left click selects a person or vehicle, and a left drag selects several. Right click gives the selection the order that fits what you click: move to the ground, treat a casualty, get into a vehicle. To pick the order yourself, click its icon first. Some, like "All personnel out", need no target. To call a unit, click it in the list on the left and right-click where it should go. Middle drag orbits, right drag slides the view, the wheel zooms and WASD moves.
+Left click selects a person or vehicle, and a left drag selects several. Right click gives the selection the order that fits what you click: move to the ground, treat a casualty, get into a vehicle. To pick the order yourself, click its icon first. Some, like "All personnel out", need no target. To call a unit, open its department with the buttons at the bottom left or F1 to F4, click it in the list and right-click where it should go. Middle drag orbits, right drag slides the view, the wheel zooms and WASD moves.
 
 ### Run the simulation
 

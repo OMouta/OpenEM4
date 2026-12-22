@@ -63,9 +63,9 @@ ImU32 colour_of(const std::string* text, ImU32 fallback = IM_COL32_WHITE) {
     return IM_COL32(r, g, b, a);
 }
 
-float advance(const content::FontDef& font, std::uint32_t code, float spacing) {
-    const content::Glyph* glyph = font.find(code);
-    return glyph ? static_cast<float>(glyph->right - glyph->left) + spacing : 0;
+float advance(const UiPainter::Font& font, std::uint32_t code, float spacing) {
+    const content::Glyph* glyph = font.def.find(code);
+    return glyph ? (static_cast<float>(glyph->right - glyph->left) + spacing) * font.stretch : 0;
 }
 }
 
@@ -175,7 +175,8 @@ const UiPainter::Font* UiPainter::font(std::string_view logical) {
         if (!atlas) throw content::Error(std::string(logical) + ".dds is not drawn");
         Font font{.def = content::read_logical(roots_, std::string(logical) + ".def", [](const std::vector<std::byte>& data) { return content::read_font_def(data); }),
                   .atlas = *atlas,
-                  .height = 0};
+                  .height = 0,
+                  .stretch = stretch_};
         font.height = static_cast<float>(font.def.glyphs.front().bottom - font.def.glyphs.front().top);
         return &fonts_.emplace(key, std::move(font)).first->second;
     } catch (const content::Error& error) {
@@ -193,7 +194,7 @@ void UiPainter::draw_image(ImDrawList& list, const Image& image, ImVec2 low, ImV
 
 float UiPainter::text_width(const Font& font, std::string_view text, float spacing) {
     float width = 0;
-    for (const std::uint32_t code : codes_of(text)) width += advance(font.def, code, spacing);
+    for (const std::uint32_t code : codes_of(text)) width += advance(font, code, spacing);
     return width;
 }
 
@@ -229,9 +230,9 @@ void UiPainter::draw_text(ImDrawList& list, const Font& font, std::string_view l
         const content::Glyph* glyph = font.def.find(code);
         if (!glyph) continue;
         const float w = static_cast<float>(glyph->right - glyph->left), h = static_cast<float>(glyph->bottom - glyph->top);
-        list.AddImage(texture, {x, y}, {x + w, y + h}, {glyph->left / font.atlas.width, glyph->top / font.atlas.height},
+        list.AddImage(texture, {x, y}, {x + w * font.stretch, y + h}, {glyph->left / font.atlas.width, glyph->top / font.atlas.height},
                       {glyph->right / font.atlas.width, glyph->bottom / font.atlas.height}, colour);
-        x += w + spacing;
+        x += (w + spacing) * font.stretch;
     }
 }
 
@@ -267,7 +268,7 @@ std::string UiPainter::unit_folder(std::string_view id) {
         units_read_ = true;
         // Each root's own, the earlier root's kept where two hold one ID, as the resolver prefers it.
         for (const std::filesystem::path& root : roots_) {
-            const std::filesystem::path directory = root / "Units" / "Vehicles";
+            const std::filesystem::path directory = root / "Units";
             std::error_code error;
             if (!std::filesystem::is_directory(directory, error)) continue;
             for (const std::filesystem::directory_entry& entry : std::filesystem::recursive_directory_iterator(directory, error)) {
@@ -275,15 +276,33 @@ std::string UiPainter::unit_folder(std::string_view id) {
                 try {
                     const std::string folder = entry.path().parent_path().lexically_relative(root).generic_string();
                     const content::Unit unit = content::read_unit(content::read_file(entry.path()));
-                    unit_folders_.try_emplace(unit.id, "mod:" + folder + "/");
+                    unit_folders_.try_emplace(lower(unit.id), "mod:" + folder + "/");
                 } catch (const content::Error& failure) {
-                    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Unit file not read for the browser: %s", failure.what());
+                    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Unit file not read for its images: %s", failure.what());
                 }
             }
         }
     }
-    const auto found = unit_folders_.find(std::string(id));
+    const auto found = unit_folders_.find(lower(id));
     return found == unit_folders_.end() ? std::string() : found->second;
+}
+
+const content::Portrait* UiPainter::portrait(std::string_view prototype) {
+    if (!portraits_) {
+        portraits_.emplace();
+        try {
+            portraits_ = content::read_logical(roots_, "mod:Specs/portraits.xml", [](const std::vector<std::byte>& data) { return content::read_portraits(data); });
+        } catch (const content::Error& error) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Units shown without pictures: %s", error.what());
+        }
+    }
+    const auto found = portraits_->find(lower(prototype));
+    return found == portraits_->end() ? nullptr : &found->second;
+}
+
+void UiPainter::stretch_text(float stretch) {
+    stretch_ = stretch;
+    for (auto& [name, font] : fonts_) font.stretch = stretch;
 }
 
 void UiPainter::draw(ImDrawList& list, const content::UiPlaced& placed, const content::GameStrings& strings, std::string_view state, const std::string* text) {
