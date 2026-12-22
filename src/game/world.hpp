@@ -342,12 +342,12 @@ struct Traits {
     // evidence, probe 53).
     std::uint32_t ignore_energy = 0;
 };
-// The scripts' INJUREREASON_ names. Their values are this host's own, the index here: the
-// scripts use them only as names, and nothing ties them to the map's injury reason (T08 item 4).
-inline constexpr const char* injure_reasons[]{"INJUREREASON_UNKNOWN", "INJUREREASON_FIRE", "INJUREREASON_ENERGY", "INJUREREASON_SHOT",
-                                              "INJUREREASON_DROWN", "INJUREREASON_CONTAM_ATOM", "INJUREREASON_CONTAM_BIO", "INJUREREASON_CONTAM_CHEM"};
+// The scripts' INJUREREASON_ names, by their values on the original (inventory section 8).
+// Nothing ties them to the map's injury reason (T08 item 4).
+inline constexpr const char* injure_reasons[]{"INJUREREASON_UNKNOWN", "INJUREREASON_FIRE", "INJUREREASON_SHOT", "INJUREREASON_ENERGY",
+                                              "INJUREREASON_DROWN", "INJUREREASON_CONTAM_ATOM", "INJUREREASON_CONTAM_CHEM", "INJUREREASON_CONTAM_BIO"};
 inline constexpr std::int32_t injure_fire = 1;
-inline constexpr std::int32_t injure_shot = 3;
+inline constexpr std::int32_t injure_shot = 2;
 // How a person shoots and reacts to armed persons (gangster.hpp states the rules): the traits
 // dialog's gangster box, as the map's gangster block holds it, or its defaults for any other
 // person, changed by scripts. Ranges are in the scripts' unit of 50 map units (range_unit).
@@ -374,10 +374,6 @@ struct Armed {
 inline constexpr std::uint32_t blocked_flag = 0x80000000u;
 struct Flags {
     std::uint32_t bits = 0;
-    // OF_ flags whose bit in the map's flags is not established, by their place among the
-    // scripts' OF_ names: those a script set or cleared, and of them those set. Scripts read
-    // them back; nothing else in the world reads them (probe 32).
-    std::uint32_t told = 0, told_set = 0;
     // Made not to obey the player (GameObject::SetCommandable). Nothing reads it (probe 46).
     bool uncommandable = false;
 };

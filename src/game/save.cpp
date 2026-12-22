@@ -194,8 +194,8 @@ void io(Archive& a, Armed& armed) {
 }
 
 void io(Archive& a, Flags& flags) {
-    auto& [bits, told, told_set, uncommandable] = flags;
-    fields(a, bits, told, told_set, uncommandable);
+    auto& [bits, uncommandable] = flags;
+    fields(a, bits, uncommandable);
 }
 
 void io(Archive& a, Holding& holding) {

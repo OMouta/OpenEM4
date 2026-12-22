@@ -64,9 +64,20 @@ void enumeration(script::Host& host, std::initializer_list<std::string_view> nam
     for (const std::string_view name : names) host.add_constant(name, first++);
 }
 
-// In the order of Kind.
-constexpr std::string_view actor_names[]{"ACTOR_FLOOR", "ACTOR_OBJECT", "ACTOR_HOUSE", "ACTOR_OPEN_HOUSE", "ACTOR_VEHICLE", "ACTOR_PERSON", "ACTOR_PATH", "ACTOR_SPAWNPOINT", "ACTOR_VIRTUAL"};
-std::int32_t actor_flag(Kind kind) { return std::int32_t{1} << static_cast<int>(kind); }
+// The constants' values below are those the original logged (inventory section 8, first probe run),
+// but where a comment says otherwise.
+//
+// The kinds of actor, in the order of Kind, then those no Kind has. A trigger is 2048, which no
+// ACTOR_ constant the scripts use holds.
+constexpr std::pair<std::string_view, std::int32_t> actor_types[]{
+    {"ACTOR_FLOOR", 1}, {"ACTOR_OBJECT", 2}, {"ACTOR_HOUSE", 4}, {"ACTOR_OPEN_HOUSE", 8192}, {"ACTOR_VEHICLE", 8}, {"ACTOR_PERSON", 16}, {"ACTOR_VIRTUAL", 64}, {"ACTOR_PATH", 256}, {"ACTOR_SPAWNPOINT", 16384},
+};
+constexpr std::int32_t actor_virtual = 64, actor_path = 256, actor_trigger = 2048;
+std::int32_t actor_flag(Kind kind) { return actor_types[static_cast<std::size_t>(kind)].second; }
+
+// GetObjectType's values, in the order of Kind.
+constexpr std::pair<std::string_view, std::int32_t> object_types[]{{"", 0}, {"TYPE_OBJECT", 1}, {"TYPE_HOUSE", 3}, {"TYPE_OPEN_HOUSE", 5}, {"TYPE_VEHICLE", 4}, {"TYPE_PERSON", 2}};
+constexpr std::int32_t type_person = 2;
 
 // SetCollisionMode's values, this host's own in inventory Appendix B's order, as scripts use only
 // the names, and the modes of those implemented.
@@ -157,25 +168,41 @@ std::vector<Door> connectors_of(const content::E4pElement& element) {
     return found;
 }
 
-// The scripts' TargetPoint names, TARGET_ANY first. Which value the engine gives each is not
-// known; TARGET_ANY is 0 because LA's EnterCar passes an unassigned TargetPoint, which this
-// runtime starts at 0, for every vehicle but three (chosen without evidence, probe 30). The rest
-// take this host's own values.
-constexpr std::string_view target_names[]{
-    "TARGET_ANY", "TARGET_AXE", "TARGET_CHAINSAW", "TARGET_DLK_BASKET_BASE", "TARGET_ENGINE", "TARGET_ENGINE_EXTINGUISH", "TARGET_ENTRANCEDOOR",
-    "TARGET_ENTRY_WINDOW_PARKING", "TARGET_EQUIPMENTDOOR", "TARGET_EXTINGUISH", "TARGET_EXTINGUISH_PERSON", "TARGET_FIREHOSE_HOOKUP", "TARGET_FLAME_EFFECT",
-    "TARGET_FOLLOW", "TARGET_FREE_CONNECTOR", "TARGET_INSTALL_FGRB", "TARGET_LOADUP", "TARGET_MEGAPHONE_DISTANCE", "TARGET_OBJECTSURFACE", "TARGET_PASSENGERDOOR",
-    "TARGET_RANDOM", "TARGET_REARDOOR", "TARGET_SHEARSDOOR", "TARGET_SHOOT", "TARGET_TOUCHPERSON", "TARGET_TREATMENT", "TARGET_UNLOAD", "TARGET_UNLOAD_TFMB", "TARGET_USE",
+// The scripts' TargetPoint names. Those from 100 were not logged and take values no other has.
+constexpr std::pair<std::string_view, std::int32_t> target_points[]{
+    {"TARGET_ANY", 0},           {"TARGET_EQUIPMENTDOOR", 1},   {"TARGET_PASSENGERDOOR", 3},          {"TARGET_REARDOOR", 4},          {"TARGET_ENGINE", 6},
+    {"TARGET_EXTINGUISH", 7},    {"TARGET_LOADUP", 14},         {"TARGET_TREATMENT", 17},             {"TARGET_UNLOAD", 18},           {"TARGET_FOLLOW", 22},
+    {"TARGET_TOUCHPERSON", 30},  {"TARGET_USE", 31},            {"TARGET_AXE", 100},                  {"TARGET_CHAINSAW", 101},        {"TARGET_DLK_BASKET_BASE", 102},
+    {"TARGET_ENGINE_EXTINGUISH", 103}, {"TARGET_ENTRANCEDOOR", 104}, {"TARGET_ENTRY_WINDOW_PARKING", 105}, {"TARGET_EXTINGUISH_PERSON", 106}, {"TARGET_FIREHOSE_HOOKUP", 107},
+    {"TARGET_FLAME_EFFECT", 108}, {"TARGET_FREE_CONNECTOR", 109}, {"TARGET_INSTALL_FGRB", 110},       {"TARGET_MEGAPHONE_DISTANCE", 111}, {"TARGET_OBJECTSURFACE", 112},
+    {"TARGET_RANDOM", 113},      {"TARGET_SHEARSDOOR", 114},    {"TARGET_SHOOT", 115},                {"TARGET_UNLOAD_TFMB", 116},
 };
 constexpr std::int32_t target_value(std::string_view name) {
-    for (std::size_t i = 0; i < std::size(target_names); ++i) {
-        if (target_names[i] == name) return static_cast<std::int32_t>(i);
+    for (const auto& [known, value] : target_points) {
+        if (known == name) return value;
     }
     return -1;
 }
 std::string point_name(std::int32_t point) {
-    return point >= 0 && static_cast<std::size_t>(point) < std::size(target_names) ? std::string(target_names[point]) : "target point " + std::to_string(point);
+    for (const auto& [name, value] : target_points) {
+        if (value == point) return std::string(name);
+    }
+    return "target point " + std::to_string(point);
 }
+
+// Where a pushed action goes.
+struct Insertion {
+    std::string_view name;
+    Insert insert;
+    std::int32_t value;
+};
+constexpr Insertion insertions[]{
+    {"ACTION_APPEND", Insert::append, 0},
+    {"ACTION_INSERT", Insert::insert, 1},
+    {"ACTION_INSERTAFTERFIRST", Insert::insert_after_first, 2},
+    {"ACTION_NEWLIST", Insert::newlist, 4},
+    {"ACTION_REPLACEFIRST", Insert::replace_first, 5},
+};
 
 // The door of a vehicle a target point names (door_point says which door each is), or none.
 std::optional<DoorKind> door_of(std::int32_t point) {
@@ -232,38 +259,37 @@ constexpr std::pair<std::string_view, std::int32_t> vehicle_types[]{
 // Specs/vehicles.xml and the PT_ values its EnterCar switches on, here as unit ID and PT_ name. No
 // prototype field separates them. A person is of the kind whose unit file lists its prototype,
 // by Data's unit IDs; any other person, the mods' own members among them, is PT_NOSQUAD (chosen
-// without evidence, probe 30; T08 item 3 (c) gives what speaks for and against it). The values
-// are this host's own: scripts compare them only by name.
+// without evidence, probe 30; T08 item 3 (c) gives what speaks for and against it). Each kind's
+// place here is its value. The original gives 1 to the single paramedic and the rescue dog, a
+// value no PT_ name the scripts use has; neither has a unit file, and both are PT_NOSQUAD here.
 constexpr std::pair<std::string_view, std::string_view> person_types[]{
     {"", "PT_NOSQUAD"},
-    {"DOCTOR", "PT_DOCTOR"},
-    {"PARAMEDICS", "PT_PARAMEDIC"},
-    {"DOG LEADER", "PT_LEADERRESCUEDOG"},
+    {"", ""},
+    {"ENGINEER", "PT_ENGINEER"},
     {"FIREFIGHTER", "PT_FIREFIGHTER_NORMAL"},
     {"FIREFIGHTERMASK", "PT_FIREFIGHTER_MASK"},
     {"FIREFIGHTERABC", "PT_FIREFIGHTER_ABC"},
     {"DIVER", "PT_DIVER"},
-    {"POLICEMAN", "PT_POLICEMEN"},
     {"SHOOTER", "PT_SHOOTER"},
     {"SHARP SHOOTER", "PT_SHARPSHOOTER"},
-    {"SCOUT", "PT_SCOUT"},
     {"PROFILER", "PT_PSYCHOLOGIST"},
-    {"ENGINEER", "PT_ENGINEER"},
+    {"SCOUT", "PT_SCOUT"},
+    {"POLICEMAN", "PT_POLICEMEN"},
+    {"DOCTOR", "PT_DOCTOR"},
+    {"PARAMEDICS", "PT_PARAMEDIC"},
+    {"DOG LEADER", "PT_LEADERRESCUEDOG"},
 };
 
-// The scripts' OF_ names, each with the bit of the map's object flags it is where T08 item 3 (c)
-// established it, else 0: OF_BLOCKED on 19 of the 20 persons a debris object blocks,
-// OF_PERSON_ENCLOSED on 579 of the 652 vehicles that name an enclosed person, OF_CUTABLE on
-// trees, bushes and hedges, and the eight OF_HAS_ bits from the unit files' equipment lists; and
-// OF_COOLABLE, which T08 item 4 found on 95% to all of the objects of each kind that can burn and
-// on 3% of the others.
+// The scripts' OF_ names and their bits, which are those of the map's object flags: the ones T08
+// items 3 (c) and 4 found from the maps alone, OF_BLOCKED, OF_PERSON_ENCLOSED, OF_CUTABLE,
+// OF_COOLABLE and the eight OF_HAS_ bits, all have the value the original logged.
 constexpr std::pair<std::string_view, std::uint32_t> object_flags[]{
-    {"OF_ACCESSIBLE", 0},
+    {"OF_ACCESSIBLE", 0x40},
     {"OF_BLOCKED", blocked_flag},
-    {"OF_CARRYABLE_BY_BULLDOZER", 0},
+    {"OF_CARRYABLE_BY_BULLDOZER", 0x8000},
     {"OF_COOLABLE", 0x80},
     {"OF_CUTABLE", 0x200},
-    {"OF_FLOTSAM", 0},
+    {"OF_FLOTSAM", 0x1000},
     {"OF_HAS_CHAINSAW", holds(Tool::chainsaw)},
     {"OF_HAS_FIREAXE", holds(Tool::axe)},
     {"OF_HAS_FIRE_EXTINGUISHER", holds(Tool::extinguisher)},
@@ -272,32 +298,46 @@ constexpr std::pair<std::string_view, std::uint32_t> object_flags[]{
     {"OF_HAS_JUMPPAD", holds(Tool::jump_pad)},
     {"OF_HAS_ROADBLOCK", holds(Tool::road_block)},
     {"OF_HAS_SHEARS", holds(Tool::shears)},
-    {"OF_HIDDEN", 0},
+    {"OF_HIDDEN", 0x2000},
     {"OF_PERSON_ENCLOSED", 0x1},
-    {"OF_PULLABLE", 0},
-    {"OF_RECOVERABLE", 0},
-    {"OF_SHOOTABLE", 0},
-    {"OF_TRANSPORTABLE", 0},
-    {"OF_USABLE", 0},
-    {"OF_USABLE_WITH_MEGAPHONE", 0},
+    {"OF_PULLABLE", 0x20},
+    {"OF_RECOVERABLE", 0x800},
+    {"OF_SHOOTABLE", 0x100},
+    {"OF_TRANSPORTABLE", 0x10},
+    {"OF_USABLE", 0x4},
+    {"OF_USABLE_WITH_MEGAPHONE", 0x400},
 };
 
-// The scripts' EQUIP_ names but EQUIP_NONE, each with the tool it is where a vehicle or object
-// can give it, else Tool::none: what persons hold otherwise, such as a pistol or a TV camera, is
-// not read from the maps and nothing here gives it.
-constexpr std::pair<std::string_view, Tool> equipment[]{
-    {"EQUIP_BOTTLE", Tool::none},         {"EQUIP_CHAINSAW", Tool::chainsaw},       {"EQUIP_DEALERCASE", Tool::none},
-    {"EQUIP_DUMMYRIFLE", Tool::dummy_rifle}, {"EQUIP_EMERGENCY_CASE", Tool::none},    {"EQUIP_FIREAXE", Tool::axe},
-    {"EQUIP_FIREHOSE", Tool::hose},       {"EQUIP_FIRE_EXTINGUISHER", Tool::extinguisher}, {"EQUIP_FLASHGRENADE", Tool::flash_grenade},
-    {"EQUIP_JUMPPAD", Tool::jump_pad},    {"EQUIP_PISTOL", Tool::pistol},           {"EQUIP_REDIRECTSIGN", Tool::none},
-    {"EQUIP_RIFLE", Tool::rifle},         {"EQUIP_ROADBLOCK", Tool::road_block},    {"EQUIP_SHEARS", Tool::shears},
-    {"EQUIP_STARTERFLAG", Tool::none},    {"EQUIP_THW_CASE", Tool::none},           {"EQUIP_TVCAMERA", Tool::none},
+// The flag an OF_ value names. Throws HostError for a value no OF_ constant has.
+const std::pair<std::string_view, std::uint32_t>& flag_of(std::int32_t value) {
+    for (const auto& known : object_flags) {
+        if (known.second == static_cast<std::uint32_t>(value)) return known;
+    }
+    throw HostError("flag " + std::to_string(value) + " is not an OF_* constant");
+}
+
+// The scripts' EQUIP_ names but EQUIP_NONE, each with its value and the tool it is where a vehicle
+// or object can give it, else Tool::none: what persons hold otherwise, such as a TV camera, is
+// not read from the maps and nothing here gives it. Those from 0x800 were not logged and take the
+// free bits.
+struct Equipment {
+    std::string_view name;
+    std::int32_t value;
+    Tool tool;
+};
+constexpr Equipment equipment[]{
+    {"EQUIP_FIRE_EXTINGUISHER", 0x1, Tool::extinguisher}, {"EQUIP_SHEARS", 0x2, Tool::shears},          {"EQUIP_CHAINSAW", 0x4, Tool::chainsaw},
+    {"EQUIP_JUMPPAD", 0x8, Tool::jump_pad},               {"EQUIP_ROADBLOCK", 0x10, Tool::road_block},  {"EQUIP_FLASHGRENADE", 0x20, Tool::flash_grenade},
+    {"EQUIP_PISTOL", 0x40, Tool::pistol},                 {"EQUIP_RIFLE", 0x80, Tool::rifle},           {"EQUIP_FIREHOSE", 0x100, Tool::hose},
+    {"EQUIP_FIREAXE", 0x200, Tool::axe},                  {"EQUIP_EMERGENCY_CASE", 0x400, Tool::none},  {"EQUIP_BOTTLE", 0x800, Tool::none},
+    {"EQUIP_DEALERCASE", 0x1000, Tool::none},             {"EQUIP_DUMMYRIFLE", 0x2000, Tool::dummy_rifle}, {"EQUIP_REDIRECTSIGN", 0x4000, Tool::none},
+    {"EQUIP_STARTERFLAG", 0x8000, Tool::none},            {"EQUIP_THW_CASE", 0x10000, Tool::none},      {"EQUIP_TVCAMERA", 0x20000, Tool::none},
 };
 
 // The EQUIP_ value of a tool, 0 for none.
 std::int32_t equip_value(Tool tool) {
-    for (std::size_t i = 0; i < std::size(equipment); ++i) {
-        if (tool != Tool::none && equipment[i].second == tool) return std::int32_t{1} << i;
+    for (const Equipment& known : equipment) {
+        if (tool != Tool::none && known.tool == tool) return known.value;
     }
     return 0;
 }
@@ -306,10 +346,10 @@ std::int32_t equip_value(Tool tool) {
 // world has no tool for.
 Tool tool_of(std::int32_t value) {
     if (value == 0) return Tool::none;
-    for (std::size_t i = 0; i < std::size(equipment); ++i) {
-        if (value != std::int32_t{1} << i) continue;
-        if (equipment[i].second == Tool::none) throw HostError(std::string(equipment[i].first) + " is nothing this world has: no vehicle or object gives it and no map's person holds it");
-        return equipment[i].second;
+    for (const Equipment& known : equipment) {
+        if (value != known.value) continue;
+        if (known.tool == Tool::none) throw HostError(std::string(known.name) + " is nothing this world has: no vehicle or object gives it and no map's person holds it");
+        return known.tool;
     }
     throw HostError("equipment " + std::to_string(value) + " is not an EQUIP_* constant");
 }
@@ -889,8 +929,8 @@ struct Session::State {
         const std::string& name = query.name;
         std::vector<Handle> actors;
         if (query.types != 0) {
-            for (std::uint32_t i = 0; world.navigation && (query.types & (1 << 8)) && i < world.navigation->areas.size(); ++i) actors.push_back({virtual_object, i, part_generation()});
-            for (std::uint32_t i = 0; world.navigation && (query.types & (1 << 6)) && i < world.navigation->paths.size(); ++i) actors.push_back({path_actor, i, part_generation()});
+            for (std::uint32_t i = 0; world.navigation && (query.types & actor_virtual) && i < world.navigation->areas.size(); ++i) actors.push_back({virtual_object, i, part_generation()});
+            for (std::uint32_t i = 0; world.navigation && (query.types & actor_path) && i < world.navigation->paths.size(); ++i) actors.push_back({path_actor, i, part_generation()});
             for (const Entity entity : world.spawned) {
                 if (entity != floor && (query.types & actor_flag(kind(entity)))) actors.push_back(handle_of(entity).handle);
             }
@@ -1026,8 +1066,10 @@ struct Session::State {
     }
 
     static Insert insertion(std::int32_t mode) {
-        if (mode < 0 || mode > static_cast<std::int32_t>(Insert::replace_first)) throw HostError("insertion mode " + std::to_string(mode) + " is not an ACTION_* constant");
-        return static_cast<Insert>(mode);
+        for (const auto& [name, insert, value] : insertions) {
+            if (value == mode) return insert;
+        }
+        throw HostError("insertion mode " + std::to_string(mode) + " is not an ACTION_* constant");
     }
 
     float ground(float x, float y) const { return ground_height(heights, x, y); }
@@ -1857,14 +1899,11 @@ struct Session::State {
             const content::E4mScoreRow& range = ranges[i];
             ratings[i] = values[i] <= range.min ? 1.0 : values[i] >= range.max ? 0.0 : (range.max - values[i]) / (range.max - range.min);
         }
-        const auto mean = [&](std::size_t first, std::size_t last) {
-            double weighted = 0, factors = 0;
-            for (std::size_t i = first; i < last; ++i) {
-                weighted += ranges[i].factor * ratings[i];
-                factors += ranges[i].factor;
-            }
-            return factors == 0 ? 1.0 : weighted / factors;
-        };
+        double weighted = 0, factors = 0;
+        for (std::size_t i = 0; i < std::size(names); ++i) {
+            weighted += ranges[i].factor * ratings[i];
+            factors += ranges[i].factor;
+        }
         float rating = 1;
         if (loads[*mission].module->defines(mission_object, "GetRating")) {
             if (const std::optional<Value> result = callback(*mission, mission_object, "GetRating", {}, "")) {
@@ -1876,7 +1915,7 @@ struct Session::State {
                 }
             }
         }
-        const float efficiency = static_cast<float>(mean(0, std::size(names))) * rating;
+        const float efficiency = static_cast<float>(factors == 0 ? 1.0 : weighted / factors) * rating;
         score = static_cast<std::int32_t>(efficiency * 100.0f);
         if (!freeplay) progress[mission_index] = *score;
         std::string line = "score:";
@@ -1885,8 +1924,10 @@ struct Session::State {
                     " factor " + std::to_string(ranges[i].factor) + " rates " + number(ratings[i]);
         }
         note(world, line);
-        // In the order Em4.exe names them: Efficiency, TimeResult, BudgetResult, ThingsResult, PersonResult.
-        const float results[]{efficiency, static_cast<float>(ratings[5]), static_cast<float>(ratings[6]), static_cast<float>(mean(2, 5)), static_cast<float>(mean(0, 2))};
+        // In the order Em4.exe names them: Efficiency, TimeResult, BudgetResult, ThingsResult,
+        // PersonResult. The last two are plain means, without the factors, as mission P's three
+        // endings gave (inventory section 8, third probe run).
+        const float results[]{efficiency, static_cast<float>(ratings[5]), static_cast<float>(ratings[6]), static_cast<float>((ratings[2] + ratings[3] + ratings[4]) / 3), static_cast<float>((ratings[0] + ratings[1]) / 2)};
         note(world, "score " + std::to_string(*score) + ": efficiency " + number(results[0]) + ", time " + number(results[1]) + ", budget " + number(results[2]) +
                         ", things " + number(results[3]) + ", persons " + number(results[4]));
         if (!loads[*mission].module->defines(mission_object, "GetSuccessComment")) return;
@@ -2604,8 +2645,8 @@ void Session::State::register_host() {
     // GetBurningStatus's values, this host's own: scripts compare them only by name.
     host.add_constant("OBS_HALFBURNED", 1);
     host.add_constant("OBS_FULLBURNED", 2);
-    enumeration(host, {"ACTION_NEWLIST", "ACTION_APPEND", "ACTION_INSERT", "ACTION_INSERTAFTERFIRST", "ACTION_REPLACEFIRST"}, 0);
-    for (std::size_t i = 0; i < std::size(actor_names); ++i) host.add_constant(actor_names[i], std::int32_t{1} << i);
+    for (const Insertion& known : insertions) host.add_constant(known.name, known.value);
+    for (const auto& [name, value] : actor_types) host.add_constant(name, value);
     enumeration(host, {"MOVE_ABORT", "MOVE_HOUSE_TO_HOUSE", "MOVE_HOUSE_TO_POSITION", "MOVE_INTO_HOUSE", "MOVE_TO_POSITION"}, 0);
     // The families command constructors pass to their set-up calls.
     flags(host, {"RESTRICT_BULLDOZABLE", "RESTRICT_BURNING", "RESTRICT_COOLABLE", "RESTRICT_CUTABLE", "RESTRICT_FLOTSAM", "RESTRICT_HASCHAINSAW",
@@ -2618,11 +2659,9 @@ void Session::State::register_host() {
                  "CPE_DROWNING_PERSONS", "CPE_EXTINGUISHABLE_OBJECTS", "CPE_FREE_DLK", "CPE_FREE_HOSE_CONNECTION", "CPE_HOUSE_FOR_JUMPPAD",
                  "CPE_INJURED_PERSON", "CPE_LOCKED_HOUSE", "CPE_NONIJURED_PERSON", "CPE_OBJECTS_PULLABLE", "CPE_REPAIRABLE_CAR",
                  "CPE_USABLE_WM_OBJECTS", "CPE_WOUNDED_SQUAD"});
-    // OF_ and EQUIP_ are this host's own bits in the order of their tables, which IsFlagSet and the
-    // equipment calls map to the map's flags and to tools.
-    for (std::size_t i = 0; i < std::size(object_flags); ++i) host.add_constant(object_flags[i].first, std::int32_t{1} << i);
+    for (const auto& [name, bit] : object_flags) host.add_constant(name, static_cast<std::int32_t>(bit));
     host.add_constant("EQUIP_NONE", 0);
-    for (std::size_t i = 0; i < std::size(equipment); ++i) host.add_constant(equipment[i].first, std::int32_t{1} << i);
+    for (const Equipment& known : equipment) host.add_constant(known.name, known.value);
     // Literal group IDs in the scripts run from 19 to 98, which suggests the engine's own groups
     // lie below 19.
     enumeration(host, {"CGROUP_ARREST", "CGROUP_CANNON_WAW", "CGROUP_CARRY_PERSON", "CGROUP_CRANE", "CGROUP_DLK_BASKET", "CGROUP_DOG",
@@ -2639,7 +2678,7 @@ void Session::State::register_host() {
         host.add_constant(name, static_cast<std::int32_t>(mover));
     }
     for (const auto& [name, type] : vehicle_types) host.add_constant(name, type);
-    for (std::size_t i = 0; i < std::size(target_names); ++i) host.add_constant(target_names[i], static_cast<std::int32_t>(i));
+    for (const auto& [name, value] : target_points) host.add_constant(name, value);
     // A person's Role, the editor's Person Role: 1 on every civilian prototype, 2 on every person of
     // a squad folder, 3 on Data's rebels and street racer, 5 on every animal; no prototype holds 4,
     // which scripts set on persons in water (T08 item 3).
@@ -2648,15 +2687,18 @@ void Session::State::register_host() {
     }
     // A person's kind, which scripts keep in variables of this type.
     host.add_enum("PersonType");
-    for (std::size_t i = 0; i < std::size(person_types); ++i) host.add_constant(person_types[i].second, static_cast<std::int32_t>(i));
+    for (std::size_t i = 0; i < std::size(person_types); ++i) {
+        if (!person_types[i].second.empty()) host.add_constant(person_types[i].second, static_cast<std::int32_t>(i));
+    }
     for (std::size_t i = 0; i < std::size(injure_reasons); ++i) host.add_constant(injure_reasons[i], static_cast<std::int32_t>(i));
     for (std::size_t i = 0; i < std::size(behaviour_names); ++i) host.add_constant(behaviour_names[i], static_cast<std::int32_t>(i));
     // What OnCheckMoveCollision returns, this host's own values: scripts use only the names.
     host.add_enum("MoveCollCheck");
     enumeration(host, {"MCC_HALT_CONTINUE", "MCC_IGNORE_CONTINUE", "MCC_HALT_DONE"}, 0);
     for (std::size_t i = 0; i < std::size(collision_modes); ++i) host.add_constant(collision_modes[i].first, static_cast<std::int32_t>(i));
-    // GetObjectType's values, this host's own: scripts compare them only by name.
-    enumeration(host, {"TYPE_OBJECT", "TYPE_HOUSE", "TYPE_OPEN_HOUSE", "TYPE_VEHICLE", "TYPE_PERSON"}, 1);
+    for (const auto& [name, value] : object_types) {
+        if (!name.empty()) host.add_constant(name, value);
+    }
     // What GetMissionState and the action callbacks return, with the values the first probe run
     // read (inventory section 8).
     host.add_enum("MissionState");
@@ -2752,14 +2794,11 @@ void Session::State::register_host() {
         return make_vector(call, {a[0] * k, a[1] * k, a[2] * k});
     });
 
-    // A virtual object and a path give ACTOR_VIRTUAL and ACTOR_PATH, by their places in
-    // actor_names. A trigger gives 2048 on the original, which no ACTOR_* constant holds
-    // (inventory section 8, first probe run).
     add("int Actor::GetType()", [this](HostCall& call) -> Value {
         const TypeId type = std::get<script::Object>(call.self).handle.type;
-        if (type == virtual_object) return std::int32_t{1} << 8;
-        if (type == path_actor) return std::int32_t{1} << 6;
-        if (type == trigger_actor) return std::int32_t{2048};
+        if (type == virtual_object) return actor_virtual;
+        if (type == path_actor) return actor_path;
+        if (type == trigger_actor) return actor_trigger;
         return actor_flag(kind(self(call)));
     });
     // The number of the hose joining a person to a hydrant, which both give, else 0. Scripts test it
@@ -2885,17 +2924,17 @@ void Session::State::register_host() {
     });
     // The supervisor's comment on a success that a mission's GetSuccessComment gives none of its
     // own for: one of the five grades of Lang/<language>/supervresult.xml, SUPERV_RES01 best. Each
-    // grade has an A and a B wording. The bands and the wording are chosen (probe 54): a fifth of
-    // the efficiency each, from 0.8 up for the best, and always A.
+    // grade has an A and a B wording, and the original takes either at random; here it is always A,
+    // so that a run repeats.
     add("const char* Mission::GetDefaultCommentForEfficiency(float)", [](HostCall& call) -> Value {
         const auto efficiency = static_cast<float>(call.real(0));
-        const int grade = efficiency >= 0.8f ? 1 : efficiency >= 0.6f ? 2 : efficiency >= 0.4f ? 3 : efficiency >= 0.2f ? 4 : 5;
+        const int grade = efficiency >= 0.9f ? 1 : efficiency >= 0.7f ? 2 : efficiency >= 0.5f ? 3 : efficiency >= 0.3f ? 4 : 5;
         return script::text("SUPERV_RES0" + std::to_string(grade) + "A");
     });
 
     // An area's terrain, by a name in Specs/terrain.xml compared without case. Routes asked for
-    // before are asked for again; a vehicle already on its way keeps its route, and stops short
-    // of an area newly closed to it (chosen without evidence, probe 23).
+    // before are asked for again; a mover already on its way keeps its route, and a person stops
+    // short of an area newly closed to it (chosen without evidence, probe 23).
     add("void Actor::SetVirtualObjectTerrain(const char*)", [this](HostCall& call) -> Value {
         const Handle handle = std::get<script::Object>(call.self).handle;
         if (handle.type != virtual_object) throw HostError(label(world, self(call)) + " is not a virtual object");
@@ -2984,8 +3023,7 @@ void Session::State::register_host() {
         return make_vector(call, world.registry.get<Position>(placed_at(handle, "the object")).value);
     });
     add("int GameObject::GetObjectType()", [this](HostCall& call) -> Value {
-        // TYPE_OBJECT, TYPE_HOUSE, TYPE_OPEN_HOUSE, TYPE_VEHICLE and TYPE_PERSON, in the order of Kind.
-        return static_cast<std::int32_t>(kind(placed_at(std::get<script::Object>(call.self).handle, "the object")));
+        return object_types[static_cast<std::size_t>(kind(placed_at(std::get<script::Object>(call.self).handle, "the object")))].second;
     });
     add("const char* GameObject::GetPrototypeFileName()", [this](HostCall& call) -> Value { return script::text(world.registry.get<Identity>(self(call)).prototype); });
     add("void GameObject::AssignCommand(const char*)", [this](HostCall& call) -> Value {
@@ -3265,20 +3303,12 @@ void Session::State::register_host() {
         return {};
     });
 
-    // Flags and equipment. A flag whose bit in the map's object flags is not established fails
-    // the call rather than guess.
+    // Flags and equipment.
     add("bool GameObject::IsFlagSet(int)", [this](HostCall& call) -> Value {
         const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
-        const std::int32_t value = call.integer(0);
-        for (std::size_t i = 0; i < std::size(object_flags); ++i) {
-            if (value != std::int32_t{1} << i) continue;
-            const Flags* flags = world.registry.try_get<Flags>(entity);
-            // A flag whose bit is not established is known once a script set or cleared it.
-            if (object_flags[i].second == 0 && flags && (flags->told & (1u << i))) return (flags->told_set & (1u << i)) != 0;
-            if (object_flags[i].second == 0) throw HostError("the bit of the map's object flags that is " + std::string(object_flags[i].first) + " has not been established");
-            return flags && (flags->bits & object_flags[i].second) != 0;
-        }
-        throw HostError("flag " + std::to_string(value) + " is not an OF_* constant");
+        const std::uint32_t bit = flag_of(call.integer(0)).second;
+        const Flags* flags = world.registry.try_get<Flags>(entity);
+        return flags && (flags->bits & bit) != 0;
     });
     add("bool GameObject::IsEquipped()", [this](HostCall& call) -> Value {
         const Traits* traits = world.registry.try_get<Traits>(self(call));
@@ -4670,35 +4700,23 @@ void Session::State::register_mission_host() {
         if (types <= 0) throw HostError("actor type " + std::to_string(types) + " is no ACTOR_* value");
         return actor_list_of("", types);
     });
-    // The objects of a type. Mission 3 and d03 pass TYPE_PERSON and d02 ACTOR_PERSON, and which
-    // family the original takes is not established (probe 38). Both give persons here; any other
-    // value fails, as it would name another kind in one family than in the other.
+    // The objects of a TYPE_ value, as mission 3 and d03 pass TYPE_PERSON. An ACTOR_ value is no
+    // type and finds none: ACTOR_PERSON, which d02 passes, gave the original no objects.
     add("GameObjectList Game::GetGameObjects(int)", [this](HostCall& call) -> Value {
         const std::int32_t type = call.integer(0);
-        if (type != 5 && type != actor_flag(Kind::person)) throw HostError("GetGameObjects with " + std::to_string(type) + " is not implemented, only with TYPE_PERSON or ACTOR_PERSON");
-        return objects_where([](const Identity& identity) { return identity.kind == Kind::person; });
+        return objects_where([type](const Identity& identity) { return type != 0 && object_types[static_cast<std::size_t>(identity.kind)].second == type; });
     });
 
-    // OF_ flags a script sets and clears. Where the flag's bit in the map's flags is established
-    // the bit changes, and the world reads it as it reads the map's (OF_BLOCKED keeps a person
-    // from being lifted). Otherwise the flag is kept for IsFlagSet alone: what the original does
-    // with OF_ACCESSIBLE, OF_USABLE, OF_HIDDEN and the rest is not established (probe 32).
+    // OF_ flags a script sets and clears, the same bits as the map's, which the world reads
+    // (OF_BLOCKED keeps a person from being lifted).
     for (const bool setting : {true, false}) {
         add(setting ? "void GameObject::SetFlag(int)" : "void GameObject::ClearFlag(int)", [this, setting](HostCall& call) -> Value {
             const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
-            const std::int32_t value = call.integer(0);
-            std::size_t i = 0;
-            while (i < std::size(object_flags) && value != std::int32_t{1} << i) ++i;
-            if (i == std::size(object_flags)) throw HostError("flag " + std::to_string(value) + " is not an OF_* constant");
+            const auto& [name, bit] = flag_of(call.integer(0));
             touch(world, entity);
             Flags& flags = world.registry.get_or_emplace<Flags>(entity);
-            const std::uint32_t bit = object_flags[i].second;
-            if (bit != 0) flags.bits = setting ? flags.bits | bit : flags.bits & ~bit;
-            else {
-                flags.told |= 1u << i;
-                flags.told_set = setting ? flags.told_set | (1u << i) : flags.told_set & ~(1u << i);
-            }
-            note(world, label(world, entity) + (setting ? " flag " : " flag cleared ") + std::string(object_flags[i].first));
+            flags.bits = setting ? flags.bits | bit : flags.bits & ~bit;
+            note(world, label(world, entity) + (setting ? " flag " : " flag cleared ") + std::string(name));
             return {};
         });
     }
@@ -6202,7 +6220,6 @@ std::string Session::capture() const {
         }
         if (const auto* flags = registry.try_get<Flags>(entity)) {
             out += " flags " + std::string(hex(flags->bits));
-            if (flags->told != 0) out += " told " + hex(flags->told) + " set " + hex(flags->told_set);
             if (flags->uncommandable) out += " not commandable";
         }
         if (const auto* faces = registry.try_get<Faces>(entity)) out += " facing " + bits(faces->value[0]) + " " + bits(faces->value[1]);
