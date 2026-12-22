@@ -445,7 +445,11 @@ struct Session::State {
         std::uint32_t flags = 0;  // Its Flags, which an object made from it starts with.
         std::shared_ptr<const std::vector<Door>> doors, connectors;
         std::optional<content::MoverClass> mover;
+        // The boxes that close the ground, whether its model's box does instead (blocks_whole), and
+        // the terrain it makes of the ground it closes, its TerrainNameN.
         std::vector<content::RouterBox> boxes, physics;
+        bool whole = false;
+        std::string terrain;
         content::PhysicsMaterial physics_material;  // What its body falls with.
         // Its fire children, and the Material a person or vehicle feels heat by.
         std::vector<content::FireChild> fires;
@@ -1143,6 +1147,10 @@ struct Session::State {
                 } catch (const content::Error& error) {
                     read.class_error = error.what();
                 }
+                read.whole = content::blocks_whole(file);
+                if (const content::E4pValue* terrain = file.root.attribute("TerrainNameN"); terrain && std::holds_alternative<std::string>(*terrain)) {
+                    read.terrain = std::get<std::string>(*terrain);
+                }
                 try {
                     read.boxes = content::router_boxes(file);
                 } catch (const content::Error& error) {
@@ -1341,7 +1349,7 @@ struct Session::State {
     // The boxes a prototype's router collisions name, none if it cannot be read.
     const std::vector<content::RouterBox>& boxes_of(const std::string& logical) {
         Prototype& read = prototype_of(logical);
-        if (!read.box_error.empty() && !read.told_boxes) note(world, "prototype " + logical + " gives no router boxes: " + read.box_error);
+        if (read.told_boxes) return read.boxes;
         read.told_boxes = true;
         return read.boxes;
     }
@@ -2432,22 +2440,34 @@ void Session::State::build_navigation(const content::E4mMap& map, const std::vec
         note(world, "following paths: persons " + std::to_string(persons) + ", vehicles " + std::to_string(vehicles) + "; naming a path the map lacks " + std::to_string(lacking));
     }
 
-    // The walkable ground, around the router boxes of the objects the map places. Persons and
-    // vehicles move and are left out, and objects spawned or deleted later change nothing (both
-    // chosen without evidence, probe 24).
+    // The walkable ground, around the boxes of the objects the map places whose terrain is closed.
+    // Persons and vehicles move and are left out, and objects spawned or deleted later change
+    // nothing (both chosen without evidence, probe 24).
     WalkInput input{&navigation->heights, {}, &navigation->areas, walk_extent(map)};
+    WalkInput driven = input;
+    const auto closed = [&](const std::string& terrain, content::MoverClass mover) {
+        const auto rule = std::ranges::find(navigation->rules, terrain, &content::TerrainRule::name);
+        return rule == navigation->rules.end() || rule->factors[static_cast<std::size_t>(mover)].value_or(0) == 0;
+    };
     std::size_t blocking = 0;
     for (const content::E4mObject& placed : map.objects) {
         const Kind kind = kind_of(placed.type);
         if (kind == Kind::person || kind == Kind::vehicle) continue;
         const std::vector<content::RouterBox>& boxes = boxes_of(placed.prototype);
-        blocking += !boxes.empty();
-        for (const content::RouterBox& box : boxes) input.obstacles.push_back(place_box(box, placed));
+        if (boxes.empty()) continue;
+        const std::string& terrain = prototype_of(placed.prototype).terrain;
+        const bool walked = !closed(terrain, content::MoverClass::squad), driveable = !closed(terrain, content::MoverClass::truck);
+        blocking += !walked || !driveable;
+        for (const content::RouterBox& box : boxes) {
+            const std::array<Vec3, 8> corners = place_box(box, placed);
+            if (!walked) input.obstacles.push_back(corners);
+            if (!driveable) driven.obstacles.push_back(corners);
+        }
     }
     navigation->persons = std::make_shared<const WalkMesh>(build_walk_mesh(input, person_agent, *world.jobs));
-    navigation->vehicles = std::make_shared<const WalkMesh>(build_walk_mesh(input, vehicle_agent, *world.jobs));
+    navigation->vehicles = std::make_shared<const WalkMesh>(build_walk_mesh(driven, vehicle_agent, *world.jobs));
     const auto described = [](const WalkMesh& mesh) { return std::to_string(mesh.tiles) + " tiles, " + std::to_string(mesh.polygons) + " polygons"; };
-    note(world, "walkable ground: " + std::to_string(input.obstacles.size()) + " router boxes of " + std::to_string(blocking) + " objects; persons " + described(*navigation->persons) +
+    note(world, "walkable ground: " + std::to_string(input.obstacles.size()) + " boxes of " + std::to_string(blocking) + " objects; persons " + described(*navigation->persons) +
                     "; vehicles " + described(*navigation->vehicles));
     world.terrains = std::make_shared<const std::vector<std::int32_t>>(navigation->terrains);
     world.navigation = std::move(navigation);

@@ -1,5 +1,6 @@
 #include "content/router.hpp"
 #include "content/error.hpp"
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
@@ -148,6 +149,32 @@ std::vector<RouterBox> router_boxes(const E4pFile& prototype) {
         boxes.push_back(geom_box(prototype, *physics, body, body_number, *geoms[static_cast<std::size_t>(geom_number)], context + "'s geom"));
     }
     return boxes;
+}
+
+bool blocks_whole(const E4pFile& prototype) {
+    const E4pValue* collision = prototype.root.attribute("Collision");
+    const auto* set = collision ? std::get_if<std::int32_t>(collision) : nullptr;
+    if (!set || *set != 1) return false;
+    const E4pElement* physics = child(prototype.root, "PhysicsObject");
+    return !physics || (!physics->attribute("FileRef") && !child(*physics, "RigidBody"));
+}
+
+std::optional<RouterBox> model_box(const V3oModel& model) {
+    if (model.vertices.empty()) return std::nullopt;
+    std::array<std::int32_t, 3> least = model.vertices.front().position, most = least;
+    for (const V3oVertex& vertex : model.vertices) {
+        for (std::size_t i = 0; i < 3; ++i) {
+            least[i] = std::min(least[i], vertex.position[i]);
+            most[i] = std::max(most[i], vertex.position[i]);
+        }
+    }
+    RouterBox box{{}, {1, 0, 0, 0, 1, 0, 0, 0, 1}, {}};
+    for (std::size_t i = 0; i < 3; ++i) {
+        const double low = least[i] / 100.0, high = most[i] / 100.0;
+        box.centre[i] = static_cast<float>((low + high) / 2);
+        box.half[i] = static_cast<float>((high - low) / 2);
+    }
+    return box;
 }
 
 std::vector<RouterBox> physics_boxes(const E4pFile& prototype) {

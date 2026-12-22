@@ -1,6 +1,8 @@
 #pragma once
 #include "content/e4p.hpp"
+#include "content/v3o.hpp"
 #include <array>
+#include <optional>
 #include <vector>
 
 namespace content {
@@ -34,6 +36,15 @@ struct RouterBox {
 // Throws Error for an entry naming a body or geom that does not exist, a geom of another class or
 // a missing number.
 std::vector<RouterBox> router_boxes(const E4pFile& prototype);
+
+// Whether a prototype closes the ground under the whole box of its model: its Collision is 1 and it
+// has no body whose geoms router_boxes could name. 740 installed objects are like this, among them
+// fences, poles and bus stops. In the third probe run a bus stop and a pole held up walkers, and
+// cars went round a fence.
+bool blocks_whole(const E4pFile& prototype);
+
+// The box around a model's vertices, in model units; none for a model without any.
+std::optional<RouterBox> model_box(const V3oModel& model);
 
 // Every geom of every body of the prototype's PhysicsObject as a box, in file order, placed as
 // router_boxes places those its entries name, router collision set or not: the shapes the physics
