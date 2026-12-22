@@ -848,10 +848,9 @@ struct World {
     // it; the session lets them leave the map.
     std::vector<Entity> leaving;
     // How long a called unit takes from the call to its entry point on a campaign mission, where
-    // the manual has it travel from the base on the travel map. Chosen without evidence: the
-    // baseline's mission 01 ambulance took 14.5 s from its pick to its stop at a road point, all
-    // of the trip (probe 31). In freeplay the base lies in the city and it is 0.
-    std::int64_t campaign_travel_ms = 5000;
+    // the manual has it travel from the base on the travel map: about 80 ticks for an ambulance on
+    // the original's mission 01. In freeplay the base lies in the city and it is 0.
+    std::int64_t campaign_travel_ms = 4000;
     std::int64_t now_ms = 0;
     // The tick. The baseline gives the original's frame intervals, not its step; 50 ms is chosen
     // (probe 8).

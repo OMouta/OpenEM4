@@ -484,6 +484,7 @@ struct Session::State {
         std::vector<std::string> animations;  // The names its animations element lists.
         // A person's Role, a vehicle's TaskType, NumPassengers and NumTransports, and its doors.
         std::optional<std::int32_t> role, task_type;
+        std::int32_t squad_type = 0;  // A person's department: 1 fire, 2 police, 3 ambulance, 4 TEC.
         std::int32_t passengers = 0, transports = 0;
         std::int32_t gender = 0, voice = 0;  // A person's Gender and Voice: the voice it answers and screams in.
         std::uint32_t flags = 0;  // Its Flags, which an object made from it starts with.
@@ -599,7 +600,7 @@ struct Session::State {
         std::int64_t charged = 0;
         std::string prototype;
         content::E4mEntryExit entry{};
-        std::int32_t space = 0, loadspace = 0;
+        std::int32_t space = 0, loadspace = 0, speed = 0;
         std::vector<std::pair<std::string, std::string>> crew;  // Each member's prototype and unit ID.
         Entity vehicle{};
     };
@@ -1232,6 +1233,7 @@ struct Session::State {
                 const content::E4pFile file = content::read_e4p(content::read_file(content::find_logical(roots, logical)));
                 collect_commands(file.root, "", read.commands);
                 read.role = integer_attribute(file.root, "Role");
+                read.squad_type = integer_attribute(file.root, "SquadType").value_or(0);
                 read.task_type = integer_attribute(file.root, "TaskType");
                 read.passengers = integer_attribute(file.root, "NumPassengers").value_or(0);
                 read.transports = integer_attribute(file.root, "NumTransports").value_or(0);
@@ -1398,10 +1400,11 @@ struct Session::State {
         }
     }
 
-    // A vehicle's seats and doors. Specs/vehicles.xml gives seats for the 29 vehicles it lists,
-    // whose prototypes in Data mostly hold none, RTW and NEF among them; any other vehicle takes
-    // its prototype's NumPassengers and NumTransports. Where both give them they agree but for
-    // DEKONP's passengers, 3 in the spec and 0 in the prototype (chosen, probe 30).
+    // A vehicle's seats and doors as its prototype gives them, NumPassengers and NumTransports. One
+    // a script creates has these, as on the original, where an RTW, an RW and a DLK had no seat
+    // until SetMaxPassengers gave them some. Specs/vehicles.xml gives seats for the 29 vehicles it
+    // lists, whose prototypes in Data mostly hold none: a called one has its unit's, and one placed
+    // on a map takes them here too (chosen without evidence, probe 30).
     // The kind of entry and exit point a vehicle uses, by its class: sea for boats and ships, air
     // for aircraft, ground otherwise.
     static content::VehicleKind gate_kind(const Prototype& read) {
@@ -1413,7 +1416,8 @@ struct Session::State {
     Cabin cabin_of(const std::string& logical) {
         const Prototype& read = prototype_of(logical);
         Cabin cabin{read.passengers, read.transports, false, gate_kind(read), read.task_type.value_or(0), read.doors, {}, {}, read.connectors, {}};
-        if (const auto spec = spec_seats.find(lower(logical)); spec != spec_seats.end()) std::tie(cabin.passenger_seats, cabin.transport_seats) = spec->second;
+        // As the original's created vehicles went (Cabin::top_speed).
+        if (read.physics_material.mass > 0) cabin.top_speed = std::min(1482000 / read.physics_material.mass, 750.0f);
         return cabin;
     }
 
@@ -1442,7 +1446,7 @@ struct Session::State {
     }
 
     // An object's fire objects, its prototype's fire children placed at rotation, and the heat a
-    // person or vehicle feels by its prototype's Material. A fire child naming a material no file
+    // vehicle feels by its prototype's Material. A fire child naming a material no file
     // defines never burns; that is told once a prototype.
     void give_fire(Entity entity, Kind kind, const std::string& logical, const std::array<float, 9>& rotation) {
         Prototype& read = prototype_of(logical);
@@ -1458,7 +1462,7 @@ struct Session::State {
             world.registry.emplace<Fire>(entity, std::move(fire));
         }
         read.told_fire = true;
-        if ((kind == Kind::person || kind == Kind::vehicle) && !read.material.empty()) {
+        if (kind == Kind::vehicle && !read.material.empty()) {
             if (const std::int32_t material = material_index(world, read.material); material >= 0) world.registry.emplace<Heat>(entity, Heat{material, 0});
         }
     }
@@ -2046,6 +2050,10 @@ struct Session::State {
     // Role, and whole and uninjured.
     Traits traits_of(const std::string& prototype, const content::E4mObject* placed) {
         Traits traits;
+        // Firefighters and police run on the original, civilians and the ambulance's walk; TEC's
+        // are taken to run (chosen).
+        const std::int32_t squad_type = prototype_of(prototype).squad_type;
+        traits.runs = squad_type == 1 || squad_type == 2 || squad_type == 4;
         if (placed && placed->role >= 1 && placed->role <= 5) traits.role = static_cast<std::int32_t>(placed->role);
         else if (const std::optional<std::int32_t> role = prototype_of(prototype).role) traits.role = *role;
         if (placed) {
@@ -2231,6 +2239,7 @@ struct Session::State {
         call.entry = *entry;
         call.space = offer->space;
         call.loadspace = offer->loadspace;
+        call.speed = offer->speed;
         call.crew = std::move(crew);
         call.arrives_ms = world.now_ms + (freeplay ? 0 : world.campaign_travel_ms);
         note(world, name + " from " + file->logical + " arrives at " + number(static_cast<double>(call.arrives_ms) / 1000) + " at the " + kinds[static_cast<int>(kind)] +
@@ -2244,8 +2253,7 @@ struct Session::State {
     // A called unit comes onto the map: its vehicle at the entry point facing the entry's way,
     // the seats its unit gives, its crew seated as passengers; it drives in a straight line the
     // entry's length along its way, then to its target by the usual route. The mission hears of
-    // the vehicle, then each crew member, at once (chosen without evidence, probe 31: mission 01
-    // reads GetNumActions() == 1 there, which would fit the call after the run-in).
+    // the vehicle, then each crew member, at once, both moves pushed, as in the third probe run.
     void arrive(Call& call) {
         const std::string name = "call " + std::to_string(call.number) + " '" + call.unit + "'";
         note(world, name + " arrives");
@@ -2257,6 +2265,8 @@ struct Session::State {
         Cabin& cabin = world.registry.get<Cabin>(vehicle);
         cabin.passenger_seats = call.space;
         cabin.transport_seats = call.loadspace;
+        // The unit file's speed in km/h, as metres a second and units a tick (Cabin::top_speed).
+        if (call.speed > 0) cabin.top_speed = static_cast<float>(call.speed) * 1000 / 3600 * 20;
         world.registry.emplace_or_replace<Selectable>(vehicle);
         std::vector<Entity> crew;
         for (const auto& [prototype, id] : call.crew) {
@@ -2282,10 +2292,8 @@ struct Session::State {
     }
 
     // Vehicles that reached their exit on a return to base leave the map with their occupants,
-    // in the order they reached it. The mission's OnMissionLeft runs for the vehicle, as the
-    // tutorial waits for its RTW to leave, then for each occupant, passengers then transports
-    // (chosen without evidence, probe 31). Nothing is refunded: the manual charges a unit when it
-    // is sent and says nothing of a return (chosen, probe 31).
+    // in the order they reached it. The mission's OnMissionLeft runs for each occupant, passengers
+    // then transports, then for the vehicle, and nothing is refunded, as in the third probe run.
     void leave() {
         std::vector<Entity> leaving;
         leaving.swap(world.leaving);
@@ -2298,8 +2306,8 @@ struct Session::State {
                 occupants.insert(occupants.end(), cabin->squad.begin(), cabin->squad.end());
             }
             note(world, "leave map " + label(world, vehicle) + " at " + text(world.registry.get<Position>(vehicle).value) + ", occupants " + std::to_string(occupants.size()));
-            tell("OnMissionLeft", vehicle);
             for (const Entity occupant : occupants) tell("OnMissionLeft", occupant);
+            tell("OnMissionLeft", vehicle);
             if (generator && alive(world, vehicle)) {
                 if (const Cabin* cabin = world.registry.try_get<Cabin>(vehicle)) {
                     std::vector<Entity> leaving_with = cabin->passengers;
@@ -2377,13 +2385,13 @@ struct Session::State {
                burns, cancels, toggles_lights, caller_name, target_name, view, enters);
     }
     friend void io(Archive& a, Call& call) {
-        auto& [number, unit, id, target, stage, arrives_ms, charged, prototype, entry, space, loadspace, crew, vehicle] = call;
+        auto& [number, unit, id, target, stage, arrives_ms, charged, prototype, entry, space, loadspace, speed, crew, vehicle] = call;
         fields(a, number, unit, id, target);
         auto raw = static_cast<std::uint8_t>(stage);
         io(a, raw);
         if (raw > static_cast<std::uint8_t>(Call::Stage::cancelled)) a.fail("a call's stage of " + std::to_string(raw));
         stage = static_cast<Call::Stage>(raw);
-        fields(a, arrives_ms, charged, prototype, entry, space, loadspace, crew, vehicle);
+        fields(a, arrives_ms, charged, prototype, entry, space, loadspace, speed, crew, vehicle);
     }
     friend void io(Archive& a, TriggerCall& call) {
         auto& [at_ms, lines] = call;
@@ -2439,6 +2447,7 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
         const Entity entity = spawn(world, Identity{.kind = kind, .map_id = placed.id, .name = placed.name, .prototype = placed.prototype, .mover = {}, .placed = true}, on_ground(kind, placed.position), std::move(commands));
         if (kind == Kind::vehicle) {
             Cabin& cabin = world.registry.emplace<Cabin>(entity, cabin_of(placed.prototype));
+            if (const auto spec = spec_seats.find(lower(placed.prototype)); spec != spec_seats.end()) std::tie(cabin.passenger_seats, cabin.transport_seats) = spec->second;
             cabin.energy = placed.energy;
             cabin.max_energy = placed.max_energy;
         }

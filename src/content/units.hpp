@@ -20,13 +20,14 @@ struct UnitOffer {
     std::string prototype;  // A vehicle's prototype; a person's at upgrade level 0, without the alternative.
     std::int32_t price = 0;
     std::int32_t space = 0, loadspace = 0;  // A vehicle's passenger and transport seats.
+    std::int32_t speed = 0;  // In km/h, 0 where none is given.
     // The personnel units a vehicle carries, by ID, each with its defaultcount, 0 where none is given.
     std::vector<std::pair<std::string, std::int32_t>> crew;
     bool hidden = false;  // Left out of the vehicle browser: the FMB and RL, which other vehicles bring.
 };
 
-// A unit: its ID, and the blocks of its campaign and freeplay sections. Not read: speed, count,
-// equipment and sendmode.
+// A unit: its ID, and the blocks of its campaign and freeplay sections. Not read: count, equipment
+// and sendmode.
 struct Unit {
     std::string id;
     std::vector<UnitOffer> campaign, freeplay;

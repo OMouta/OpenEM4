@@ -54,6 +54,8 @@ UnitOffer offer(const XmlElement& missions, std::vector<std::string>& listed) {
             result.space = value_of(field);
         } else if (field.name == "loadspace") {
             result.loadspace = value_of(field);
+        } else if (field.name == "speed") {
+            result.speed = value_of(field);
         } else if (field.name == "hidden") {
             result.hidden = value_of(field) != 0;
         } else if (field.name == "personnel") {
