@@ -156,9 +156,9 @@ TEST_CASE("A command's callbacks run in order and its move reaches the clicked p
         "0.000 enter Walk::PushActions(#101 'walker', floor (300.00, 400.00, -782.00), 0) [load 1]",
         "0.000 push #101 'walker' action 1 move to (300.00, 400.00, -782.00) flag true newlist queue [1]",
         "0.000 return Walk::PushActions",
-        "0.000 start #101 'walker' action 1 move from (0.00, 0.00, -782.00) to (300.00, 400.00, -782.00)",
-        // 500 units at 100 units a second.
-        "5.000 finish #101 'walker' action 1 move at (300.00, 400.00, -782.00)",
+        "0.050 start #101 'walker' action 1 move from (0.00, 0.00, -782.00) to (300.00, 400.00, -782.00)",
+        // It starts a tick after the push, and walks 500 units at 100 units a second.
+        "5.050 finish #101 'walker' action 1 move at (300.00, 400.00, -782.00)",
     };
     REQUIRE(lines_from(session.world(), start) == expected);
     REQUIRE(session.executed().at("void GameObject::PushActionMove(int, Vector, bool)") == 1);
@@ -232,14 +232,13 @@ TEST_CASE("Each insertion mode changes a queue with a running move as the origin
         std::vector<std::string> effects;  // Trace lines after the push line, without stamps.
     };
     const std::vector<Case> cases{
-        {"Newlist", {"*4 wait"}, {"remove #101 'walker' action 1 move: aborted at (50.00, 0.00, -782.00)", "remove #101 'walker' action 2 wait: never started",
-                                  "remove #101 'walker' action 3 wait: never started", "return Newlist::PushActions", "start #101 'walker' action 4 wait 5.000 s"}},
+        {"Newlist", {"4 wait"}, {"remove #101 'walker' action 1 move: aborted at (45.00, 0.00, -782.00)", "remove #101 'walker' action 2 wait: never started",
+                                  "remove #101 'walker' action 3 wait: never started", "return Newlist::PushActions"}},
         {"Append", {"*1 move", "2 wait", "3 wait", "4 wait"}, {"return Append::PushActions"}},
-        {"Insert", {"*4 wait", "1 move", "2 wait", "3 wait"}, {"suspend #101 'walker' action 1 at (50.00, 0.00, -782.00)", "return Insert::PushActions",
-                                                              "start #101 'walker' action 4 wait 5.000 s"}},
+        {"Insert", {"4 wait", "1 move", "2 wait", "3 wait"}, {"suspend #101 'walker' action 1 at (45.00, 0.00, -782.00)", "return Insert::PushActions"}},
         {"AfterFirst", {"*1 move", "4 wait", "2 wait", "3 wait"}, {"return AfterFirst::PushActions"}},
         // The move ends as finished, not aborted, and the wait is current without a start.
-        {"ReplaceFirst", {"*4 wait", "2 wait", "3 wait"}, {"finish #101 'walker' action 1 move at (50.00, 0.00, -782.00): replaced", "return ReplaceFirst::PushActions"}},
+        {"ReplaceFirst", {"4 wait", "2 wait", "3 wait"}, {"finish #101 'walker' action 1 move at (45.00, 0.00, -782.00): replaced", "return ReplaceFirst::PushActions"}},
     };
     for (const Case& expected : cases) {
         INFO(expected.command);
@@ -248,7 +247,7 @@ TEST_CASE("Each insertion mode changes a queue with a running move as the origin
         issue_now(session, "Errand", "walker", 0, 0);
         session.run_until(500);
         REQUIRE(queue(session, "walker") == std::vector<std::string>{"*1 move", "2 wait", "3 wait"});
-        REQUIRE(position(session, "walker") == game::Vec3{50, 0, -782});
+        REQUIRE(position(session, "walker") == game::Vec3{45, 0, -782});
 
         const std::size_t before = session.world().trace.size();
         issue_now(session, expected.command, "walker", 0, 0);
@@ -267,10 +266,11 @@ TEST_CASE("Each insertion mode changes a queue with a running move as the origin
         const std::size_t before = session.world().trace.size();
         session.run_until(5600);
         REQUIRE(lines_from(session.world(), before) == std::vector<std::string>{
-                    "5.500 finish #101 'walker' action 4 wait",
-                    "5.500 start #101 'walker' action 1 move from (50.00, 0.00, -782.00) to (1000.00, 0.00, -782.00)",
+                    "0.550 start #101 'walker' action 4 wait 5.000 s",
+                    "5.550 finish #101 'walker' action 4 wait",
+                    "5.600 start #101 'walker' action 1 move from (45.00, 0.00, -782.00) to (1000.00, 0.00, -782.00)",
                 });
-        REQUIRE(position(session, "walker") == game::Vec3{60, 0, -782});
+        REQUIRE(position(session, "walker") == game::Vec3{45, 0, -782});
     }
     SECTION("a wait that replaced a running move finishes when its time has run, and the waits behind it start as usual") {
         game::Session session({root.path}, yard(), "yard");
@@ -279,15 +279,15 @@ TEST_CASE("Each insertion mode changes a queue with a running move as the origin
         session.run_until(500);
         issue_now(session, "ReplaceFirst", "walker", 0, 0);
         const std::size_t before = session.world().trace.size();
-        session.run_until(8500);
+        session.run_until(8700);
         REQUIRE(lines_from(session.world(), before) == std::vector<std::string>{
-                    "5.500 finish #101 'walker' action 4 wait",
-                    "5.500 start #101 'walker' action 2 wait 1.000 s",
-                    "6.500 finish #101 'walker' action 2 wait",
-                    "6.500 start #101 'walker' action 3 wait 2.000 s",
-                    "8.500 finish #101 'walker' action 3 wait",
+                    "5.550 finish #101 'walker' action 4 wait",
+                    "5.600 start #101 'walker' action 2 wait 1.000 s",
+                    "6.600 finish #101 'walker' action 2 wait",
+                    "6.650 start #101 'walker' action 3 wait 2.000 s",
+                    "8.650 finish #101 'walker' action 3 wait",
                 });
-        REQUIRE(position(session, "walker") == game::Vec3{50, 0, -782});
+        REQUIRE(position(session, "walker") == game::Vec3{45, 0, -782});
     }
 }
 
@@ -298,7 +298,7 @@ TEST_CASE("A move replaced before arrival stops where the unit stands, and the n
     session.load_commands();
     issue_now(session, "Walk", "walker", 1000, 0);
     session.run_until(2000);
-    REQUIRE(position(session, "walker") == game::Vec3{200, 0, -782});
+    REQUIRE(position(session, "walker") == game::Vec3{195, 0, -782});
 
     const std::size_t before = session.world().trace.size();
     issue_now(session, "Walk", "walker", 0, 500);
@@ -310,11 +310,11 @@ TEST_CASE("A move replaced before arrival stops where the unit stands, and the n
         "2.000 return Walk::CheckTarget = true",
         "2.000 enter Walk::PushActions(#101 'walker', floor (0.00, 500.00, -782.00), 0) [load 1]",
         "2.000 push #101 'walker' action 2 move to (0.00, 500.00, -782.00) flag true newlist queue [2]",
-        "2.000 remove #101 'walker' action 1 move: aborted at (200.00, 0.00, -782.00)",
+        "2.000 remove #101 'walker' action 1 move: aborted at (195.00, 0.00, -782.00)",
         "2.000 return Walk::PushActions",
-        "2.000 start #101 'walker' action 2 move from (200.00, 0.00, -782.00) to (0.00, 500.00, -782.00)",
+        "2.050 start #101 'walker' action 2 move from (195.00, 0.00, -782.00) to (0.00, 500.00, -782.00)",
         // 538.5 units, reached in the step that ends at 5.4 s after the start.
-        "7.400 finish #101 'walker' action 2 move at (0.00, 500.00, -782.00)",
+        "7.450 finish #101 'walker' action 2 move at (0.00, 500.00, -782.00)",
     };
     REQUIRE(lines_from(session.world(), before) == expected);
 }
@@ -411,8 +411,7 @@ std::vector<std::string> stamped(const std::vector<std::string>& lines, std::str
 }
 }
 
-// The order session.cpp states, pinned on authored scripts. None of it is observed in the
-// original yet (probes 8 and 9).
+// The order session.cpp states, pinned on authored scripts. That commands come last is chosen.
 TEST_CASE("At a tick boundary actions advance, then timers fire, then commands run in the order issued") {
     const Root root("openem4-game-order");
     root.write("Game/Command/orders.script", orders);
@@ -442,10 +441,9 @@ TEST_CASE("At a tick boundary actions advance, then timers fire, then commands r
         session.issue("Walk", "walker", 300, 400, 1000);
         session.run_until(1000);
         const std::vector<std::string> lines = lines_from(world, before, false);
-        REQUIRE(lines.size() == 10);
+        REQUIRE(lines.size() == 9);
         REQUIRE(lines[0] == "timer fire 'AtOne'");
         REQUIRE(lines[3] == walk + "(300.00, 400.00, -782.00)");
-        REQUIRE(lines[9] == "start #101 'walker' action 1 move from (0.00, 0.00, -782.00) to (300.00, 400.00, -782.00)");
     }
     SECTION("two commands to one unit at one time run in the order issued, the second replacing the first's move") {
         session.issue("Walk", "walker", 300, 400, 500);
@@ -458,41 +456,38 @@ TEST_CASE("At a tick boundary actions advance, then timers fire, then commands r
                     "0.500 enter Walk::PushActions(#101 'walker', floor (300.00, 400.00, -782.00), 0) [load 1]",
                     "0.500 push #101 'walker' action 1 move to (300.00, 400.00, -782.00) flag true newlist queue [1]",
                     "0.500 return Walk::PushActions",
-                    "0.500 start #101 'walker' action 1 move from (0.00, 0.00, -782.00) to (300.00, 400.00, -782.00)",
                     "0.500 " + walk + "(0.00, 500.00, -782.00)",
                     "0.500 enter Walk::CheckTarget(#101 'walker', floor (0.00, 500.00, -782.00), 0) [load 1]",
                     "0.500 return Walk::CheckTarget = true",
                     "0.500 enter Walk::PushActions(#101 'walker', floor (0.00, 500.00, -782.00), 0) [load 1]",
                     "0.500 push #101 'walker' action 2 move to (0.00, 500.00, -782.00) flag true newlist queue [2]",
-                    "0.500 remove #101 'walker' action 1 move: aborted at (0.00, 0.00, -782.00)",
+                    "0.500 remove #101 'walker' action 1 move: never started",
                     "0.500 return Walk::PushActions",
-                    "0.500 start #101 'walker' action 2 move from (0.00, 0.00, -782.00) to (0.00, 500.00, -782.00)",
                 });
     }
     SECTION("a move that ends at a command's time finishes before the command runs; one tick earlier the command aborts it") {
-        // 500 units at 100 units a second: the move ends at 5 s.
+        // 500 units at 100 units a second from 0.05 s: the move ends at 5.05 s.
         session.issue("Walk", "walker", 300, 400, 0);
-        session.issue("Walk", "walker", 0, 500, 5000);
-        session.run_until(5000);
-        REQUIRE(stamped(lines_from(world, before), "5.000") == std::vector<std::string>{
-                    "5.000 finish #101 'walker' action 1 move at (300.00, 400.00, -782.00)",
-                    "5.000 " + walk + "(0.00, 500.00, -782.00)",
-                    "5.000 enter Walk::CheckTarget(#101 'walker', floor (0.00, 500.00, -782.00), 0) [load 1]",
-                    "5.000 return Walk::CheckTarget = true",
-                    "5.000 enter Walk::PushActions(#101 'walker', floor (0.00, 500.00, -782.00), 0) [load 1]",
-                    "5.000 push #101 'walker' action 2 move to (0.00, 500.00, -782.00) flag true newlist queue [2]",
-                    "5.000 return Walk::PushActions",
-                    "5.000 start #101 'walker' action 2 move from (300.00, 400.00, -782.00) to (0.00, 500.00, -782.00)",
+        session.issue("Walk", "walker", 0, 500, 5050);
+        session.run_until(5050);
+        REQUIRE(stamped(lines_from(world, before), "5.050") == std::vector<std::string>{
+                    "5.050 finish #101 'walker' action 1 move at (300.00, 400.00, -782.00)",
+                    "5.050 " + walk + "(0.00, 500.00, -782.00)",
+                    "5.050 enter Walk::CheckTarget(#101 'walker', floor (0.00, 500.00, -782.00), 0) [load 1]",
+                    "5.050 return Walk::CheckTarget = true",
+                    "5.050 enter Walk::PushActions(#101 'walker', floor (0.00, 500.00, -782.00), 0) [load 1]",
+                    "5.050 push #101 'walker' action 2 move to (0.00, 500.00, -782.00) flag true newlist queue [2]",
+                    "5.050 return Walk::PushActions",
                 });
 
         game::Session early({root.path}, yard(), "yard");
         early.load_commands();
         early.issue("Walk", "walker", 300, 400, 0);
-        early.issue("Walk", "walker", 0, 500, 4950);
-        early.run_until(4950);
-        const std::vector<std::string> lines = stamped(early.world().trace, "4.950");
-        REQUIRE(lines.size() == 8);
-        REQUIRE(lines[5] == "4.950 remove #101 'walker' action 1 move: aborted at (297.00, 396.00, -782.00)");
+        early.issue("Walk", "walker", 0, 500, 5000);
+        early.run_until(5000);
+        const std::vector<std::string> lines = stamped(early.world().trace, "5.000");
+        REQUIRE(lines.size() == 7);
+        REQUIRE(lines[5] == "5.000 remove #101 'walker' action 1 move: aborted at (297.00, 396.00, -782.00)");
     }
 }
 
@@ -768,10 +763,11 @@ struct Crowd {
     }
     ~Crowd() { gates.open(); }
 
-    // Orders units first to last - 1 north at 1 s, and keeps the jobs of the routes they ask for.
-    void walk(std::size_t first, std::size_t last) {
-        for (std::size_t unit = first; unit < last; ++unit) session.issue("Walk", unit_name(unit), 100.0f * static_cast<float>(unit), 1000, 1000);
-        session.run_until(1000);
+    // Orders units first to last - 1 north, and keeps the jobs of the routes they ask for when
+    // their moves start, a tick later.
+    void walk(std::size_t first, std::size_t last, std::int64_t at) {
+        for (std::size_t unit = first; unit < last; ++unit) session.issue("Walk", unit_name(unit), 100.0f * static_cast<float>(unit), 1000, at);
+        session.run_until(at + 50);
         for (std::size_t unit = first; unit < last; ++unit) {
             routes[unit] = session.world().registry.get<game::Actions>(session.find_object(unit_name(unit))).queue.front().requested->job;
         }
@@ -785,29 +781,33 @@ struct Outcome {
 };
 }
 
-// Many routes asked for in one tick, their jobs finishing in a scrambled order, with the topology
-// changing between the first twelve and the rest. Six jobs finish before the change and the rest
-// while the simulation waits at the boundary that applies them.
+// Many routes asked for in one tick, their jobs finishing in a scrambled order. The topology changes
+// after the first twelve are asked for: six of their jobs finish before the change and six while
+// the simulation is at the boundary that would apply them. The jobs of the other twelve finish
+// while the simulation waits at theirs.
 TEST_CASE("Routes apply at the boundary after they are asked for, in spawn order whatever order their jobs finish in, and stale ones are discarded") {
     const Root root("openem4-game-crowd");
     root.write("Game/Command/orders.script", orders);
     const auto run = [&](std::size_t workers) {
         Crowd crowd(root.path, workers);
-        crowd.walk(0, 12);
+        crowd.walk(0, 12, 1000);
         crowd.gates.release(crowd.scheduler, crowd.routes, 6);
         game::remove_object(crowd.session.world(), crowd.session.find_object("crate"));
-        crowd.walk(12, crowd_size);
-        std::thread releaser([&] { crowd.gates.release(crowd.scheduler, crowd.routes, 18); });
-        crowd.session.run_until(1050);
+        std::thread stale([&] { crowd.gates.release(crowd.scheduler, crowd.routes, 6); });
+        crowd.session.run_until(1100);
+        stale.join();
+        crowd.walk(12, crowd_size, 1100);
+        std::thread rest([&] { crowd.gates.release(crowd.scheduler, crowd.routes, 12); });
+        crowd.session.run_until(1200);
         const std::string applied = crowd.session.capture();
-        releaser.join();
-        // A step of 5 units at 1.05 s shows every route was applied there.
+        rest.join();
+        // Steps of 5 units show that the first routes were applied at 1.1 s and the rest at 1.2 s.
         for (std::size_t unit = 0; unit < crowd_size; ++unit) {
-            CHECK(position(crowd.session, unit_name(unit)) == game::Vec3{100.0f * static_cast<float>(unit), 5, -782});
+            CHECK(position(crowd.session, unit_name(unit)) == game::Vec3{100.0f * static_cast<float>(unit), unit < 12 ? 15.0f : 5.0f, -782});
         }
-        crowd.session.run_until(6000);
+        crowd.session.run_until(6200);
         for (std::size_t unit = 0; unit < crowd_size; ++unit) {
-            CHECK(position(crowd.session, unit_name(unit)) == game::Vec3{100.0f * static_cast<float>(unit), 500, -782});
+            CHECK(position(crowd.session, unit_name(unit)) == game::Vec3{100.0f * static_cast<float>(unit), unit < 12 ? 515.0f : 505.0f, -782});
         }
         CHECK(crowd.gates.asked() == crowd_size + 12);
         return Outcome{crowd.session.world().trace, applied + crowd.session.capture()};
@@ -819,8 +819,8 @@ TEST_CASE("Routes apply at the boundary after they are asked for, in spawn order
         if (line.find(" discard ") != std::string::npos) discarded.push_back(line);
     }
     REQUIRE(discarded.size() == 12);
-    REQUIRE(discarded.front() == "1.050 discard route for #200 'unit00' action 1: the topology changed since it was asked for; asking again");
-    REQUIRE(discarded.back() == "1.050 discard route for #211 'unit11' action 12: the topology changed since it was asked for; asking again");
+    REQUIRE(discarded.front() == "1.100 discard route for #200 'unit00' action 1: the topology changed since it was asked for; asking again");
+    REQUIRE(discarded.back() == "1.100 discard route for #211 'unit11' action 12: the topology changed since it was asked for; asking again");
     REQUIRE_FALSE(std::ranges::any_of(reference.trace, [](const std::string& line) { return line.find(" error ") != std::string::npos; }));
 
     for (const std::size_t workers : {std::size_t{1}, std::size_t{2}, crowd_size}) {
@@ -835,7 +835,7 @@ TEST_CASE("Unloading a world discards its routes and cancels their jobs without 
     // The unload's trace lines, and the next world's trace and capture.
     const auto run = [&](std::size_t workers) {
         Crowd crowd(root.path, workers);
-        crowd.walk(0, 12);
+        crowd.walk(0, 12, 1000);
         crowd.gates.release(crowd.scheduler, crowd.routes, 4);
         // Of the eight jobs left, as many as there are workers have started and are held.
         const std::size_t running = workers == 0 ? 0 : std::min<std::size_t>(workers, 8);
@@ -858,15 +858,15 @@ TEST_CASE("Unloading a world discards its routes and cancels their jobs without 
 
         crowd.session.load_world({root.path}, crowd_map(), "crowd");
         crowd.session.load_commands();
-        crowd.walk(0, crowd_size);
+        crowd.walk(0, crowd_size, 1000);
         crowd.session.run_until(6000);
         return std::pair{unloaded, Outcome{world.trace, crowd.session.capture()}};
     };
     const auto [unloaded, next] = run(0);
     REQUIRE(unloaded.size() == 13);
-    REQUIRE(unloaded[0] == "1.000 unload 1 mod:Scripts/Game/Command/orders.script");
-    REQUIRE(unloaded[1] == "1.000 discard route for #200 'unit00' action 1: the world is unloading");
-    REQUIRE(unloaded[12] == "1.000 discard route for #211 'unit11' action 12: the world is unloading");
+    REQUIRE(unloaded[0] == "1.050 unload 1 mod:Scripts/Game/Command/orders.script");
+    REQUIRE(unloaded[1] == "1.050 discard route for #200 'unit00' action 1: the world is unloading");
+    REQUIRE(unloaded[12] == "1.050 discard route for #211 'unit11' action 12: the world is unloading");
 
     // Nothing of the unloaded world reaches the next: it plays as a fresh session does.
     game::Session fresh({root.path}, crowd_map(), "crowd");
@@ -911,8 +911,8 @@ object Keep : CommandScript { Keep() { SetValidTargets(ACTOR_FLOOR); } void Push
     CHECK(lines[1] == "next spawn 4 id 104 action 4 timer 4");
     CHECK(lines[2] == "money 0");
     CHECK(lines[3] == "entity 0 floor #0 '' '' at 00000000 00000000 00000000");
-    CHECK(lines[4] == "entity 1 person #101 'walker' 'mod:Prototypes/walker.e4p' at 42c80000 00000000 c4438000 commands 'Walk' 'Errand'");
-    CHECK(lines[5] == "  action 1 move to 447a0000 00000000 c4438000 flag false started 0 from 00000000 00000000 c4438000");
+    CHECK(lines[4] == "entity 1 person #101 'walker' 'mod:Prototypes/walker.e4p' at 42be0000 00000000 c4438000 commands 'Walk' 'Errand'");
+    CHECK(lines[5] == "  action 1 move to 447a0000 00000000 c4438000 flag false started 50 from 00000000 00000000 c4438000");
     CHECK(lines[6] == "  action 2 wait 1000");
     CHECK(lines[8] == "entity 2 vehicle #102 'van' 'mod:Prototypes/van.e4p' at 43fa0000 43fa0000 c4438000 commands 'Walk'");
     CHECK(lines[10] == "timer 1 'Late' due 1020 period 1020 single");
@@ -939,10 +939,8 @@ object Keep : CommandScript { Keep() { SetValidTargets(ACTOR_FLOOR); } void Push
     CHECK(fresh.capture() == capture);
 }
 
-// An invalid script must not leave a gameplay action half done. Here a callback that fails is
-// undone as a whole: the actions it pushed before failing are removed and the unit carries on
-// with what it was doing. Whether the original keeps them is unknown (probe 11).
-TEST_CASE("A callback that fails leaves no action it pushed, and the unit carries on") {
+// The original's script ends at the error and keeps what it did before it (third probe run).
+TEST_CASE("A callback that fails keeps the action it pushed before failing, and the game goes on") {
     const Root root("openem4-game-failures");
     root.write("Game/Command/orders.script", orders);
     root.write("Game/Command/faults.script", R"(
@@ -990,12 +988,12 @@ object Endless : CommandScript { Endless() { SetValidTargets(ACTOR_FLOOR); } voi
         const auto error = std::ranges::find_if(lines, [](const std::string& line) { return line.starts_with("error "); });
         REQUIRE(error != lines.end());
         CHECK(*error == expected.error);
-        CHECK(lines.back() == "rollback 1 changes");
-        CHECK(queue(session, "walker") == std::vector<std::string>{"*1 move"});
+        CHECK(lines.back().starts_with("error   in (host) at mod:Scripts/Game/Command/faults.script:"));
+        CHECK(queue(session, "walker") == std::vector<std::string>{std::to_string(&expected - cases.data() + 2) + " wait"});
     }
     REQUIRE(session.failed());
     session.run_until(11000);
-    REQUIRE(position(session, "walker") == game::Vec3{1000, 0, -782});
+    REQUIRE(position(session, "walker") == game::Vec3{95, 0, -782});
     REQUIRE(queue(session, "walker").empty());
 }
 
@@ -1137,7 +1135,6 @@ object Walk : CommandScript
                 "enter Walk::PushActions(#101 'walker', floor (0.00, 0.00, -782.00), 0) [load 2]",
                 "push #101 'walker' action 1 wait 1.000 s newlist queue [1]",
                 "return Walk::PushActions",
-                "start #101 'walker' action 1 wait 1.000 s",
             });
 }
 
@@ -1212,7 +1209,7 @@ TEST_CASE("Scripts delete, create and command objects, and a command a script is
     const std::string from = " [load 1 mod:Scripts/Game/Command/rules.script from root 0] to ";
     session.issue("Fetch", "walker", "crate", 0);
     session.issue("Send", "walker", "van", 0);
-    session.run_until(2000);
+    session.run_until(2200);
     REQUIRE(lines_from(world, before) == std::vector<std::string>{
                 "0.000 issue Fetch" + from + "#101 'walker' at #103 'crate', which it does not hold",
                 "0.000 enter Fetch::PushActions(#101 'walker', #103 'crate', 0) [load 1]",
@@ -1220,7 +1217,6 @@ TEST_CASE("Scripts delete, create and command objects, and a command a script is
                 "0.000 push #101 'walker' action 2 execute Take on #103 'crate' child 3 flag false append queue [1 2]",
                 "0.000 push #101 'walker' action 3 wait 1.000 s append queue [1 2 3]",
                 "0.000 return Fetch::PushActions",
-                "0.000 start #101 'walker' action 1 wait 1.000 s",
                 "0.000 issue Send" + from + "#101 'walker' at #102 'van', which it does not hold",
                 "0.000 enter Send::PushActions(#101 'walker', #102 'van', 0) [load 1]",
                 // Rest sets no valid targets and runs anyway, inside the call: a script issued it.
@@ -1229,29 +1225,30 @@ TEST_CASE("Scripts delete, create and command objects, and a command a script is
                 "0.000 push #102 'van' action 4 wait 2.000 s newlist queue [4]",
                 "0.000 return Rest::PushActions",
                 "0.000 return Send::PushActions",
-                "0.000 start #102 'van' action 4 wait 2.000 s",
-                "1.000 finish #101 'walker' action 1 wait",
+                "0.050 start #101 'walker' action 1 wait 1.000 s",
+                "0.050 start #102 'van' action 4 wait 2.000 s",
+                "1.050 finish #101 'walker' action 1 wait",
                 // The command runs inside the execute action, which ends when it returns; the wait
-                // behind it starts at once.
-                "1.000 start #101 'walker' action 2 execute Take on #103 'crate' child 3 flag false",
-                "1.000 issue Take" + from + "#101 'walker' at #103 'crate' child 3 from a script, which it does not hold",
-                "1.000 enter Take::PushActions(#101 'walker', #103 'crate', 3) [load 1]",
-                "1.000 delete #103 'crate'",
-                "1.000 return Take::PushActions",
-                "1.000 finish #101 'walker' action 2 execute",
-                "1.000 start #101 'walker' action 3 wait 1.000 s",
-                "2.000 finish #101 'walker' action 3 wait",
-                "2.000 finish #102 'van' action 4 wait",
+                // behind it starts in the next tick.
+                "1.100 start #101 'walker' action 2 execute Take on #103 'crate' child 3 flag false",
+                "1.100 issue Take" + from + "#101 'walker' at #103 'crate' child 3 from a script, which it does not hold",
+                "1.100 enter Take::PushActions(#101 'walker', #103 'crate', 3) [load 1]",
+                "1.100 delete #103 'crate'",
+                "1.100 return Take::PushActions",
+                "1.100 finish #101 'walker' action 2 execute",
+                "1.150 start #101 'walker' action 3 wait 1.000 s",
+                "2.050 finish #102 'van' action 4 wait",
+                "2.150 finish #101 'walker' action 3 wait",
             });
 
-    // The van keeps itself, queues its own deletion, and goes at 3 s with the wait behind it.
+    // The van keeps itself, queues its own deletion, and goes at 3.3 s with the wait behind it.
     const game::Entity van = session.find_object("van");
     session.issue("Keep", "van", 0, 0);
     session.issue("Leave", "van", 0, 0);
-    session.issue("Make", "walker", 0, 0, 3000);
-    session.issue("Use", "walker", 0, 0, 3000);
+    session.issue("Make", "walker", 0, 0, 3300);
+    session.issue("Use", "walker", 0, 0, 3300);
     const std::size_t middle = world.trace.size();
-    session.run_until(3000);
+    session.run_until(3300);
     std::vector<std::string> lines = lines_from(world, middle, false);
     REQUIRE(lines[16].starts_with("prototype mod:Prototypes/box.e4p gives no commands: 'mod:Prototypes/box.e4p' not found"));
     lines.erase(lines.begin() + 16);
@@ -1272,7 +1269,6 @@ TEST_CASE("Scripts delete, create and command objects, and a command a script is
                 "error mod:Scripts/Game/Command/rules.script:6:158: a Vehicle handle (slot 2, generation 0) no longer names an object",
                 "error   in Use::PushActions at mod:Scripts/Game/Command/rules.script:6:158",
                 "error   in (host) at mod:Scripts/Game/Command/rules.script:6:75",
-                "rollback 0 changes",
             });
     const game::Entity box = session.find_object("box");
     REQUIRE(entt::to_entity(box) == entt::to_entity(van));
@@ -1319,8 +1315,8 @@ object Later : CommandScript
     const std::size_t before = world.trace.size();
     const std::string from = " [load 1 mod:Scripts/Game/Command/issue.script from root 0] to #101 'walker' at ";
     session.issue("Outer", "walker", 0, 0, 0);
-    session.issue("Later", "walker", 0, 0, 1500);
-    session.run_until(2500);
+    session.issue("Later", "walker", 0, 0, 1650);
+    session.run_until(2750);
     REQUIRE(lines_from(world, before) == std::vector<std::string>{
                 "0.000 issue Outer" + from + "floor (0.00, 0.00, -782.00), which it does not hold",
                 "0.000 enter Outer::PushActions(#101 'walker', floor (0.00, 0.00, -782.00), 0) [load 1]",
@@ -1333,34 +1329,34 @@ object Later : CommandScript
                 "0.000 return Inner::PushActions",
                 "0.000 push #101 'walker' action 3 wait 0.500 s append queue [2 3]",
                 "0.000 return Outer::PushActions",
-                "0.000 start #101 'walker' action 2 wait 1.000 s",
-                "1.000 finish #101 'walker' action 2 wait",
-                "1.000 start #101 'walker' action 3 wait 0.500 s",
-                "1.500 finish #101 'walker' action 3 wait",
-                "1.500 issue Later" + from + "floor (0.00, 0.00, -782.00), which it does not hold",
-                "1.500 enter Later::PushActions(#101 'walker', floor (0.00, 0.00, -782.00), 0) [load 1]",
-                "1.500 push #101 'walker' action 4 execute Inner on #101 'walker' child 7 flag false newlist queue [4]",
-                "1.500 return Later::PushActions",
+                "0.050 start #101 'walker' action 2 wait 1.000 s",
+                "1.050 finish #101 'walker' action 2 wait",
+                "1.100 start #101 'walker' action 3 wait 0.500 s",
+                "1.600 finish #101 'walker' action 3 wait",
+                "1.650 issue Later" + from + "floor (0.00, 0.00, -782.00), which it does not hold",
+                "1.650 enter Later::PushActions(#101 'walker', floor (0.00, 0.00, -782.00), 0) [load 1]",
+                "1.650 push #101 'walker' action 4 execute Inner on #101 'walker' child 7 flag false newlist queue [4]",
+                "1.650 return Later::PushActions",
                 // The execute action stays through the new list its command pushes, and ends in the
-                // tick it started.
-                "1.500 start #101 'walker' action 4 execute Inner on #101 'walker' child 7 flag false",
-                "1.500 issue Inner" + from + "#101 'walker' child 7 from a script, which it does not hold",
-                "1.500 enter Inner::PushActions(#101 'walker', #101 'walker', 7) [load 1]",
-                "1.500 push #101 'walker' action 5 wait 1.000 s newlist queue [*4 5]",
-                "1.500 return Inner::PushActions",
-                "1.500 finish #101 'walker' action 4 execute",
-                "1.500 start #101 'walker' action 5 wait 1.000 s",
-                "2.500 finish #101 'walker' action 5 wait",
+                // tick it started; the wait starts in the next.
+                "1.700 start #101 'walker' action 4 execute Inner on #101 'walker' child 7 flag false",
+                "1.700 issue Inner" + from + "#101 'walker' child 7 from a script, which it does not hold",
+                "1.700 enter Inner::PushActions(#101 'walker', #101 'walker', 7) [load 1]",
+                "1.700 push #101 'walker' action 5 wait 1.000 s newlist queue [*4 5]",
+                "1.700 return Inner::PushActions",
+                "1.700 finish #101 'walker' action 4 execute",
+                "1.750 start #101 'walker' action 5 wait 1.000 s",
+                "2.750 finish #101 'walker' action 5 wait",
             });
     REQUIRE_FALSE(session.failed());
 }
 
-TEST_CASE("A failed callback undoes the objects it deleted and created and the commands it issued, and the deleted come back under their handles") {
-    const Root root("openem4-game-rules-undo");
+TEST_CASE("A callback that fails keeps the objects it deleted and created and the commands it issued before failing") {
+    const Root root("openem4-game-rules-fail");
     root.write("Game/Command/rules.script", std::string(rules) + R"(
-object Undone : CommandScript
+object Failing : CommandScript
 {
-	Undone() { SetValidTargets(ACTOR_FLOOR); }
+	Failing() { SetValidTargets(ACTOR_FLOOR); }
 	void PushActions(GameObject *Caller, Actor *Target, int childID)
 	{
 		Game::RemoveGameObject(gKept);
@@ -1377,17 +1373,15 @@ object Undone : CommandScript
     game::World& world = session.world();
     const game::Entity crate = session.find_object("crate");
     issue_now(session, "KeepTarget", "walker", "crate");
-    const std::string capture = session.capture();
 
     const std::size_t before = world.trace.size();
-    issue_now(session, "Undone", "walker", 0, 0);
+    issue_now(session, "Failing", "walker", 0, 0);
     std::vector<std::string> lines = lines_from(world, before, false);
     REQUIRE(lines[3].starts_with("prototype mod:Prototypes/box.e4p gives no commands: "));
     lines.erase(lines.begin() + 3);
     REQUIRE(std::vector(lines.begin() + 2, lines.end()) == std::vector<std::string>{
                 "delete #103 'crate'",
                 "create #104 'box' from mod:Prototypes/box.e4p at (-65500.00, 65500.00, -65500.00)",
-                // The command issued ran inside the callback, and is undone with it.
                 "issue Rest [load 1 mod:Scripts/Game/Command/rules.script from root 0] to #101 'walker' at #101 'walker' child 0 from a script, which it does not hold",
                 "enter Rest::PushActions(#101 'walker', #101 'walker', 0) [load 1]",
                 "push #101 'walker' action 1 wait 2.000 s newlist queue [1]",
@@ -1396,28 +1390,17 @@ object Undone : CommandScript
                 "push #104 'box' action 3 wait 1.000 s newlist queue [3]",
                 // The crate's slot stays taken until the callback is kept, so the box took another.
                 "error mod:Scripts/Game/Command/rules.script:44:24: a GameObject handle (slot 3, generation 0) no longer names an object",
-                "error   in Undone::PushActions at mod:Scripts/Game/Command/rules.script:44:24",
+                "error   in Failing::PushActions at mod:Scripts/Game/Command/rules.script:44:24",
                 "error   in (host) at mod:Scripts/Game/Command/rules.script:37:7",
-                "rollback 5 changes",
             });
-    // As before the callback, but for the numbers it used, which are not used again, and the
-    // script variable it wrote, which keeps a handle that now names nothing.
-    REQUIRE(session.capture() == replaced(replaced(capture, "next spawn 4 id 104 action 1", "next spawn 5 id 105 action 4"), "  gMade = GameObject null\n",
-                                          "  gMade = GameObject stale\n"));
-    REQUIRE(session.find_object("crate") == crate);
-
-    // The handle kept to the crate names it again; the box's names nothing.
-    const std::size_t again = world.trace.size();
-    issue_now(session, "Use", "walker", 0, 0);
-    issue_now(session, "UseMade", "walker", 0, 0);
-    const std::vector<std::string> used = lines_from(world, again, false);
-    REQUIRE(used[2] == "push #103 'crate' action 4 wait 1.000 s append queue [4]");
-    REQUIRE(used[7] == "error mod:Scripts/Game/Command/rules.script:7:165: a GameObject handle (slot 4, generation 0) no longer names an object");
+    REQUIRE_FALSE(world.registry.valid(crate));
+    REQUIRE(queue(session, "walker") == std::vector<std::string>{"1 wait", "2 wait"});
+    REQUIRE(queue(session, "box") == std::vector<std::string>{"3 wait"});
 }
 
 // Chosen: what the original does after an error in a command issued so was not observed.
-TEST_CASE("A failure in a command a script issues fails the callback issuing it, and both are undone") {
-    const Root root("openem4-game-issue-undo");
+TEST_CASE("A failure in a command a script issues fails the callback issuing it, and both keep what they did") {
+    const Root root("openem4-game-issue-fail");
     root.write("Game/Command/rules.script", std::string(rules) + R"(
 object Broken : CommandScript { void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionWait(ACTION_NEWLIST, 1.f); gKept->PushActionWait(ACTION_APPEND, 1.f); } };
 object Lead : CommandScript
@@ -1447,13 +1430,12 @@ object Lead : CommandScript
                 "error   in (host) at mod:Scripts/Game/Command/rules.script:34:38",
                 "error   in Lead::PushActions at mod:Scripts/Game/Command/rules.script:41:23",
                 "error   in (host) at mod:Scripts/Game/Command/rules.script:38:7",
-                "rollback 2 changes",
             });
-    REQUIRE(queue(session, "walker").empty());
+    REQUIRE(queue(session, "walker") == std::vector<std::string>{"2 wait"});
     REQUIRE(session.failed());
     // The run goes on: the next command runs.
     issue_now(session, "Leave", "walker", 0, 0);
-    REQUIRE(queue(session, "walker") == std::vector<std::string>{"*3 wait", "4 wait", "5 wait"});
+    REQUIRE(queue(session, "walker") == std::vector<std::string>{"3 wait", "4 wait", "5 wait"});
 }
 
 TEST_CASE("Scripts issue at most 1,024 commands and create at most 1,024 objects at one tick boundary") {
@@ -1461,7 +1443,6 @@ TEST_CASE("Scripts issue at most 1,024 commands and create at most 1,024 objects
     root.write("Game/Command/bounds.script", R"(
 object Echo : CommandScript { void PushActions(GameObject *Caller, Actor *Target, int childID) { Game::ExecuteCommand("Echo", Caller, Caller); } };
 object Begin : CommandScript { Begin() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Game::ExecuteCommand("Echo", Caller, Caller); } };
-object Spread : CommandScript { Spread() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { int i; for (i = 0; i < 1025; i++) Caller->PushActionExecuteCommand(ACTION_APPEND, "Idle", Caller, i, false); } };
 object Idle : CommandScript { };
 object Flood : CommandScript { Flood() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { int i; for (i = 0; i < 2000; i++) Game::CreateObject("mod:Prototypes/box.e4p", "box"); } };
 object Volley : CommandScript { Volley() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { int i; for (i = 0; i < 1025; i++) Game::ExecuteCommand("Idle", Caller, Caller); } };
@@ -1478,8 +1459,7 @@ object Volley : CommandScript { Volley() { SetValidTargets(ACTOR_FLOOR); } void 
             const std::vector<std::string> lines = lines_from(world, before, false);
             CHECK(count_lines(lines, "issue Idle") == 1024);
             CHECK(count_lines(lines, "error ") == 3);
-            CHECK(lines[lines.size() - 4].ends_with(": more than 1024 commands issued by scripts at one tick boundary in 'Game::ExecuteCommand'"));
-            CHECK(lines.back() == "rollback 0 changes");
+            CHECK(lines[lines.size() - 3].ends_with(": more than 1024 commands issued by scripts at one tick boundary in 'Game::ExecuteCommand'"));
         }
     }
     // Each runs inside the one before, so the runtime's limit on nested script calls ends it.
@@ -1490,28 +1470,15 @@ object Volley : CommandScript { Volley() { SetValidTargets(ACTOR_FLOOR); } void 
         CHECK(count_lines(lines, "enter Echo::PushActions") == 64);
         CHECK(count_lines(lines, "return Echo::PushActions") == 0);
         CHECK(count_lines(lines, ": script calls nest more than 64 deep") == 1);
-        CHECK(lines.back() == "rollback 0 changes");
         CHECK(session.failed());
     }
-    SECTION("an execute action past the bound ends without its command") {
-        const std::size_t before = world.trace.size();
-        issue_now(session, "Spread", "walker", 0, 0);
-        const std::vector<std::string> lines = lines_from(world, before, false);
-        CHECK(count_lines(lines, "finish #101 'walker' action ") == 1025);
-        CHECK(count_lines(lines, "issue Idle") == 1024);
-        CHECK(std::ranges::count(lines, std::string("error #101 'walker' action 1025: more than 1024 commands issued by scripts at one tick boundary")) == 1);
-        CHECK(session.failed());
-        CHECK(queue(session, "walker").empty());
-    }
-    SECTION("a callback that creates past the bound is undone whole") {
+    SECTION("a callback that creates past the bound fails and keeps what it created") {
         const std::size_t before = world.trace.size();
         issue_now(session, "Flood", "walker", 0, 0);
         const std::vector<std::string> lines = lines_from(world, before, false);
         CHECK(count_lines(lines, "create #") == 1024);
-        CHECK(lines[lines.size() - 4] == "error mod:Scripts/Game/Command/bounds.script:6:193: more than 1024 objects created by scripts at one tick boundary in 'Game::CreateObject'");
-        CHECK(lines.back() == "rollback 1024 changes");
-        CHECK_THROWS_WITH(session.find_object("box"), "0 objects are named 'box'");
-        CHECK(world.spawned.size() == 4);
+        CHECK(lines[lines.size() - 3] == "error mod:Scripts/Game/Command/bounds.script:5:193: more than 1024 objects created by scripts at one tick boundary in 'Game::CreateObject'");
+        CHECK(world.spawned.size() == 4 + 1024);
     }
 }
 
@@ -1522,19 +1489,19 @@ TEST_CASE("An execute action whose target is deleted while it waits issues its c
     session.load_commands();
     session.issue("Fetch", "walker", "crate", 0);
     session.issue("Take", "van", "crate", 500);
-    session.run_until(2000);
+    session.run_until(2150);
     const std::vector<std::string> lines = session.world().trace;
     REQUIRE(std::vector(lines.end() - 10, lines.end()) == std::vector<std::string>{
                 "0.500 issue Take [load 1 mod:Scripts/Game/Command/rules.script from root 0] to #102 'van' at #103 'crate', which it does not hold",
                 "0.500 enter Take::PushActions(#102 'van', #103 'crate', 0) [load 1]",
                 "0.500 delete #103 'crate'",
                 "0.500 return Take::PushActions",
-                "1.000 finish #101 'walker' action 1 wait",
-                "1.000 start #101 'walker' action 2 execute Take on #103 'crate' child 3 flag false",
-                "1.000 issue Take to #101 'walker': its target #103 'crate' was deleted before the command ran",
-                "1.000 finish #101 'walker' action 2 execute",
-                "1.000 start #101 'walker' action 3 wait 1.000 s",
-                "2.000 finish #101 'walker' action 3 wait",
+                "1.050 finish #101 'walker' action 1 wait",
+                "1.100 start #101 'walker' action 2 execute Take on #103 'crate' child 3 flag false",
+                "1.100 issue Take to #101 'walker': its target #103 'crate' was deleted before the command ran",
+                "1.100 finish #101 'walker' action 2 execute",
+                "1.150 start #101 'walker' action 3 wait 1.000 s",
+                "2.150 finish #101 'walker' action 3 wait",
             });
 }
 
@@ -1609,48 +1576,49 @@ object Watch : MissionScript
     issue_now(session, "Walk", "walker", 300, 0);
     session.issue("Walk", "van", 1000, 500, 1000);
     session.run_until(1500);
-    // In the tick of 1.5 s OnTrigger read the walker at x = 145, where the tick before left it;
-    // then it walked, and the timer of that tick read it at 150.
+    // In the tick of 1.5 s OnTrigger read the walker at x = 140, where the tick before left it;
+    // then it walked, and the timer of that tick read it at 145.
     const std::string midway = session.capture();
-    CHECK(midway.find("  gTriggerX = float 43110000\n") != std::string::npos);
-    CHECK(midway.find("  gTimerX = float 43160000\n") != std::string::npos);
-    session.run_until(3000);
+    CHECK(midway.find("  gTriggerX = float 430c0000\n") != std::string::npos);
+    CHECK(midway.find("  gTimerX = float 43110000\n") != std::string::npos);
+    session.run_until(3050);
     const std::vector<std::string> lines = lines_from(world, before);
-    REQUIRE(std::vector(lines.begin() + 7, lines.end()) == std::vector<std::string>{
+    REQUIRE(std::vector(lines.begin() + 6, lines.end()) == std::vector<std::string>{
                 // The van stands in the lot from the start and is reported from the first tick.
                 // Of a stay's calls the trace keeps the first, the others tracing the same.
                 "0.050 enter Watch::OnTrigger('lot', #102 'van') [load 2]",
                 "0.050 return Watch::OnTrigger",
+                "0.050 start #101 'walker' action 1 move from (0.00, 0.00, -782.00) to (300.00, 0.00, -782.00)",
                 "1.000 issue Walk [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #102 'van' at floor (1000.00, 500.00, -782.00)",
                 "1.000 enter Walk::CheckTarget(#102 'van', floor (1000.00, 500.00, -782.00), 0) [load 1]",
                 "1.000 return Walk::CheckTarget = true",
                 "1.000 enter Walk::PushActions(#102 'van', floor (1000.00, 500.00, -782.00), 0) [load 1]",
                 "1.000 push #102 'van' action 2 move to (1000.00, 500.00, -782.00) flag true newlist queue [2]",
                 "1.000 return Walk::PushActions",
-                "1.000 start #102 'van' action 2 move from (500.00, 500.00, -782.00) to (1000.00, 500.00, -782.00)",
+                "1.050 start #102 'van' action 2 move from (500.00, 500.00, -782.00) to (1000.00, 500.00, -782.00)",
                 // At 1 s the walker reached x = 100, the gate's left edge: inside, and reported
                 // in the next tick.
-                "1.050 trigger 'gate': #101 'walker' entered",
-                "1.050 enter Watch::OnTrigger('gate', #101 'walker') [load 2]",
-                "1.050 return Watch::OnTrigger",
-                // The van reached x = 600, the lot's right edge, at 1.25 s, after 100 units at 400 a
-                // second. Leaving calls nothing.
-                "1.300 trigger 'lot': #102 'van' left",
+                "1.100 trigger 'gate': #101 'walker' entered",
+                "1.100 enter Watch::OnTrigger('gate', #101 'walker') [load 2]",
+                "1.100 return Watch::OnTrigger",
                 "1.500 timer fire 'Late'",
                 "1.500 enter Watch::OnTimer('Late', 1.500) [load 2]",
                 "1.500 return Watch::OnTimer",
+                // The van, slow to start, reached x = 600, the lot's right edge, at 1.75 s. Leaving
+                // calls nothing.
+                "1.800 trigger 'lot': #102 'van' left",
                 // At 2 s the walker reached x = 200, the gate's right edge: outside.
-                "2.050 trigger 'gate': #101 'walker' left",
-                "2.250 finish #102 'van' action 2 move at (1000.00, 500.00, -782.00)",
-                "3.000 finish #101 'walker' action 1 move at (300.00, 0.00, -782.00)",
+                "2.100 trigger 'gate': #101 'walker' left",
+                "2.800 finish #102 'van' action 2 move at (1000.00, 500.00, -782.00)",
+                "3.050 finish #101 'walker' action 1 move at (300.00, 0.00, -782.00)",
             });
     // Start, OnTimer and OnTrigger are all called, so the mission has no callback this world leaves out.
     CHECK(count_lines(world.trace, "not called by this world") == 0);
     const std::string capture = session.capture();
     CHECK(capture.find("trigger 0 'gate' inside\ntrigger 1 'lot' inside\n") != std::string::npos);
-    // One call for each tick inside: 25 for the van, from 0.05 to 1.25 s, and 20 for the walker,
+    // One call for each tick inside: 35 for the van, from 0.05 to 1.75 s, and 20 for the walker,
     // from 1.05 to 2 s, the last where it stood at 1.95 s, at x = 195. None after either left.
-    CHECK(capture.find("  Watch = {int 45; base mission 0}\n") != std::string::npos);
+    CHECK(capture.find("  Watch = {int 55; base mission 0}\n") != std::string::npos);
     CHECK(capture.find("  gTriggerX = float 43430000\n") != std::string::npos);
 }
 
@@ -1765,17 +1733,17 @@ object Leaver : MissionScript
 };
 )";
 
-// Waits a second, then walks east.
+// Waits, then walks east from the tick of 1 s.
 constexpr std::string_view hold = R"(
 object Hold : CommandScript
 {
 	Hold() { SetValidTargets(ACTOR_FLOOR); }
-	void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionWait(ACTION_NEWLIST, 1.f); Caller->PushActionMove(ACTION_APPEND, Vector(500, 0, -782), true); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionWait(ACTION_NEWLIST, 0.9f); Caller->PushActionMove(ACTION_APPEND, Vector(500, 0, -782), true); }
 };
 )";
 
 // What scripts load into a session's world for the unload tests, and the orders: u1 and u2 wait
-// to 1 s and then walk, so that their routes are asked for at 1 s; Walk orders stand for 1 s and
+// and then walk, so that their routes are asked for at 1 s; Walk orders stand for 1 s and
 // 2 s, and the mission's three timers are due at 1 s.
 void prepare_leave(game::Session& session) {
     session.load_commands();
@@ -1843,8 +1811,8 @@ TEST_CASE("An unload asked for during a callback happens when the callback retur
         const std::vector<std::string> record = everywhere(play(true));
         const std::vector<std::string> tail(record.end() - 19, record.end());
         CHECK(tail == std::vector<std::string>{
-                  "1.000 finish #301 'u1' action 1 wait",
-                  "1.000 finish #302 'u2' action 3 wait",
+                  "0.950 finish #301 'u1' action 1 wait",
+                  "0.950 finish #302 'u2' action 3 wait",
                   "1.000 start #301 'u1' action 2 move from (0.00, 0.00, -782.00) to (500.00, 0.00, -782.00)",
                   "1.000 start #302 'u2' action 4 move from (0.00, 100.00, -782.00) to (500.00, 0.00, -782.00)",
                   "1.000 timer fire 'First'",
@@ -1934,14 +1902,14 @@ object Watch : MissionScript
         session.load_commands();
         session.load_mission("mod:Scripts/Game/Mission/watch.script");
         session.issue("Leave", "p5", 0, 0, 0);
-        session.issue("Grab", "p1", "crate", 1000);
-        session.issue("Grab", "p2", "crate", 1000);
-        session.issue("Grab", "p3", "crate", 1000);
-        session.issue("KeepTarget", "p1", "p5", 1000);
-        session.issue("Walk", "p5", 0, -500, 1000);
-        session.issue("Walk", "p4", 500, 0, 1000);
-        session.issue("Walk", "p4", 1000, 0, 4100);
-        drive.to(session, 7000);
+        session.issue("Grab", "p1", "crate", 1100);
+        session.issue("Grab", "p2", "crate", 1100);
+        session.issue("Grab", "p3", "crate", 1100);
+        session.issue("KeepTarget", "p1", "p5", 1100);
+        session.issue("Walk", "p5", 0, -500, 1100);
+        session.issue("Walk", "p4", 500, 0, 1100);
+        session.issue("Walk", "p4", 1000, 0, 4250);
+        drive.to(session, 7400);
         std::vector<std::string> out = from_first_issue(session.world().trace);
         out.push_back(session.capture());
         return out;
@@ -1955,80 +1923,81 @@ object Watch : MissionScript
                 "0.000 push #205 'p5' action 2 delete owner append queue [1 2]",
                 "0.000 push #205 'p5' action 3 wait 1.000 s append queue [1 2 3]",
                 "0.000 return Leave::PushActions",
-                "0.000 start #205 'p5' action 1 wait 1.000 s",
-                // p5 goes as actions advance, before the commands of 1 s run.
-                "1.000 finish #205 'p5' action 1 wait",
-                "1.000 start #205 'p5' action 2 delete owner",
-                "1.000 delete #205 'p5'",
-                "1.000 remove #205 'p5' action 3 wait: never started",
-                "1.000 issue Grab" + rules_load + "#201 'p1' at #103 'crate', which it does not hold",
-                "1.000 enter Grab::PushActions(#201 'p1', #103 'crate', 0) [load 2]",
-                "1.000 push #201 'p1' action 4 move to (300.00, 100.00, -782.00) flag true newlist queue [4]",
-                "1.000 push #201 'p1' action 5 execute Take on #103 'crate' child 0 flag false append queue [4 5]",
-                "1.000 return Grab::PushActions",
-                "1.000 start #201 'p1' action 4 move from (0.00, 0.00, -782.00) to (300.00, 100.00, -782.00)",
-                "1.000 issue Grab" + rules_load + "#202 'p2' at #103 'crate', which it does not hold",
-                "1.000 enter Grab::PushActions(#202 'p2', #103 'crate', 0) [load 2]",
-                "1.000 push #202 'p2' action 6 move to (300.00, 100.00, -782.00) flag true newlist queue [6]",
-                "1.000 push #202 'p2' action 7 execute Take on #103 'crate' child 0 flag false append queue [6 7]",
-                "1.000 return Grab::PushActions",
-                "1.000 start #202 'p2' action 6 move from (-100.00, 100.00, -782.00) to (300.00, 100.00, -782.00)",
-                "1.000 issue Grab" + rules_load + "#203 'p3' at #103 'crate', which it does not hold",
-                "1.000 enter Grab::PushActions(#203 'p3', #103 'crate', 0) [load 2]",
-                "1.000 push #203 'p3' action 8 move to (300.00, 100.00, -782.00) flag true newlist queue [8]",
-                "1.000 push #203 'p3' action 9 execute Take on #103 'crate' child 0 flag false append queue [8 9]",
-                "1.000 return Grab::PushActions",
-                "1.000 start #203 'p3' action 8 move from (0.00, 200.00, -782.00) to (300.00, 100.00, -782.00)",
-                "1.000 issue KeepTarget to #201 'p1': its target #205 'p5' was deleted before the command ran",
-                "1.000 issue Walk to #205 'p5': deleted before the command ran",
-                "1.000 issue Walk" + walk_load + "#204 'p4' at floor (500.00, 0.00, -782.00)",
-                "1.000 enter Walk::CheckTarget(#204 'p4', floor (500.00, 0.00, -782.00), 0) [load 1]",
-                "1.000 return Walk::CheckTarget = true",
-                "1.000 enter Walk::PushActions(#204 'p4', floor (500.00, 0.00, -782.00), 0) [load 1]",
-                "1.000 push #204 'p4' action 10 move to (500.00, 0.00, -782.00) flag true newlist queue [10]",
-                "1.000 return Walk::PushActions",
-                "1.000 start #204 'p4' action 10 move from (1000.00, 0.00, -782.00) to (500.00, 0.00, -782.00)",
+                "0.050 start #205 'p5' action 1 wait 1.000 s",
+                // p5 goes as actions advance, before the commands of 1.1 s run.
+                "1.050 finish #205 'p5' action 1 wait",
+                "1.100 start #205 'p5' action 2 delete owner",
+                "1.100 delete #205 'p5'",
+                "1.100 remove #205 'p5' action 3 wait: never started",
+                "1.100 issue Grab" + rules_load + "#201 'p1' at #103 'crate', which it does not hold",
+                "1.100 enter Grab::PushActions(#201 'p1', #103 'crate', 0) [load 2]",
+                "1.100 push #201 'p1' action 4 move to (300.00, 100.00, -782.00) flag true newlist queue [4]",
+                "1.100 push #201 'p1' action 5 execute Take on #103 'crate' child 0 flag false append queue [4 5]",
+                "1.100 return Grab::PushActions",
+                "1.100 issue Grab" + rules_load + "#202 'p2' at #103 'crate', which it does not hold",
+                "1.100 enter Grab::PushActions(#202 'p2', #103 'crate', 0) [load 2]",
+                "1.100 push #202 'p2' action 6 move to (300.00, 100.00, -782.00) flag true newlist queue [6]",
+                "1.100 push #202 'p2' action 7 execute Take on #103 'crate' child 0 flag false append queue [6 7]",
+                "1.100 return Grab::PushActions",
+                "1.100 issue Grab" + rules_load + "#203 'p3' at #103 'crate', which it does not hold",
+                "1.100 enter Grab::PushActions(#203 'p3', #103 'crate', 0) [load 2]",
+                "1.100 push #203 'p3' action 8 move to (300.00, 100.00, -782.00) flag true newlist queue [8]",
+                "1.100 push #203 'p3' action 9 execute Take on #103 'crate' child 0 flag false append queue [8 9]",
+                "1.100 return Grab::PushActions",
+                "1.100 issue KeepTarget to #201 'p1': its target #205 'p5' was deleted before the command ran",
+                "1.100 issue Walk to #205 'p5': deleted before the command ran",
+                "1.100 issue Walk" + walk_load + "#204 'p4' at floor (500.00, 0.00, -782.00)",
+                "1.100 enter Walk::CheckTarget(#204 'p4', floor (500.00, 0.00, -782.00), 0) [load 1]",
+                "1.100 return Walk::CheckTarget = true",
+                "1.100 enter Walk::PushActions(#204 'p4', floor (500.00, 0.00, -782.00), 0) [load 1]",
+                "1.100 push #204 'p4' action 10 move to (500.00, 0.00, -782.00) flag true newlist queue [10]",
+                "1.100 return Walk::PushActions",
+                "1.150 start #201 'p1' action 4 move from (0.00, 0.00, -782.00) to (300.00, 100.00, -782.00)",
+                "1.150 start #202 'p2' action 6 move from (-100.00, 100.00, -782.00) to (300.00, 100.00, -782.00)",
+                "1.150 start #203 'p3' action 8 move from (0.00, 200.00, -782.00) to (300.00, 100.00, -782.00)",
+                "1.150 start #204 'p4' action 10 move from (1000.00, 0.00, -782.00) to (500.00, 0.00, -782.00)",
                 // At 4 s p4 stands at x = 700, the trigger's right edge, outside; at 4.05 s inside,
                 // which the next tick's check finds.
-                "4.100 trigger 'halt': #204 'p4' entered",
-                "4.100 enter Watch::OnTrigger('halt', #204 'p4') [load 3]",
+                "4.250 trigger 'halt': #204 'p4' entered",
+                "4.250 enter Watch::OnTrigger('halt', #204 'p4') [load 3]",
                 // The script's command runs inside the trigger's callback. The callback then
                 // switches the trigger off, or it would run again on each tick p4 rests inside.
-                "4.100 issue Rest" + rules_load + "#204 'p4' at #204 'p4' child 0 from a script, which it does not hold",
-                "4.100 enter Rest::PushActions(#204 'p4', #204 'p4', 0) [load 2]",
-                "4.100 push #204 'p4' action 11 wait 2.000 s newlist queue [11]",
-                "4.100 remove #204 'p4' action 10 move: aborted at (695.00, 0.00, -782.00)",
-                "4.100 return Rest::PushActions",
-                "4.100 deactivate trigger 'halt': 1 of that name",
-                "4.100 return Watch::OnTrigger",
-                "4.100 start #204 'p4' action 11 wait 2.000 s",
+                "4.250 issue Rest" + rules_load + "#204 'p4' at #204 'p4' child 0 from a script, which it does not hold",
+                "4.250 enter Rest::PushActions(#204 'p4', #204 'p4', 0) [load 2]",
+                "4.250 push #204 'p4' action 11 wait 2.000 s newlist queue [11]",
+                "4.250 remove #204 'p4' action 10 move: aborted at (695.00, 0.00, -782.00)",
+                "4.250 return Rest::PushActions",
+                "4.250 deactivate trigger 'halt': 1 of that name",
+                "4.250 return Watch::OnTrigger",
+                "4.250 start #204 'p4' action 11 wait 2.000 s",
                 // The player's command, waiting since setup, runs in the commands' turn, after it.
-                "4.100 issue Walk" + walk_load + "#204 'p4' at floor (1000.00, 0.00, -782.00)",
-                "4.100 enter Walk::CheckTarget(#204 'p4', floor (1000.00, 0.00, -782.00), 0) [load 1]",
-                "4.100 return Walk::CheckTarget = true",
-                "4.100 enter Walk::PushActions(#204 'p4', floor (1000.00, 0.00, -782.00), 0) [load 1]",
-                "4.100 push #204 'p4' action 12 move to (1000.00, 0.00, -782.00) flag true newlist queue [12]",
-                "4.100 remove #204 'p4' action 11 wait: aborted with 2.000 s left",
-                "4.100 return Walk::PushActions",
-                "4.100 start #204 'p4' action 12 move from (695.00, 0.00, -782.00) to (1000.00, 0.00, -782.00)",
-                "4.200 trigger 'halt': #204 'p4' left",
+                "4.250 issue Walk" + walk_load + "#204 'p4' at floor (1000.00, 0.00, -782.00)",
+                "4.250 enter Walk::CheckTarget(#204 'p4', floor (1000.00, 0.00, -782.00), 0) [load 1]",
+                "4.250 return Walk::CheckTarget = true",
+                "4.250 enter Walk::PushActions(#204 'p4', floor (1000.00, 0.00, -782.00), 0) [load 1]",
+                "4.250 push #204 'p4' action 12 move to (1000.00, 0.00, -782.00) flag true newlist queue [12]",
+                "4.250 remove #204 'p4' action 11 wait: aborted with 2.000 s left",
+                "4.250 return Walk::PushActions",
+                "4.300 start #204 'p4' action 12 move from (695.00, 0.00, -782.00) to (1000.00, 0.00, -782.00)",
                 // p1 and p3 walk 316.23 units and arrive together; p1 comes first in spawn order,
                 // and its command runs inside its action, before p3's action starts.
-                "4.200 finish #201 'p1' action 4 move at (300.00, 100.00, -782.00)",
-                "4.200 finish #203 'p3' action 8 move at (300.00, 100.00, -782.00)",
-                "4.200 start #201 'p1' action 5 execute Take on #103 'crate' child 0 flag false",
-                "4.200 issue Take" + rules_load + "#201 'p1' at #103 'crate' child 0 from a script, which it does not hold",
-                "4.200 enter Take::PushActions(#201 'p1', #103 'crate', 0) [load 2]",
-                "4.200 delete #103 'crate'",
-                "4.200 return Take::PushActions",
-                "4.200 finish #201 'p1' action 5 execute",
-                "4.200 start #203 'p3' action 9 execute Take on #103 'crate' child 0 flag false",
-                "4.200 issue Take to #203 'p3': its target #103 'crate' was deleted before the command ran",
-                "4.200 finish #203 'p3' action 9 execute",
-                "5.000 finish #202 'p2' action 6 move at (300.00, 100.00, -782.00)",
-                "5.000 start #202 'p2' action 7 execute Take on #103 'crate' child 0 flag false",
-                "5.000 issue Take to #202 'p2': its target #103 'crate' was deleted before the command ran",
-                "5.000 finish #202 'p2' action 7 execute",
+                "4.350 finish #201 'p1' action 4 move at (300.00, 100.00, -782.00)",
+                "4.350 finish #203 'p3' action 8 move at (300.00, 100.00, -782.00)",
+                "4.400 trigger 'halt': #204 'p4' left",
+                "4.400 start #201 'p1' action 5 execute Take on #103 'crate' child 0 flag false",
+                "4.400 issue Take" + rules_load + "#201 'p1' at #103 'crate' child 0 from a script, which it does not hold",
+                "4.400 enter Take::PushActions(#201 'p1', #103 'crate', 0) [load 2]",
+                "4.400 delete #103 'crate'",
+                "4.400 return Take::PushActions",
+                "4.400 finish #201 'p1' action 5 execute",
+                "4.400 start #203 'p3' action 9 execute Take on #103 'crate' child 0 flag false",
+                "4.400 issue Take to #203 'p3': its target #103 'crate' was deleted before the command ran",
+                "4.400 finish #203 'p3' action 9 execute",
+                "5.150 finish #202 'p2' action 6 move at (300.00, 100.00, -782.00)",
+                "5.200 start #202 'p2' action 7 execute Take on #103 'crate' child 0 flag false",
+                "5.200 issue Take to #202 'p2': its target #103 'crate' was deleted before the command ran",
+                "5.200 finish #202 'p2' action 7 execute",
+                "7.350 finish #204 'p4' action 12 move at (1000.00, 0.00, -782.00)",
             });
     // p4 walked out of the trigger again on the player's order.
     CHECK(record.back().find("trigger 0 'halt' off inside\n") != std::string::npos);
@@ -2051,7 +2020,7 @@ GameObject *gMarked;
 object Watch : MissionScript
 {
 	Watch() {}
-	void Start() { Mission::StartSingleTimer("Check", 1.05f); }
+	void Start() { Mission::StartSingleTimer("Check", 1.1f); }
 	void OnTrigger(const char *trigger, Actor *collider)
 	{
 		if (trigger == "mark") gMarked = (GameObject*)collider;
@@ -2072,14 +2041,14 @@ object Watch : MissionScript
         session.issue("Walk", "b", 300, 500, 0);
         session.issue("Walk", "c", 300, 600, 0);
         session.issue("Keep", "d", 0, 0, 0);
-        session.issue("Vanish", "d", 0, 0, 1050);
-        session.issue("Make", "b", 0, 0, 1050);
-        session.issue("Use", "b", 0, 0, 1050);
-        session.issue("VanishThenWait", "e", 0, 0, 1050);
-        session.issue("Take", "f", "g", 1050);
-        session.issue("Walk", "g", 300, 2000, 1050);
+        session.issue("Vanish", "d", 0, 0, 1100);
+        session.issue("Make", "b", 0, 0, 1100);
+        session.issue("Use", "b", 0, 0, 1100);
+        session.issue("VanishThenWait", "e", 0, 0, 1100);
+        session.issue("Take", "f", "g", 1100);
+        session.issue("Walk", "g", 300, 2000, 1100);
         const game::Entity d = session.find_object("d");
-        drive.to(session, 1050);
+        drive.to(session, 1100);
         slots = {d, session.find_object("box")};
         drive.to(session, 4000);
         std::vector<std::string> out = from_first_issue(session.world().trace);
@@ -2092,75 +2061,71 @@ object Watch : MissionScript
     const std::string rules_load = " [load 2 mod:Scripts/Game/Command/rules.script from root 0] to ";
     const std::vector<std::string> lines(record.begin() + 24, record.end() - 1);
     REQUIRE(lines == std::vector<std::string>{
-                // b and c reach mark's left edge at 0.5 s and its right edge at 0.6 s; each is
+                // b and c reach mark's left edge at 0.55 s and its right edge at 0.65 s; each is
                 // found in the next tick.
-                "0.550 trigger 'mark': #402 'b' entered",
-                "0.550 enter Watch::OnTrigger('mark', #402 'b') [load 3]",
-                "0.550 return Watch::OnTrigger",
-                "0.550 trigger 'mark': #403 'c' entered",
-                "0.550 enter Watch::OnTrigger('mark', #403 'c') [load 3]",
-                "0.550 return Watch::OnTrigger",
-                "0.650 trigger 'mark': #402 'b' left",
-                "0.650 trigger 'mark': #403 'c' left",
-                "1.050 trigger 'pit': #401 'a' entered",
-                "1.050 enter Watch::OnTrigger('pit', #401 'a') [load 3]",
-                "1.050 delete #401 'a'",
-                "1.050 remove #401 'a' action 1 move: aborted at (100.00, 0.00, -782.00)",
-                "1.050 return Watch::OnTrigger",
+                "0.600 trigger 'mark': #402 'b' entered",
+                "0.600 enter Watch::OnTrigger('mark', #402 'b') [load 3]",
+                "0.600 return Watch::OnTrigger",
+                "0.600 trigger 'mark': #403 'c' entered",
+                "0.600 enter Watch::OnTrigger('mark', #403 'c') [load 3]",
+                "0.600 return Watch::OnTrigger",
+                "0.700 trigger 'mark': #402 'b' left",
+                "0.700 trigger 'mark': #403 'c' left",
+                "1.100 trigger 'pit': #401 'a' entered",
+                "1.100 enter Watch::OnTrigger('pit', #401 'a') [load 3]",
+                "1.100 delete #401 'a'",
+                "1.100 remove #401 'a' action 1 move: aborted at (100.00, 0.00, -782.00)",
+                "1.100 return Watch::OnTrigger",
                 // b's callback deletes c, which the pass then skips: c's entry is not reported.
-                "1.050 trigger 'cull': #402 'b' entered",
-                "1.050 enter Watch::OnTrigger('cull', #402 'b') [load 3]",
-                "1.050 delete #403 'c'",
-                "1.050 remove #403 'c' action 3 move: aborted at (100.00, 600.00, -782.00)",
-                "1.050 return Watch::OnTrigger",
-                // The timer due in the same tick holds the handle to c.
-                "1.050 timer fire 'Check'",
-                "1.050 enter Watch::OnTimer('Check', 1.050) [load 3]",
-                "1.050 error mod:Scripts/Game/Mission/watch.script:13:71: a Person handle (slot 4, generation 0) no longer names an object",
-                "1.050 error   in Watch::OnTimer at mod:Scripts/Game/Mission/watch.script:13:71",
-                "1.050 error   in (host) at mod:Scripts/Game/Mission/watch.script:13:7",
-                "1.050 rollback 0 changes",
-                "1.050 issue Vanish" + rules_load + "#404 'd' at floor (0.00, 0.00, -782.00), which it does not hold",
-                "1.050 enter Vanish::PushActions(#404 'd', floor (0.00, 0.00, -782.00), 0) [load 2]",
-                "1.050 delete #404 'd'",
-                "1.050 return Vanish::PushActions",
-                "1.050 issue Make" + rules_load + "#402 'b' at floor (0.00, 0.00, -782.00), which it does not hold",
-                "1.050 enter Make::PushActions(#402 'b', floor (0.00, 0.00, -782.00), 0) [load 2]",
-                "1.050 create #408 'box' from mod:Prototypes/box.e4p at (-65500.00, 65500.00, -65500.00)",
-                "1.050 return Make::PushActions",
-                // The kept handle to d does not name the box in its slot.
-                "1.050 issue Use" + rules_load + "#402 'b' at floor (0.00, 0.00, -782.00), which it does not hold",
-                "1.050 enter Use::PushActions(#402 'b', floor (0.00, 0.00, -782.00), 0) [load 2]",
-                "1.050 error mod:Scripts/Game/Command/rules.script:6:158: a Person handle (slot 5, generation 0) no longer names an object",
-                "1.050 error   in Use::PushActions at mod:Scripts/Game/Command/rules.script:6:158",
-                "1.050 error   in (host) at mod:Scripts/Game/Command/rules.script:6:75",
-                "1.050 rollback 0 changes",
-                // Deleted, its caller fails at once, and the undo brings it back.
-                "1.050 issue VanishThenWait" + rules_load + "#405 'e' at floor (0.00, 0.00, -782.00), which it does not hold",
-                "1.050 enter VanishThenWait::PushActions(#405 'e', floor (0.00, 0.00, -782.00), 0) [load 2]",
-                "1.050 delete #405 'e'",
-                "1.050 error mod:Scripts/Game/Command/rules.script:34:213: a Person handle (slot 6, generation 0) no longer names an object",
-                "1.050 error   in VanishThenWait::PushActions at mod:Scripts/Game/Command/rules.script:34:213",
-                "1.050 error   in (host) at mod:Scripts/Game/Command/rules.script:34:97",
-                "1.050 rollback 1 changes",
-                "1.050 issue Take" + rules_load + "#406 'f' at #407 'g', which it does not hold",
-                "1.050 enter Take::PushActions(#406 'f', #407 'g', 0) [load 2]",
-                "1.050 delete #407 'g'",
-                "1.050 return Take::PushActions",
-                "1.050 issue Walk to #407 'g': deleted before the command ran",
+                "1.100 trigger 'cull': #402 'b' entered",
                 // b walks on through cull, whose callback runs on each tick and now fails at the
                 // handle to c: 19 times until b leaves, traced the first time.
                 "1.100 enter Watch::OnTrigger('cull', #402 'b') [load 3]",
-                "1.100 error mod:Scripts/Game/Mission/watch.script:11:48: a Person handle (slot 4, generation 0) no longer names an object",
-                "1.100 error   in Watch::OnTrigger at mod:Scripts/Game/Mission/watch.script:11:48",
-                "1.100 error   in (host) at mod:Scripts/Game/Mission/watch.script:7:7",
-                "1.100 rollback 0 changes",
-                "2.050 trigger 'cull': #402 'b' left",
-                "3.000 finish #402 'b' action 2 move at (300.00, 500.00, -782.00)",
+                "1.100 delete #403 'c'",
+                "1.100 remove #403 'c' action 3 move: aborted at (100.00, 600.00, -782.00)",
+                "1.100 return Watch::OnTrigger",
+                // The timer due in the same tick holds the handle to c.
+                "1.100 timer fire 'Check'",
+                "1.100 enter Watch::OnTimer('Check', 1.100) [load 3]",
+                "1.100 error mod:Scripts/Game/Mission/watch.script:13:71: a Person handle (slot 4, generation 0) no longer names an object",
+                "1.100 error   in Watch::OnTimer at mod:Scripts/Game/Mission/watch.script:13:71",
+                "1.100 error   in (host) at mod:Scripts/Game/Mission/watch.script:13:7",
+                "1.100 issue Vanish" + rules_load + "#404 'd' at floor (0.00, 0.00, -782.00), which it does not hold",
+                "1.100 enter Vanish::PushActions(#404 'd', floor (0.00, 0.00, -782.00), 0) [load 2]",
+                "1.100 delete #404 'd'",
+                "1.100 return Vanish::PushActions",
+                "1.100 issue Make" + rules_load + "#402 'b' at floor (0.00, 0.00, -782.00), which it does not hold",
+                "1.100 enter Make::PushActions(#402 'b', floor (0.00, 0.00, -782.00), 0) [load 2]",
+                "1.100 create #408 'box' from mod:Prototypes/box.e4p at (-65500.00, 65500.00, -65500.00)",
+                "1.100 return Make::PushActions",
+                // The kept handle to d does not name the box in its slot.
+                "1.100 issue Use" + rules_load + "#402 'b' at floor (0.00, 0.00, -782.00), which it does not hold",
+                "1.100 enter Use::PushActions(#402 'b', floor (0.00, 0.00, -782.00), 0) [load 2]",
+                "1.100 error mod:Scripts/Game/Command/rules.script:6:158: a Person handle (slot 5, generation 0) no longer names an object",
+                "1.100 error   in Use::PushActions at mod:Scripts/Game/Command/rules.script:6:158",
+                "1.100 error   in (host) at mod:Scripts/Game/Command/rules.script:6:75",
+                // Deleted, its caller fails at once, and stays deleted.
+                "1.100 issue VanishThenWait" + rules_load + "#405 'e' at floor (0.00, 0.00, -782.00), which it does not hold",
+                "1.100 enter VanishThenWait::PushActions(#405 'e', floor (0.00, 0.00, -782.00), 0) [load 2]",
+                "1.100 delete #405 'e'",
+                "1.100 error mod:Scripts/Game/Command/rules.script:34:213: a Person handle (slot 6, generation 0) no longer names an object",
+                "1.100 error   in VanishThenWait::PushActions at mod:Scripts/Game/Command/rules.script:34:213",
+                "1.100 error   in (host) at mod:Scripts/Game/Command/rules.script:34:97",
+                "1.100 issue Take" + rules_load + "#406 'f' at #407 'g', which it does not hold",
+                "1.100 enter Take::PushActions(#406 'f', #407 'g', 0) [load 2]",
+                "1.100 delete #407 'g'",
+                "1.100 return Take::PushActions",
+                "1.100 issue Walk to #407 'g': deleted before the command ran",
+                "1.150 enter Watch::OnTrigger('cull', #402 'b') [load 3]",
+                "1.150 error mod:Scripts/Game/Mission/watch.script:11:48: a Person handle (slot 4, generation 0) no longer names an object",
+                "1.150 error   in Watch::OnTrigger at mod:Scripts/Game/Mission/watch.script:11:48",
+                "1.150 error   in (host) at mod:Scripts/Game/Mission/watch.script:7:7",
+                "2.100 trigger 'cull': #402 'b' left",
+                "3.050 finish #402 'b' action 2 move at (300.00, 500.00, -782.00)",
             });
-    // e is back under its handle; a, c, d and g are gone; the box stands where it was created.
+    // a, c, d, e and g are gone; the box stands where it was created.
     const std::string& capture = record.back();
-    CHECK(capture.find("'e' 'mod:Prototypes/person.e4p'") != std::string::npos);
+    CHECK(capture.find("'e' 'mod:") == std::string::npos);
     CHECK(capture.find("'a' 'mod:") == std::string::npos);
     CHECK(capture.find("'c' 'mod:") == std::string::npos);
     CHECK(capture.find("'d' 'mod:") == std::string::npos);
@@ -2189,10 +2154,10 @@ object PushDrop : CommandScript { PushDrop() { SetValidTargets(ACTOR_FLOOR); } v
         session.issue("Take", "l", "k", 1000);
         session.issue("Walk", "h", 300, 600, 2000);
         session.issue("Walk", "i", 300, 700, 2000);
-        session.issue("Take", "j", "h", 2000);
         session.issue("Errand", "o", 0, 0, 2000);
-        session.issue("Newlist", "o", 0, 0, 2000);
-        session.issue("Errand", "q", 0, 0, 3000);
+        session.issue("Take", "j", "h", 2050);
+        session.issue("Newlist", "o", 0, 0, 2050);
+        session.issue("Errand", "q", 0, 0, 2950);
         drive.to(session, 3000);
         std::vector<std::string> out{session.capture()};
         session.unload_world();
@@ -2215,81 +2180,81 @@ object PushDrop : CommandScript { PushDrop() { SetValidTargets(ACTOR_FLOOR); } v
                 "0.000 push #501 'k' action 2 wait 1.000 s append queue [1 2]",
                 "0.000 push #501 'k' action 3 wait 2.000 s append queue [1 2 3]",
                 "0.000 return Errand::PushActions",
-                "0.000 start #501 'k' action 1 move from (0.00, 0.00, -782.00) to (1000.00, 0.00, -782.00)",
                 "0.000 issue Fetch [load 2 mod:Scripts/Game/Command/rules.script from root 0] to #503 'm' at #103 'crate', which it does not hold",
                 "0.000 enter Fetch::PushActions(#503 'm', #103 'crate', 0) [load 2]",
                 "0.000 push #503 'm' action 4 wait 1.000 s newlist queue [4]",
                 "0.000 push #503 'm' action 5 execute Take on #103 'crate' child 3 flag false append queue [4 5]",
                 "0.000 push #503 'm' action 6 wait 1.000 s append queue [4 5 6]",
                 "0.000 return Fetch::PushActions",
-                "0.000 start #503 'm' action 4 wait 1.000 s",
                 "0.000 issue PushDrop [load 2 mod:Scripts/Game/Command/rules.script from root 0] to #504 'n' at floor (0.00, 0.00, -782.00), which it does not hold",
                 "0.000 enter PushDrop::PushActions(#504 'n', floor (0.00, 0.00, -782.00), 0) [load 2]",
                 "0.000 push #504 'n' action 7 delete owner append queue [7]",
                 "0.000 push #504 'n' action 8 wait 1.000 s replacefirst queue [8]",
                 "0.000 remove #504 'n' action 7 delete owner: never started",
                 "0.000 return PushDrop::PushActions",
-                "0.000 start #504 'n' action 8 wait 1.000 s",
+                "0.050 start #501 'k' action 1 move from (0.00, 0.00, -782.00) to (1000.00, 0.00, -782.00)",
+                "0.050 start #503 'm' action 4 wait 1.000 s",
+                "0.050 start #504 'n' action 8 wait 1.000 s",
                 "0.500 issue Take [load 2 mod:Scripts/Game/Command/rules.script from root 0] to #502 'l' at #103 'crate', which it does not hold",
                 "0.500 enter Take::PushActions(#502 'l', #103 'crate', 0) [load 2]",
                 "0.500 delete #103 'crate'",
                 "0.500 return Take::PushActions",
-                "1.000 finish #503 'm' action 4 wait",
-                "1.000 finish #504 'n' action 8 wait",
-                "1.000 start #503 'm' action 5 execute Take on #103 'crate' child 3 flag false",
-                "1.000 issue Take to #503 'm': its target #103 'crate' was deleted before the command ran",
-                "1.000 finish #503 'm' action 5 execute",
-                "1.000 start #503 'm' action 6 wait 1.000 s",
                 "1.000 issue Take [load 2 mod:Scripts/Game/Command/rules.script from root 0] to #502 'l' at #501 'k', which it does not hold",
                 "1.000 enter Take::PushActions(#502 'l', #501 'k', 0) [load 2]",
                 "1.000 delete #501 'k'",
-                "1.000 remove #501 'k' action 1 move: aborted at (100.00, 0.00, -782.00)",
+                "1.000 remove #501 'k' action 1 move: aborted at (95.00, 0.00, -782.00)",
                 "1.000 remove #501 'k' action 2 wait: never started",
                 "1.000 remove #501 'k' action 3 wait: never started",
                 "1.000 return Take::PushActions",
-                "2.000 finish #503 'm' action 6 wait",
+                "1.050 finish #503 'm' action 4 wait",
+                "1.050 finish #504 'n' action 8 wait",
+                "1.100 start #503 'm' action 5 execute Take on #103 'crate' child 3 flag false",
+                "1.100 issue Take to #503 'm': its target #103 'crate' was deleted before the command ran",
+                "1.100 finish #503 'm' action 5 execute",
+                "1.150 start #503 'm' action 6 wait 1.000 s",
                 "2.000 issue Walk [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #507 'h' at floor (300.00, 600.00, -782.00)",
                 "2.000 enter Walk::CheckTarget(#507 'h', floor (300.00, 600.00, -782.00), 0) [load 1]",
                 "2.000 return Walk::CheckTarget = true",
                 "2.000 enter Walk::PushActions(#507 'h', floor (300.00, 600.00, -782.00), 0) [load 1]",
                 "2.000 push #507 'h' action 9 move to (300.00, 600.00, -782.00) flag true newlist queue [9]",
                 "2.000 return Walk::PushActions",
-                "2.000 start #507 'h' action 9 move from (0.00, 600.00, -782.00) to (300.00, 600.00, -782.00)",
                 "2.000 issue Walk [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #508 'i' at floor (300.00, 700.00, -782.00)",
                 "2.000 enter Walk::CheckTarget(#508 'i', floor (300.00, 700.00, -782.00), 0) [load 1]",
                 "2.000 return Walk::CheckTarget = true",
                 "2.000 enter Walk::PushActions(#508 'i', floor (300.00, 700.00, -782.00), 0) [load 1]",
                 "2.000 push #508 'i' action 10 move to (300.00, 700.00, -782.00) flag true newlist queue [10]",
                 "2.000 return Walk::PushActions",
-                "2.000 start #508 'i' action 10 move from (0.00, 700.00, -782.00) to (300.00, 700.00, -782.00)",
-                "2.000 issue Take [load 2 mod:Scripts/Game/Command/rules.script from root 0] to #509 'j' at #507 'h', which it does not hold",
-                "2.000 enter Take::PushActions(#509 'j', #507 'h', 0) [load 2]",
-                "2.000 delete #507 'h'",
-                "2.000 remove #507 'h' action 9 move: aborted at (0.00, 600.00, -782.00)",
-                "2.000 discard route for #507 'h' action 9: the object was deleted",
-                "2.000 return Take::PushActions",
                 "2.000 issue Errand [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #505 'o' at floor (0.00, 0.00, -782.00), which it does not hold",
                 "2.000 enter Errand::PushActions(#505 'o', floor (0.00, 0.00, -782.00), 0) [load 1]",
                 "2.000 push #505 'o' action 11 move to (1000.00, 0.00, -782.00) flag false newlist queue [11]",
                 "2.000 push #505 'o' action 12 wait 1.000 s append queue [11 12]",
                 "2.000 push #505 'o' action 13 wait 2.000 s append queue [11 12 13]",
                 "2.000 return Errand::PushActions",
-                "2.000 start #505 'o' action 11 move from (0.00, 400.00, -782.00) to (1000.00, 0.00, -782.00)",
-                "2.000 issue Newlist [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #505 'o' at floor (0.00, 0.00, -782.00), which it does not hold",
-                "2.000 enter Newlist::PushActions(#505 'o', floor (0.00, 0.00, -782.00), 0) [load 1]",
-                "2.000 push #505 'o' action 14 wait 5.000 s newlist queue [14]",
-                "2.000 remove #505 'o' action 11 move: aborted at (0.00, 400.00, -782.00)",
-                "2.000 remove #505 'o' action 12 wait: never started",
-                "2.000 remove #505 'o' action 13 wait: never started",
-                "2.000 return Newlist::PushActions",
-                "2.000 start #505 'o' action 14 wait 5.000 s",
-                "2.050 discard route for #508 'i' action 10: the topology changed since it was asked for; asking again",
-                "3.000 issue Errand [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #506 'q' at floor (0.00, 0.00, -782.00), which it does not hold",
-                "3.000 enter Errand::PushActions(#506 'q', floor (0.00, 0.00, -782.00), 0) [load 1]",
-                "3.000 push #506 'q' action 15 move to (1000.00, 0.00, -782.00) flag false newlist queue [15]",
-                "3.000 push #506 'q' action 16 wait 1.000 s append queue [15 16]",
-                "3.000 push #506 'q' action 17 wait 2.000 s append queue [15 16 17]",
-                "3.000 return Errand::PushActions",
+                "2.050 start #505 'o' action 11 move from (0.00, 400.00, -782.00) to (1000.00, 0.00, -782.00)",
+                "2.050 start #507 'h' action 9 move from (0.00, 600.00, -782.00) to (300.00, 600.00, -782.00)",
+                "2.050 start #508 'i' action 10 move from (0.00, 700.00, -782.00) to (300.00, 700.00, -782.00)",
+                "2.050 issue Take [load 2 mod:Scripts/Game/Command/rules.script from root 0] to #509 'j' at #507 'h', which it does not hold",
+                "2.050 enter Take::PushActions(#509 'j', #507 'h', 0) [load 2]",
+                "2.050 delete #507 'h'",
+                "2.050 remove #507 'h' action 9 move: aborted at (0.00, 600.00, -782.00)",
+                "2.050 discard route for #507 'h' action 9: the object was deleted",
+                "2.050 return Take::PushActions",
+                "2.050 issue Newlist [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #505 'o' at floor (0.00, 0.00, -782.00), which it does not hold",
+                "2.050 enter Newlist::PushActions(#505 'o', floor (0.00, 0.00, -782.00), 0) [load 1]",
+                "2.050 push #505 'o' action 14 wait 5.000 s newlist queue [14]",
+                "2.050 remove #505 'o' action 11 move: aborted at (0.00, 400.00, -782.00)",
+                "2.050 remove #505 'o' action 12 wait: never started",
+                "2.050 remove #505 'o' action 13 wait: never started",
+                "2.050 return Newlist::PushActions",
+                "2.100 discard route for #508 'i' action 10: the topology changed since it was asked for; asking again",
+                "2.100 start #505 'o' action 14 wait 5.000 s",
+                "2.150 finish #503 'm' action 6 wait",
+                "2.950 issue Errand [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #506 'q' at floor (0.00, 0.00, -782.00), which it does not hold",
+                "2.950 enter Errand::PushActions(#506 'q', floor (0.00, 0.00, -782.00), 0) [load 1]",
+                "2.950 push #506 'q' action 15 move to (1000.00, 0.00, -782.00) flag false newlist queue [15]",
+                "2.950 push #506 'q' action 16 wait 1.000 s append queue [15 16]",
+                "2.950 push #506 'q' action 17 wait 2.000 s append queue [15 16 17]",
+                "2.950 return Errand::PushActions",
                 "3.000 start #506 'q' action 15 move from (0.00, 500.00, -782.00) to (1000.00, 0.00, -782.00)",
                 "3.000 unload 2 mod:Scripts/Game/Command/rules.script",
                 "3.000 unload 1 mod:Scripts/Game/Command/orders.script",
@@ -2308,7 +2273,7 @@ TEST_CASE("The five insertion modes against a running move whose route is still 
         const char* modes[]{"Newlist", "Append", "Insert", "AfterFirst", "ReplaceFirst"};
         for (int unit = 0; unit < 5; ++unit) {
             const std::string name = "r" + std::to_string(unit + 1);
-            session.issue("Walk", name, 500, 100.0f * static_cast<float>(unit), 1000);
+            session.issue("Walk", name, 500, 100.0f * static_cast<float>(unit), 950);
             session.issue(modes[unit], name, 0, 0, 1000);
         }
         drive.to(session, 12000);
@@ -2317,77 +2282,77 @@ TEST_CASE("The five insertion modes against a running move whose route is still 
         return out;
     });
     REQUIRE(std::vector(record.begin(), record.end() - 1) == std::vector<std::string>{
-                "1.000 issue Walk [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #601 'r1' at floor (500.00, 0.00, -782.00)",
-                "1.000 enter Walk::CheckTarget(#601 'r1', floor (500.00, 0.00, -782.00), 0) [load 1]",
-                "1.000 return Walk::CheckTarget = true",
-                "1.000 enter Walk::PushActions(#601 'r1', floor (500.00, 0.00, -782.00), 0) [load 1]",
-                "1.000 push #601 'r1' action 1 move to (500.00, 0.00, -782.00) flag true newlist queue [1]",
-                "1.000 return Walk::PushActions",
+                "0.950 issue Walk [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #601 'r1' at floor (500.00, 0.00, -782.00)",
+                "0.950 enter Walk::CheckTarget(#601 'r1', floor (500.00, 0.00, -782.00), 0) [load 1]",
+                "0.950 return Walk::CheckTarget = true",
+                "0.950 enter Walk::PushActions(#601 'r1', floor (500.00, 0.00, -782.00), 0) [load 1]",
+                "0.950 push #601 'r1' action 1 move to (500.00, 0.00, -782.00) flag true newlist queue [1]",
+                "0.950 return Walk::PushActions",
+                "0.950 issue Walk [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #602 'r2' at floor (500.00, 100.00, -782.00)",
+                "0.950 enter Walk::CheckTarget(#602 'r2', floor (500.00, 100.00, -782.00), 0) [load 1]",
+                "0.950 return Walk::CheckTarget = true",
+                "0.950 enter Walk::PushActions(#602 'r2', floor (500.00, 100.00, -782.00), 0) [load 1]",
+                "0.950 push #602 'r2' action 2 move to (500.00, 100.00, -782.00) flag true newlist queue [2]",
+                "0.950 return Walk::PushActions",
+                "0.950 issue Walk [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #603 'r3' at floor (500.00, 200.00, -782.00)",
+                "0.950 enter Walk::CheckTarget(#603 'r3', floor (500.00, 200.00, -782.00), 0) [load 1]",
+                "0.950 return Walk::CheckTarget = true",
+                "0.950 enter Walk::PushActions(#603 'r3', floor (500.00, 200.00, -782.00), 0) [load 1]",
+                "0.950 push #603 'r3' action 3 move to (500.00, 200.00, -782.00) flag true newlist queue [3]",
+                "0.950 return Walk::PushActions",
+                "0.950 issue Walk [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #604 'r4' at floor (500.00, 300.00, -782.00)",
+                "0.950 enter Walk::CheckTarget(#604 'r4', floor (500.00, 300.00, -782.00), 0) [load 1]",
+                "0.950 return Walk::CheckTarget = true",
+                "0.950 enter Walk::PushActions(#604 'r4', floor (500.00, 300.00, -782.00), 0) [load 1]",
+                "0.950 push #604 'r4' action 4 move to (500.00, 300.00, -782.00) flag true newlist queue [4]",
+                "0.950 return Walk::PushActions",
+                "0.950 issue Walk [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #605 'r5' at floor (500.00, 400.00, -782.00)",
+                "0.950 enter Walk::CheckTarget(#605 'r5', floor (500.00, 400.00, -782.00), 0) [load 1]",
+                "0.950 return Walk::CheckTarget = true",
+                "0.950 enter Walk::PushActions(#605 'r5', floor (500.00, 400.00, -782.00), 0) [load 1]",
+                "0.950 push #605 'r5' action 5 move to (500.00, 400.00, -782.00) flag true newlist queue [5]",
+                "0.950 return Walk::PushActions",
                 "1.000 start #601 'r1' action 1 move from (0.00, 0.00, -782.00) to (500.00, 0.00, -782.00)",
+                "1.000 start #602 'r2' action 2 move from (0.00, 100.00, -782.00) to (500.00, 100.00, -782.00)",
+                "1.000 start #603 'r3' action 3 move from (0.00, 200.00, -782.00) to (500.00, 200.00, -782.00)",
+                "1.000 start #604 'r4' action 4 move from (0.00, 300.00, -782.00) to (500.00, 300.00, -782.00)",
+                "1.000 start #605 'r5' action 5 move from (0.00, 400.00, -782.00) to (500.00, 400.00, -782.00)",
                 "1.000 issue Newlist [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #601 'r1' at floor (0.00, 0.00, -782.00), which it does not hold",
                 "1.000 enter Newlist::PushActions(#601 'r1', floor (0.00, 0.00, -782.00), 0) [load 1]",
-                "1.000 push #601 'r1' action 2 wait 5.000 s newlist queue [2]",
+                "1.000 push #601 'r1' action 6 wait 5.000 s newlist queue [6]",
                 "1.000 remove #601 'r1' action 1 move: aborted at (0.00, 0.00, -782.00)",
                 "1.000 return Newlist::PushActions",
-                "1.000 start #601 'r1' action 2 wait 5.000 s",
-                "1.000 issue Walk [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #602 'r2' at floor (500.00, 100.00, -782.00)",
-                "1.000 enter Walk::CheckTarget(#602 'r2', floor (500.00, 100.00, -782.00), 0) [load 1]",
-                "1.000 return Walk::CheckTarget = true",
-                "1.000 enter Walk::PushActions(#602 'r2', floor (500.00, 100.00, -782.00), 0) [load 1]",
-                "1.000 push #602 'r2' action 3 move to (500.00, 100.00, -782.00) flag true newlist queue [3]",
-                "1.000 return Walk::PushActions",
-                "1.000 start #602 'r2' action 3 move from (0.00, 100.00, -782.00) to (500.00, 100.00, -782.00)",
                 "1.000 issue Append [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #602 'r2' at floor (0.00, 0.00, -782.00), which it does not hold",
                 "1.000 enter Append::PushActions(#602 'r2', floor (0.00, 0.00, -782.00), 0) [load 1]",
-                "1.000 push #602 'r2' action 4 wait 5.000 s append queue [*3 4]",
+                "1.000 push #602 'r2' action 7 wait 5.000 s append queue [*2 7]",
                 "1.000 return Append::PushActions",
-                "1.000 issue Walk [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #603 'r3' at floor (500.00, 200.00, -782.00)",
-                "1.000 enter Walk::CheckTarget(#603 'r3', floor (500.00, 200.00, -782.00), 0) [load 1]",
-                "1.000 return Walk::CheckTarget = true",
-                "1.000 enter Walk::PushActions(#603 'r3', floor (500.00, 200.00, -782.00), 0) [load 1]",
-                "1.000 push #603 'r3' action 5 move to (500.00, 200.00, -782.00) flag true newlist queue [5]",
-                "1.000 return Walk::PushActions",
-                "1.000 start #603 'r3' action 5 move from (0.00, 200.00, -782.00) to (500.00, 200.00, -782.00)",
                 "1.000 issue Insert [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #603 'r3' at floor (0.00, 0.00, -782.00), which it does not hold",
                 "1.000 enter Insert::PushActions(#603 'r3', floor (0.00, 0.00, -782.00), 0) [load 1]",
-                "1.000 push #603 'r3' action 6 wait 5.000 s insert queue [6 5]",
-                "1.000 suspend #603 'r3' action 5 at (0.00, 200.00, -782.00)",
+                "1.000 push #603 'r3' action 8 wait 5.000 s insert queue [8 3]",
+                "1.000 suspend #603 'r3' action 3 at (0.00, 200.00, -782.00)",
                 "1.000 return Insert::PushActions",
-                "1.000 start #603 'r3' action 6 wait 5.000 s",
-                "1.000 issue Walk [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #604 'r4' at floor (500.00, 300.00, -782.00)",
-                "1.000 enter Walk::CheckTarget(#604 'r4', floor (500.00, 300.00, -782.00), 0) [load 1]",
-                "1.000 return Walk::CheckTarget = true",
-                "1.000 enter Walk::PushActions(#604 'r4', floor (500.00, 300.00, -782.00), 0) [load 1]",
-                "1.000 push #604 'r4' action 7 move to (500.00, 300.00, -782.00) flag true newlist queue [7]",
-                "1.000 return Walk::PushActions",
-                "1.000 start #604 'r4' action 7 move from (0.00, 300.00, -782.00) to (500.00, 300.00, -782.00)",
                 "1.000 issue AfterFirst [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #604 'r4' at floor (0.00, 0.00, -782.00), which it does not hold",
                 "1.000 enter AfterFirst::PushActions(#604 'r4', floor (0.00, 0.00, -782.00), 0) [load 1]",
-                "1.000 push #604 'r4' action 8 wait 5.000 s insertafterfirst queue [*7 8]",
+                "1.000 push #604 'r4' action 9 wait 5.000 s insertafterfirst queue [*4 9]",
                 "1.000 return AfterFirst::PushActions",
-                "1.000 issue Walk [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #605 'r5' at floor (500.00, 400.00, -782.00)",
-                "1.000 enter Walk::CheckTarget(#605 'r5', floor (500.00, 400.00, -782.00), 0) [load 1]",
-                "1.000 return Walk::CheckTarget = true",
-                "1.000 enter Walk::PushActions(#605 'r5', floor (500.00, 400.00, -782.00), 0) [load 1]",
-                "1.000 push #605 'r5' action 9 move to (500.00, 400.00, -782.00) flag true newlist queue [9]",
-                "1.000 return Walk::PushActions",
-                "1.000 start #605 'r5' action 9 move from (0.00, 400.00, -782.00) to (500.00, 400.00, -782.00)",
                 "1.000 issue ReplaceFirst [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #605 'r5' at floor (0.00, 0.00, -782.00), which it does not hold",
                 "1.000 enter ReplaceFirst::PushActions(#605 'r5', floor (0.00, 0.00, -782.00), 0) [load 1]",
                 "1.000 push #605 'r5' action 10 wait 5.000 s replacefirst queue [10]",
-                "1.000 finish #605 'r5' action 9 move at (0.00, 400.00, -782.00): replaced",
+                "1.000 finish #605 'r5' action 5 move at (0.00, 400.00, -782.00): replaced",
                 "1.000 return ReplaceFirst::PushActions",
-                "6.000 finish #601 'r1' action 2 wait",
-                "6.000 finish #602 'r2' action 3 move at (500.00, 100.00, -782.00)",
-                "6.000 finish #603 'r3' action 6 wait",
-                "6.000 finish #604 'r4' action 7 move at (500.00, 300.00, -782.00)",
-                "6.000 finish #605 'r5' action 10 wait",
-                "6.000 start #602 'r2' action 4 wait 5.000 s",
-                "6.000 start #603 'r3' action 5 move from (0.00, 200.00, -782.00) to (500.00, 200.00, -782.00)",
-                "6.000 start #604 'r4' action 8 wait 5.000 s",
-                "11.000 finish #602 'r2' action 4 wait",
-                "11.000 finish #603 'r3' action 5 move at (500.00, 200.00, -782.00)",
-                "11.000 finish #604 'r4' action 8 wait",
+                "1.050 start #601 'r1' action 6 wait 5.000 s",
+                "1.050 start #603 'r3' action 8 wait 5.000 s",
+                "6.000 finish #602 'r2' action 2 move at (500.00, 100.00, -782.00)",
+                "6.000 finish #604 'r4' action 4 move at (500.00, 300.00, -782.00)",
+                "6.050 finish #601 'r1' action 6 wait",
+                "6.050 finish #603 'r3' action 8 wait",
+                "6.050 finish #605 'r5' action 10 wait",
+                "6.050 start #602 'r2' action 7 wait 5.000 s",
+                "6.050 start #604 'r4' action 9 wait 5.000 s",
+                "6.100 start #603 'r3' action 3 move from (0.00, 200.00, -782.00) to (500.00, 200.00, -782.00)",
+                "11.050 finish #602 'r2' action 7 wait",
+                "11.050 finish #604 'r4' action 9 wait",
+                "11.100 finish #603 'r3' action 3 move at (500.00, 200.00, -782.00)",
             });
 }
 
@@ -2440,16 +2405,16 @@ TEST_CASE("The tick boundary after an object with a route job running is deleted
     session.load_commands();
     session.issue("Walk", "h", 300, 600, 1000);
     session.issue("Walk", "i", 300, 700, 1000);
-    session.issue("Take", "j", "h", 1000);
-    session.run_until(1000);
-    gate.until_holding();
+    session.issue("Take", "j", "h", 1050);
     session.run_until(1050);
+    gate.until_holding();
+    session.run_until(1100);
     CHECK(gate.still_holding());
     CHECK(position(session, "i") == game::Vec3{5, 700, -782});
     gate.release();
     const std::vector<std::string>& trace = session.world().trace;
-    CHECK(std::ranges::count(trace, std::string("1.000 discard route for #507 'h' action 1: the object was deleted")) == 1);
-    CHECK(std::ranges::count(trace, std::string("1.050 discard route for #508 'i' action 2: the topology changed since it was asked for; asking again")) == 1);
+    CHECK(std::ranges::count(trace, std::string("1.050 discard route for #507 'h' action 1: the object was deleted")) == 1);
+    CHECK(std::ranges::count(trace, std::string("1.100 discard route for #508 'i' action 2: the topology changed since it was asked for; asking again")) == 1);
 }
 
 namespace {
@@ -7832,7 +7797,7 @@ object Plan : CommandScript
 };
 object Finish : CommandScript { Finish() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Mission::SetObjectiveAccomplished("GUARD", true); gAll = Mission::AllObjectivesAccomplished(); Mission::EndCutScene(); gRunning = Mission::IsCutSceneRunning(); } };
 object PlanTwice : CommandScript { PlanTwice() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Mission::AddObjective("SAVE", "OBJ_SAVE", "OBJ_SAVED"); } };
-object PlanBadly : CommandScript { PlanBadly() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Mission::StartCutScene(); Weather::SetRainIntensity(1.f); Mission::AddObjective("LATE"); Mission::AddObjective("SAVE"); } };
+object PlanBadly : CommandScript { PlanBadly() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Mission::StartCutScene(); Weather::SetRainIntensity(1.f); Mission::AddObjective("LATE"); Caller->PushActionFly(ACTION_APPEND); } };
 object Count : CommandScript
 {
 	Count() { SetValidTargets(ACTOR_FLOOR); }
@@ -7988,13 +7953,15 @@ std::string bits_of(float value) {
 }
 
 // The parameters of a move are the bits of its target's coordinates (inventory section 8, probe
-// 12); the mission hears at the delivery after each start, end or removal (session.cpp).
-TEST_CASE("The mission hears of actions starting, ending and removed once started at the next tick, by the engine's names, with their parameters") {
+// 12); the mission hears of a removal inside the call that removes, and of a start or end at the
+// delivery after it (session.cpp).
+TEST_CASE("The mission hears of actions starting, ending and, once started, removed, by the engine's names, with their parameters") {
     const Root root("openem4-game-action-callbacks");
     prepare_salvage(root);
     game::Session session({root.path}, salvage_yard(), "yard");
     session.load_commands();
     session.load_mission("mod:Scripts/Game/Mission/salvage.script");
+    session.world().enter_reach = 100;
     const game::World& world = session.world();
     session.issue("Stroll", "puller", 0, 0, 1000);
     session.run_until(1050);
@@ -8009,13 +7976,11 @@ TEST_CASE("The mission hears of actions starting, ending and removed once starte
     session.issue("Grip", "puller", "plank", 2500);
     session.run_until(2600);
     // The wait replaced the running move and the pull the running wait, each removed: OnAbortAction
-    // answers ACTION_SKIP, which is traced as an error and changes nothing.
-    CHECK(with_word(world.trace, "Salvage::OnAbortAction") == std::vector<std::string>{"2.050 enter Salvage::OnAbortAction('EActionFindPath', #803 'puller' action 1) [load 4]",
-                                                                                     "2.050 return Salvage::OnAbortAction = 1",
-                                                                                     "2.550 enter Salvage::OnAbortAction('EActionWait', #803 'puller' action 2) [load 4]",
-                                                                                     "2.550 return Salvage::OnAbortAction = 1"});
-    CHECK(with_word(world.trace, "error OnAbortAction") == std::vector<std::string>{"2.050 error OnAbortAction for #803 'puller' action 1 returned no ACTION_CONTINUE; the action goes on",
-                                                                                   "2.550 error OnAbortAction for #803 'puller' action 2 returned no ACTION_CONTINUE; the action goes on"});
+    // answers ACTION_SKIP, which changes nothing.
+    CHECK(with_word(world.trace, "Salvage::OnAbortAction") == std::vector<std::string>{"2.000 enter Salvage::OnAbortAction('EActionFindPath', #803 'puller' action 1) [load 4]",
+                                                                                     "2.000 return Salvage::OnAbortAction = 1",
+                                                                                     "2.500 enter Salvage::OnAbortAction('EActionWait', #803 'puller' action 2) [load 4]",
+                                                                                     "2.500 return Salvage::OnAbortAction = 1"});
     CHECK(with_word(world.trace, "'EActionWait'").size() == 2);
     // The pull is refused from 150 units away and still heard of, as ended, naming the plank.
     CHECK(with_word(world.trace, "pull #801 'plank' by #803 'puller' refused").size() == 1);
@@ -8023,10 +7988,9 @@ TEST_CASE("The mission hears of actions starting, ending and removed once starte
     capture = session.capture();
     CHECK(mission_global(capture, "gFirst") == "gFirst = int 801");
     CHECK(mission_global(capture, "gHeard") == "gHeard = int 6");
-    CHECK(session.failed());
+    CHECK_FALSE(session.failed());
 }
 
-// The rules of pulling are chosen without evidence (probe 40); the tests pin what world.hpp states.
 TEST_CASE("A person pulls a plank off the person it lies on, who loses OF_BLOCKED, drags it along and lets go of it") {
     const Root root("openem4-game-pull");
     prepare_salvage(root);
@@ -8054,17 +8018,22 @@ TEST_CASE("A person pulls a plank off the person it lies on, who loses OF_BLOCKE
     CHECK(capture.find(" pulls 1 ") != std::string::npos);
     // A second pull of anything is refused while it pulls.
     issue_now(session, "Grip", "puller", "plank");
+    session.run_until(5050);
     CHECK(with_word(world.trace, "refused: #801 'plank' is pulled by #803 'puller'").size() == 1);
     session.issue("Stroll", "puller", 0, 0, 6000);
     session.run_until(12000);
     CHECK(position(session, "puller") == game::Vec3{-150, 300, -782});
-    CHECK(position(session, "plank") == position(session, "puller"));
+    // It trails 105 units behind.
+    const game::Vec3 left = position(session, "plank");
+    CHECK(std::abs(std::hypot(left[0] + 150, left[1] - 300) - 105) < 0.01f);
     issue_now(session, "LetGo", "puller", 0, 0);
-    CHECK(world.trace.back().ends_with(" let go of #801 'plank' by #803 'puller': action 5"));
+    session.run_until(12050);
+    CHECK(with_word(world.trace, "let go of #801 'plank' by #803 'puller'").size() == 1);
     session.issue("Stroll", "medic", 0, 0, 13000);
     session.run_until(20000);
-    CHECK(position(session, "plank") == game::Vec3{-150, 300, -782});
+    CHECK(position(session, "plank") == left);
     issue_now(session, "LetGo", "puller", 0, 0);
+    session.run_until(20050);
     CHECK(world.trace.back().ends_with(" stop pulling #803 'puller': it pulls nothing"));
 }
 
@@ -8084,16 +8053,16 @@ TEST_CASE("Update and GetMissionState run at the end of every tick, and MISSION_
         CHECK(with_word(world.trace, "Salvage::GetMissionState").size() == 2);
         session.issue("Fail", "puller", 0, 0, 2000);
         session.run_until(5000);
-        CHECK(world.now_ms == 2000);
+        CHECK(world.now_ms == 2050);
         CHECK(session.outcome() == game::Outcome::failed);
         CHECK(lines_from(world, world.trace.size() - 7) == std::vector<std::string>{
-                  "2.000 enter Salvage::GetMissionState() [load 4]",
-                  "2.000 return Salvage::GetMissionState = 2",
-                  "2.000 mission failed at 2.000 s; no tick runs after it",
-                  "2.000 enter Salvage::GetFailReason() [load 4]",
-                  "2.000 return Salvage::GetFailReason = 'TOO_LATE'",
-                  "2.000 enter Salvage::GetFailComment() [load 4]",
-                  "2.000 return Salvage::GetFailComment = 'RESCUE_FAIL'",
+                  "2.050 enter Salvage::GetMissionState() [load 4]",
+                  "2.050 return Salvage::GetMissionState = 2",
+                  "2.050 mission failed at 2.050 s; no tick runs after it",
+                  "2.050 enter Salvage::GetFailReason() [load 4]",
+                  "2.050 return Salvage::GetFailReason = 'TOO_LATE'",
+                  "2.050 enter Salvage::GetFailComment() [load 4]",
+                  "2.050 return Salvage::GetFailComment = 'RESCUE_FAIL'",
               });
         CHECK(session.capture().find("mission load 4 'Salvage' failed\n") != std::string::npos);
         CHECK_FALSE(session.score().has_value());
@@ -8106,18 +8075,16 @@ TEST_CASE("Update and GetMissionState run at the end of every tick, and MISSION_
         session.load_mission("mod:Scripts/Game/Mission/salvage.script");
         session.issue("Succeed", "puller", 0, 0, 1000);
         session.run_until(3000);
-        CHECK(session.world().now_ms == 1000);
+        CHECK(session.world().now_ms == 1050);
         CHECK(session.outcome() == game::Outcome::succeeded);
         // The yard's table is all zeros, as on freeplay maps: every mean is over no factor.
         CHECK(lines_from(session.world(), session.world().trace.size() - 5) ==
               std::vector<std::string>{
-                  "1.000 mission succeeded at 1.000 s; no tick runs after it",
-                  "1.000 score: injuries 0.000 in 0..0 factor 0 rates 1.000, deaths 0.000 in 0..0 factor 0 rates 1.000, burnt houses 0.000 in 0..0 factor 0 rates 1.000, "
-                  "burnt vehicles 0.000 in 0..0 factor 0 rates 1.000, burnt objects 0.000 in 0..0 factor 0 rates 1.000, minutes 0.017 in 0..0 factor 0 rates 0.000, "
-                  "budget 0.000 in 0..0 factor 0 rates 1.000",
-                  "1.000 score 100: efficiency 1.000, time 0.000, budget 1.000, things 1.000, persons 1.000",
-                  "1.000 enter Salvage::GetSuccessComment(efficiency 1.000) [load 4]",
-                  "1.000 return Salvage::GetSuccessComment = 'RESCUE_DONE'",
+                  "1.050 mission succeeded at 1.050 s; no tick runs after it",
+                  "1.050 score: injuries 0.000 in 0..0 factor 0 rates 1.000, deaths 0.000 in 0..0 factor 0 rates 1.000, burnt houses 0.000 in 0..0 factor 0 rates 1.000, burnt vehicles 0.000 in 0..0 factor 0 rates 1.000, burnt objects 0.000 in 0..0 factor 0 rates 1.000, minutes 0.018 in 0..0 factor 0 rates 0.000, budget 0.000 in 0..0 factor 0 rates 1.000",
+                  "1.050 score 100: efficiency 1.000, time 0.000, budget 1.000, things 1.000, persons 1.000",
+                  "1.050 enter Salvage::GetSuccessComment(efficiency 1.000) [load 4]",
+                  "1.050 return Salvage::GetSuccessComment = 'RESCUE_DONE'",
               });
         CHECK(session.score() == 100);
         CHECK(session.capture().find("mission load 4 'Salvage' succeeded score 100\n") != std::string::npos);
@@ -8168,7 +8135,7 @@ object Graded : MissionScript
     session.load_mission("mod:Scripts/Game/Mission/graded.script");
     session.issue("Wound", "puller", "runner", 1000);
     session.issue("Slay", "puller", "medic", 1000);
-    session.issue("Succeed", "puller", 0, 0, 60000);
+    session.issue("Succeed", "puller", 0, 0, 59950);
     session.run_until(70000);
     REQUIRE(session.outcome() == game::Outcome::succeeded);
     // Weighted, the rows give 0.6 of their factors; the mission's rating halves it.
@@ -8214,8 +8181,8 @@ TEST_CASE("A campaign mission that succeeds leads to the next by order, its scor
         REQUIRE(second.has_value());
         CHECK((second->index == 4 && second->map == "second" && second->script == "mod:Scripts/Game/Mission/salvage.script"));
         CHECK(lines_from(world, world.trace.size() - 2) == std::vector<std::string>{
-                  "1.000 campaign: mission 4 follows mission 3, which scored 100",
-                  "1.000 campaign: the part of the campaign before mission 4 (Specs/campaign_params.xml) is not played",
+                  "1.050 campaign: mission 4 follows mission 3, which scored 100",
+                  "1.050 campaign: the part of the campaign before mission 4 (Specs/campaign_params.xml) is not played",
               });
         // Nothing but the scores carries over: the next mission has its own budget.
         session.load_world({root.path}, salvage_yard(), second->map);
@@ -8231,26 +8198,26 @@ TEST_CASE("A campaign mission that succeeds leads to the next by order, its scor
         const std::optional<content::CampaignMission> last = session.next_mission();
         REQUIRE(last.has_value());
         CHECK(last->index == 9);
-        CHECK(world.trace.back() == "1.000 campaign: mission 9 follows mission 4, which scored 100");
+        CHECK(world.trace.back() == "1.050 campaign: mission 9 follows mission 4, which scored 100");
         session.load_world({root.path}, salvage_yard(), last->map);
         session.load_commands();
         session.load_mission(last->script);
         session.issue("Succeed", "puller", 0, 0, 1000);
         session.run_until(2000);
         CHECK_FALSE(session.next_mission().has_value());
-        CHECK(world.trace.back() == "1.000 campaign: mission 9 is the campaign's last (final)");
+        CHECK(world.trace.back() == "1.050 campaign: mission 9 is the campaign's last (final)");
         CHECK(session.progress() == std::map<std::uint32_t, std::int32_t>{{3, 100}, {4, 100}, {9, 100}});
     }
     SECTION("a failure leads to none") {
         session.issue("Fail", "puller", 0, 0, 1000);
         session.run_until(2000);
         CHECK_FALSE(session.next_mission().has_value());
-        CHECK(world.trace.back() == "1.000 campaign: mission 3 failed; its summary offers to repeat it or to leave for the main menu");
+        CHECK(world.trace.back() == "1.050 campaign: mission 3 failed; its summary offers to repeat it or to leave for the main menu");
         CHECK(session.progress().empty());
     }
 }
 
-TEST_CASE("Objectives, the cutscene, the rain and the default logic are the level's, read back and undone with a failed callback, and a timer is found by its exact name") {
+TEST_CASE("Objectives, the cutscene, the rain and the default logic are the level's and read back, a failed callback keeps what it did to them, and a timer is found by its exact name") {
     const Root root("openem4-game-level");
     prepare_salvage(root);
     game::Session session({root.path}, salvage_yard(), "yard");
@@ -8267,24 +8234,25 @@ TEST_CASE("Objectives, the cutscene, the rain and the default logic are the leve
     for (const char* kept : {"gHas = true", "gDone = false", "gAll = true", "gRunning = true", "gStarted = true", "gOther = false", "gPositive = true", "gNegative = false"}) {
         CHECK(orders_global(capture, std::string_view(kept).substr(0, std::string_view(kept).find(' '))) == kept);
     }
-    CHECK(orders_global(capture, "gRain") == "gRain = float 00000000");
+    // The rain a map starts with reads 0.199, as on the original.
+    CHECK(orders_global(capture, "gRain") == "gRain = float 3e4bc6a8");
     CHECK(capture.find("objective 'SAVE' 'OBJ_SAVE' 'OBJ_SAVED' accomplished\nobjective 'GUARD' '' '' open\ncutscene running\nrain 3f000000 hidden\nmission updates on pause\n") !=
           std::string::npos);
-    const std::size_t errors = world.trace.size();
+    const std::size_t again = world.trace.size();
     issue_now(session, "PlanTwice", "puller", 0, 0);
-    CHECK(with_word(lines_from(world, errors), "the objective 'SAVE' was added already").size() == 1);
-    issue_now(session, "PlanBadly", "puller", 0, 0);
-    CHECK(with_word(lines_from(world, errors), "the objective 'SAVE' was added already").size() == 2);
-    CHECK(with_word(lines_from(world, errors), "rollback 3 changes").size() == 1);
-    CHECK(game::compare_captures(capture, session.capture()) == "");
+    CHECK(with_word(lines_from(world, again, false), "objective 'SAVE' was added already").size() == 1);
+    CHECK_FALSE(session.failed());
     issue_now(session, "Finish", "puller", 0, 0);
     capture = session.capture();
     CHECK(orders_global(capture, "gAll") == "gAll = true");
     CHECK(orders_global(capture, "gRunning") == "gRunning = false");
+    issue_now(session, "PlanBadly", "puller", 0, 0);
+    CHECK(session.failed());
+    CHECK(session.capture().find("objective 'LATE' '' '' open\ncutscene running\nrain 3f800000 ") != std::string::npos);
 }
 
 // What the original counts is not established (probe 39); the tests pin what session.cpp states.
-TEST_CASE("Counters count persons by role now, those injured and dead, and the injuries and deaths since the map loaded, which a failed callback undoes") {
+TEST_CASE("Counters count persons by role now, those injured and dead, and the injuries and deaths since the map loaded, those of a failed callback too") {
     const Root root("openem4-game-person-counters");
     prepare_salvage(root);
     game::Session session({root.path}, salvage_yard(), "yard");
@@ -8302,10 +8270,9 @@ TEST_CASE("Counters count persons by role now, those injured and dead, and the i
     issue_now(session, "Wound", "puller", "leaver");
     CHECK(counts() == "gCounts = [int 6, int 3, int 2, int 1, int 2, int 1, int 1, int 2, int 1, int 0, int 1, int 1]");
     issue_now(session, "SlayBadly", "puller", "leaver");
-    CHECK(with_word(session.world().trace, "rollback").size() == 1);
-    session.issue("Count", "puller", 0, 0);
-    session.run_until(session.world().now_ms);
-    CHECK(orders_global(session.capture(), "gCounts") == "gCounts = [int 6, int 3, int 2, int 1, int 2, int 1, int 1, int 2, int 1, int 0, int 1, int 1]");
+    CHECK(session.failed());
+    issue_now(session, "Count", "puller", 0, 0);
+    CHECK(orders_global(session.capture(), "gCounts") == "gCounts = [int 6, int 3, int 2, int 1, int 1, int 1, int 2, int 2, int 2, int 0, int 1, int 1]");
 }
 
 // The rules of fleeing are chosen without evidence (probe 41).
