@@ -230,6 +230,5 @@ void gangster_step(World& world, const std::function<bool(Entity)>& psychologist
         });
         if (near) resort(world, entity);
     }
-    if (pushed) settle(world);
 }
 }

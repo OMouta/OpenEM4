@@ -565,6 +565,7 @@ StreetRoute route_streets(const Navigation& navigation, const Network& network, 
     }
     via.push_back(point_on(lanes.back(), fraction(lanes.back(), exit, exit_t)));
     via.push_back(to);
+    result.onto = length_of(from, via.front());
     Vec3 last = from;
     for (const Vec3& point : via) {
         if (point == last) continue;

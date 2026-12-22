@@ -2512,7 +2512,7 @@ Passage pass(jobs::Scheduler& serial, const game::Trigger& trigger, game::Vec3 s
     world.triggers = {trigger};
     const game::Entity unit = game::spawn(world, {.kind = game::Kind::person, .map_id = 1, .name = "unit"}, start, {});
     game::push(world, unit, game::Insert::newlist, game::Action{.type = game::Action::Type::move, .target = target});
-    game::settle(world);
+    game::advance(world);
     const double length = game::straight_route({start, target}).length;
     Passage passage;
     for (std::int64_t tick = 1; passage.arrival < 0; ++tick) {

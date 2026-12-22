@@ -15,7 +15,7 @@ struct EnumLast<Kind> {
 };
 template <>
 struct EnumLast<DoorKind> {
-    static constexpr DoorKind value = DoorKind::connector;
+    static constexpr DoorKind value = DoorKind::surface;
 };
 template <>
 struct EnumLast<Tool> {
@@ -108,8 +108,8 @@ void io(Archive& a, Door& door) {
 }
 
 void io(Archive& a, Route& route) {
-    auto& [from, to, offset, length, via, failure, took, by_street, terrains] = route;
-    fields(a, from, to, offset, length, via, failure, took, by_street, terrains);
+    auto& [from, to, offset, length, via, failure, took, by_street, backing, terrains, onto] = route;
+    fields(a, from, to, offset, length, via, failure, took, by_street, backing, terrains, onto);
 }
 
 // The route a job found, which the session waited for before saving (world_refusal). The job is
@@ -122,9 +122,9 @@ void io(Archive& a, RouteRequest& request) {
 }
 
 void io(Archive& a, Action& action) {
-    auto& [id, type, target, flag, remaining_ms, command, object, object_label, child, door, tool, energy, to_point, straight, home, quiet, started, started_ms, from,
+    auto& [id, type, target, flag, remaining_ms, command, object, object_label, child, door, tool, energy, to_point, straight, home, speed, pace, applied, quiet, started, started_ms, from,
            requested, route, next, path, path_speed, path_next, path_reverse] = action;
-    fields(a, id, type, target, flag, remaining_ms, command, object, object_label, child, door, tool, energy, to_point, straight, home, quiet, started, started_ms, from,
+    fields(a, id, type, target, flag, remaining_ms, command, object, object_label, child, door, tool, energy, to_point, straight, home, speed, pace, applied, quiet, started, started_ms, from,
            requested, route, next, path, path_speed, path_next, path_reverse);
 }
 
@@ -156,9 +156,9 @@ void io(Archive& a, Waiting& waiting) {
 
 void io(Archive& a, Cabin& cabin) {
     auto& [passenger_seats, transport_seats, set, gate, type, doors, passengers, transports, connectors, hoses, energy, max_energy, destroyed, smoking, smoke_level_s,
-           squad, role] = cabin;
+           squad, role, top_speed] = cabin;
     fields(a, passenger_seats, transport_seats, set, gate, type, doors, passengers, transports, connectors, hoses, energy, max_energy, destroyed, smoking, smoke_level_s,
-           squad, role);
+           squad, role, top_speed);
 }
 
 void io(Archive& a, Inside& inside) {
@@ -177,8 +177,8 @@ void io(Archive& a, BodySettings& settings) {
 }
 
 void io(Archive& a, Traits& traits) {
-    auto& [role, tool, injured, dead, classified, injury, arrested, life, health, drain, gain, resistance, resistance_set, house, ignore_energy] = traits;
-    fields(a, role, tool, injured, dead, classified, injury, arrested, life, health, drain, gain, resistance, resistance_set, house, ignore_energy);
+    auto& [role, tool, runs, injured, dead, classified, injury, arrested, life, health, drain, gain, resistance, resistance_set, house, ignore_energy] = traits;
+    fields(a, role, tool, runs, injured, dead, classified, injury, arrested, life, health, drain, gain, resistance, resistance_set, house, ignore_energy);
 }
 
 void io(Archive& a, Armed& armed) {
@@ -518,9 +518,9 @@ std::uint64_t slots_of(const Registry& registry) { return registry.storage<Entit
 void io_world(Archive& a, World& world) {
     [[maybe_unused]] auto& [registry, generation, spawned, names, next_spawn, next_id, triggers, contacts, hits, selection, objects_selectable, money, gates, start_view,
                             camera_locations, placed_facings, leaving, campaign_travel_ms, now_ms, step_ms, person_speed, vehicle_speed, path_speed_unit, navigation,
-                            terrains, collision, contact_gap, stand_ms, door_clearance, enter_reach, max_life, arrest_ms, trigger_shapes, materials, material_names,
+                            terrains, collision, contact_gap, stand_ms, door_clearance, enter_reach, max_life, trigger_shapes, materials, material_names,
                             loose_fires, fire_idle, next_hose, extinguisher_reach, hose_reach, cannon_reach, injury_drain, routes, ticks, fires, timers, next_action,
-                            next_timer, level, tell_actions, action_events, path_events, journal, trace, jobs, topology, router, execute] = world;
+                            next_timer, level, tell_actions, action_events, no_terrains, path_events, journal, trace, jobs, topology, router, execute] = world;
     const std::size_t entities_before = a.entities.size();
     if (!a.reading()) {
         EntitiesOut out{a};
@@ -560,7 +560,7 @@ void io_world(Archive& a, World& world) {
         spawned.push_back(entity);
     }
     fields(a, generation, next_spawn, next_id, triggers, contacts, hits, selection, objects_selectable, money, leaving, campaign_travel_ms, now_ms, step_ms, person_speed,
-           vehicle_speed, path_speed_unit, terrains, contact_gap, stand_ms, door_clearance, enter_reach, max_life, arrest_ms, trigger_shapes, loose_fires, fire_idle,
+           vehicle_speed, path_speed_unit, terrains, contact_gap, stand_ms, door_clearance, enter_reach, max_life, trigger_shapes, loose_fires, fire_idle,
            next_hose, extinguisher_reach, hose_reach, cannon_reach, injury_drain, timers, next_action, next_timer, level, tell_actions, action_events, path_events,
            topology);
     if (!a.reading()) return;

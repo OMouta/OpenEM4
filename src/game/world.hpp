@@ -43,6 +43,8 @@ struct RouteQuery {
     const Network* network = nullptr;
     const WalkMesh* walk = nullptr;
     content::MoverClass mover = content::MoverClass::anything;
+    // The target lies behind a vehicle, near enough for it to back up to it (back_up).
+    bool behind = false;
 };
 
 // The path a move follows: the straight line, with the offset and length a move needs, or the
@@ -55,14 +57,22 @@ struct Route {
     std::string failure;    // Why no route was found. The move then ends where the mover stands.
     std::chrono::nanoseconds took{};  // How long the job took, for measuring only.
     bool by_street = false;  // Over the streets, rather than over the ground alone.
+    bool backing = false;    // Straight back, the vehicle facing away from its way, at half speed.
     // The terrain each area was set to when the route was found; none for the straight line.
     std::shared_ptr<const std::vector<std::int32_t>> terrains;
+    double onto = 0;  // From the start to the street it joins, straight.
 };
 
 Route straight_route(const RouteQuery& query);
 // Over the network the query names, with the legs to and from it over the mesh it names; over the
-// mesh alone without a network or on a network with no streets; the straight line without either
-// (chosen without evidence, probe 18).
+// mesh alone without a network or on a network with no streets, or where the way by the streets
+// is longer than street_detour ways over the mesh (chosen), and where the target lies within
+// street_reach of the start or the street to join beyond it; the straight line without either. In
+// the third probe run cars near mission 01's streets drove 2,027 to 2,500 units over the ground,
+// straight or round the houses, and 2,803 and 4,521 along the lane, and one that stood 7,000 units
+// from any street stayed off them for 18,000 units; the number between is chosen. Then round the
+// movers that stand in the way, or straight back.
+inline constexpr double street_detour = 1.5, street_reach = 2650;
 Route find_route(const RouteQuery& query);
 
 // A route asked of a job for a move that has started. It is applied at the next tick boundary,
@@ -88,12 +98,14 @@ using Registry = entt::basic_registry<Entity>;
 
 // Which of a vehicle's doors a person makes for: the scripts' TargetPoint values TARGET_ANY,
 // TARGET_PASSENGERDOOR, TARGET_REARDOOR and TARGET_EQUIPMENTDOOR (door_point says which door); or
-// beside a person or object, where TARGET_TREATMENT, TARGET_TOUCHPERSON, TARGET_FOLLOW and a
-// hydrant's TARGET_FREE_CONNECTOR and TARGET_FIREHOSE_HOOKUP put the mover; or where a person
-// stands to spray a burning object (TARGET_EXTINGUISH_PERSON, TARGET_EXTINGUISH and
-// TARGET_ENGINE_EXTINGUISH) and the flame it sprays at (TARGET_FLAME_EFFECT, TARGET_ENGINE).
-// TARGET_FREE_CONNECTOR on a vehicle puts the mover beside one of its hose connectors.
-enum class DoorKind : std::uint8_t { any, passenger, rear, equipment, beside, extinguish, flame, connector };
+// beside an object, where a hydrant's TARGET_FREE_CONNECTOR and TARGET_FIREHOSE_HOOKUP put the
+// mover; or where a person stands to spray a burning object (TARGET_EXTINGUISH_PERSON,
+// TARGET_EXTINGUISH and TARGET_ENGINE_EXTINGUISH) and the flame it sprays at (TARGET_FLAME_EFFECT,
+// TARGET_ENGINE). TARGET_FREE_CONNECTOR on a vehicle puts the mover beside one of its hose
+// connectors. The last four are how near a person or object a mover goes to treat it
+// (TARGET_TREATMENT), touch it (TARGET_TOUCHPERSON, TARGET_FOLLOW), lift it (TARGET_LOADUP) and
+// pull it (TARGET_OBJECTSURFACE).
+enum class DoorKind : std::uint8_t { any, passenger, rear, equipment, beside, extinguish, flame, connector, treat, touch, load_up, surface };
 
 // What a person holds: the eight items an object's flags say it holds, bits 16 to 23 in this
 // order, as the unit files' equipment lists match them (T08 item 3 (c)); and the pistol and rifle
@@ -120,13 +132,15 @@ struct Door {
 };
 
 struct Action {
-    // execute, delete_owner, enter, leave, turn, equip, unequip, lift and load end as they start:
-    // execute runs its command's PushActions and ends when that returns; delete_owner
-    // deletes the object; enter seats it in a vehicle, leave puts it out of one, turn turns it to
-    // face an object; equip takes a tool from a vehicle or object, unequip puts the tool away;
-    // lift picks up a person and load puts the person held into a vehicle. heal treats a person
-    // until its life is whole; arrest takes World::arrest_ms, then the officer leads the person;
-    // use runs the time its command gives, then the tool takes effect. extinguish and cool spray
+    // execute, delete_owner, turn, unequip and load end as they start: execute runs its command's
+    // PushActions and ends when that returns; delete_owner deletes the object; turn turns it to
+    // face an object; unequip puts the tool away and load puts the person held into a vehicle.
+    // enter seats its owner in a vehicle, leave puts it out of one, lift picks up a person, equip
+    // takes a tool from a vehicle or object and pull takes hold of an object: each takes the time
+    // lengths gives and does its work at the point of it given there, or ends at once if it
+    // is refused. heal treats a person until its owner is ordered away, or one its owner began by
+    // itself (flag) until the person has its full life; arrest takes lengths::arrest, then the officer leads
+    // the person; use runs the time its command gives, then the tool takes effect. extinguish and cool spray
     // the person's water on an object's fire objects at each tick's fire step (spray states when
     // they end).
     //
@@ -136,11 +150,11 @@ struct Action {
     // seats it as a transport; drop and unload put down the person carried.
     // check_connector ends as it starts too: when its vehicle has no free hose connector, the
     // owner's actions after it are removed.
-    // pull and stop_pull end as they start too: pull takes hold of an object, which the person
-    // then drags (pull states the rules), and stop_pull lets go of it.
+    // stop_pull lets go of the object a pull took hold of, and ends as it starts.
     // use_path follows a path from the point of it the object makes for, as a placed follower
-    // does (chosen without evidence, probe 50), and ends at its open end, which the mission then
-    // hears of (path_events); on a loop or ping-pong path it runs until it is removed. nop never
+    // does, up to its open end, which the mission then hears of (path_events); on a loop or
+    // ping-pong path it runs until it is removed. The mission is told that it starts and ends in
+    // the tick it starts, as on the original, where moves to the path's points follow it. nop never
     // ends: it holds its owner, and so its path, until another action replaces or removes it.
     // interrupt_anim plays an animation once and ends after its length (remaining_ms).
     // shoot fires at its object until it cannot (gangster.hpp states the rules); aim, end_aim and
@@ -175,6 +189,13 @@ struct Action {
     // A return to base: a move to the vehicle's exit point, found when it starts, after which the
     // vehicle leaves the map.
     bool home = false;
+    // The speed a move_to_point started with, in map units a tick. A started move's speed at its
+    // best, in map units a second, and how many ticks it has moved:
+    // a vehicle gathers speed over them (accelerate_ms), again from rest once it was held.
+    float speed = 0;
+    std::uint32_t pace = 0;
+    // An enter, leave, lift, equip or pull that has done its work and runs to its end.
+    bool applied = false;
     // Pushed with ACTION_REPLACEFIRST in place of a running action: its start is not traced, as
     // the original calls no OnPreAction for it.
     bool quiet = false;
@@ -271,6 +292,11 @@ struct Cabin {
     // The VT_ value a script gave it (Vehicle::SetVehicleRole), which GetVehicleType answers in
     // place of its prototype's TaskType. Nothing else reads it.
     std::optional<std::int32_t> role;
+    // Its speed at its best in map units a second, 0 for World::vehicle_speed. On the original one
+    // called reached its unit file's speed in km/h as metres a second and units a tick, the RTW
+    // 33.3 for 120; one a script created went by its weight, 1,482,000 over the masses of its
+    // prototype's geoms, and no faster than 750.
+    float top_speed = 0;
 };
 // A person inside a vehicle, as a passenger or a transport, or carried as its squad: not on the
 // map, standing where the vehicle stands, in no trigger, met by no mover, following no path.
@@ -317,9 +343,12 @@ struct Traits {
     // neither gives one.
     std::int32_t role = -1;
     Tool tool = Tool::none;
-    // Injury, as the map's traits give it: an injured person loses drain life a second until it is
-    // treated, which stops the loss for good, classifies it and gives it back gain a second up to
-    // World::max_life. At no life it is dead, and stays injured. Created persons are uninjured.
+    // Whether it runs where others walk (run_speed).
+    bool runs = false;
+    // Injury, as the map's traits give it: an injured person loses drain life a second, treated or
+    // not, and one treated gains gain a second up to World::max_life (treat). Below no life it
+    // loses half as much, and dies at death_life; carried, it dies below no life. It stays
+    // injured. All as on the original. Created persons are uninjured.
     bool injured = false, dead = false, classified = false;
     // What injured it, kept for its scream (Session's listen) and not in the capture.
     Injury injury = Injury::other;
@@ -375,7 +404,7 @@ struct Flags {
 };
 
 // A person carrying another, as a paramedic team does on its stretcher, or leading one it has
-// arrested; the other stands where it stands (hold states the rules).
+// arrested (hold states the rules).
 struct Holding {
     Entity person{};
     bool arrested = false;
@@ -722,11 +751,42 @@ struct FireCosts {
     std::size_t most_burning = 0;
 };
 
+// How movers and actions run on the original, measured there (inventory section 8, third probe run)
+// but for those said to be chosen.
+//
+// Map units a second: a person who runs (Traits::runs) with nothing in hand, and one with the
+// shears.
+inline constexpr float run_speed = 200, shears_speed = 74.6f;
+// How long a vehicle takes from rest to its best speed, gaining as much each tick; it does not slow
+// down before its target.
+inline constexpr std::int64_t accelerate_ms = 1000;
+// How far behind a vehicle a target may lie for it to back up to it, at half speed. The original
+// backed up 1,000 units; how much farther it would is not known (chosen).
+inline constexpr float back_up = 1000;
+// How often a mover on a path that is held asks the mission again: 48 to 65 ticks on the original.
+inline constexpr std::int64_t ask_ms = 2000;
+// How far from a person or object a person stands to treat it, lift it, arrest or follow it, and
+// pull it; and from any other object, as a hydrant, a person's radius and the contact gap (chosen).
+inline constexpr float treat_distance = 51, lift_distance = 107, arrest_distance = 80, pull_distance = 105, object_clearance = 40;
+// How far behind an officer the person it leads follows.
+inline constexpr float lead_distance = 35;
 // How far above or below the ground a person or vehicle may be put, or sent, and still stand on it
 // (chosen).
 inline constexpr float ground_snap = 50;
 // How many seconds of the day pass in one of freeplay, as the original's clock showed.
 inline constexpr float freeplay_time_speed = 24;
+// How long actions take from start to end, and when in them their work is done, in milliseconds:
+// entering and leaving a vehicle, lifting a person, taking a tool, pulling, arresting. A treated
+// patient gains life once treat has passed.
+namespace lengths {
+inline constexpr std::int64_t enter = 950, entered = 550;
+inline constexpr std::int64_t lift = 2150, lifted = 1150;
+inline constexpr std::int64_t equip = 1450;
+inline constexpr std::int64_t pull = 1050, pulled = 50;
+inline constexpr std::int64_t arrest = 150;
+inline constexpr std::int64_t treat = 3500;
+}
+
 // The world of one loaded map. One World serves every load of a session: unloading empties it
 // and keeps the registry, whose versions then make every identifier of the unloaded world
 // invalid, also once the next world reuses its slots.
@@ -778,12 +838,13 @@ struct World {
     // The tick. The baseline gives the original's frame intervals, not its step; 50 ms is chosen
     // (probe 8).
     std::int64_t step_ms = 50;
-    // Map units per second. Chosen without evidence; T08 replaces them with the original's movement.
+    // Map units per second: a person walks 5 units a tick, as on the original (run_speed and
+    // shears_speed are for others), and a vehicle whose prototype gives no mass to reckon its best
+    // speed from (Cabin::top_speed) reaches the second (chosen).
     float person_speed = 100;
     float vehicle_speed = 400;
     // Map units per second for each unit of a path's stored speed, so that a person's usual 2
-    // gives person_speed. The manual gives 1.7 to 2.0 for persons and 6 to 9 for cars without a
-    // unit (chosen without evidence, probe 21).
+    // gives person_speed, as on the original.
     float path_speed_unit = 50;
     // What routes and path followers read. Null on a map without streets, areas or paths.
     std::shared_ptr<const Navigation> navigation;
@@ -803,14 +864,13 @@ struct World {
     // and the contact gap. Chosen without evidence (probe 30).
     float door_clearance = 40;
     // How near, in map units in x and y, a person must stand to a door it may use for its enter
-    // action to seat it. Chosen without evidence (probe 30).
-    float enter_reach = 100;
-    // A person's full life and health: the traits dialog's default and every uninjured placed
-    // person's value; the maps store no maximum (chosen, probe 33).
+    // action to seat it, and to anything else it lays hands on. The original's reach is not known;
+    // this admits the farthest it was seen to act from and the free places round a target that
+    // others crowd (free_target) (chosen).
+    float enter_reach = 200;
+    // A person's full life and health: the traits dialog's default, every uninjured placed person's
+    // value and what the original's GetMaxLife and GetMaxHealth read.
     float max_life = 1000;
-    // How long an arrest takes before the officer leads the person away: 4 ticks, as the original
-    // took from the action's start to its end (inventory section 8, first probe run).
-    std::int64_t arrest_ms = 200;
     // Whether triggers test a mover's shape rather than its origin (in_trigger), as the original
     // does. Kept across loads.
     bool trigger_shapes = true;
@@ -842,10 +902,13 @@ struct World {
     // defines an action callback; clear unsets it.
     bool tell_actions = false;
     std::vector<ActionEvent> action_events;
-    // Use-path actions that reached their path's open end in this tick's movement pass, owner and
-    // path, in the pass's order: the session asks the mission what each owner does there
-    // (finish_path).
-    std::vector<std::pair<Entity, std::uint32_t>> path_events;
+    // The terrains vehicles under orders go by: every area unset, kept beside terrains so that
+    // route jobs can share it (query_for).
+    std::shared_ptr<const std::vector<std::int32_t>> no_terrains;
+    // Objects that reached their path's open end in this tick's movement pass, and how each
+    // followed it, in the pass's order: the session asks the mission what each does there
+    // (finish_paths).
+    std::vector<std::pair<Entity, PathFollow>> path_events;
     std::optional<Journal> journal;
     std::vector<std::string> trace;
     // Runs route jobs; the session sets it.
@@ -893,29 +956,28 @@ void note(World& world, std::string_view line);
 // as finished, not aborted, and the new action starts in its place untraced. An execute action
 // running its command stays through ACTION_NEWLIST. The last two are the original's.
 void push(World& world, Entity entity, Insert mode, Action action);
-// Starts the first action of each entity that has one waiting, in spawn order. A move asks for
-// its route; a move to a vehicle's door first finds its target with door_point, nearest the
-// mover, and a move of an occupant, or to a door of a vehicle deleted since, fails at once. An
-// execute, delete_owner, enter, leave or turn ends as it starts, and the next action starts after
-// it; an execute runs its command in between, and the pass then runs again. An enter seats its
-// person as a passenger unless seat_refusal refuses, the vehicle is moving, or the person stands
-// farther than enter_reach from every door point of the vehicle, each traced.
-// A leave puts out an occupant (unseat) and does nothing but trace for anyone else. A turn faces
-// its object (Faces). The pass covers the entities alive when it begins; one deleted during it is
-// skipped.
-void settle(World& world);
 // Applies the routes asked for at the last tick boundary, entities in spawn order, waiting for
 // each job that has not finished. A route asked for before the topology changed is discarded with
 // a trace line and asked for again, and that job is waited for here. A route over streets or the
-// ground is traced; a move for which no route was found is traced and ends where the mover stands, and the
-// next action starts. Returns how many route jobs failed; each is traced, and its move stays
-// where it is.
+// ground is traced; a move for which no route was found is traced and ends where the mover stands.
+// Returns how many route jobs failed; each is traced, and its move stays where it is.
 std::size_t apply_routes(World& world);
 // Moves and waits progress to the world's time, and those done finish and are removed; an
 // object with no action follows its path, unless it is inside a vehicle. Entities in spawn order,
 // each mover's body following it before the next entity's turn, an object that has a facing
-// turning to the way it went, and a vehicle's occupants standing where it stands; an object
-// reaching the open end of a path that deletes is deleted.
+// turning to the way it went, or away from it for one that backs up, and a vehicle's occupants
+// standing where it stands; an object reaching the open end of a path that deletes is deleted.
+//
+// Then the first action of each entity that has one waiting starts, in spawn order, at most one
+// for an entity in a tick and none for one whose action ended in this one, as on the original: an
+// action pushed in a tick starts in the next, and a move moves from the tick after that. A move
+// asks for its route; a move to a vehicle's door first finds its target with door_point, nearest
+// the mover, and a move of an occupant, or to a door of a vehicle deleted since, fails at once. An execute
+// runs its command as it starts. An enter seats its person as a passenger unless seat_refusal
+// refuses, the vehicle is moving, or the person stands farther than enter_reach from every door
+// point of the vehicle, each traced, checked until the person is seated; refused, it ends as
+// aborted. A leave puts out an occupant (unseat) and does nothing but trace for anyone else. A
+// turn faces its object (Faces).
 //
 // Contact, on a map with a collision world, for a mover on a route over streets or ground or on a
 // path (a straight move, as a helicopter's, goes through): its shape, a vehicle's turned to the way
@@ -931,10 +993,8 @@ std::size_t apply_routes(World& world);
 // person standing in a lane holds traffic for a while and not for good. When nothing holds it and
 // it goes through nothing, it goes on, traced as "go on". A mover that does not try to move in a
 // tick stops waiting without a line. The movers that took their step this tick stand
-// where they went, the others where they stood. Halting and going on follow the answer the
-// installed missions' OnCheckMoveCollision gives unless a mission needs another,
-// MCC_HALT_CONTINUE; the shapes, the sweep, the gap, the ring and the wait behind a standing mover
-// are chosen without evidence (probe 27).
+// where they went, the others where they stood. The shapes, the sweep, the gap, the ring and the
+// wait behind a standing mover are chosen without evidence (probe 27).
 void advance(World& world);
 
 // Vehicles, seats and doors. A person gets in as a passenger or a transport, each taking a seat of
@@ -969,10 +1029,11 @@ void unseat(World& world, Entity person, std::string_view how);
 void add_squad(World& world, Entity vehicle, Entity person);
 // Gives a person a tool, none to put it away, traced with how.
 void set_tool(World& world, Entity person, Tool tool, std::string_view how);
-// Carrying and leading. A person holds at most one other, who stands where the holder stands
-// from the tick the holder moves, has its actions removed, follows no path and fails any move of
-// its own; holding is traced. Release puts the held person down where the holder stands, traced
-// with why. A holder deleted releases its person; a held person deleted frees its holder; a
+// Carrying and leading. A person holds at most one other, who has its actions removed, follows no
+// path and fails any move of its own; holding is traced. One carried stands where its holder
+// stands, though the scripts read it off the map (session.cpp's position_of); one led follows
+// lead_distance behind the officer, as on the original. Release puts the held person down where it
+// stands, traced with why. A holder deleted releases its person; a held person deleted frees its holder; a
 // holder getting into a vehicle by enter takes its person along as a transport (all chosen
 // without evidence, probe 34).
 void hold(World& world, Entity holder, Entity person, bool arrested, std::string_view how);

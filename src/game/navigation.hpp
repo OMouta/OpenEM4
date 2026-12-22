@@ -146,6 +146,7 @@ void split(const std::vector<Area>& areas, Vec3 a, Vec3 b, std::vector<Piece>& p
 struct StreetRoute {
     std::vector<Vec3> via;  // The points it drives through after the start, the last the target. Empty if none.
     double length = 0;      // Along via from the start.
+    double onto = 0;        // From the start to where it joins the street.
     std::string failure;    // Why there is no route.
 };
 

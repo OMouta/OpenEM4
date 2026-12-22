@@ -218,8 +218,11 @@ std::optional<DoorKind> door_of(std::int32_t point) {
 
 // Whether a target point is one beside a person: where a doctor treats, a stretcher team lifts
 // and an officer arrests (door_point places it).
-bool beside_person(std::int32_t point) {
-    return point == target_value("TARGET_TREATMENT") || point == target_value("TARGET_TOUCHPERSON") || point == target_value("TARGET_FOLLOW");
+std::optional<DoorKind> beside_person(std::int32_t point) {
+    if (point == target_value("TARGET_TREATMENT")) return DoorKind::treat;
+    if (point == target_value("TARGET_TOUCHPERSON") || point == target_value("TARGET_FOLLOW")) return DoorKind::touch;
+    if (point == target_value("TARGET_LOADUP")) return DoorKind::load_up;
+    return std::nullopt;
 }
 
 // The point a target point names on a target of a kind: where a person sprays a burning object or
@@ -232,11 +235,10 @@ std::optional<DoorKind> point_on(Kind kind, std::int32_t point) {
     }
     if (kind == Kind::vehicle && point == target_value("TARGET_FREE_CONNECTOR")) return DoorKind::connector;
     if (kind == Kind::vehicle) return door_of(point);
-    if (kind == Kind::person && beside_person(point)) return DoorKind::beside;
+    if (kind == Kind::person) return beside_person(point);
     if (kind == Kind::object && (point == target_value("TARGET_FREE_CONNECTOR") || point == target_value("TARGET_FIREHOSE_HOOKUP"))) return DoorKind::beside;
-    // Where Data's Pull walks a person to take hold of an object, taken as beside it (chosen
-    // without evidence, probe 40).
-    if (kind == Kind::object && point == target_value("TARGET_OBJECTSURFACE")) return DoorKind::beside;
+    // Where Data's Pull walks a person to take hold of an object.
+    if (kind == Kind::object && point == target_value("TARGET_OBJECTSURFACE")) return DoorKind::surface;
     return std::nullopt;
 }
 
@@ -1122,9 +1124,8 @@ struct Session::State {
 
     // Runs one callback. A script error ends it, with every function it was in, and is traced; what
     // it did before the error stays, as on the original (inventory section 8, third probe run),
-    // and the run goes on. The actions it pushed then start, unless the caller is the pass that starts them (settles false).
-    std::optional<Value> callback(std::size_t load, const std::string& object, const std::string& method, std::vector<Value> arguments, const std::string& shown,
-                                  bool settles = true) {
+    // and the run goes on. The actions it pushed start in the next tick.
+    std::optional<Value> callback(std::size_t load, const std::string& object, const std::string& method, std::vector<Value> arguments, const std::string& shown) {
         const std::string name = object + "::" + method;
         note(world, "enter " + name + "(" + shown + ") [load " + std::to_string(load + 1) + "]");
         begin(world);
@@ -1144,7 +1145,6 @@ struct Session::State {
             throw;
         }
         checkpoint();
-        if (settles) settle(world);
         return result;
     }
 
@@ -1521,7 +1521,6 @@ struct Session::State {
                 continue;
             }
             answer_contact(world, mover, other, static_cast<ContactAnswer>(*answer));
-            settle(world);
         }
     }
 
@@ -1742,34 +1741,51 @@ struct Session::State {
         }
     }
 
-    // Each use-path action that reached its path's open end in this tick's movement pass, in the
-    // pass's order, after the actions are told of: the mission's OnPathFinished(path, object), which
-    // 19 of Data's mission files define, decides what the object does there. PATH_STOP keeps it
-    // where it is, as mission 5 keeps its train at the station to send it on along its second
-    // path; PATH_DEFAULT, or no callback, deletes it if the path says so (path_deletes) and
-    // otherwise leaves it there. Any other answer, or a callback that fails, is taken as
-    // PATH_DEFAULT, an answer traced as an error. The end of a path the map gives an object, or of
-    // an escape path, is not told of (chosen without evidence, probe 50).
+    // Each object that reached its path's open end in this tick's movement pass, by an action, a
+    // script's order or the map's, in the pass's order, after the actions are told of: the
+    // mission's OnPathFinished(path, object), which 19 of Data's mission files define, decides
+    // what the object does there. PATH_STOP keeps it where it is, as mission 5 keeps its train at
+    // the station to send it on along its second path; PATH_DELETE takes it off the map, which
+    // the mission hears of (OnMissionLeft); PATH_RESTART sets it back to the path's beginning, to
+    // follow it again; PATH_DEFAULT, or no callback, deletes it if the path says so
+    // (path_deletes) and otherwise leaves it there. Any other answer, or a callback that fails,
+    // is taken as PATH_DEFAULT, an answer traced as an error. An object at the end of a loop or a
+    // ping-pong path is told of too, and with PATH_DEFAULT goes round or turns back. All as in the
+    // third probe run, but that the other answers hold on those paths as well is chosen.
     void finish_paths() {
-        std::vector<std::pair<Entity, std::uint32_t>> ends;
+        enum : std::int32_t { by_default, remove, restart, stop };
+        std::vector<std::pair<Entity, PathFollow>> ends;
         ends.swap(world.path_events);
-        for (const auto& [entity, path] : ends) {
+        for (const auto& [entity, followed] : ends) {
             if (!alive(world, entity)) continue;
-            const std::string& name = world.navigation->paths[path].name;
-            bool stop = false;
+            const std::uint32_t path = followed.path;
+            const PathLine& line = world.navigation->paths[path];
+            const std::string& name = line.name;
+            std::int32_t then = by_default;
             if (mission && loads[*mission].module->defines(mission_object, "OnPathFinished")) {
                 const std::optional<Value> result = callback(*mission, mission_object, "OnPathFinished", {script::text(name), handle_of(entity)}, "'" + name + "', " + label(world, entity));
                 const auto* answer = result ? std::get_if<std::int32_t>(&*result) : nullptr;
-                if (result && (!answer || (*answer != 0 && *answer != 3))) {
+                if (result && (!answer || *answer < by_default || *answer > stop)) {
                     note(world, "error OnPathFinished for " + label(world, entity) + " returned no PATH_ constant; PATH_DEFAULT");
                     failed = true;
+                } else if (answer) {
+                    then = *answer;
                 }
-                stop = answer && *answer == 3;
                 if (!alive(world, entity)) continue;
             }
-            const bool deletes = !stop && path_deletes(world, path);
-            note(world, "path end " + label(world, entity) + " '" + name + "'" + (deletes ? "" : stop ? ": stops (PATH_STOP)" : ": stops"));
-            if (deletes) remove_object(world, entity);
+            const bool closed = line.mode == content::PathMode::loop || line.mode == content::PathMode::ping_pong;
+            if (closed && then == by_default) continue;
+            if (then == restart) {
+                note(world, "path end " + label(world, entity) + " '" + name + "': starts again (PATH_RESTART)");
+                place(world, entity, line.lane[followed.reverse].front());
+                world.registry.emplace_or_replace<PathFollow>(entity, PathFollow{path, followed.reverse, 0, followed.speed});
+                continue;
+            }
+            const bool deletes = then == remove || (then == by_default && path_deletes(world, path));
+            note(world, "path end " + label(world, entity) + " '" + name + "'" + (then == remove ? ": leaves (PATH_DELETE)" : deletes ? "" : then == stop ? ": stops (PATH_STOP)" : ": stops"));
+            if (closed) world.registry.remove<PathFollow>(entity);
+            if (then == remove) tell("OnMissionLeft", entity);
+            if (deletes && alive(world, entity)) remove_object(world, entity);
         }
     }
 
@@ -2197,7 +2213,6 @@ struct Session::State {
             push(world, vehicle, Insert::append, Action{.type = Action::Type::move, .target = end, .straight = true});
         }
         push(world, vehicle, Insert::append, Action{.type = Action::Type::move, .target = call.target});
-        settle(world);
         tell("OnSquadVehicleArrived", vehicle);
         for (const Entity person : crew) tell("OnSquadArrived", person);
     }
@@ -2733,6 +2748,8 @@ void Session::State::register_host() {
     // What OnPathFinished returns, with the values the first probe run read.
     host.add_enum("PathFinishedAction");
     host.add_constant("PATH_DEFAULT", 0);
+    host.add_constant("PATH_DELETE", 1);
+    host.add_constant("PATH_RESTART", 2);
     host.add_constant("PATH_STOP", 3);
 
     host.alive = [this](const Handle& handle) {
@@ -5761,7 +5778,6 @@ void Session::State::run(const Order& order) {
         }
         note(world, "send " + label(world, order.caller) + " home");
         push(world, order.caller, Insert::newlist, Action{.type = Action::Type::move, .home = true});
-        settle(world);
         return;
     }
     if (order.clears) {
@@ -5791,7 +5807,6 @@ void Session::State::run(const Order& order) {
         }
         note(world, "order " + label(world, order.caller) + " to move to " + text(*order.point));
         push(world, order.caller, Insert::newlist, Action{.type = Action::Type::move, .target = *order.point});
-        settle(world);
         return;
     }
     const auto found = by_name.find(lower(order.command));
@@ -5817,7 +5832,7 @@ void Session::State::run(const Order& order) {
         if (!load.module->defines(command.name, "PushActions")) return;
         // An execute action runs it as a callback of its own, in the pass that starts actions.
         if (!world.journal) {
-            callback(command.load, command.name, "PushActions", arguments, shown, false);
+            callback(command.load, command.name, "PushActions", arguments, shown);
             return;
         }
         // Inside the callback that issues it, it is part of that callback: its actions start when
