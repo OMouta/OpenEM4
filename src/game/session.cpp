@@ -3685,6 +3685,12 @@ void Session::State::register_host() {
         note(world, "hint '" + std::string(call.text(0)) + "'");
         return {};
     });
+    // Data's EnterCar and PutInCar say with it why a casualty no doctor has seen is not taken into an
+    // ambulance. It goes the way of a hint.
+    add("void ScriptInterface::ShowMessageTickerTextForSinglePlayer(GameObject*, const char*)", [this](HostCall& call) -> Value {
+        note(world, "hint '" + std::string(call.text(1)) + "'");
+        return {};
+    });
     // Whether the prototype's animations element lists the name. Scripts ask only for "bark" and
     // "attack", which dog and animal prototypes list; the adult animations persons share from
     // Models/Persons/adult_anim.vmo are not looked at (chosen, probe 30).

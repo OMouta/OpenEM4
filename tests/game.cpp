@@ -5499,6 +5499,7 @@ object Hint : CommandScript
 		Vehicle v(Target);
 		gCivil = v.IsCivilCar();
 		Mission::PlayHint("HINT_TEST");
+		ScriptInterface::ShowMessageTickerTextForSinglePlayer(Caller, "MESSAGE_TEST");
 	}
 };
 )";
@@ -5568,6 +5569,7 @@ TEST_CASE("A person is of the kind whose unit file lists its prototype, by Data'
     issue_now(session, "Hint", "medic", "cab");
     CHECK(global(session.capture(), "gCivil") == "gCivil = true");
     CHECK(with_word(lines_from(session.world(), before, false), "hint 'HINT_TEST'").size() == 1);
+    CHECK(with_word(lines_from(session.world(), before, false), "hint 'MESSAGE_TEST'").size() == 1);
     issue_now(session, "Hint", "medic", "rescuer");
     CHECK(global(session.capture(), "gCivil") == "gCivil = false");
 }
