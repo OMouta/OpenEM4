@@ -878,7 +878,9 @@ struct Play {
     }
 
     // The object under a point of the view: of those with a part the point's ray enters, the
-    // smallest, as scene::smallest_box chooses.
+    // smallest, as scene::smallest_box chooses. A person carried counts for the one who carries it:
+    // it covers half of it, and no command of Data takes a person carried but UnloadPerson, which
+    // takes either.
     std::optional<Entity> entity_at(float x, float y) {
         const scene::Ray ray = scene::pixel_ray(camera, width, height, x, y);
         std::vector<Entity> entities;
@@ -887,7 +889,8 @@ struct Play {
             if (instance >= owner.size() || owner[instance] == std::numeric_limits<std::uint64_t>::max()) continue;
             const Entity entity = drawn[owner[instance]].entity;
             if (!game::alive(world(), entity)) continue;
-            entities.push_back(entity);
+            const game::Held* held = world().registry.try_get<game::Held>(entity);
+            entities.push_back(held && !held->arrested ? held->by : entity);
             boxes.push_back(view.bounds(instance));
         }
         const std::optional<std::size_t> smallest = scene::smallest_box(ray, boxes);
