@@ -233,7 +233,6 @@ void io(Archive& a, Cabin& cabin);
 void io(Archive& a, Inside& inside);
 void io(Archive& a, Falling& falling);
 void io(Archive& a, BodySettings& settings);
-void io(Archive& a, Force& force);
 void io(Archive& a, Traits& traits);
 void io(Archive& a, Armed& armed);
 void io(Archive& a, Flags& flags);

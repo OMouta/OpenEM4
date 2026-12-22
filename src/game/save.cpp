@@ -129,8 +129,8 @@ void io(Archive& a, Action& action) {
 }
 
 void io(Archive& a, Identity& identity) {
-    auto& [spawn, kind, map_id, name, prototype, mover] = identity;
-    fields(a, spawn, kind, map_id, name, prototype, mover);
+    auto& [spawn, kind, map_id, name, prototype, mover, placed] = identity;
+    fields(a, spawn, kind, map_id, name, prototype, mover, placed);
 }
 
 void io(Archive& a, Position& position) { io(a, position.value); }
@@ -167,18 +167,13 @@ void io(Archive& a, Inside& inside) {
 }
 
 void io(Archive& a, Falling& falling) {
-    auto& [started, rotation, resting] = falling;
-    fields(a, started, rotation, resting);
+    auto& [frozen, rotation, resting] = falling;
+    fields(a, frozen, rotation, resting);
 }
 
 void io(Archive& a, BodySettings& settings) {
     auto& [friction, response, mode] = settings;
     fields(a, friction, response, mode);
-}
-
-void io(Archive& a, Force& force) {
-    auto& [entity, point, push] = force;
-    fields(a, entity, point, push);
 }
 
 void io(Archive& a, Traits& traits) {
@@ -457,8 +452,8 @@ void io(Archive& a, script::Image& image) {
 
 namespace content {
 void io(game::Archive& a, RouterBox& box) {
-    auto& [centre, rotation, half] = box;
-    game::fields(a, centre, rotation, half);
+    auto& [centre, rotation, half, round] = box;
+    game::fields(a, centre, rotation, half, round);
 }
 
 void io(game::Archive& a, PhysicsMaterial& material) {
@@ -525,7 +520,7 @@ void io_world(Archive& a, World& world) {
                             camera_locations, placed_facings, leaving, campaign_travel_ms, now_ms, step_ms, person_speed, vehicle_speed, path_speed_unit, navigation,
                             terrains, collision, contact_gap, stand_ms, door_clearance, enter_reach, max_life, arrest_ms, trigger_shapes, materials, material_names,
                             loose_fires, fire_idle, next_hose, extinguisher_reach, hose_reach, cannon_reach, fire_drain, routes, ticks, fires, timers, next_action,
-                            next_timer, level, tell_actions, action_events, path_events, forces, journal, trace, jobs, topology, router, execute] = world;
+                            next_timer, level, tell_actions, action_events, path_events, journal, trace, jobs, topology, router, execute] = world;
     const std::size_t entities_before = a.entities.size();
     if (!a.reading()) {
         EntitiesOut out{a};
@@ -566,7 +561,7 @@ void io_world(Archive& a, World& world) {
     }
     fields(a, generation, next_spawn, next_id, triggers, contacts, hits, selection, objects_selectable, money, leaving, campaign_travel_ms, now_ms, step_ms, person_speed,
            vehicle_speed, path_speed_unit, terrains, contact_gap, stand_ms, door_clearance, enter_reach, max_life, arrest_ms, trigger_shapes, loose_fires, fire_idle,
-           next_hose, extinguisher_reach, hose_reach, cannon_reach, fire_drain, timers, next_action, next_timer, level, tell_actions, action_events, path_events, forces,
+           next_hose, extinguisher_reach, hose_reach, cannon_reach, fire_drain, timers, next_action, next_timer, level, tell_actions, action_events, path_events,
            topology);
     if (!a.reading()) return;
 

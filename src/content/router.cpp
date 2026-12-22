@@ -97,12 +97,14 @@ RouterBox geom_box(const E4pFile& prototype, const Physics& physics, const E4pEl
         size = {value("width"), value("height"), value("length")};
     } else if (kind == 2) {
         size = {2 * value("radius"), 2 * value("radius"), 2 * value("radius")};
-    } else if (kind == 3 || kind == 4) {
+    } else if (kind == 3) {
+        size = {2 * value("radius"), 2 * value("radius"), value("length")};
+    } else if (kind == 4) {
         size = {2 * value("radius"), 2 * value("radius"), value("length") + 2 * value("radius")};
     } else {
         throw Error(prototype.path + ": " + context + " has class " + shown(kind) + ", not 1 to 4");
     }
-    const Matrix turn = multiply(multiply(about_x(value("Yaw")), about_y(value("Pitch"))), about_z(value("Roll")));
+    const Matrix turn = multiply(multiply(about_x(value("Yaw")), about_y(-value("Pitch"))), about_z(value("Roll")));
     Matrix placing{};
     for (std::size_t i = 0; i < 9; ++i) placing[i] = number(prototype, body, "R" + std::to_string(i), "body " + shown(body_number));
     const std::array<double, 3> offset{number(prototype, body, "x", "body"), number(prototype, body, "y", "body"), number(prototype, body, "z", "body")};
@@ -120,6 +122,7 @@ RouterBox geom_box(const E4pFile& prototype, const Physics& physics, const E4pEl
         box.half[row] = static_cast<float>(size[row] / 2);
     }
     for (std::size_t i = 0; i < 9; ++i) box.rotation[i] = static_cast<float>(rotation[i]);
+    box.round = value("class") == 3;
     return box;
 }
 }

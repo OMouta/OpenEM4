@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <set>
 #include <memory>
 #include <optional>
 #include <string>
@@ -98,7 +99,7 @@ public:
     std::uint32_t add(std::uint64_t entity, std::uint32_t shape, bool mover, Vec3 position, const std::array<float, 9>& rotation, Facing facing);
     void remove(std::uint32_t body);
     // Puts a body at a position, a static or kinematic one turned to facing. A falling body keeps
-    // its rotation and speed.
+    // its rotation and speed, and one that rests goes on resting, in the air if put there.
     void move(std::uint32_t body, Vec3 position, Facing facing);
     // The map's ground as a static body that falling bodies land on; no sweep meets it. The grid
     // must be square. Throws std::runtime_error otherwise or if Jolt refuses it.
@@ -106,24 +107,33 @@ public:
     // Makes an object's static body of a shape fall: a dynamic body of that shape where it
     // stands, for the same entity. Returns the new body's identifier; the old one is gone.
     std::uint32_t fall(std::uint32_t body, std::uint32_t shape);
-    // Adds a force to a falling body at a point, both in map coordinates, for the next step only.
-    void push(std::uint32_t body, Vec3 point, Vec3 force);
-    // Gives a falling body a speed in metres a second away from a point, across the ground: in x
-    // and y only. Nothing if the body stands right above or below it.
-    void shove(std::uint32_t body, Vec3 from, float speed);
+    // The other way about: a static body of the shape where the falling one is.
+    std::uint32_t still(std::uint32_t body, std::uint32_t shape);
+    // Wakes a falling body that rests.
+    void wake(std::uint32_t body);
+    // Adds an impulse to a falling body at a point in map coordinates: its mass times a speed in
+    // map units a second.
+    void push(std::uint32_t body, Vec3 point, Vec3 impulse);
+    // A falling body's speed in map units a second, and the mass it falls with.
+    Vec3 speed(std::uint32_t body) const;
+    void set_speed(std::uint32_t body, Vec3 speed);
+    float mass(std::uint32_t body) const;
     // Sets a body's friction, in the unit of its prototype's geoms, as fall takes theirs.
     void set_friction(std::uint32_t body, float friction);
-    // The modes of the bodies that meet other than everything, replacing those set before.
-    void set_modes(std::map<std::uint32_t, CollisionMode> modes);
+    // The modes of the bodies that meet other than everything, and the bodies that throw back what
+    // falls on them, replacing those set before.
+    void set_modes(std::map<std::uint32_t, CollisionMode> modes, std::set<std::uint32_t> throwing);
     Pose pose(std::uint32_t body) const;
     // Brings Jolt's broad phase up to date after bodies have moved and moves the falling bodies;
-    // called once a tick. Returns the entities of each pair of bodies, one of them falling, that
-    // touch now and did not after the last step, the ground left out, in the order of their
-    // bodies' identifiers. A pair whose bodies both sleep still touches.
-    std::vector<std::pair<std::uint64_t, std::uint64_t>> step(float seconds);
-    // The entities of each pair of bodies that touched after the last step, one of them falling,
-    // the ground left out, in the order of their bodies' identifiers.
-    std::vector<std::pair<std::uint64_t, std::uint64_t>> touching() const;
+    // called at each physics step. Returns the entities of each pair of bodies, one of them
+    // falling, that touch now and did not after the last step, in the order of their bodies'
+    // identifiers, and those of the bodies that touch the ground now. A pair whose bodies both
+    // sleep still touches, and a sleeping body is not among those on the ground.
+    struct Touched {
+        std::vector<std::pair<std::uint64_t, std::uint64_t>> began;
+        std::vector<std::uint64_t> grounded;
+    };
+    Touched step(float seconds);
 
     // The movers whose shapes the shape of body, turned to facing, would meet if moved from where
     // it stands by way, a vector in map units: the entity of each and how far along way the shapes

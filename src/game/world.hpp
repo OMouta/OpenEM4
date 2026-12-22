@@ -205,6 +205,7 @@ struct Identity {
     // changes. Looked up for persons and vehicles on maps with streets, areas or paths only, where
     // it decides something.
     std::optional<content::MoverClass> mover;
+    bool placed = false;  // By the map, not by a script.
 };
 struct Position {
     Vec3 value{};
@@ -290,25 +291,21 @@ struct Highlighted {};
 // An object a script took off the ground (SetPlacementNone): UpdatePlacement leaves it where it
 // is. Nothing else here puts objects on the ground (chosen without evidence, probe 53).
 struct Unplaced {};
-// An object a script has set falling (rigid.hpp states the rules): whether its body is dynamic
-// yet, and the rotation, a quaternion (x, y, z, w), and rest its body had after the last step.
+// An object whose physics a script has switched on (rigid.hpp states the rules): whether a script
+// has frozen it since, and the rotation, a quaternion (x, y, z, w), and rest its body had after
+// the last step.
 struct Falling {
-    bool started = false;
+    bool frozen = false;
     std::array<float, 4> rotation{0, 0, 0, 1};
     bool resting = false;
 };
 // What scripts set for an entity's body (rigid.hpp states the rules), which Jolt takes at the next
-// step: the friction it has instead of its prototype's, how hard it pushes away the falling bodies
-// it touches (SetCollisionResponseByForces, 0 for not at all), and what it meets.
+// step: the friction it has instead of its prototype's, whether it throws back what falls on it
+// (SetCollisionResponseByForces, 0 for not), and what it meets.
 struct BodySettings {
     std::optional<float> friction;
     float response = 0;
     CollisionMode mode = CollisionMode::all;
-};
-// A force a script applied to an object, in map coordinates, which its body takes at the next step.
-struct Force {
-    Entity entity{};
-    Vec3 point{}, force{};
 };
 
 // What injured a person, as its scream tells: a shot, an armed person's or a script's
@@ -700,7 +697,6 @@ struct Journal {
     // The level before the callback first changed it, and how many action events there were.
     std::optional<Level> level;
     std::size_t action_events = 0;
-    std::size_t forces = 0;  // How many forces were waiting.
     std::size_t changes = 0;
 };
 
@@ -849,8 +845,6 @@ struct World {
     // path, in the pass's order: the session asks the mission what each owner does there
     // (finish_path).
     std::vector<std::pair<Entity, std::uint32_t>> path_events;
-    // Forces scripts applied since the last step, in the order applied.
-    std::vector<Force> forces;
     std::optional<Journal> journal;
     std::vector<std::string> trace;
     // Runs route jobs; the session sets it.

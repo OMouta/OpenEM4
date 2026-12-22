@@ -15,6 +15,7 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -160,7 +161,7 @@ object Site : MissionScript
 			mBeam.UnfreezePhysics();
 			Vector at = mBox.GetPosition();
 			at.z += 50.f;
-			mBox.ApplyForce(0, at, Vector(400.f, 0, 0));
+			mBox.ApplyForce(0, at, Vector(2000.f, 0, 0));
 		}
 		if (timer == "fail")
 		{
@@ -222,7 +223,7 @@ object Site : MissionScript
 			mSpare.UnfreezePhysics();
 			Vector at = mBox.GetPosition();
 			at.z += 50.f;
-			mBox.ApplyForce(0, at, Vector(400.f, 0, 0));
+			mBox.ApplyForce(0, at, Vector(2000.f, 0, 0));
 		}
 		if (timer == "fail")
 		{
@@ -256,7 +257,7 @@ TEST_CASE("An unfrozen object falls from the next step, lands on what lies below
     CHECK(with_word(world.trace, "unfreeze #201 'beam'") == std::vector<std::string>{"1.000 unfreeze #201 'beam'"});
     // Set falling in the callback, it is still where the map put it.
     CHECK(position(session, "beam") == game::Vec3{0, 0, -282});
-    CHECK(session.capture().find("  falling from the next step\n") != std::string::npos);
+    CHECK(session.capture().find("  falling turned 00000000 00000000 00000000 3f800000\n") != std::string::npos);
     session.run_until(1050);
     const game::Vec3 first = position(session, "beam");
     CHECK(first[2] < -282);
@@ -278,13 +279,11 @@ TEST_CASE("An unfrozen object falls from the next step, lands on what lies below
     // At rest it stays.
     session.run_until(10000);
     CHECK(position(session, "beam") == landed);
-    CHECK(position(session, "spare") == game::Vec3{300, 0, -282});
     CHECK(position(session, "crate") == game::Vec3{0, 0, -782});
-    CHECK_FALSE(world.registry.all_of<game::Falling>(session.find_object("spare")));
     CHECK_FALSE(world.registry.all_of<game::Falling>(session.find_object("crate")));
 }
 
-TEST_CASE("OnCollision hears once of a falling object meeting another, the falling one first, and never of the ground") {
+TEST_CASE("OnCollision hears of two objects meeting once each way round, the falling one first, and of what touches the ground with null") {
     const Root root("openem4-rigid-collision");
     prepare(root, collapse);
     game::Session session({root.path}, site(), "site");
@@ -292,15 +291,20 @@ TEST_CASE("OnCollision hears once of a falling object meeting another, the falli
     session.run_until(8000);
     const game::World& world = session.world();
     const std::vector<std::string> told = with_word(world.trace, " enter Site::OnCollision(");
-    REQUIRE(told.size() == 1);
-    CHECK(told[0].ends_with(" enter Site::OnCollision(#201 'beam', #202 'crate') [load 1]"));
+    const std::vector<std::string> told_of_crate = with_word(told, "#202 'crate'");
+    REQUIRE(told_of_crate.size() == 2);
+    CHECK(told_of_crate[0].ends_with(" enter Site::OnCollision(#201 'beam', #202 'crate') [load 1]"));
+    CHECK(told_of_crate[1].ends_with(" enter Site::OnCollision(#202 'crate', #201 'beam') [load 1]"));
     // About 1.13 s after it began to fall.
-    CHECK(told[0] >= "2.150");
-    CHECK(told[0] < "2.250");
-    CHECK(with_word(world.trace, " touch ") == std::vector<std::string>{told[0].substr(0, 5) + " touch #201 'beam' and #202 'crate'"});
+    CHECK(told_of_crate[0].starts_with("2.250 "));
+    CHECK(told_of_crate[1].starts_with("2.250 "));
+    CHECK(with_word(world.trace, " touch ") == std::vector<std::string>{"2.250 touch #201 'beam' and #202 'crate'"});
+    // The box slides over the ground, and the spare falls on it.
+    CHECK_FALSE(with_word(told, "(#204 'box', null)").empty());
+    CHECK_FALSE(with_word(told, "(#203 'spare', null)").empty());
 }
 
-TEST_CASE("ApplyForce sets an object falling and pushes it along the force; a failed callback undoes both") {
+TEST_CASE("ApplyForce sets an object falling and pushes it along the force; a failed callback keeps both") {
     const Root root("openem4-rigid-force");
     prepare(root, collapse);
     game::Session session({root.path}, site(), "site");
@@ -309,26 +313,27 @@ TEST_CASE("ApplyForce sets an object falling and pushes it along the force; a fa
     session.run_until(1000);
     CHECK(with_word(world.trace, "#204 'box'") == std::vector<std::string>{
               "1.000 unfreeze #204 'box'",
-              "1.000 force (400.00, 0.00, 0.00) on #204 'box' at (600.00, 0.00, -732.00)",
+              "1.000 force (2000.00, 0.00, 0.00) on #204 'box' at (600.00, 0.00, -732.00)",
           });
-    // Spawn 0 is the floor. The force waits for the next step.
-    CHECK(session.capture().find("\nforce on 4 at 44160000 00000000 c4370000 of 43c80000 00000000 00000000\n") != std::string::npos);
+    CHECK(position(session, "box") == game::Vec3{600, 0, -782});
+    // One and a half times 2,000 over 10 kg: 300 units a second along x. The ground's friction
+    // stops it, here by turning it over onto its side, 50 units above its origin.
     session.run_until(1050);
-    CHECK(session.capture().find("\nforce on ") == std::string::npos);
-    // 400 N through 50 ms on 10 kg: 2 m/s along x, which friction stops within a metre.
+    CHECK(position(session, "box")[0] > 610);
+    CHECK(position(session, "box")[0] < 615.1f);
     session.run_until(6000);
     const game::Vec3 pushed = position(session, "box");
-    CHECK(pushed[0] > 620);
-    CHECK(pushed[0] < 664);
+    CHECK(pushed[0] > 640);
+    CHECK(pushed[0] < 720);
     CHECK(std::abs(pushed[1]) < 1);
-    CHECK(std::abs(pushed[2] + 782) < 2);
+    CHECK(std::abs(pushed[2] + 732) < 2);
     CHECK(with_word(world.trace, "rest #204 'box'").size() == 1);
 
-    // The spare was set falling and pushed in the callback that failed on the walker: neither holds.
+    // The spare was set falling and pushed in the callback that failed on the walker: both hold.
     CHECK(with_word(world.trace, "2.000 error mod:").size() == 1);
     CHECK(with_word(world.trace, "2.000 error mod:")[0].ends_with("#206 'walker' is a person or vehicle, whose falling is not implemented in 'GameObject::UnfreezePhysics'"));
-    CHECK_FALSE(world.registry.all_of<game::Falling>(session.find_object("spare")));
-    CHECK(position(session, "spare") == game::Vec3{300, 0, -282});
+    CHECK(position(session, "spare")[1] < -50);
+    CHECK(position(session, "spare")[2] < -700);
     CHECK(session.failed());
 }
 
@@ -388,27 +393,30 @@ TEST_CASE("SetPhysicsFriction holds a pushed box back, in the unit of its protot
     CHECK(held < plain * 0.75f);
 }
 
-TEST_CASE("An object that responds by forces pushes a falling body that touches it away; a person takes the setting too") {
+TEST_CASE("An object that responds by forces throws a falling body back up, which otherwise lies where it fell; a person takes the setting too") {
     const Root root("openem4-rigid-response");
-    // The beam falls onto the crate's top 60 units from its middle.
+    // Neither the beam nor the crate bounces, and the beam meets the crate's top at 2.25 s.
     const auto beam_after = [&](std::string_view set) {
         prepare(root, with_settings(set));
         game::Session session({root.path}, moved("beam", {60, 0, -282}), "site");
         session.load_mission("mod:Scripts/Game/Mission/site.script");
+        session.run_until(2300);
+        float highest = position(session, "beam")[2];
+        while (session.world().now_ms < 4000) {
+            session.run_until(session.world().now_ms + 50);
+            highest = std::max(highest, position(session, "beam")[2]);
+        }
         session.run_until(8000);
-        return std::pair{position(session, "beam"), session.world().trace};
+        return std::tuple{highest, position(session, "beam"), session.world().trace};
     };
-    const auto [resting, plain_trace] = beam_after("");
-    CHECK(std::abs(resting[0] - 60) < 1);
-    CHECK(resting[2] > -684);
-    CHECK(resting[2] < -680);
-    const auto [pushed, trace] = beam_after("mCrate.SetCollisionResponseByForces(50.f);\nmWalker.SetCollisionResponseByForces(5.f);");
+    const auto lies_on_crate = [](const game::Vec3& at) { return std::abs(at[0] - 60) < 5 && at[2] > -684 && at[2] < -680; };
+    const auto [low, resting, plain_trace] = beam_after("");
+    CHECK(low < -670);
+    CHECK(lies_on_crate(resting));
+    const auto [high, landed, trace] = beam_after("mCrate.SetCollisionResponseByForces(50.f);\nmWalker.SetCollisionResponseByForces(5.f);");
     CHECK(with_word(trace, "response by forces") == std::vector<std::string>{"0.500 response by forces 50.000 of #202 'crate'", "0.500 response by forces 5.000 of #206 'walker'"});
-    // Off the crate, whose half width is 100, and down on the ground, however it turned as it fell.
-    CHECK(pushed[0] > 100);
-    CHECK(std::abs(pushed[1]) < 10);
-    CHECK(pushed[2] < -740);
-    CHECK(pushed[2] > -790);
+    CHECK(high > -620);
+    CHECK(lies_on_crate(landed));
 }
 
 TEST_CASE("SetCollisionMode keeps a body from meeting anything, from being stopped by what it meets, or from meeting the ground") {
@@ -430,7 +438,7 @@ TEST_CASE("SetCollisionMode keeps a body from meeting anything, from being stopp
         // Through the crate and the ground, the crate's touch still told.
         const auto [at, trace] = run("mBeam.SetCollisionMode(PHYSIC_COLLISION_NORESPONSE);");
         CHECK(at[0][2] < -1000);
-        CHECK(with_word(trace, " enter Site::OnCollision(").size() == 1);
+        CHECK(with_word(trace, " enter Site::OnCollision(#201 'beam', #202 'crate')").size() == 1);
         CHECK(with_word(trace, " touch #201 'beam' and #202 'crate'").size() == 1);
     }
     SECTION("no world") {
@@ -442,7 +450,9 @@ TEST_CASE("SetCollisionMode keeps a body from meeting anything, from being stopp
     }
     SECTION("all, after none") {
         const auto [at, trace] = run("mSpare.SetCollisionMode(PHYSIC_COLLISION_NONE);\nmSpare.SetCollisionMode(PHYSIC_COLLISION_ALL);");
-        CHECK(std::abs(at[1][2] + 782) < 2);
+        // It may come to rest on another of its sides, 20 units above its origin.
+        CHECK(at[1][2] > -784);
+        CHECK(at[1][2] < -760);
     }
     SECTION("modes not established fail") {
         const auto [at, trace] = run("mBox.SetCollisionMode(PHYSIC_COLLISION_NOTRACELINE);");
@@ -452,8 +462,8 @@ TEST_CASE("SetCollisionMode keeps a body from meeting anything, from being stopp
     }
 }
 
-TEST_CASE("Body settings fail on an object without a body, and a failed callback undoes them") {
-    const Root root("openem4-rigid-settings-undo");
+TEST_CASE("Body settings fail on an object without a body, and a failed callback keeps them") {
+    const Root root("openem4-rigid-settings-kept");
     prepare(root, with_settings("GameObjectList signs = Game::GetGameObjects(\"sign\");\nsigns.GetObject(0)->SetPhysicsFriction(1.f);",
                                 "mCrate.SetCollisionResponseByForces(50.f);\nmBox.SetPhysicsFriction(9000000.f);\nmSpare.SetCollisionMode(PHYSIC_COLLISION_NONE);"));
     game::Session session({root.path}, site(), "site");
@@ -466,13 +476,11 @@ TEST_CASE("Body settings fail on an object without a body, and a failed callback
     REQUIRE(errors.size() == 2);
     CHECK(errors[0].ends_with("#205 'sign' has no body: its prototype has no physics shape, or the map no navigation in 'GameObject::SetPhysicsFriction'"));
     CHECK(errors[1].starts_with("2.000 error "));
-    CHECK(with_word(trace, "2.000 rollback") == std::vector<std::string>{"2.000 rollback 3 changes"});
-    const std::string after = session.capture();
-    CHECK(after.find("  body ") == std::string::npos);
-    // The spare lands as if nothing had been set.
-    session.run_until(4000);
-    CHECK(std::abs(position(session, "spare")[2] + 782) < 2);
     CHECK(before.find("  body ") == std::string::npos);
+    CHECK(session.capture().find("\n  body friction 4b095440 ") != std::string::npos);
+    // The spare meets nothing any more, and falls through the ground.
+    session.run_until(4000);
+    CHECK(position(session, "spare")[2] < -1000);
 }
 
 TEST_CASE("A falling object that hits a person is told to OnCollision, which may injure it") {
@@ -504,8 +512,9 @@ object Site : MissionScript
     session.run_until(6000);
     const std::vector<std::string>& trace = session.world().trace;
     const std::vector<std::string> told = with_word(trace, " enter Site::OnCollision(");
-    REQUIRE(told.size() == 1);
+    REQUIRE(told.size() == 2);
     CHECK(told[0].ends_with(" enter Site::OnCollision(#201 'beam', #206 'walker') [load 1]"));
+    CHECK(told[1].ends_with(" enter Site::OnCollision(#206 'walker', #201 'beam') [load 1]"));
     CHECK(session.world().registry.get<game::Traits>(session.find_object("walker")).injured);
     CHECK_FALSE(session.failed());
 }
@@ -518,7 +527,7 @@ TEST_CASE("Falling and pushed objects give the same trace and capture at any fra
         std::string capture;
         bool operator==(const Result&) const = default;
     };
-    // The collapse, and the beam pushed off the crate by its response, with the other settings.
+    // The collapse, and the beam thrown back by the crate's response, with the other settings.
     const std::pair<std::string, content::E4mMap> cases[]{
         {std::string(collapse), site()},
         {with_settings("mCrate.SetCollisionResponseByForces(50.f);\nmBox.SetPhysicsFriction(9000000.f);\nmSpare.SetCollisionMode(PHYSIC_COLLISION_NOWORLD);"), moved("beam", {60, 0, -282})},
@@ -555,7 +564,6 @@ TEST_CASE("A world saved while bodies fall and a force is due resumes as if it h
     const Root root("openem4-rigid-save");
     prepare(root, collapse);
     content::E4mMap map = site();
-    map.start_view = {};  // site() leaves it unset.
     for (const std::size_t workers : {std::size_t{0}, std::size_t{4}}) {
         INFO(workers << " workers");
         jobs::Scheduler scheduler(workers);

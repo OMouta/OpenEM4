@@ -3491,11 +3491,11 @@ TEST_CASE("A prototype's router collisions give the boxes of the physics geoms t
     REQUIRE(near({turn[0], turn[3], turn[6]}, {0, 1, 0}));
     REQUIRE(near({turn[1], turn[4], turn[7]}, {-1, 0, 0}));
     REQUIRE(near({turn[2], turn[5], turn[8]}, {0, 0, 1}));
-    // The sphere and the capsule as the boxes around them, the capsule along z with its caps.
+    // The sphere and the capsule as the boxes around them, the capsule along z, its length from cap to cap.
     REQUIRE(near(boxes[1].centre, {10, 80, 50}));
     REQUIRE(boxes[1].half == std::array<float, 3>{30, 30, 30});
     REQUIRE(near(boxes[2].centre, {-90, -20, 50}));
-    REQUIRE(boxes[2].half == std::array<float, 3>{10, 10, 50});
+    REQUIRE(boxes[2].half == std::array<float, 3>{10, 10, 40});
     // The second body moves its cube to (500, 0, 0) and turns it a quarter, rows applied to columns.
     REQUIRE(near(boxes[3].centre, {510, 80, 50}));
     REQUIRE(near({boxes[3].rotation[0], boxes[3].rotation[1], boxes[3].rotation[3]}, {0, -1, 1}));
@@ -3637,7 +3637,7 @@ TEST_CASE("The installed prototypes' router boxes, placed as the maps place thei
         }
     }
     REQUIRE(placed == 52076);
-    REQUIRE(matched == 32622);
+    REQUIRE(matched == 32909);
 }
 
 // Needs a lawful installation. Set OPENEM4_GAME_DATA to its Data directory to run it.

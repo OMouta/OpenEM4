@@ -779,7 +779,6 @@ void clear(World& world) {
     world.tell_actions = false;
     std::vector<ActionEvent>().swap(world.action_events);
     std::vector<std::pair<Entity, std::uint32_t>>().swap(world.path_events);
-    std::vector<Force>().swap(world.forces);
     ++world.generation;
 }
 
@@ -2457,7 +2456,7 @@ void begin(World& world) {
     // No host function begins a callback from inside another: a command a script issues there
     // runs as part of the callback issuing it, under its journal. So journals do not nest.
     if (world.journal) throw std::logic_error("a callback began while another's changes were being recorded");
-    world.journal = Journal{.entities = {}, .timers = world.timers, .created = {}, .deleted = {}, .terrains = {}, .action_events = world.action_events.size(), .forces = world.forces.size(), .changes = 0};
+    world.journal = Journal{.entities = {}, .timers = world.timers, .created = {}, .deleted = {}, .terrains = {}, .action_events = world.action_events.size(), .changes = 0};
 }
 
 void commit(World& world) {
@@ -2504,7 +2503,6 @@ std::size_t rollback(World& world) {
     if (journal.level) world.level = std::move(*journal.level);
     // What the callback set off is not heard of: actions it started, ended or removed are as before.
     world.action_events.resize(std::min(world.action_events.size(), journal.action_events));
-    world.forces.resize(std::min(world.forces.size(), journal.forces));
     return journal.changes;
 }
 }

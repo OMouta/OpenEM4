@@ -82,7 +82,7 @@ constexpr std::int32_t type_person = 2;
 // SetCollisionMode's values, this host's own in inventory Appendix B's order, as scripts use only
 // the names, and the modes of those implemented.
 constexpr std::pair<std::string_view, std::optional<CollisionMode>> collision_modes[]{
-    {"PHYSIC_COLLISION_ALL", CollisionMode::all},   {"PHYSIC_COLLISION_NOEXTERNALBODIES", std::nullopt}, {"PHYSIC_COLLISION_NOINTERNALBODIES", std::nullopt},
+    {"PHYSIC_COLLISION_ALL", CollisionMode::all},   {"PHYSIC_COLLISION_NOEXTERNALBODIES", CollisionMode::all}, {"PHYSIC_COLLISION_NOINTERNALBODIES", std::nullopt},
     {"PHYSIC_COLLISION_NONE", CollisionMode::none}, {"PHYSIC_COLLISION_NORESPONSE", CollisionMode::no_response}, {"PHYSIC_COLLISION_NOTRACELINE", std::nullopt},
     {"PHYSIC_COLLISION_NOWORLD", CollisionMode::no_world},
 };
@@ -1487,16 +1487,17 @@ struct Session::State {
         }
     }
 
-    // OnCollision(GameObject*, GameObject*), as 8 installed missions define it, for each pair of
-    // objects that began to touch in this tick's physics step, one of them falling, in the order
-    // step_bodies gives, after OnCheckMoveCollision. Once a pair begins to touch, not while it
-    // touches; the falling object first; the ground is no object and is not told of (all chosen
-    // without evidence, probe 28).
+    // OnCollision(GameObject*, GameObject*), as 8 installed missions define it, for what
+    // step_bodies gives, in its order, after OnCheckMoveCollision: as in the third probe run, a
+    // pair is told both ways round when it begins to touch, and an object on the ground with a
+    // null one at every physics step until it rests.
     void tell_collisions(const std::vector<std::pair<Entity, Entity>>& pairs) {
         if (!mission || !loads[*mission].module->defines(mission_object, "OnCollision")) return;
         for (const auto& [a, b] : pairs) {
-            if (!alive(world, a) || !alive(world, b)) continue;
-            callback(*mission, mission_object, "OnCollision", {handle_of(a), handle_of(b)}, label(world, a) + ", " + label(world, b));
+            const bool grounded = b == entt::null;
+            if (!alive(world, a) || (!grounded && !alive(world, b))) continue;
+            callback(*mission, mission_object, "OnCollision", {handle_of(a), grounded ? script::Object{game_object, {}} : handle_of(b)},
+                     label(world, a) + ", " + (grounded ? "null" : label(world, b)));
         }
     }
 
@@ -2352,7 +2353,7 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
         std::vector<std::string> commands = placed.commands.empty() ? commands_of(placed.prototype) : placed.commands;
         const Kind kind = kind_of(placed.type);
         ++counts[static_cast<int>(kind)];
-        const Entity entity = spawn(world, Identity{.kind = kind, .map_id = placed.id, .name = placed.name, .prototype = placed.prototype, .mover = {}}, on_ground(kind, placed.position), std::move(commands));
+        const Entity entity = spawn(world, Identity{.kind = kind, .map_id = placed.id, .name = placed.name, .prototype = placed.prototype, .mover = {}, .placed = true}, on_ground(kind, placed.position), std::move(commands));
         if (kind == Kind::vehicle) {
             Cabin& cabin = world.registry.emplace<Cabin>(entity, cabin_of(placed.prototype));
             cabin.energy = placed.energy;
@@ -3476,11 +3477,16 @@ void Session::State::register_host() {
         const bool normal = !traits.injured && !traits.dead && !traits.arrested && !world.registry.all_of<Held>(self(call));
         return std::int32_t{normal ? 0 : 1};
     });
-    // No object's physics is simulated in this world (T08 item 2): the part that adds rigid bodies
-    // replaces this answer.
-    add("bool GameObject::IsPhysicsSimulationEnabled()", [this](HostCall& call) -> Value {
-        self(call);
-        return false;
+    // An object's physics (rigid.hpp): on or off, standing still, its speed and its mass. A
+    // person's or vehicle's is off, as nothing here switches it on. The original answers 1 for
+    // the debris the map gives mission 01, whose prototypes have it off; where the map says so is
+    // not known.
+    add("bool GameObject::IsPhysicsSimulationEnabled()", [this](HostCall& call) -> Value { return simulated(world, self(call)); });
+    add("bool GameObject::IsPhysicsFreezed()", [this](HostCall& call) -> Value { return frozen(world, self(call)); });
+    add("float GameObject::GetPhysicsMass()", [this](HostCall& call) -> Value { return fall_mass(world, self(call)); });
+    add("void GameObject::GetPhysicsLinearVelocity(int, Vector&)", [this](HostCall& call) -> Value {
+        call.store(1, make_vector(call, fall_speed(world, self(call))));
+        return {};
     });
     // Rescue from a wreck. Using the shears on a vehicle runs the time the command gives, then
     // frees the person it encloses; using a hose on a hydrant joins it to the hydrant, or takes it
@@ -4317,7 +4323,8 @@ void Session::State::register_host() {
     // Falling objects (rigid.hpp). Mission 01's collapse unfreezes two pieces of its church and
     // pushes the barrel when one hits it. ApplyForce's first value names a body of the object's
     // physics object, as mission 18 passes 3 and 13 for a person's ragdoll; an object's body here
-    // is one, 0. The form with a float is not registered.
+    // is one, 0. The form with a float, which moved nothing in the third probe run, and the forms
+    // of EnablePhysicsSimulation with flags are not registered.
     const auto falling_at = [this](const HostCall& call) {
         const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
         if (const std::optional<std::string> refusal = fall_refusal(world, entity)) throw HostError(*refusal);
@@ -4349,8 +4356,9 @@ void Session::State::register_host() {
         set_response(world, settled_at(call), static_cast<float>(call.real(0)));
         return {};
     });
-    // PHYSIC_COLLISION_NOEXTERNALBODIES, NOINTERNALBODIES and NOTRACELINE fail: which bodies are
-    // external or internal to an object, and which trace lines exist, is not established (probe 28).
+    // PHYSIC_COLLISION_NOEXTERNALBODIES leaves nothing out that was seen: in the third probe run a
+    // barrel with it landed on another as one without did. NOINTERNALBODIES and NOTRACELINE fail:
+    // which bodies are internal to an object, and which trace lines exist, is not established.
     add("void GameObject::SetCollisionMode(int)", [this, settled_at](HostCall& call) -> Value {
         const Entity entity = settled_at(call);
         const std::int32_t value = call.integer(0);
@@ -5924,7 +5932,7 @@ void Session::State::tick() {
     check_triggers(world, [this](const std::string& trigger, Entity entity) { on_trigger(trigger, entity); });
     advance(world);
     // Jolt's broad phase catches up with the bodies that moved, and falling objects fall: the
-    // only place Jolt steps, so that it steps once a tick of 50 ms whatever the frames.
+    // only place Jolt steps, so that its steps depend on the tick alone, whatever the frames.
     const std::vector<std::pair<Entity, Entity>> collisions = world.collision ? step_bodies(world) : std::vector<std::pair<Entity, Entity>>{};
     // A route job running in serial mode, on this thread, may have asked for an unload.
     checkpoint();
@@ -6296,8 +6304,7 @@ std::string Session::capture() const {
         if (const auto* heat = registry.try_get<Heat>(entity); heat && heat->energy != 0) out += "  heat energy " + bits(heat->energy) + "\n";
         if (const auto* falling = registry.try_get<Falling>(entity)) {
             const std::array<float, 4>& turn = falling->rotation;
-            out += falling->started ? "  falling turned " + bits(turn[0]) + " " + bits(turn[1]) + " " + bits(turn[2]) + " " + bits(turn[3]) + (falling->resting ? " resting\n" : "\n")
-                                    : std::string("  falling from the next step\n");
+            out += "  falling turned " + bits(turn[0]) + " " + bits(turn[1]) + " " + bits(turn[2]) + " " + bits(turn[3]) + (falling->frozen ? " frozen\n" : falling->resting ? " resting\n" : "\n");
         }
         if (const auto* settings = registry.try_get<BodySettings>(entity)) {
             out += "  body friction " + (settings->friction ? bits(*settings->friction) : std::string("prototype")) + " response " + bits(settings->response) + " mode " +
@@ -6388,7 +6395,6 @@ std::string Session::capture() const {
                    (terrain < 0 ? std::string("none") : "'" + world.navigation->rules[static_cast<std::size_t>(terrain)].name + "'") + "\n";
         }
     }
-    for (const Force& force : world.forces) out += "force on " + spawn_of(force.entity) + " at " + bits(force.point) + " of " + bits(force.force) + "\n";
     for (const auto& [name, fire] : world.loose_fires) write_fire(out, "fire object " + std::to_string(fire.id) + " '" + name + "'", fire);
     for (std::size_t i = 0; i < world.triggers.size(); ++i) {
         out += "trigger " + std::to_string(i) + " '" + world.triggers[i].name + (world.triggers[i].active ? "' inside" : "' off inside");

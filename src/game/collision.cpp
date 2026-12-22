@@ -75,7 +75,9 @@ public:
     void OnContactAdded(const JPH::Body& a, const JPH::Body& b, const JPH::ContactManifold&, JPH::ContactSettings& settings) override { add(a, b, settings); }
     void OnContactPersisted(const JPH::Body& a, const JPH::Body& b, const JPH::ContactManifold&, JPH::ContactSettings& settings) override { add(a, b, settings); }
     std::set<BodyPair> pairs;
-    std::map<std::uint32_t, CollisionMode> modes;  // Read only while Jolt steps.
+    // Both read only while Jolt steps.
+    std::map<std::uint32_t, CollisionMode> modes;
+    std::set<std::uint32_t> throwing;
 
 private:
     CollisionMode mode(const JPH::Body& body) const {
@@ -86,6 +88,7 @@ private:
         // A touch without response is reported and stops nothing, as a sensor's.
         if (mode(a) == CollisionMode::no_response || mode(b) == CollisionMode::no_response) settings.mIsSensor = true;
         const std::uint32_t x = a.GetID().GetIndexAndSequenceNumber(), y = b.GetID().GetIndexAndSequenceNumber();
+        if (throwing.contains(x) || throwing.contains(y)) settings.mCombinedRestitution = (1 + settings.mCombinedRestitution) / 2;
         const std::scoped_lock lock(mutex_);
         pairs.emplace(std::min(x, y), std::max(x, y));
     }
@@ -138,10 +141,13 @@ JPH::Quat rotation_of(Facing facing) {
     return JPH::Quat(0, 0, sine, cosine).Normalized();
 }
 
-// The prototypes' geoms give a friction (30 on the debris of mission 01, 100 on its barrel) that
-// is no coefficient Jolt knows, and mission 14 sets 9,000,000 on waggons that must not slide; a
-// hundredth of it, at most 1, is taken (chosen without evidence, probe 28).
-float jolt_friction(float friction) { return std::clamp(friction / 100, 0.0f, 1.0f); }
+// The prototypes' geoms give a friction, 30 on the debris of mission 01 and 100 on its barrel, and
+// mission 14 sets 9,000,000 on waggons that must not slide. Where two bodies touch, a hundredth of
+// their sum is the coefficient, and the ground counts as 100: in the third probe run debris slid
+// down a plate at 43 degrees as with a coefficient of about 0.5, and barrels of 30, 100 and
+// 9,000,000 pushed along the ground at about 70 units a second all stopped within 2 units.
+float jolt_friction(float friction) { return std::clamp(friction / 100, 0.0f, 1e5f); }
+constexpr float ground_friction = 1;
 
 // A falling body of a shape for an entity, where it stands.
 JPH::BodyCreationSettings falling_settings(const JPH::RefConst<JPH::Shape>& shape, const content::PhysicsMaterial& material, JPH::RVec3Arg position, JPH::QuatArg rotation,
@@ -150,11 +156,12 @@ JPH::BodyCreationSettings falling_settings(const JPH::RefConst<JPH::Shape>& shap
     settings.mUserData = entity;
     // Thin debris falls far in a 50 ms step; a cast keeps it from passing through what it meets.
     settings.mMotionQuality = JPH::EMotionQuality::LinearCast;
-    // The prototypes' geoms give a mass, a friction (jolt_friction) and a bounce. The mass is
-    // taken as kilograms and the bounce as restitution. Without a mass Jolt's density of 1,000 kg
-    // per cubic metre gives one (all chosen without evidence, probe 28).
+    // The prototypes' geoms give a mass, which GetPhysicsMass answers in the original too, a
+    // friction (jolt_friction) and a bounce, taken as restitution. Without a mass Jolt's density
+    // of 1,000 kg per cubic metre gives one (chosen without evidence, probe 28).
     settings.mFriction = jolt_friction(material.friction);
     settings.mRestitution = std::clamp(material.bounce, 0.0f, 1.0f);
+    settings.mLinearDamping = 0;  // Nothing slows a fall on the original.
     if (material.mass > 0) {
         settings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
         settings.mMassPropertiesOverride.mMass = material.mass;
@@ -171,6 +178,12 @@ JPH::RefConst<JPH::Shape> made(const JPH::ShapeSettings& settings) {
 JPH::Ref<JPH::ShapeSettings> box(const content::RouterBox& box) {
     // A geom with no extent gets half a unit, as Jolt's boxes need a size.
     const JPH::Vec3 half = metres(std::max(box.half[0], 0.5f), std::max(box.half[1], 0.5f), std::max(box.half[2], 0.5f));
+    if (box.round) {
+        // Jolt's cylinder runs along y; a quarter turn about x stands it on z.
+        const float root_half = std::sqrt(0.5f);
+        return new JPH::RotatedTranslatedShapeSettings(JPH::Vec3::sZero(), JPH::Quat(root_half, 0, 0, root_half),
+                                                       new JPH::CylinderShapeSettings(half.GetZ(), half.GetX(), std::min(JPH::cDefaultConvexRadius, half.ReduceMin())));
+    }
     return new JPH::BoxShapeSettings(half, std::min(JPH::cDefaultConvexRadius, half.ReduceMin()));
 }
 
@@ -244,9 +257,10 @@ Collision::Collision() {
     state_ = std::make_unique<State>();
     // Few body pairs and contacts: they are made only where an object falls.
     state_->system.Init(max_bodies, 0, 1024, 1024, state_->layers, state_->any_layer, state_->any_pair);
-    // Earth's gravity in Jolt's metres, down the map's z (chosen without evidence, probe 28).
-    state_->system.SetGravity(JPH::Vec3(0, 0, -9.81f));
+    // Barrels fell by 490.5 units a second squared in the third probe run, down the map's z.
+    state_->system.SetGravity(JPH::Vec3(0, 0, -490.5f * metres_per_unit));
     state_->system.SetContactListener(&state_->touches);
+    state_->system.SetCombineFriction([](const JPH::Body& a, const JPH::SubShapeID&, const JPH::Body& b, const JPH::SubShapeID&) { return a.GetFriction() + b.GetFriction(); });
 }
 
 Collision::~Collision() {
@@ -272,6 +286,7 @@ std::uint32_t Collision::add(std::uint64_t entity, std::uint32_t shape, bool mov
     JPH::BodyCreationSettings settings(state_->made.at(shape), metres(position), mover ? rotation_of(facing) : rotation_of(rotation),
                                        mover ? JPH::EMotionType::Kinematic : JPH::EMotionType::Static, mover ? mover_layer : still_layer);
     settings.mUserData = entity;
+    settings.mFriction = jolt_friction(state_->shapes[shape].material.friction);
     const JPH::BodyID id = state_->make(settings, JPH::EActivation::DontActivate);
     ++(mover ? state_->movers : state_->stills);
     return id.GetIndexAndSequenceNumber();
@@ -288,10 +303,8 @@ void Collision::remove(std::uint32_t body) {
 void Collision::move(std::uint32_t body, Vec3 position, Facing facing) {
     const Timed timed{state_->cost};
     JPH::BodyInterface& bodies = state_->system.GetBodyInterfaceNoLock();
-    // A falling body put where it is, as an undone callback puts back what it touched, sleeps on.
-    if (state_->falling.contains(body)) {
-        if (bodies.GetPosition(JPH::BodyID(body)) != metres(position)) bodies.SetPosition(JPH::BodyID(body), metres(position), JPH::EActivation::Activate);
-    } else bodies.SetPositionAndRotation(JPH::BodyID(body), metres(position), rotation_of(facing), JPH::EActivation::DontActivate);
+    if (state_->falling.contains(body)) bodies.SetPosition(JPH::BodyID(body), metres(position), JPH::EActivation::DontActivate);
+    else bodies.SetPositionAndRotation(JPH::BodyID(body), metres(position), rotation_of(facing), JPH::EActivation::DontActivate);
 }
 
 void Collision::ground(const Heights& heights) {
@@ -316,6 +329,7 @@ void Collision::ground(const Heights& heights) {
     const float root_half = std::sqrt(0.5f);
     JPH::BodyCreationSettings settings(made(field), JPH::RVec3::sZero(), JPH::Quat(root_half, 0, 0, root_half), JPH::EMotionType::Static, still_layer);
     settings.mUserData = ground_entity;
+    settings.mFriction = ground_friction;
     state_->make(settings, JPH::EActivation::DontActivate);
 }
 
@@ -331,18 +345,38 @@ std::uint32_t Collision::fall(std::uint32_t body, std::uint32_t shape) {
     return id.GetIndexAndSequenceNumber();
 }
 
-void Collision::push(std::uint32_t body, Vec3 point, Vec3 force) {
+std::uint32_t Collision::still(std::uint32_t body, std::uint32_t shape) {
     const Timed timed{state_->cost};
-    state_->system.GetBodyInterfaceNoLock().AddForce(JPH::BodyID(body), JPH::Vec3(force[0], force[1], force[2]), metres(point), JPH::EActivation::Activate);
+    const JPH::BodyInterface& bodies = state_->system.GetBodyInterfaceNoLock();
+    const JPH::BodyID old(body);
+    JPH::BodyCreationSettings settings(state_->made.at(shape), bodies.GetPosition(old), bodies.GetRotation(old), JPH::EMotionType::Static, still_layer);
+    settings.mUserData = bodies.GetUserData(old);
+    settings.mFriction = bodies.GetFriction(old);
+    state_->falling.erase(body);
+    state_->unmake(old);
+    return state_->make(settings, JPH::EActivation::DontActivate).GetIndexAndSequenceNumber();
 }
 
-void Collision::shove(std::uint32_t body, Vec3 from, float speed) {
+void Collision::wake(std::uint32_t body) { state_->system.GetBodyInterfaceNoLock().ActivateBody(JPH::BodyID(body)); }
+
+void Collision::push(std::uint32_t body, Vec3 point, Vec3 impulse) {
     const Timed timed{state_->cost};
-    JPH::BodyInterface& bodies = state_->system.GetBodyInterfaceNoLock();
-    const JPH::Vec3 away = JPH::Vec3(bodies.GetPosition(JPH::BodyID(body))) - metres(from);
-    const JPH::Vec3 across(away.GetX(), away.GetY(), 0);
-    if (across.IsNearZero()) return;
-    bodies.AddLinearVelocity(JPH::BodyID(body), across.Normalized() * speed);
+    state_->system.GetBodyInterfaceNoLock().AddImpulse(JPH::BodyID(body), metres(impulse), metres(point));
+}
+
+Vec3 Collision::speed(std::uint32_t body) const {
+    const JPH::Vec3 speed = state_->system.GetBodyInterfaceNoLock().GetLinearVelocity(JPH::BodyID(body)) / metres_per_unit;
+    return {speed.GetX(), speed.GetY(), speed.GetZ()};
+}
+
+void Collision::set_speed(std::uint32_t body, Vec3 speed) {
+    const Timed timed{state_->cost};
+    state_->system.GetBodyInterfaceNoLock().SetLinearVelocity(JPH::BodyID(body), metres(speed));
+}
+
+float Collision::mass(std::uint32_t body) const {
+    const JPH::BodyLockRead lock(state_->system.GetBodyLockInterfaceNoLock(), JPH::BodyID(body));
+    return 1 / lock.GetBody().GetMotionProperties()->GetInverseMass();
 }
 
 void Collision::set_friction(std::uint32_t body, float friction) {
@@ -350,7 +384,10 @@ void Collision::set_friction(std::uint32_t body, float friction) {
     state_->system.GetBodyInterfaceNoLock().SetFriction(JPH::BodyID(body), jolt_friction(friction));
 }
 
-void Collision::set_modes(std::map<std::uint32_t, CollisionMode> modes) { state_->touches.modes = std::move(modes); }
+void Collision::set_modes(std::map<std::uint32_t, CollisionMode> modes, std::set<std::uint32_t> throwing) {
+    state_->touches.modes = std::move(modes);
+    state_->touches.throwing = std::move(throwing);
+}
 
 Pose Collision::pose(std::uint32_t body) const {
     const JPH::BodyInterface& bodies = state_->system.GetBodyInterfaceNoLock();
@@ -362,9 +399,9 @@ Pose Collision::pose(std::uint32_t body) const {
     return {{units(at.GetX()), units(at.GetY()), units(at.GetZ())}, {turn.GetX(), turn.GetY(), turn.GetZ(), turn.GetW()}, !bodies.IsActive(id)};
 }
 
-std::vector<std::pair<std::uint64_t, std::uint64_t>> Collision::step(float seconds) {
+Collision::Touched Collision::step(float seconds) {
     const auto start = std::chrono::steady_clock::now();
-    std::vector<std::pair<std::uint64_t, std::uint64_t>> began;
+    Touched touched;
     {
         const Timed timed{state_->cost};
         state_->touches.pairs.clear();
@@ -374,9 +411,9 @@ std::vector<std::pair<std::uint64_t, std::uint64_t>> Collision::step(float secon
         const JPH::BodyInterface& bodies = state_->system.GetBodyInterfaceNoLock();
         std::set<BodyPair> now = std::move(state_->touches.pairs);
         for (const BodyPair& pair : now) {
-            if (state_->touching.contains(pair)) continue;
             const std::uint64_t a = bodies.GetUserData(JPH::BodyID(pair.first)), b = bodies.GetUserData(JPH::BodyID(pair.second));
-            if (a != ground_entity && b != ground_entity) began.emplace_back(a, b);
+            if (a == ground_entity || b == ground_entity) touched.grounded.push_back(a == ground_entity ? b : a);
+            else if (!state_->touching.contains(pair)) touched.began.emplace_back(a, b);
         }
         // Jolt calls nothing for a sleeping body's contacts. A pair whose bodies both still
         // exist and neither of which is awake touches as it did.
@@ -389,19 +426,7 @@ std::vector<std::pair<std::uint64_t, std::uint64_t>> Collision::step(float secon
     }
     ++state_->cost.steps;
     state_->cost.worst_step = std::max<std::chrono::nanoseconds>(state_->cost.worst_step, std::chrono::steady_clock::now() - start);
-    return began;
-}
-
-std::vector<std::pair<std::uint64_t, std::uint64_t>> Collision::touching() const {
-    const JPH::BodyInterface& bodies = state_->system.GetBodyInterfaceNoLock();
-    std::vector<std::pair<std::uint64_t, std::uint64_t>> pairs;
-    for (const BodyPair& pair : state_->touching) {
-        const JPH::BodyID a(pair.first), b(pair.second);
-        if (!bodies.IsAdded(a) || !bodies.IsAdded(b)) continue;
-        const std::uint64_t x = bodies.GetUserData(a), y = bodies.GetUserData(b);
-        if (x != ground_entity && y != ground_entity) pairs.emplace_back(x, y);
-    }
-    return pairs;
+    return touched;
 }
 
 std::vector<Collision::Hit> Collision::sweep(std::uint32_t body, Facing facing, const std::array<double, 3>& way, const std::function<bool(std::uint64_t entity)>& counts) {
