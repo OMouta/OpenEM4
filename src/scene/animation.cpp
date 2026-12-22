@@ -1,6 +1,7 @@
 #include "scene/animation.hpp"
 #include "content/error.hpp"
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <map>
 #include <optional>
@@ -91,6 +92,37 @@ Mat4 interpolate(const Rows& from, const Rows& to, float t) {
     return m;
 }
 
+Rows rows(const Mat4& m) {
+    Rows out;
+    for (int row = 0; row < 3; ++row) {
+        for (int column = 0; column < 4; ++column) out[row * 4 + column] = m.at(row, column);
+    }
+    return out;
+}
+
+// Each bone's transform in its parent's space at a time of an animation.
+std::vector<Mat4> bones_at(const content::V3oModel& model, const content::VmoAnimation& animation, float seconds, bool repeat) {
+    const std::size_t bones = model.bones.size();
+    if (animation.times.empty() || animation.transforms.size() != animation.times.size() * bones) {
+        throw content::Error("animation '" + animation.name + "' does not move the model's " + std::to_string(bones) + " bones");
+    }
+    const FrameTime time = frame_at(animation.times, seconds, repeat);
+    std::vector<Mat4> out(bones);
+    for (std::size_t bone = 0; bone < bones; ++bone) {
+        out[bone] = interpolate(animation.transforms[time.frame * bones + bone], animation.transforms[time.next * bones + bone], time.blend);
+    }
+    return out;
+}
+
+// Turns each bone's transform in its parent's space into the one to model space.
+std::vector<Mat4> chained(const content::V3oModel& model, std::vector<Mat4> bones) {
+    for (std::size_t bone = 0; bone < bones.size(); ++bone) {
+        // A parent comes before its children, as the model reader checks.
+        if (const std::optional<std::uint32_t> parent = model.bones[bone].parent) bones[bone] = bones[*parent] * bones[bone];
+    }
+    return bones;
+}
+
 bool names_bones_of(const content::VmoFile* file, const content::V3oModel& model) {
     return file && std::ranges::equal(file->bones, model.bones, {}, {}, &content::V3oBone::name);
 }
@@ -145,20 +177,41 @@ const content::VmoAnimation* find_skeletal_animation(const content::V3oModel& mo
 }
 
 std::vector<Mat4> pose_bones(const content::V3oModel& model, const content::VmoAnimation& animation, float seconds, bool repeat) {
-    const std::size_t bones = model.bones.size();
-    if (animation.times.empty() || animation.transforms.size() != animation.times.size() * bones) {
-        throw content::Error("animation '" + animation.name + "' does not move the model's " + std::to_string(bones) + " bones");
-    }
-    const FrameTime time = frame_at(animation.times, seconds, repeat);
-    std::vector<Mat4> pose(bones);
-    for (std::size_t bone = 0; bone < bones; ++bone) {
-        const Mat4 local = interpolate(animation.transforms[time.frame * bones + bone], animation.transforms[time.next * bones + bone], time.blend);
-        // A parent comes before its children, as the model reader checks.
-        const std::optional<std::uint32_t> parent = model.bones[bone].parent;
-        pose[bone] = parent ? pose[*parent] * local : local;
-    }
-    return pose;
+    return chained(model, bones_at(model, animation, seconds, repeat));
 }
+
+const content::VmoAnimation* named_animation(const content::V3oModel& model, const content::VmoFile* own, const content::VmoFile* shared, std::string_view name) {
+    const auto same = [](unsigned char a, unsigned char b) { return std::tolower(a) == std::tolower(b); };
+    for (const content::VmoFile* file : {own, shared}) {
+        if (!names_bones_of(file, model)) continue;
+        for (const content::VmoAnimation& animation : file->animations) {
+            if (std::ranges::equal(animation.name, name, same)) return &animation;
+        }
+    }
+    return nullptr;
+}
+
+void ClipPlayer::play(const content::V3oModel& model, const content::VmoAnimation& animation, bool repeat, float start) {
+    if (animation_) from_ = bones(model);
+    animation_ = &animation;
+    repeat_ = repeat;
+    at_ = start;
+    since_ = 0;
+}
+
+void ClipPlayer::advance(float seconds) {
+    at_ += seconds * speed;
+    since_ += seconds;
+}
+
+std::vector<Mat4> ClipPlayer::bones(const content::V3oModel& model) const {
+    std::vector<Mat4> now = bones_at(model, *animation_, at_, repeat_);
+    if (from_.empty() || since_ >= blend_seconds) return now;
+    for (std::size_t bone = 0; bone < now.size(); ++bone) now[bone] = interpolate(rows(from_[bone]), rows(now[bone]), since_ / blend_seconds);
+    return now;
+}
+
+std::vector<Mat4> ClipPlayer::pose(const content::V3oModel& model) const { return chained(model, bones(model)); }
 
 SkinWeights skin_weights(const content::V3oModel& model) {
     std::map<std::pair<std::uint32_t, std::uint32_t>, const content::V3oBlend*> blends;  // By vertex and bone.
@@ -215,7 +268,7 @@ void skin(std::span<Vertex> vertices, const SkinWeights& weights, std::span<cons
     }
 }
 
-Box skeletal_bounds(const content::V3oModel& model, const content::VmoAnimation& animation) {
+Box skeletal_bounds(const content::V3oModel& model, const SkinWeights& weights, const content::VmoAnimation& animation) {
     const std::size_t bones = model.bones.size();
     if (bones == 0 || animation.times.empty() || animation.transforms.size() != animation.times.size() * bones) return {};
     // For each bone chained to the root: at most how much it scales a length, and how far it
@@ -244,7 +297,6 @@ Box skeletal_bounds(const content::V3oModel& model, const content::VmoAnimation&
         scale[bone] = (parent ? scale[*parent] : 1) * most_scale;
         shift[bone] = parent ? scale[*parent] * most_shift + shift[*parent] : most_shift;
     }
-    const SkinWeights weights = skin_weights(model);
     std::vector<double> total(weights.vertices), reach(weights.vertices);
     std::size_t next = 0;
     for (std::size_t bone = 0; bone < bones; ++bone) {

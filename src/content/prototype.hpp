@@ -74,6 +74,9 @@ bool plays_once(const E4pFile& prototype, std::string_view animation);
 
 // The animations shared by every model with the adult person skeleton. Only Data holds the file.
 inline constexpr std::string_view adult_animations = "mod:Models/Persons/adult_anim.vmo";
+// Those of them that play once and hold their last frame: mode 0 in the adultset of
+// Specs/animationinfo.xml. None if no root holds that file.
+std::vector<std::string> adult_animations_once(Roots roots);
 
 // Loads a prototype, the model it names and the header of each texture the model's surfaces name,
 // or the particle effect it names and the header of each layer's texture.

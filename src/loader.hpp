@@ -1,7 +1,9 @@
 #pragma once
 #include "content/effect.hpp"
 #include "content/prototype.hpp"
+#include "content/vmo.hpp"
 #include "jobs/scheduler.hpp"
+#include "scene/animation.hpp"
 #include "scene/loading.hpp"
 #include "scene/material.hpp"
 #include "scene/math.hpp"
@@ -55,6 +57,23 @@ struct Light {
 
 using Animate = std::function<void(float seconds, std::span<scene::Vertex> vertices)>;
 
+// The animations persons with the adult skeleton share, and the names of those that play once.
+struct SharedAnimations {
+    content::VmoFile file;
+    std::vector<std::string> once;
+};
+
+// What it takes to pose a skeletal part in any of its animations.
+struct Rig {
+    std::shared_ptr<const content::PrototypeAssets> assets;
+    std::shared_ptr<const SharedAnimations> shared;  // Null if no root holds them.
+    scene::SkinWeights weights;
+    std::vector<scene::Vertex> vertices;  // In the pose the part was built in.
+
+    const content::VmoFile* own_file() const { return assets->animations ? &*assets->animations : nullptr; }
+    const content::VmoFile* shared_file() const { return shared ? &shared->file : nullptr; }
+};
+
 struct Part {
     std::size_t vertices = none, indices = none;  // Buffer numbers.
     std::vector<Group> groups;
@@ -63,6 +82,7 @@ struct Part {
     // pose the same.
     Animate animate;
     std::vector<scene::Vertex> posed;  // The vertices animate writes before they are uploaded.
+    std::shared_ptr<const Rig> rig;    // Of a skeletal part.
     scene::Box bounds;                 // In the part's space, around every pose. Empty for an effect.
     scene::Box shape;                  // In the part's space, around the pose it was built in.
     std::vector<Light> lights;
@@ -83,6 +103,9 @@ struct Place {
     // far outside the map.
     bool ground = false;
     std::size_t object = none;  // The map object placed, by its index in the map's objects.
+    // Its skeletal parts play what ModelView::play gives this instance, rather than the animation
+    // every other instance of the model plays with them.
+    bool alone = false;
 };
 
 // The last item of a load. A load that failed carries the error.

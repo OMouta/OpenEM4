@@ -9665,3 +9665,80 @@ TEST_CASE("An object appears from under the ground at the speed given, a person 
         CHECK(global(capture, std::string_view(kept).substr(0, std::string_view(kept).find(' '))) == kept);
     }
 }
+
+namespace {
+constexpr std::string_view animation_orders = R"(
+object Dance : CommandScript { Dance() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->SetAnimation("dance"); } };
+object Stop : CommandScript { Stop() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->SetAnimation("none"); } };
+object Switch : CommandScript { Switch() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionSwitchAnim(ACTION_NEWLIST, "cough"); } };
+object Step : CommandScript { Step() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionMove(ACTION_NEWLIST, Vector(-1000, 1300, -782), false); } };
+object Wound : CommandScript { Wound() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Person p(Caller); p.Injure(INJUREREASON_SHOT); } };
+)";
+}
+
+TEST_CASE("A person keeps the animation the map, a script or an action gives it until it moves or is injured, also in a save") {
+    const Root root("openem4-game-animated");
+    prepare_rails(root);
+    root.write("Game/Command/animation.script", animation_orders);
+    content::E4mMap map = rail_yard();
+    map.objects[6].animation = "sitting";
+    game::Session session({root.path}, map, "yard");
+    session.load_commands();
+    const game::Entity cougher = session.find_object("cougher");
+    const auto shown = [&] { return std::string(session.animation(cougher, 0).names.front()); };
+    CHECK(shown() == "sitting");
+    issue_now(session, "Dance", "cougher", 0.f, 0.f);
+    CHECK(shown() == "dance");
+    issue_now(session, "Stop", "cougher", 0.f, 0.f);
+    CHECK(shown() == "idle");
+
+    session.issue("Switch", "cougher", 0, 0, 1000);
+    session.run_until(2000);
+    CHECK(shown() == "cough");
+    CHECK(entity_line(session.capture(), "cougher").find(" plays 'cough'") != std::string::npos);
+    check_resume(session, {root.path}, map, "yard", 3000);
+    CHECK(shown() == "cough");
+    issue_now(session, "Step", "cougher", 0.f, 0.f);
+    CHECK(shown() == "cough");
+    session.run_until(4000);
+    CHECK(shown() == "idle");
+    session.run_until(8000);
+
+    issue_now(session, "Dance", "cougher", 0.f, 0.f);
+    issue_now(session, "Wound", "cougher", 0.f, 0.f);
+    CHECK(shown() == "becomeunconsc2");
+}
+
+TEST_CASE("What a person does, holds and carries chooses its animation, and its speed how fast it steps") {
+    const Root root("openem4-game-animation");
+    prepare_stretcher(root);
+    game::Session session({root.path}, stretcher_yard(), "yard");
+    session.load_commands();
+    game::World& world = session.world();
+    const auto shown = [&](std::string_view name, float speed = 0) { return session.animation(session.find_object(name), speed); };
+    const auto name = [&](std::string_view person, float speed = 0) { return std::string(shown(person, speed).names.front()); };
+
+    issue_now(session, "Carry", "team", "hurt");
+    CHECK(name("team", 100) == "walk");
+    CHECK(name("hurt") == "becomeunconsc");
+    session.run_until(2000);
+    CHECK(name("team") == "paramedicget");
+    session.run_until(4000);
+    CHECK(name("team") == "idleinjured");
+    CHECK(name("hurt") == "idleinjured02");
+    CHECK(name("team", 100) == "walkinjured");
+    CHECK(name("hurt", 100) == "walkinjured02");
+
+    const game::Entity helper = session.find_object("helper");
+    CHECK(name("helper") == "idle");
+    CHECK(shown("helper", 74).speed == 1);
+    CHECK(shown("helper", 148).names.front() == "run");
+    CHECK(shown("helper", 165).speed == 1);
+    // Feet are not hurried or slowed beyond twice and half.
+    CHECK(shown("helper", 1000).speed == 2);
+    CHECK(shown("helper", 1).speed == 0.5f);
+    CHECK(game::animation_of(world, helper, 1, 100).names.front() == "walkfemale");
+    world.registry.get<game::Traits>(helper).tool = game::Tool::extinguisher;
+    CHECK(name("helper") == "idleequipped");
+    CHECK(name("helper", 200) == "runequipped");
+}

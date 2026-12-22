@@ -77,10 +77,11 @@ std::vector<std::byte> bytes_of(const std::vector<T>& values) {
 }
 
 // The animations persons with the adult skeleton share, if a root holds them.
-std::optional<content::VmoFile> load_shared_animations(content::Roots roots) {
+std::shared_ptr<const SharedAnimations> load_shared_animations(content::Roots roots) {
     const std::filesystem::path file = content::trace_logical(roots, content::adult_animations).selected;
-    if (file.empty()) return std::nullopt;
-    return content::reading(content::adult_animations, [&] { return content::read_vmo(content::read_file(file)); });
+    if (file.empty()) return nullptr;
+    return std::make_shared<const SharedAnimations>(content::reading(content::adult_animations, [&] { return content::read_vmo(content::read_file(file)); }),
+                                                    content::adult_animations_once(roots));
 }
 
 // moves holds the poses an animated part takes besides the mesh's own.
@@ -196,7 +197,7 @@ struct Load {
     Queue& queue;
     const std::uint64_t generation;
     scene::OrderedWork<Decoded> decoded;
-    std::optional<content::VmoFile> shared_animations;
+    std::shared_ptr<const SharedAnimations> shared_animations;
     std::vector<std::pair<std::string, std::string>> models;  // Prototype and animation, in the order the map first places them.
     // Attached prototypes are loaded once: on LA Mod's freeplay 1,975 children name 630 of them,
     // such as wheels, doors and effects. Placed ones are loaded for each animation they are
@@ -344,12 +345,13 @@ struct ModelDecoder {
         return decoded.resources.size() - 1;
     }
 
-    void add(const content::PrototypeAssets& assets, std::string_view name, const scene::Mat4& model_from_part);
+    void add(const Assets& source, std::string_view name, const scene::Mat4& model_from_part);
 };
 
 // Adds a part for a prototype: it plays the named animation, or none when the name is empty.
 // Skeletal models take their animations from the .vmo beside them, then from the shared ones.
-void ModelDecoder::add(const content::PrototypeAssets& assets, std::string_view name, const scene::Mat4& model_from_part) {
+void ModelDecoder::add(const Assets& source, std::string_view name, const scene::Mat4& model_from_part) {
+    const content::PrototypeAssets& assets = *source;
     if (assets.effect) {
         Part part;
         part.model_from_part = model_from_part;
@@ -374,23 +376,24 @@ void ModelDecoder::add(const content::PrototypeAssets& assets, std::string_view 
     scene::Mesh mesh = scene::build_mesh(assets.model);
     if (mesh.indices.empty()) return;
     Animate animate;
+    std::shared_ptr<Rig> rig;
     scene::Box moves;
     // Parts share their vertices with every part drawn from the same file in the same pose, or
     // playing the same animation the same way.
     std::string pose = assets.model_file.generic_string();
     if (!assets.model.bones.empty()) {
-        const content::VmoFile* shared = load.shared_animations ? &*load.shared_animations : nullptr;
-        const content::VmoAnimation* found = scene::find_skeletal_animation(assets.model, assets.animations ? &*assets.animations : nullptr, shared, name);
+        rig = std::make_shared<Rig>(source, load.shared_animations, scene::skin_weights(assets.model));
+        const content::VmoAnimation* found = scene::find_skeletal_animation(assets.model, rig->own_file(), rig->shared_file(), name);
         if (!found) throw content::Error(assets.model_reference + ": no animation file names its bones");
         const bool repeat = !content::plays_once(assets.prototype, found->name);
         pose += '|' + found->name;
-        scene::SkinWeights weights = scene::skin_weights(assets.model);
-        scene::skin(mesh.vertices, weights, scene::pose_bones(assets.model, *found, 0, repeat));
+        scene::skin(mesh.vertices, rig->weights, scene::pose_bones(assets.model, *found, 0, repeat));
+        rig->vertices = mesh.vertices;
         if (found->times.size() > 1) {
             pose += repeat ? "|repeats" : "|once";
-            moves = scene::skeletal_bounds(assets.model, *found);
-            animate = [source = assets.model, clip = *found, repeat, weights = std::move(weights)](float seconds, std::span<scene::Vertex> vertices) {
-                scene::skin(vertices, weights, scene::pose_bones(source, clip, seconds, repeat));
+            moves = scene::skeletal_bounds(assets.model, rig->weights, *found);
+            animate = [rig, found, repeat](float seconds, std::span<scene::Vertex> vertices) {
+                scene::skin(vertices, rig->weights, scene::pose_bones(rig->assets->model, *found, seconds, repeat));
             };
         }
     } else if (const bool repeat = !content::plays_once(assets.prototype, name);
@@ -418,6 +421,7 @@ void ModelDecoder::add(const content::PrototypeAssets& assets, std::string_view 
     const std::size_t vertices = buffer("vertices|" + pose, SDL_GPU_BUFFERUSAGE_VERTEX, mesh.vertices);
     const std::size_t indices = buffer("indices|" + assets.model_file.generic_string(), SDL_GPU_BUFFERUSAGE_INDEX, mesh.indices);
     add_part(model, mesh, vertices, indices, model_from_part, std::move(groups), std::move(animate), std::move(lights), moves);
+    model.parts.back().rig = std::move(rig);
 }
 
 // Decodes a prototype with its direct children, the model load.models names at piece. The
@@ -430,9 +434,9 @@ Decoded decode_model(Load& load, std::size_t piece) {
         Tree tree = load_tree(load, prototype);
         decoded.unloaded_children = std::move(tree.unloaded_children);
         ModelDecoder decoder{.load = load, .decoded = decoded, .model = {}, .indices = {}};
-        decoder.add(*tree.root, animation.empty() ? std::string_view(tree.root->default_animation) : animation, scene::Mat4{});
+        decoder.add(tree.root, animation.empty() ? std::string_view(tree.root->default_animation) : animation, scene::Mat4{});
         for (const Child& child : tree.children) {
-            decoder.add(*child.assets, child.assets->default_animation, scene::placement(child.placement.position, child.placement.rotation));
+            decoder.add(child.assets, child.assets->default_animation, scene::placement(child.placement.position, child.placement.rotation));
         }
         decoded.model = std::move(decoder.model);
     } catch (const content::Error& error) {

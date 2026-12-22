@@ -2,6 +2,7 @@
 #include "content/e4m.hpp"
 #include "content/strings.hpp"
 #include "content/units.hpp"
+#include "game/animate.hpp"
 #include "game/freeplay.hpp"
 #include "game/world.hpp"
 #include "jobs/scheduler.hpp"
@@ -248,6 +249,8 @@ public:
     // many there are with those at the base, if freeplaybase.xml counts them.
     std::int32_t deployed(std::string_view unit) const;
     std::optional<std::int32_t> based(std::string_view unit) const;
+    // What a person's model shows as it moves at a speed, in map units a second (animation_of).
+    Animation animation(Entity person, float speed) const;
     // The game strings of the world's roots, which GetGameString and the HUD read.
     const content::GameStrings& strings() const;
     // Host functions run so far, by signature, with how many times.

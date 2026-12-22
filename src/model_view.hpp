@@ -2,6 +2,7 @@
 #include "gpu.hpp"
 #include "jobs/scheduler.hpp"
 #include "loader.hpp"
+#include "scene/animation.hpp"
 #include "scene/batch.hpp"
 #include "scene/camera.hpp"
 #include "scene/light.hpp"
@@ -13,8 +14,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // Draws prototypes placed in a scene with their lights and particle effects, and a map's terrain
@@ -61,18 +64,25 @@ public:
     // order the scene batched them in where they were placed, which decides only which of two
     // surfaces meeting at one depth shows.
     void pose(std::size_t instance, const scene::Mat4& world_from_model, bool shown);
+    // Has an instance placed alone play the first of the names its skeletal parts have an animation
+    // for, from the next draw on, or their prototype's own if they have none of them. Playing it
+    // already, it goes on, unless the animation plays once and take has changed since. The first
+    // animation of an instance blends from nothing: one that repeats starts somewhere in it, so that
+    // a crowd does not move in step, and one that plays once starts at its end if settled, as on a
+    // person who lay there before the scene showed it.
+    void play(std::size_t instance, std::span<const std::string_view> names, float speed, std::int64_t take, bool settled);
     // The light types switched on for one instance, as content::LightType bits, beside those every
     // draw switches on: a vehicle's blue lights a script switched.
     void set_lights(std::size_t instance, std::uint32_t types) { instances_.at(instance).switched = types; }
     // The box around an instance's parts where it stands now, in the pose their meshes were built
-    // in; empty for one without a mesh.
+    // in, or were last drawn in if placed alone; empty for one without a mesh.
     scene::Box bounds(std::size_t instance) const;
-    // The same box in its model's own space, which does not turn with it.
+    // The box around its parts in the pose their meshes were built in, in its model's own space,
+    // which does not turn with it.
     scene::Box model_bounds(std::size_t instance) const;
     // The shown instances, other than the terrain, with a part whose box a ray enters, nearest
-    // first by where it enters them. Parts are tested by their boxes in the pose they were built
-    // in, not by their triangles: an animated person's box around every pose is several times
-    // their size.
+    // first by where it enters them. Parts are tested by the boxes that bounds gives, not by their
+    // triangles: an animated person's box around every pose is several times their size.
     std::vector<std::size_t> pick(const scene::Ray& ray) const;
     // A texture mixed by its alpha over the scene's ground, as the ring under a selected unit:
     // triangles in the world, hidden by what stands before them, and the point that orders them among
@@ -155,6 +165,7 @@ private:
     std::size_t place(const load::Place& place);
     SDL_GPUTexture* texture(std::size_t number) const { return number == load::grey ? fallback_texture_ : textures_[number]; }
     SDL_GPUTexture* solid_texture(const Uint8 (&rgba)[4]);
+    SDL_GPUBuffer* vertex_buffer(std::size_t number) const { return number < first_figure ? buffers_[number] : figures_[number - first_figure].buffer; }
     void upload_poses(SDL_GPUCommandBuffer* commands, float seconds);
     // Maps a frame buffer's staging for size bytes, growing both first if they are smaller.
     std::byte* map(FrameBuffer& frame, Uint32 size);
@@ -199,11 +210,30 @@ private:
     std::vector<Poser> posers_;
     std::vector<std::size_t> poser_of_buffer_;  // By buffer number, or load::none.
     std::vector<std::size_t> due_posers_;       // This frame's.
+    // A skeletal part of an instance placed alone, which has vertices of its own.
+    struct Figure {
+        std::shared_ptr<const load::Rig> rig;
+        SDL_GPUBuffer* buffer = nullptr;
+        std::vector<scene::Vertex> vertices;
+        scene::ClipPlayer player;
+        std::vector<std::string> asked;  // The names it was last given to play, and the one it plays.
+        const content::VmoAnimation* playing = nullptr;
+        bool once = false;
+        std::int64_t take = 0;
+        scene::Box shape, reach;  // Around the vertices, and around every pose of the animation.
+        bool wanted = false, posed = false;  // In view this frame, and posed since it last moved.
+        Uint32 offset = 0;
+    };
+    // The vertex buffers of figures are numbered from here, apart from those the loads number.
+    static constexpr std::size_t first_figure = load::none / 2;
+    std::vector<Figure> figures_;
+    float figures_at_ = 0;  // The time of the last draw.
     std::vector<Instance> instances_;
     // What each placement draws, in the order placed, with boxes in the world around what it
     // can draw at any time. A part's box is empty for an effect, whose layers have their own.
     struct PlacedPart {
         std::size_t instance, model, part;
+        std::size_t vertices;  // The number of the buffer it draws from.
         scene::Mat4 world_from_part;
         scene::Box bounds;
     };
@@ -218,6 +248,7 @@ private:
     };
     std::vector<PlacedPart> placed_parts_;
     scene::Box shape(const PlacedPart& part) const;  // Its part's shape, in the world.
+    scene::Box reach(const PlacedPart& part) const;  // What its part can fill at any time, in the world.
     std::vector<PlacedLayer> placed_layers_;  // Only layers with a texture.
     std::vector<PlacedLight> placed_lights_;
     // The surfaces of placed parts with a box, in the order placed: opaque and cut-out ones with the

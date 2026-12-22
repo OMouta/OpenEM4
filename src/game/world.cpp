@@ -52,6 +52,7 @@ Saved keep(const Registry& registry, Entity entity) {
     if (const auto* user_data = registry.try_get<UserData>(entity)) saved.user_data = *user_data;
     if (const auto* speed = registry.try_get<OwnSpeed>(entity)) saved.own_speed = *speed;
     if (const auto* lights = registry.try_get<Lights>(entity)) saved.lights = *lights;
+    if (const auto* animated = registry.try_get<Animated>(entity)) saved.animated = *animated;
     return saved;
 }
 
@@ -120,6 +121,8 @@ void put_back(Registry& registry, Entity entity, Saved saved) {
     else registry.remove<OwnSpeed>(entity);
     if (saved.lights) registry.emplace_or_replace<Lights>(entity, *saved.lights);
     else registry.remove<Lights>(entity);
+    if (saved.animated) registry.emplace_or_replace<Animated>(entity, std::move(*saved.animated));
+    else registry.remove<Animated>(entity);
 }
 
 void touch(World& world, Entity entity) {
@@ -2192,6 +2195,13 @@ void set_highlighted(World& world, Entity entity, bool highlighted) {
     note(world, std::string(highlighted ? "highlight " : "take the highlight off ") + label(world, entity));
 }
 
+void set_animation(World& world, Entity person, std::string_view name) {
+    touch(world, person);
+    changed(world);
+    if (name.empty() || name == "none") world.registry.remove<Animated>(person);
+    else world.registry.emplace_or_replace<Animated>(person, std::string(name));
+}
+
 bool lights_on(const World& world, Entity entity, bool blue) {
     const Lights* lights = world.registry.try_get<Lights>(entity);
     return lights && (blue ? lights->blue : lights->special);
@@ -2248,6 +2258,7 @@ void set_path_deletes(World& world, std::uint32_t path, bool deletes) {
 
 void count_harm(World& world, Entity person, bool death) {
     touch_level(world);
+    if (!death) world.registry.remove<Animated>(person);
     const std::int32_t role = world.registry.get<Traits>(person).role;
     const std::size_t index = role >= 1 && role <= 5 ? static_cast<std::size_t>(role) : 0;
     ++(death ? world.level.deaths : world.level.injuries)[index];
@@ -2475,6 +2486,9 @@ void start_action(World& world, Entity entity) {
     case Action::Type::delete_owner: remove_object(world, entity); break;
     case Action::Type::turn: turn(world, entity, done); break;
     case Action::Type::unequip: unequip(world, entity, done); break;
+    case Action::Type::switch_anim:
+        if (world.registry.all_of<Traits>(entity)) set_animation(world, entity, done.command);
+        break;
     case Action::Type::load: load(world, entity, done); break;
     case Action::Type::show_hide: set_hidden(world, entity, !done.flag, "action " + std::to_string(done.id)); break;
     case Action::Type::put_in_base:
@@ -2798,6 +2812,7 @@ void advance(World& world) {
         const Vec3 at = world.registry.get<Position>(entity).value;
         if (at != from) {
             turn_along(world, entity, from, backing);
+            world.registry.remove<Animated>(entity);
             if (!world.level.waiting_points.empty() && !actions && world.registry.all_of<PathFollow, Traits>(entity)) {
                 if (const std::optional<Stop> stop = stop_at(world, entity, world.registry.get<PathFollow>(entity))) stops.push_back(*stop);
             }

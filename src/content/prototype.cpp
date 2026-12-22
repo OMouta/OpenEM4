@@ -1,5 +1,6 @@
 #include "content/prototype.hpp"
 #include "content/packed.hpp"
+#include "content/xml.hpp"
 #include <algorithm>
 #include <cctype>
 
@@ -232,6 +233,22 @@ bool plays_once(const E4pFile& prototype, std::string_view animation) {
         }
     }
     return false;
+}
+
+std::vector<std::string> adult_animations_once(Roots roots) {
+    constexpr std::string_view logical = "mod:Specs/animationinfo.xml";
+    std::vector<std::string> once;
+    const std::filesystem::path file = trace_logical(roots, logical).selected;
+    if (file.empty()) return once;
+    const XmlElement info = reading(logical, [&] { return read_xml(read_file(file)); });
+    for (const XmlElement& set : info.children) {
+        if (set.name != "adultset") continue;
+        for (const XmlElement& animation : set.children) {
+            const std::string *name = animation.attribute("name"), *mode = animation.attribute("mode");
+            if (name && mode && *mode == "0") once.push_back(*name);
+        }
+    }
+    return once;
 }
 
 std::vector<ChildPlacement> child_placements(const E4pFile& prototype, std::string_view logical) {

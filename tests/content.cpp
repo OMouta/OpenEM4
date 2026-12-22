@@ -743,6 +743,41 @@ TEST_CASE("A skeletal model is posed by its bones and placed by their weights as
     }
 }
 
+TEST_CASE("An animation takes over from the pose the last one left, over a quarter of a second") {
+    const content::V3oModel model = content::read_v3o(bytes_of(arm_text));
+    const content::VmoFile file = content::read_vmo(arm_vmo().data);
+    REQUIRE(scene::named_animation(model, nullptr, &file, "Bend") == &file.animations[1]);
+    REQUIRE(!scene::named_animation(model, nullptr, &file, "walk"));
+    const content::VmoAnimation &bind = file.animations[0], &bend = file.animations[1];
+    std::vector<scene::Vertex> vertices(model.vertices.size());
+    scene::ClipPlayer player;
+    const auto tip = [&] {
+        scene::skin(vertices, model, player.pose(model));
+        return vec(vertices[3].position);
+    };
+
+    // The first animation starts at once. The poses are those worked out by hand above.
+    player.play(model, bend, true, 0.05f);
+    REQUIRE(near(tip(), {1.767767f, 3.267767f, 1}));
+    player.speed = 0.5f;
+    player.advance(0.1f);
+    REQUIRE(near(tip(), {-1.5f, 2.5f, 1}));
+
+    player = {};
+    player.play(model, bind, true);
+    REQUIRE(near(tip(), {4, 0, 1}));
+    // Played once and past its end, bend holds its last frame.
+    player.play(model, bend, false, 0.1f);
+    REQUIRE(near(tip(), {4, 0, 1}));
+    player.advance(0.125f);
+    REQUIRE(near(tip(), {1.767767f, 3.267767f, 1}));
+    // Another that starts halfway goes on from there.
+    player.play(model, bind, true);
+    REQUIRE(near(tip(), {1.767767f, 3.267767f, 1}));
+    player.advance(0.25f);
+    REQUIRE(near(tip(), {4, 0, 1}));
+}
+
 TEST_CASE("A mirrored bone turns between frames and stays mirrored") {
     content::V3oModel model;
     model.bones.emplace_back().name = "flag";
@@ -811,7 +846,7 @@ TEST_CASE("A moving model's bounds hold every pose it takes") {
     }
     for (const content::VmoAnimation& animation : file.animations) {
         INFO(animation.name);
-        const scene::Box bounds = scene::skeletal_bounds(arm, animation);
+        const scene::Box bounds = scene::skeletal_bounds(arm, scene::skin_weights(arm), animation);
         REQUIRE(bounds.high[0] < 20);
         std::vector<scene::Vertex> vertices(arm.vertices.size());
         for (int step = -50; step <= 400; ++step) {

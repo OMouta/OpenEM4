@@ -262,6 +262,7 @@ void io(Archive& a, Emission& emission) {
 void io(Archive& a, OpenDoors& doors) { io(a, doors.open); }
 void io(Archive& a, UserData& data) { io(a, data.value); }
 void io(Archive& a, OwnSpeed& speed) { io(a, speed.value); }
+void io(Archive& a, Animated& animated) { io(a, animated.name); }
 
 void io(Archive& a, Lights& lights) {
     auto& [blue, special] = lights;
@@ -312,9 +313,9 @@ void io(Archive& a, Timer& timer) {
 
 void io(Archive& a, Saved& saved) {
     auto& [identity, position, commands, actions, cabin, inside, selectable, hidden, faces, traits, armed, flags, holding, held, fire, heat, hose, highlighted, unplaced,
-           blocking, pulling, pulled, escape, path, falling, body_settings, train, coupled, emission, doors, user_data, own_speed, lights] = saved;
+           blocking, pulling, pulled, escape, path, falling, body_settings, train, coupled, emission, doors, user_data, own_speed, lights, animated] = saved;
     fields(a, identity, position, commands, actions, cabin, inside, selectable, hidden, faces, traits, armed, flags, holding, held, fire, heat, hose, highlighted, unplaced,
-           blocking, pulling, pulled, escape, path, falling, body_settings, train, coupled, emission, doors, user_data, own_speed, lights);
+           blocking, pulling, pulled, escape, path, falling, body_settings, train, coupled, emission, doors, user_data, own_speed, lights, animated);
 }
 
 void io(Archive& a, World::Hit& hit) {
@@ -635,7 +636,7 @@ std::optional<std::string> world_refusal(const World& world) {
     static const std::vector<entt::id_type> saved =
         hashes<Entity, Identity, Position, Commands, Actions, Body, Faces, Waiting, Cabin, Inside, Selectable, Hidden, Highlighted, Unplaced, Falling, BodySettings, Traits,
                Armed, Flags, Holding, Held, Enclosing, Blocking, Pulling, Pulled, EscapePath, Fire, Heat, Hose, PathFollow, Train, Coupled, Emission, OpenDoors, UserData,
-               OwnSpeed, Lights>();
+               OwnSpeed, Lights, Animated>();
     for (auto&& [id, storage] : world.registry.storage()) {
         if (storage.empty()) continue;
         if (id == entt::type_hash<Removed>::value()) return "an object deleted by a callback that has not returned";

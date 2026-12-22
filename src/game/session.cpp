@@ -2900,6 +2900,7 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
             cabin.max_energy = placed.max_energy;
         }
         if (kind == Kind::person) world.registry.emplace<Traits>(entity, traits_of(placed.prototype, &placed));
+        if (kind == Kind::person) set_animation(world, entity, placed.animation);
         if (kind == Kind::person && placed.gangster) world.registry.emplace<Armed>(entity, armed_of(*placed.gangster));
         if (placed.flags != 0) world.registry.emplace<Flags>(entity, placed.flags);
         give_fire(entity, kind, placed.prototype, placed.rotation);
@@ -5647,7 +5648,7 @@ void Session::State::register_mission_host() {
         present(call);
         return std::int32_t{0};
     });
-    for (const char* signature : {"void Audio::PlaySoundtrack(const char*, float)", "void GameObject::SetAnimation(const char*)", "void ScriptInterface::EnableTutorialMode()",
+    for (const char* signature : {"void Audio::PlaySoundtrack(const char*, float)", "void ScriptInterface::EnableTutorialMode()",
                                   "void ScriptInterface::DisableTutorialMode()", "void ScriptInterface::ShowTutorialInstruction(const char*)",
                                   "void ScriptInterface::ShowTutorialInstruction(const char*, float)", "void ScriptInterface::ShowTutorialInstruction(const char*, float, float)",
                                   "void ScriptInterface::ShowTutorialInstruction(const char*, int, float, float)", "void ScriptInterface::CloseTutorialInstruction()",
@@ -5668,6 +5669,13 @@ void Session::State::register_mission_host() {
             return {};
         });
     }
+    // Only persons keep it: other objects go on as their models were placed.
+    add("void GameObject::SetAnimation(const char*)", [this, present = present("void GameObject::SetAnimation(const char*)")](HostCall& call) -> Value {
+        present(call);
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+        if (kind(entity) == Kind::person) set_animation(world, entity, call.text(0));
+        return {};
+    });
     // The HUD's windows and the player's answers, as mission 01's HUD questions: a headless world
     // shows no window, no notice and no tutorial message, and no player clicks OK. The tutorial
     // waits on them, so it does not go on past its first instruction.
@@ -7037,6 +7045,9 @@ std::optional<std::int32_t> Session::based(std::string_view unit) const {
     const auto held = found ? state_->base.find(lower(found->prototype)) : state_->base.end();
     return held == state_->base.end() ? std::nullopt : std::optional(held->second);
 }
+Animation Session::animation(Entity person, float speed) const {
+    return animation_of(state_->world, person, state_->prototype_of(state_->world.registry.get<Identity>(person).prototype).gender, speed);
+}
 const content::GameStrings& Session::strings() const { return state_->strings; }
 const std::map<std::string, std::size_t>& Session::executed() const { return state_->executed; }
 const std::vector<Presented>& Session::presented() const { return state_->presented; }
@@ -7116,6 +7127,7 @@ std::string Session::capture() const {
         if (registry.all_of<Hidden>(entity)) out += " hidden";
         if (registry.all_of<Highlighted>(entity)) out += " highlighted";
         if (registry.all_of<Unplaced>(entity)) out += " unplaced";
+        if (const auto* animated = registry.try_get<Animated>(entity)) out += " plays '" + animated->name + "'";
         if (const auto* traits = registry.try_get<Traits>(entity); traits && traits->role >= 0) out += " role " + std::to_string(traits->role);
         if (const auto* traits = registry.try_get<Traits>(entity); traits && traits->tool != Tool::none) out += " tool " + std::to_string(static_cast<int>(traits->tool));
         if (const auto* traits = registry.try_get<Traits>(entity)) {

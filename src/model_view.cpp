@@ -282,6 +282,8 @@ void ModelView::clear() {
     copies_.clear();
     applied_ = {};
     models_.clear();
+    for (const Figure& figure : figures_) SDL_ReleaseGPUBuffer(device_, figure.buffer);
+    figures_.clear();
     posers_.clear();
     poser_of_buffer_.clear();
     instances_.clear();
@@ -301,14 +303,28 @@ void ModelView::clear() {
 
 ModelView::UploadStats ModelView::upload_stats() const {
     UploadStats stats = stats_;
-    stats.live_buffers = buffers_.size();
+    stats.live_buffers = buffers_.size() + figures_.size();
     stats.live_textures = textures_.size();
     return stats;
 }
 
 void ModelView::upload_poses(SDL_GPUCommandBuffer* commands, float seconds) {
+    // Time stands still while the game is paused.
+    const float elapsed = std::max(seconds - figures_at_, 0.0f);
+    figures_at_ = seconds;
     due_posers_.clear();
     Uint32 total = 0;
+    std::vector<Figure*> figures;
+    for (Figure& figure : figures_) {
+        if (elapsed > 0 && figure.playing) {
+            figure.player.advance(elapsed);
+            figure.posed = false;
+        }
+        if (!figure.wanted || figure.posed) continue;
+        figures.push_back(&figure);
+        figure.offset = total;
+        total += static_cast<Uint32>(figure.vertices.size() * sizeof(scene::Vertex));
+    }
     for (std::size_t i = 0; i < posers_.size(); ++i) {
         if (!poser_wanted_[i] || posers_[i].seconds == seconds) continue;
         due_posers_.push_back(i);
@@ -334,6 +350,13 @@ void ModelView::upload_poses(SDL_GPUCommandBuffer* commands, float seconds) {
         part.animate(seconds, part.posed);
         std::memcpy(memory + poser.offset, part.posed.data(), part.posed.size() * sizeof(scene::Vertex));
     });
+    jobs::parallel_for(scheduler_, figures.size(), [&](std::size_t i) {
+        Figure& figure = *figures[i];
+        if (figure.playing) scene::skin(figure.vertices, figure.rig->weights, figure.player.pose(figure.rig->assets->model));
+        figure.shape = {};
+        for (const scene::Vertex& vertex : figure.vertices) figure.shape.add({vertex.position[0], vertex.position[1], vertex.position[2]});
+        std::memcpy(memory + figure.offset, figure.vertices.data(), figure.vertices.size() * sizeof(scene::Vertex));
+    });
     SDL_UnmapGPUTransferBuffer(device_, pose_staging_);
 
     SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
@@ -342,6 +365,12 @@ void ModelView::upload_poses(SDL_GPUCommandBuffer* commands, float seconds) {
         const load::Part& part = models_[posers_[i].model].parts[posers_[i].part];
         const SDL_GPUTransferBufferLocation source{.transfer_buffer = pose_staging_, .offset = posers_[i].offset};
         const SDL_GPUBufferRegion destination{.buffer = buffers_[part.vertices], .offset = 0, .size = static_cast<Uint32>(part.posed.size() * sizeof(scene::Vertex))};
+        SDL_UploadToGPUBuffer(copy, &source, &destination, true);
+    }
+    for (Figure* figure : figures) {
+        figure->posed = true;
+        const SDL_GPUTransferBufferLocation source{.transfer_buffer = pose_staging_, .offset = figure->offset};
+        const SDL_GPUBufferRegion destination{.buffer = figure->buffer, .offset = 0, .size = static_cast<Uint32>(figure->vertices.size() * sizeof(scene::Vertex))};
         SDL_UploadToGPUBuffer(copy, &source, &destination, true);
     }
     SDL_EndGPUCopyPass(copy);
@@ -360,7 +389,18 @@ std::size_t ModelView::place(const load::Place& place) {
     for (std::size_t p = 0; p < source.parts.size(); ++p) {
         const load::Part& part = source.parts[p];
         const scene::Mat4 world_from_part = place.world_from_model * part.model_from_part;
-        placed_parts_.push_back({.instance = instance, .model = place.model, .part = p, .world_from_part = world_from_part,
+        std::size_t vertices = part.vertices;
+        if (place.alone && part.rig) {
+            vertices = first_figure + figures_.size();
+            Figure figure{.rig = part.rig, .vertices = part.rig->vertices, .shape = part.shape, .reach = part.bounds};
+            SDL_GPUBufferCreateInfo info{};
+            info.usage = SDL_GPU_BUFFERUSAGE_VERTEX;
+            info.size = static_cast<Uint32>(figure.vertices.size() * sizeof(scene::Vertex));
+            figure.buffer = SDL_CreateGPUBuffer(device_, &info);
+            require(figure.buffer, "Create figure buffer");
+            figures_.push_back(std::move(figure));
+        }
+        placed_parts_.push_back({.instance = instance, .model = place.model, .part = p, .vertices = vertices, .world_from_part = world_from_part,
                                  .bounds = scene::transformed(part.bounds, world_from_part)});
         const std::size_t placed = placed_parts_.size() - 1;
         // A part without a box is never in view, so its surfaces never draw.
@@ -374,7 +414,7 @@ std::size_t ModelView::place(const load::Place& place) {
                                      .two_sided = group.material.two_sided,
                                      .texture = group.texture,
                                      .clamp = group.clamp,
-                                     .vertices = part.vertices,
+                                     .vertices = vertices,
                                      .indices = part.indices,
                                      .first_index = group.first_index,
                                      .index_count = group.index_count});
@@ -425,7 +465,7 @@ void ModelView::pose(std::size_t instance, const scene::Mat4& world_from_model, 
     for (std::size_t i = placed.parts.first; i < placed.parts.end; ++i) {
         PlacedPart& part = placed_parts_[i];
         part.world_from_part = world_from_model * model.parts[part.part].model_from_part;
-        part.bounds = scene::transformed(model.parts[part.part].bounds, part.world_from_part);
+        part.bounds = reach(part);
     }
     for (std::size_t i = placed.layers.first; i < placed.layers.end; ++i) {
         PlacedLayer& layer = placed_layers_[i];
@@ -445,7 +485,44 @@ void ModelView::pose(std::size_t instance, const scene::Mat4& world_from_model, 
 }
 
 scene::Box ModelView::shape(const PlacedPart& part) const {
-    return scene::transformed(models_[part.model].parts[part.part].shape, part.world_from_part);
+    return scene::transformed(part.vertices < first_figure ? models_[part.model].parts[part.part].shape : figures_[part.vertices - first_figure].shape, part.world_from_part);
+}
+
+scene::Box ModelView::reach(const PlacedPart& part) const {
+    return scene::transformed(part.vertices < first_figure ? models_[part.model].parts[part.part].bounds : figures_[part.vertices - first_figure].reach, part.world_from_part);
+}
+
+void ModelView::play(std::size_t instance, std::span<const std::string_view> names, float speed, std::int64_t take, bool settled) {
+    const Instance& placed = instances_.at(instance);
+    for (std::size_t i = placed.parts.first; i < placed.parts.end; ++i) {
+        PlacedPart& part = placed_parts_[i];
+        if (part.vertices < first_figure) continue;
+        Figure& figure = figures_[part.vertices - first_figure];
+        figure.player.speed = speed;
+        if (figure.playing && std::ranges::equal(figure.asked, names) && (!figure.once || take == figure.take)) continue;
+        figure.asked.assign(names.begin(), names.end());
+        const load::Rig& rig = *figure.rig;
+        const content::V3oModel& model = rig.assets->model;
+        const content::VmoAnimation* found = nullptr;
+        for (std::size_t name = 0; !found && name < names.size(); ++name) found = scene::named_animation(model, rig.own_file(), rig.shared_file(), names[name]);
+        if (!found) found = scene::find_skeletal_animation(model, rig.own_file(), rig.shared_file(), rig.assets->default_animation);
+        if (!found) continue;
+        if (found == figure.playing && (!figure.once || take == figure.take)) continue;
+        const bool shared = rig.shared && found >= rig.shared->file.animations.data() && found < rig.shared->file.animations.data() + rig.shared->file.animations.size();
+        figure.once = shared ? std::ranges::contains(rig.shared->once, found->name) : content::plays_once(rig.assets->prototype, found->name);
+        float start = 0;
+        if (!figure.playing && (settled || !figure.once)) {
+            for (const std::uint32_t time : found->times) start += static_cast<float>(time) / 1000;
+            if (!figure.once) start *= static_cast<float>(instance % 97) / 97;
+        }
+        figure.player.play(model, *found, !figure.once, start);
+        figure.playing = found;
+        figure.take = take;
+        figure.posed = false;
+        figure.reach = models_[part.model].parts[part.part].shape;
+        figure.reach.merge(scene::skeletal_bounds(model, rig.weights, *found));
+        part.bounds = reach(part);
+    }
 }
 
 scene::Box ModelView::bounds(std::size_t instance) const {
@@ -577,6 +654,7 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
     const scene::Frustum view = scene::frustum(clip_from_world);
     part_visible_.assign(placed_parts_.size(), 0);
     poser_wanted_.assign(posers_.size(), 0);
+    for (Figure& figure : figures_) figure.wanted = false;
     std::vector<char> object_in_view(instances_.size());
     float farthest_squared = 0;  // From the eye to a corner of a part in view.
     for (std::size_t i = 0; i < placed_parts_.size(); ++i) {
@@ -593,8 +671,8 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
             const scene::Vec3 offset = point - eye;
             farthest_squared = std::max(farthest_squared, scene::dot(offset, offset));
         }
-        const load::Part& part = models_[placed.model].parts[placed.part];
-        if (part.vertices < poser_of_buffer_.size() && poser_of_buffer_[part.vertices] != load::none) poser_wanted_[poser_of_buffer_[part.vertices]] = 1;
+        if (placed.vertices >= first_figure) figures_[placed.vertices - first_figure].wanted = true;
+        else if (placed.vertices < poser_of_buffer_.size() && poser_of_buffer_[placed.vertices] != load::none) poser_wanted_[poser_of_buffer_[placed.vertices]] = 1;
     }
     std::size_t layer_count = 0;
     for (std::size_t i = 0; i < placed_layers_.size(); ++i) {
@@ -692,7 +770,7 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
         for (; next_blended < blended_surfaces_.size() && blended_surfaces_[next_blended].placed_part == n; ++next_blended) {
             if (!part_visible_[n]) continue;
             const BlendedSurface& surface = blended_surfaces_[next_blended];
-            blended.push_back({.draw = blended_parts.size(), .group = &part.groups[surface.group], .vertices = part.vertices, .indices = part.indices});
+            blended.push_back({.draw = blended_parts.size(), .group = &part.groups[surface.group], .vertices = placed.vertices, .indices = part.indices});
             blended_keys.push_back({.blend = scene::Blend::alpha_blend, .centre = surface.centre});
             blended_parts.push_back(n);
         }
@@ -814,7 +892,7 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
             SDL_PushGPUFragmentUniformData(commands, 0, cutoff, sizeof cutoff);
         }
         if (vertices != bound_vertices) {
-            const SDL_GPUBufferBinding bindings[]{{.buffer = buffers_[vertices], .offset = 0}, {.buffer = instance_data_.buffer, .offset = 0}};
+            const SDL_GPUBufferBinding bindings[]{{.buffer = vertex_buffer(vertices), .offset = 0}, {.buffer = instance_data_.buffer, .offset = 0}};
             SDL_BindGPUVertexBuffers(pass, 0, bindings, 2);
             bound_vertices = vertices;
         }

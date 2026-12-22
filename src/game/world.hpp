@@ -335,6 +335,10 @@ struct Hidden {};
 // An object a script has highlighted (SetHighlighted), which the original draws outlined. Kept so
 // that a change is traced once, not on every call.
 struct Highlighted {};
+// The animation the map or a script gave a person (set_animation), which it plays while it stands.
+struct Animated {
+    std::string name;
+};
 // An object a script took off the ground (SetPlacementNone): UpdatePlacement leaves it where it
 // is. Nothing else here puts objects on the ground (chosen without evidence, probe 53).
 struct Unplaced {};
@@ -763,6 +767,7 @@ struct Saved {
     std::optional<UserData> user_data;
     std::optional<OwnSpeed> own_speed;
     std::optional<Lights> lights;
+    std::optional<Animated> animated;
 };
 
 // What a script callback or a file's load changed, so that a load that fails can be undone; a
@@ -1141,6 +1146,10 @@ void let_go(World& world, Entity person, std::string_view why);
 bool lies_on(const World& world, Entity object);
 // Highlights an object or takes the highlight off, traced when it changes.
 void set_highlighted(World& world, Entity entity, bool highlighted);
+// Gives a person an animation (SetAnimation, PushActionSwitchAnim), or with "" or "none" its usual
+// ones. It plays until the person moves or is injured (chosen without evidence). Not traced, and
+// nothing in the simulation follows from it.
+void set_animation(World& world, Entity person, std::string_view name);
 // Switches an object's blue or special lights on or off, traced when they change, by whom.
 void switch_lights(World& world, Entity entity, bool blue, bool on, std::string_view by);
 bool lights_on(const World& world, Entity entity, bool blue);

@@ -105,7 +105,17 @@ struct Drawn {
     std::uint64_t seen = 0;    // The last frame it was alive.
     scene::Mat4 posed;         // As last drawn.
     bool shown = false, posed_once = false;
+    // Whether a stretcher team is drawn with its patient on the stretcher, and what draws it the
+    // other way, once it has been.
+    bool laden = false;
+    std::size_t other = load::none;
 };
+
+constexpr std::uint32_t person_type = 16;  // Of a map's object that is a person.
+
+// The prototype of a stretcher team with a patient on its stretcher: Data and the mods give it the
+// team's name with "injured" after it. No unit or map uses one.
+std::string laden_twin(const std::string& prototype) { return prototype.substr(0, prototype.rfind('.')) + "injured.e4p"; }
 
 scene::Mat4 turned(float radians) {
     scene::Mat4 turn;
@@ -325,8 +335,9 @@ struct Play {
         }
         if (!loader) return;
         scene::upload_within(queue, upload_budget, [] { return SDL_GetTicksNS(); }, [&](load::Item item) {
-            if (const auto* place = std::get_if<load::Place>(&item)) {
+            if (auto* place = std::get_if<load::Place>(&item)) {
                 const std::size_t object = place->object, model = place->model;
+                place->alone = object != load::none && map.objects[object].type == person_type;
                 const std::size_t instance = view.apply(std::move(item));
                 if (object == load::none) return;
                 ++objects_placed;
@@ -422,6 +433,7 @@ struct Play {
                 entry.placement = scene::placement({0, 0, 0}, placed.rotation);
                 entry.placed_heading = heading_of(game::facing_of(placed.rotation));
                 entry.settled = true;
+                ask_twin(identity);
                 return;
             }
         }
@@ -432,8 +444,49 @@ struct Play {
             if (identity.prototype.empty()) entry.settled = true;
             return;
         }
-        entry.instance = view.apply(load::Place{.model = model->second, .world_from_model = {}, .ground = false, .object = load::none});
+        entry.instance = view.apply(load::Place{.model = model->second, .world_from_model = {}, .ground = false, .object = load::none, .alone = identity.kind == game::Kind::person});
         entry.settled = true;
+        ask_twin(identity);
+    }
+
+    // Loads the model of a stretcher team with a patient along with the team's own.
+    void ask_twin(const game::Identity& identity) {
+        if (identity.kind != game::Kind::person) return;
+        const std::string twin = laden_twin(identity.prototype);
+        if (!asked.insert(game::lower(twin) + '|').second) return;
+        if (!content::trace_logical(options.roots, twin).selected.empty()) wanted.push_back(twin);
+    }
+
+    // Draws a stretcher team by its other model when it picks someone up or puts them down.
+    void load_stretcher(Drawn& entry, const game::Identity& identity) {
+        const game::Holding* holding = world().registry.try_get<game::Holding>(entry.entity);
+        const bool carries = holding && !holding->arrested;
+        if (carries == entry.laden) return;
+        if (entry.other == load::none) {
+            const auto model = models.find(game::lower(laden_twin(identity.prototype)) + '|');
+            if (model == models.end()) return;
+            entry.other = view.apply(load::Place{.model = model->second, .world_from_model = {}, .ground = false, .object = load::none, .alone = true});
+            if (entry.other == load::none) return;
+            own(entry.other, identity.spawn);
+        }
+        view.pose(entry.instance, entry.posed, false);
+        std::swap(entry.instance, entry.other);
+        entry.laden = carries;
+        entry.posed_once = false;
+    }
+
+    void own(std::size_t instance, std::uint64_t spawn) {
+        if (owner.size() <= instance) owner.resize(instance + 1, std::numeric_limits<std::uint64_t>::max());
+        owner[instance] = spawn;
+    }
+
+    // How fast an entity moved over the last tick, in map units a second. One a script set
+    // elsewhere did not walk there.
+    float pace(std::uint64_t spawn) {
+        if (spawn >= after.size() || !after[spawn] || !before[spawn]) return 0;
+        const scene::Vec3 &from = before[spawn]->at, &to = after[spawn]->at;
+        const float speed = std::hypot(to[0] - from[0], to[1] - from[1]) * 1000 / static_cast<float>(world().step_ms);
+        return speed < 600 ? speed : 0;
     }
 
     // Poses every live entity's instance as the world has it, between the last two ticks; hides
@@ -452,23 +505,37 @@ struct Play {
             if (!entry.settled) {
                 settle(entry, identity);
                 if (entry.instance != load::none) {
-                    if (owner.size() <= entry.instance) owner.resize(entry.instance + 1, std::numeric_limits<std::uint64_t>::max());
-                    owner[entry.instance] = identity.spawn;
+                    own(entry.instance, identity.spawn);
                     bound_spawns.push_back(identity.spawn);
                 }
             }
             if (entry.instance == load::none) continue;
+            // A person carried goes as the one who carries it, on its stretcher or over its shoulder.
+            const game::Held* held = state.registry.try_get<game::Held>(entity);
+            const Entity by = held && !held->arrested ? held->by : entity;
+            const std::uint64_t by_spawn = state.registry.get<game::Identity>(by).spawn;
+            if (identity.kind == game::Kind::person) {
+                load_stretcher(entry, identity);
+                const game::Animation animation = session.animation(entity, pace(by_spawn));
+                view.play(entry.instance, animation.names, animation.speed, animation.take, !bound);
+            }
             std::uint32_t lights = 0;
             if (const auto* on = state.registry.try_get<game::Lights>(entity)) {
                 if (on->blue) lights |= 1u << static_cast<unsigned>(content::LightType::blue);
                 if (on->special) lights |= 1u << static_cast<unsigned>(content::LightType::special);
             }
             view.set_lights(entry.instance, lights);
-            const Pose pose = pose_drawn(entity, identity.spawn, t);
+            Pose pose = pose_drawn(by, by_spawn, t);
+            if (by != entity) {
+                pose.heading = pose.heading.value_or(drawn[by_spawn].placed_heading);
+                pose.at[0] += std::cos(*pose.heading) * game::shoulder_offset;
+                pose.at[1] += std::sin(*pose.heading) * game::shoulder_offset;
+            }
             scene::Mat4 placed = entry.placement;
             if (pose.heading) placed = turned(*pose.heading - entry.placed_heading) * placed;
             for (int axis = 0; axis < 3; ++axis) placed.at(axis, 3) = pose.at[axis];
-            const bool shown = !state.registry.all_of<game::Hidden>(entity) && !state.registry.all_of<game::Inside>(entity);
+            const bool on_stretcher = by != entity && drawn[by_spawn].laden;
+            const bool shown = !state.registry.all_of<game::Hidden>(entity) && !state.registry.all_of<game::Inside>(entity) && !on_stretcher;
             if (entry.posed_once && shown == entry.shown && placed.m == entry.posed.m) continue;
             view.pose(entry.instance, placed, shown);
             entry.posed = placed;
