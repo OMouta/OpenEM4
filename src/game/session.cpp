@@ -440,7 +440,7 @@ constexpr std::chrono::nanoseconds catch_up = std::chrono::milliseconds(250);
 
 // What scripts may set off at one tick boundary: commands issued, which run at that boundary and
 // may issue more, and objects created. Without them a command that issues itself would hold the
-// boundary forever. Chosen without evidence; work undone with a failed callback does not count.
+// boundary forever. Chosen without evidence.
 constexpr std::size_t commands_per_tick = 1024;
 constexpr std::size_t objects_per_tick = 1024;
 
@@ -1101,8 +1101,9 @@ struct Session::State {
         return undone;
     }
 
-    // Runs one callback. A failure is traced and undone, and the run goes on. The actions it
-    // pushed then start, unless the caller is the pass that starts them (settles false).
+    // Runs one callback. A script error ends it, with every function it was in, and is traced; what
+    // it did before the error stays, as on the original (inventory section 8, third probe run),
+    // and the run goes on. The actions it pushed then start, unless the caller is the pass that starts them (settles false).
     std::optional<Value> callback(std::size_t load, const std::string& object, const std::string& method, std::vector<Value> arguments, const std::string& shown,
                                   bool settles = true) {
         const std::string name = object + "::" + method;
@@ -1116,9 +1117,8 @@ struct Session::State {
             commit(world);
             note(world, "return " + name + describe(*result));
         } catch (const script::RuntimeError& error) {
-            const std::size_t undone = undo(first_order, counts);
+            commit(world);
             report(error);
-            note(world, "rollback " + std::to_string(undone) + " changes");
             failed = true;
         } catch (...) {
             undo(first_order, counts);
@@ -5777,8 +5777,8 @@ void Session::State::run(const Order& order) {
             return;
         }
         // Inside the callback that issues it, it is part of that callback: its actions start when
-        // that one returns, and a failure in it fails that one, which is undone whole. What the
-        // original does after an error in the inner command was not observed.
+        // that one returns, and a failure in it fails that one. What the original does after an
+        // error in the inner command was not observed.
         const std::string name = command.name + "::PushActions";
         note(world, "enter " + name + "(" + shown + ") [load " + std::to_string(command.load + 1) + "]");
         const Value result = runtime->call(*load.module, command.name, "PushActions", arguments);

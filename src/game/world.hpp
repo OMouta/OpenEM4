@@ -679,8 +679,9 @@ struct Saved {
     std::optional<Lights> lights;
 };
 
-// What a script callback changed, so that a callback that fails can be undone. Spawn, action and
-// timer numbers and object IDs are not reused after an undo, so that each names one thing.
+// What a script callback or a file's load changed, so that a load that fails can be undone; a
+// callback that fails keeps what it did, as on the original. Spawn, action and timer numbers and
+// object IDs are not reused after an undo, so that each names one thing.
 struct Journal {
     std::map<Entity, Saved> entities;
     std::vector<Timer> timers;

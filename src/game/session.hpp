@@ -59,10 +59,8 @@ enum class Outcome : std::uint8_t { running, succeeded, failed };
 // callback, state change and script error goes to the world's trace, except an OnTrigger call
 // that traces the same as the call for that object a tick before.
 //
-// A callback that fails leaves the world as it was before the callback: actions it pushed, timers
-// it started or stopped, objects it created or deleted and commands it issued are undone, and the
-// trace records the error and the undo. Script variables it changed keep their values. The
-// original's behaviour is unknown (probe 11).
+// A script error ends the callback it happens in, with every function it was in, and is traced.
+// What the callback did before it stays, as on the original (third probe run).
 //
 // What scripts can set off at one tick boundary is bounded: at most 1,024 commands issued and
 // 1,024 objects created by scripts. The call past a bound fails, naming it.
@@ -199,8 +197,7 @@ public:
     const content::GameStrings& strings() const;
     // Host functions run so far, by signature, with how many times.
     const std::map<std::string, std::size_t>& executed() const;
-    // The presentation calls of the world loaded, in the order made; an unload empties it. A
-    // callback that fails and is undone keeps the calls it made, as it keeps its trace lines.
+    // The presentation calls of the world loaded, in the order made; an unload empties it.
     const std::vector<Presented>& presented() const;
     // Whether a callback or a load has failed.
     bool failed() const;
