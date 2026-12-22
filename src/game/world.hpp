@@ -675,6 +675,7 @@ struct Timer {
     std::int64_t period_ms = 0;  // The delay it was started with.
     bool repeat = false;
     std::uint64_t order = 0;  // Start order: one started while timers fire waits a step (fire_timer).
+    std::int64_t held_ms = -1;  // What was left of it when a cutscene stopped it, -1 while it runs.
 };
 
 // An entity's components before a callback first changed it.
@@ -1168,6 +1169,10 @@ void haul(World& world, Entity train);
 // nothing. The longest life is the lifetime plus its variation, so no particle the original draws
 // can outlive it (chosen without evidence, probe 50). INT64_MAX while a continuous layer emits.
 std::int64_t effect_end(const content::Effect& effect, const Emission& emission);
+// A cutscene's start holds the timers running then with what is left of each, and its end lets
+// them run on, as in the third probe run. Timers started during it run.
+void hold_timers(World& world);
+void release_timers(World& world);
 
 // Opens or closes a door of an open house, by its child ID, traced when it changes. Nothing else
 // reads it yet: the walkable ground leaves open houses' doors out, so a closed door stops no one.

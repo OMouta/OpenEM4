@@ -4542,14 +4542,15 @@ void Session::State::register_host() {
     add("bool Mission::IsDefaultLogicPositive()", [](HostCall&) -> Value { return true; });
     add("bool Mission::IsDefaultLogicNegative()", [](HostCall&) -> Value { return false; });
     // A cutscene is kept as running, which scripts read back, with where the camera was when it
-    // started. It holds the player's view (State::run); the player's other orders are not refused
-    // while it runs, as what the original holds back then is not known (probe 39). StartCutScene's
-    // bool, useCamLimitsForTransition_ in Em4.exe, is not read: no transition here keeps to the
-    // player's limits.
+    // started. The timers running then wait for its end (hold_timers). It holds the player's view
+    // (State::run); the player's other orders are not refused while it runs, as what the original
+    // holds back then is not known (probe 39). StartCutScene's bool, useCamLimitsForTransition_ in
+    // Em4.exe, is not read: no transition here keeps to the player's limits.
     const auto start_cutscene = [this](HostCall&) -> Value {
         touch_level(world);
         world.level.cutscene = true;
         world.level.camera.before_cutscene = camera_at(world.level.camera, static_cast<double>(world.now_ms));
+        hold_timers(world);
         note(world, "cutscene starts");
         return {};
     };
@@ -4561,6 +4562,7 @@ void Session::State::register_host() {
     const auto end_cutscene = [this](HostCall& call) -> Value {
         touch_level(world);
         world.level.cutscene = false;
+        release_timers(world);
         note(world, "cutscene ends");
         if (!call.arguments.empty() && call.boolean(0)) {
             const double seconds = call.arguments.size() > 1 ? call.real(1) : 0;
@@ -5177,12 +5179,13 @@ void Session::State::register_mission_host() {
     });
 
     // The countdown missions 3 and d01 lose by: OnCountDownEnded is called when it has run out
-    // (tick). Starting one replaces any running.
+    // (tick). Starting one replaces any running; one of 0 s never ends, as in the third probe run.
     add("void Mission::StartCountDown(float)", [this](HostCall& call) -> Value {
         const double seconds = call.real(0);
         if (!std::isfinite(seconds) || seconds < 0) throw HostError("a countdown of " + number(seconds) + " s");
         touch_level(world);
-        world.level.countdown_end_ms = world.now_ms + static_cast<std::int64_t>(std::llround(seconds * 1000));
+        const auto length = static_cast<std::int64_t>(std::llround(seconds * 1000));
+        world.level.countdown_end_ms = length > 0 ? world.now_ms + length : -1;
         note(world, "countdown of " + number(seconds) + " s");
         return {};
     });
@@ -6469,7 +6472,7 @@ std::string Session::capture() const {
     for (const Timer& timer : world.timers) timers.push_back(&timer);
     std::ranges::sort(timers, {}, &Timer::order);
     for (const Timer* timer : timers) {
-        out += "timer " + std::to_string(timer->order) + " '" + timer->name + "' due " + std::to_string(timer->due_ms) + " period " + std::to_string(timer->period_ms) +
+        out += "timer " + std::to_string(timer->order) + " '" + timer->name + "' " + (timer->held_ms >= 0 ? "held with " + std::to_string(timer->held_ms) : "due " + std::to_string(timer->due_ms)) + " period " + std::to_string(timer->period_ms) +
                (timer->repeat ? " interval\n" : " single\n");
     }
     // The level, where it differs from a level just loaded, and the action events the mission has

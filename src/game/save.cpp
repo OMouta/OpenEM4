@@ -300,8 +300,8 @@ void io(Archive& a, Level& level) {
 }
 
 void io(Archive& a, Timer& timer) {
-    auto& [name, due_ms, period_ms, repeat, order] = timer;
-    fields(a, name, due_ms, period_ms, repeat, order);
+    auto& [name, due_ms, period_ms, repeat, order, held_ms] = timer;
+    fields(a, name, due_ms, period_ms, repeat, order, held_ms);
 }
 
 void io(Archive& a, Saved& saved) {

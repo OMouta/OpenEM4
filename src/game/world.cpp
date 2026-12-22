@@ -2815,7 +2815,7 @@ void stop_timer(World& world, std::string_view name) {
 std::optional<Timer> fire_timer(World& world, std::uint64_t started_before) {
     auto due = world.timers.end();
     for (auto timer = world.timers.begin(); timer != world.timers.end(); ++timer) {
-        if (timer->due_ms > world.now_ms || timer->order >= started_before) continue;
+        if (timer->held_ms >= 0 || timer->due_ms > world.now_ms || timer->order >= started_before) continue;
         if (due == world.timers.end() || timer->due_ms < due->due_ms || (timer->due_ms == due->due_ms && timer->name < due->name)) due = timer;
     }
     if (due == world.timers.end()) return std::nullopt;
@@ -2843,6 +2843,20 @@ void set_mover(World& world, Entity entity, content::MoverClass mover) {
     note(world, "class " + label(world, entity) + ": " + std::to_string(static_cast<int>(mover)));
     world.registry.get<Identity>(entity).mover = mover;
     ++world.topology;
+}
+
+void hold_timers(World& world) {
+    changed(world);
+    for (Timer& timer : world.timers) {
+        if (timer.held_ms < 0) timer.held_ms = timer.due_ms - world.now_ms;
+    }
+}
+
+void release_timers(World& world) {
+    changed(world);
+    for (Timer& timer : world.timers) {
+        if (timer.held_ms >= 0) timer.due_ms = world.now_ms + std::exchange(timer.held_ms, -1);
+    }
 }
 
 std::int64_t effect_end(const content::Effect& effect, const Emission& emission) {
