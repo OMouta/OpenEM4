@@ -832,7 +832,7 @@ int Lexical() { char c = 'x'; return 3; }
 }
 
 // Missions 8, 9 and d01 write these, and the original runs them (inventory section 2).
-TEST_CASE("Mission faults run as they are read: a negated member call, a ')' too many, a dead declaration in a switch and a char from a string") {
+TEST_CASE("Mission faults run as on the original: a '!' before a member's name fails there, a ')' too many is skipped, a declaration in a switch is no label and a char takes a string's first") {
     Fixture fixture;
     const script::Module& module = fixture.load(R"(
 const char HALFWAY = "halfway";
@@ -852,7 +852,7 @@ int Trigger(const char* name)
 	}
 	return r;
 }
-const char* Halfway() { return HALFWAY; }
+int Halfway() { return HALFWAY; }
 void Throw(ActionCallback *data)
 {
 	char *activate = reinterpret_cast<char*>(data->Parameters[4].pValue);
@@ -860,12 +860,13 @@ void Throw(ActionCallback *data)
 }
 )");
     REQUIRE(module.errors().empty());
-    REQUIRE_FALSE(std::get<bool>(fixture.call("NotYes")));
+    const script::RuntimeError negated = failure([&] { fixture.call("NotYes"); });
+    REQUIRE(negated.message == "method 'Story::!Yes()' is not declared or registered");
     REQUIRE(fixture.integer("Extra") == 2);
     REQUIRE(fixture.integer("Trigger", {script::text("gate")}) == 1);
     // The block after the declaration is never reached, so the name it spells matches nothing.
     REQUIRE(fixture.integer("Trigger", {script::text("halfway")}) == 0);
-    REQUIRE(text_of(fixture.call("Halfway")) == "halfway");
+    REQUIRE(fixture.integer("Halfway") == 'h');
 
     // Mission 9 writes a char through an action parameter cast to char*.
     script::Lent activate(std::int8_t{0});

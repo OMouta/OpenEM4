@@ -818,10 +818,12 @@ struct Runtime::State {
         }
         if (const auto* value = std::get_if<Expression>(&variable.initializer)) {
             // Mission d01 declares `const char NAME_TRIGGER_HALFWAY = "halfway";`, a char and not
-            // a char array, and the original loads that file (inventory section 2). A char
-            // initialized from a string literal holds the string, as `const char NAME[]` would.
-            // Chosen without evidence; probe 47 in inventory section 8.
-            if (shape.of == Of::char_ && std::holds_alternative<StringLiteral>(value->node)) return String{literal(std::get<StringLiteral>(value->node))};
+            // a char array, and the original loads that file (inventory section 2). There, a char
+            // initialized from a string literal holds the string's first (section 8, third probe run).
+            if (shape.of == Of::char_ && std::holds_alternative<StringLiteral>(value->node)) {
+                const std::shared_ptr<Chars> held = literal(std::get<StringLiteral>(value->node));
+                return convert(std::int32_t{held->text.empty() ? '\0' : held->text[0]}, shape, value->where);
+            }
             Operand operand = evaluate(*value);
             // Vehicle v = Caller constructs a wrapper as Vehicle v(Caller) does (inventory section 2).
             if ((shape.of == Of::object && !variable.type.pointer) || shape.of == Of::record) {

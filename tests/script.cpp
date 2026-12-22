@@ -422,13 +422,13 @@ TEST_CASE("A body that does not parse is kept with its error, and the functions 
 }
 
 // Missions 8, 9 and d01 each hold one fault in a body the original runs (inventory section 2).
-// Each is read in the one form the mission writes, and the same mistake elsewhere still fails.
+// Each is read in the one form the mission writes, and the same mistake elsewhere does not parse.
 TEST_CASE("The faults of missions 8, 9 and d01 parse as they are read, and nothing wider does") {
     using namespace script;
     const Script script = parse("void f() { if (v.IsValid() && v.!IsCivilCar()) return; }\n"
                                 "void g() { x = (OpenHouse*)obj); }\n"
                                 "void h() { switch (t) { case A: break; const char B: { x = 1; } break; } }\n");
-    REQUIRE(spell_all(as<Function>(script.items[0]).body) == "(if (&& (call (. v IsValid)) (! (call (. v IsCivilCar)))) return)");
+    REQUIRE(spell_all(as<Function>(script.items[0]).body) == "(if (&& (call (. v IsValid)) (call (. v !IsCivilCar))) return)");
     REQUIRE(spell_all(as<Function>(script.items[1]).body) == "(= x (cast OpenHouse* obj))");
     REQUIRE(spell_all(as<Function>(script.items[2]).body) == "(switch t case A: break (decl const char B) {(= x 1)} break)");
 

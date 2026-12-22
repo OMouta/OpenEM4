@@ -542,7 +542,7 @@ private:
         Expression expression = full_expression();
         // Mission 9's Start writes `mHotel = (OpenHouse*)obj);`, one ')' too many before the ';'
         // (inventory section 2), and the original runs that mission. The ')' is skipped there and
-        // nowhere else. Chosen without evidence; probe 47 in inventory section 8.
+        // nowhere else, as the original skips it (inventory section 8, third probe run).
         if (at(Kind::right_paren) && at(Kind::semicolon, 1)) take();
         expect(Kind::semicolon, "';'");
         return {first.where, ExpressionStatement{std::move(expression)}};
@@ -605,8 +605,8 @@ private:
                 // Mission d01's OnTrigger writes `const char NAME_TRIGGER_HALFWAY:` after a
                 // `break` where `case NAME_TRIGGER_HALFWAY:` was meant (inventory section 2). It is
                 // read as the declaration it spells, with ':' for ';', and not as a label, so the
-                // block after it is never reached. Chosen without evidence; probe 47 in inventory
-                // section 8.
+                // block after it is never reached, as on the original (inventory section 8, third
+                // probe run).
                 Variable variable{.where = peek(i + 1).where, .name = std::string(peek(i + 1).text), .type = {}};
                 variable.type.is_const = accept(Kind::const_);
                 variable.type.builtin = type_name().builtin;
@@ -779,7 +779,6 @@ private:
     Expression postfix() {
         Expression result = primary();
         std::size_t height = height_;
-        const Token* negation = nullptr;
         for (;;) {
             const Token& token = peek();
             if (accept(Kind::left_paren)) {
@@ -792,11 +791,11 @@ private:
                 result = Expression{token.where, Subscript{box(std::move(result)), box(std::move(index))}};
             } else if (accept(Kind::dot) || accept(Kind::arrow)) {
                 // Mission 8's OnTimer writes `v.!IsCivilCar()` for `!v.IsCivilCar()` (inventory
-                // section 2). A '!' after the member operator negates the rest of the chain.
-                // Chosen without evidence; probe 47 in inventory section 8.
-                if (!negation && at(Kind::bang) && at(Kind::identifier, 1)) negation = &take();
+                // section 2). The original looks for a member named "!IsCivilCar" when it gets there
+                // and fails, as this name does.
+                const bool bang = at(Kind::bang) && at(Kind::identifier, 1) && accept(Kind::bang);
                 const Token& name = expect(Kind::identifier, "a member name");
-                result = Expression{name.where, Member{box(std::move(result)), std::string(name.text), token.kind == Kind::arrow}};
+                result = Expression{name.where, Member{box(std::move(result)), (bang ? "!" : "") + std::string(name.text), token.kind == Kind::arrow}};
             } else if (accept(Kind::increment) || accept(Kind::decrement)) {
                 const UnaryOp op = token.kind == Kind::increment ? UnaryOp::post_increment : UnaryOp::post_decrement;
                 result = Expression{token.where, Unary{op, box(std::move(result))}};
@@ -804,10 +803,6 @@ private:
                 break;
             }
             set_height(token, ++height);
-        }
-        if (negation) {
-            result = Expression{negation->where, Unary{UnaryOp::logical_not, box(std::move(result))}};
-            set_height(*negation, ++height);
         }
         height_ = height;
         return result;
