@@ -436,6 +436,7 @@ struct Blocking {
 // A person dragging an object it took hold of with a pull action, and the object dragged.
 struct Pulling {
     Entity object{};
+    float length = 0;  // How far apart they were when it took hold.
 };
 struct Pulled {
     Entity by{};
@@ -1065,14 +1066,12 @@ void hold(World& world, Entity holder, Entity person, bool arrested, std::string
 void release(World& world, Entity holder, std::string_view why);
 // Pulling. A person takes hold of an object with a pull action as it starts: from within
 // enter_reach of the object's origin, when the object is no person or vehicle, nobody pulls it
-// and the person is outside any vehicle and holds nothing. From then on the object stands where
-// the person stands from the tick the person moves, as a carried person does, until the person
-// lets go (stop_pull, or the person is deleted, gets into a vehicle or takes hold of a person). An
-// object that lay on a person (Blocking) is off it once taken hold of: the person loses OF_BLOCKED
-// unless another object still lies on it. The rules are chosen without evidence (probe 40): the
-// installed missions treat debris as removed at the end of the pull action, mission 01's Plank
-// among them, and the original's object may trail behind the person rather than stand where it
-// stands.
+// and the person is outside any vehicle and holds nothing. From then on the object trails behind
+// the person as on a rope as long as it was apart then, until the person lets go (stop_pull, or
+// the person is deleted, gets into a vehicle or takes hold of a person). An object that lay on a
+// person (Blocking) is off it once taken hold of: the person loses OF_BLOCKED unless another
+// object still lies on it. The original's plank did the same; when one of two persons pulls, the
+// other's pull does nothing.
 void let_go(World& world, Entity person, std::string_view why);
 // Whether an object lies on a person: it blocks it, and it is alive.
 bool lies_on(const World& world, Entity object);

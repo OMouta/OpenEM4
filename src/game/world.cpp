@@ -1783,7 +1783,8 @@ void pull(World& world, Entity person, const Action& action) {
     touch(world, person);
     touch(world, object);
     changed(world);
-    world.registry.emplace<Pulling>(person, object);
+    const double apart = std::sqrt(distance2_xy(world.registry.get<Position>(person).value, world.registry.get<Position>(object).value));
+    world.registry.emplace<Pulling>(person, object, static_cast<float>(apart));
     world.registry.emplace<Pulled>(object, person);
     note(world, "pull " + label(world, object) + " by " + who + " (action " + std::to_string(action.id) + ")");
     const Blocking* blocking = world.registry.try_get<Blocking>(object);
@@ -2632,6 +2633,7 @@ void advance(World& world) {
                     if (world.collision) carry(world, holding->person);
                 }
             }
+            if (const Pulling* pulling = world.registry.try_get<Pulling>(entity)) trail(world, entity, pulling->object, pulling->length);
             // A train draws its waggons.
             if (world.registry.all_of<Train>(entity)) haul(world, entity);
         }

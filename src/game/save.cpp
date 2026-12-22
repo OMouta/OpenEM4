@@ -205,7 +205,10 @@ void io(Archive& a, Held& held) {
 
 void io(Archive& a, Enclosing& enclosing) { io(a, enclosing.person); }
 void io(Archive& a, Blocking& blocking) { io(a, blocking.person); }
-void io(Archive& a, Pulling& pulling) { io(a, pulling.object); }
+void io(Archive& a, Pulling& pulling) {
+    auto& [object, length] = pulling;
+    fields(a, object, length);
+}
 void io(Archive& a, Pulled& pulled) { io(a, pulled.by); }
 
 void io(Archive& a, EscapePath& escape) {
