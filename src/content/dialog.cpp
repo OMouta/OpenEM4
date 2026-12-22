@@ -75,7 +75,7 @@ void place_into(std::vector<UiPlaced>& out, const UiElement& element, float x, f
     out.push_back(placed);
     if (element.kind == "button" || element.kind == "togglebutton" || element.kind == "prev" || element.kind == "next") return;
     for (auto child = element.children.rbegin(); child != element.children.rend(); ++child) {
-        if (element.kind == "em3vehiclelist" && child->kind == "element") continue;
+        if ((element.kind == "em3vehiclelist" || element.kind == "em3missionlist") && child->kind == "element") continue;
         place_into(out, *child, placed.x, placed.y);
     }
 }
@@ -104,7 +104,7 @@ const UiElement* UiElement::child(std::string_view kind_name) const {
 
 UiFile read_ui(std::span<const std::byte> data) {
     const XmlElement xml = read_xml(data, true);
-    if (xml.name != "dialog" && xml.name != "stylesheet") throw Error("a UI file's root is <" + xml.name + ">, not <dialog> or <stylesheet>");
+    if (xml.name != "dialog" && xml.name != "page" && xml.name != "stylesheet") throw Error("a UI file's root is <" + xml.name + ">, not <dialog>, <page> or <stylesheet>");
     UiFile file;
     file.root = {.kind = lower(xml.name), .attributes = attributes_of(xml), .children = {}};
     for (const XmlElement& child : xml.children) {

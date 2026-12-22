@@ -30,7 +30,7 @@ struct UiElement {
 // call="a;b".
 using UiDefines = std::map<std::string, std::vector<std::pair<std::string, std::string>>, std::less<>>;
 
-// A dialog or a stylesheet file: the stylesheets it names, in order, its own defines, and its
+// A dialog, a page, which holds the same elements, or a stylesheet file: the stylesheets it names, in order, its own defines, and its
 // root with the stylesheet and define elements left out.
 struct UiFile {
     std::vector<std::string> stylesheets;
@@ -38,8 +38,8 @@ struct UiFile {
     UiElement root;
 };
 
-// Reads a UI file. Throws Error for a root other than <dialog> or <stylesheet>, a stylesheet
-// element without a file or a define without an id.
+// Reads a UI file. Throws Error for a root other than <dialog>, <page> or <stylesheet>, a
+// stylesheet element without a file or a define without an id.
 UiFile read_ui(std::span<const std::byte> data);
 
 // The element and its children with each call replaced by the attributes of the defines it names,
@@ -57,7 +57,7 @@ struct UiPlaced {
 // The element and those under it placed from (x, y), in the order they are drawn: a parent
 // before its children and a later sibling before an earlier one, as the files put a dialog's
 // background last (chosen, probe 52). Neither the state children of buttons nor the element an
-// em3vehiclelist repeats are placed: the HUD places those itself.
+// em3vehiclelist or em3missionlist repeats are placed: the HUD places those itself.
 std::vector<UiPlaced> place(const UiElement& root, float x, float y);
 // The first placed element with this id, or null.
 const UiPlaced* find(std::span<const UiPlaced> placed, std::string_view id);

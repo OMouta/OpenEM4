@@ -242,6 +242,7 @@ constexpr std::u16string_view dialog_text =
     u"\t\t\t<button id=\"btnSelect\" x=\"14\" width=\"112\" height=\"60\"/>\r\n"
     u"\t\t</element>\r\n"
     u"\t</em3vehiclelist>\r\n"
+    u"\t<em3missionlist id=\"listMissions\"><element id=\"mission\"><button id=\"btnMission\"/></element></em3missionlist>\r\n"
     u"\t<staticbitmap id=\"bg\" image=\"base:UI/background.dds\"/>\r\n"
     u"</dialog>\r\n</box>\r\n";
 
@@ -260,7 +261,7 @@ TEST_CASE("A UI dialog reads with its stylesheets and defines, its calls resolve
     REQUIRE(file.stylesheets == std::vector<std::string>{"base:UI/sheet.xml"});
     REQUIRE(file.defines.size() == 2);
     REQUIRE(file.root.kind == "dialog");
-    REQUIRE(file.root.children.size() == 3);
+    REQUIRE(file.root.children.size() == 4);
 
     const content::UiElement root = resolved_dialog();
     const std::vector<content::UiPlaced> placed = content::place(root, 100, 200);
@@ -268,7 +269,7 @@ TEST_CASE("A UI dialog reads with its stylesheets and defines, its calls resolve
     for (const content::UiPlaced& entry : placed) ids.push_back(*entry.element->attribute("id"));
     // Later siblings first, so the background is drawn under the rest; a list's element and a
     // button's states are not placed.
-    REQUIRE(ids == std::vector<std::string>{"hud", "bg", "listVehicles", "btnUp", "box", "btnSpeed0", "label", "button1", "button0"});
+    REQUIRE(ids == std::vector<std::string>{"hud", "bg", "listMissions", "listVehicles", "btnUp", "box", "btnSpeed0", "label", "button1", "button0"});
 
     // The first of a repeated attribute counts, whatever its case.
     const content::UiPlaced* box = content::find(placed, "box");
@@ -290,7 +291,7 @@ TEST_CASE("A UI dialog reads with its stylesheets and defines, its calls resolve
     const auto error = [](std::u16string_view text, const content::UiDefines& defines = {}) {
         return error_from([&] { content::resolve(content::read_ui(utf16(text)).root, defines); });
     };
-    REQUIRE_THAT(error(u"<strings></strings>"), ContainsSubstring("not <dialog> or <stylesheet>"));
+    REQUIRE_THAT(error(u"<strings></strings>"), ContainsSubstring("not <dialog>, <page> or <stylesheet>"));
     REQUIRE_THAT(error(u"<dialog><stylesheet/></dialog>"), ContainsSubstring("names no file"));
     REQUIRE_THAT(error(u"<stylesheet><define font=\"a\"/></stylesheet>"), ContainsSubstring("has no id"));
     REQUIRE_THAT(error(u"<dialog><box call=\"defX\"/></dialog>"), ContainsSubstring("'defX', which no define has"));
@@ -398,8 +399,8 @@ TEST_CASE("The success dialog's next mission button continues the campaign") {
     REQUIRE(*tooltip_at(placed, 100 + 179 + 476 + 45, 50 + 412 + 14) == "ID_TOOLTIP_CONTINUE_GAME");
 }
 
-// Every file under Data/UI/Game, read with the stylesheets it names by base:. The loading screens
-// and IngamePage.xml are pages, another format, and two multiplayer dialogs call defines no file has.
+// Every file under Data/UI/Game, read with the stylesheets it names by base:. Two
+// multiplayer dialogs call defines no file has.
 TEST_CASE("The installed game UI files read and resolve") {
     const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
     if (!data_directory) SKIP("OPENEM4_GAME_DATA is not set");
@@ -418,7 +419,7 @@ TEST_CASE("The installed game UI files read and resolve") {
                 for (const auto& [id, attributes] : read(sheet).defines) defines.insert_or_assign(id, attributes);
             }
             for (const auto& [id, attributes] : file.defines) defines.insert_or_assign(id, attributes);
-            if (file.root.kind != "dialog") continue;
+            if (file.root.kind == "stylesheet") continue;
             ++dialogs;
             elements += content::place(content::resolve(file.root, defines), 0, 0).size();
         } catch (const content::Error& error) {
@@ -426,16 +427,13 @@ TEST_CASE("The installed game UI files read and resolve") {
         }
     }
     std::ranges::sort(failed);
-    REQUIRE(failed.size() == 5);
-    REQUIRE_THAT(failed[0], ContainsSubstring("IngamePage.xml in root 0: a UI file's root is <page>"));
-    REQUIRE_THAT(failed[1], ContainsSubstring("Loading/loading.xml in root 0: a UI file's root is <page>"));
-    REQUIRE_THAT(failed[2], ContainsSubstring("createserver.xml: call to 'defMatchMakingTextStyle', which no define has"));
-    REQUIRE_THAT(failed[3], ContainsSubstring("lobby.xml: call to 'defImgReadySize', which no define has"));
-    REQUIRE_THAT(failed[4], ContainsSubstring("UI/Game/loading.xml in root 0: a UI file's root is <page>"));
-    // Three stylesheets, the three pages, and the dialogs, the two that fail among them.
+    REQUIRE(failed.size() == 2);
+    REQUIRE_THAT(failed[0], ContainsSubstring("createserver.xml: call to 'defMatchMakingTextStyle', which no define has"));
+    REQUIRE_THAT(failed[1], ContainsSubstring("lobby.xml: call to 'defImgReadySize', which no define has"));
+    // Three stylesheets, and the dialogs and pages, the two that fail among them.
     REQUIRE(files == 57);
-    REQUIRE(dialogs == 51);
-    REQUIRE(elements == 1187);
+    REQUIRE(dialogs == 54);
+    REQUIRE(elements == 1201);
 }
 
 TEST_CASE("A key bindings file reads as inputs and their actions, in file order") {
