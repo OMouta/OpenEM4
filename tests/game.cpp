@@ -2768,13 +2768,13 @@ content::E4mObject placed(std::uint32_t type, std::uint32_t id, std::string name
 // Streets on mission 01's flat ground, each lane 100 units right of its centre line: south (y 0)
 // and north (y 1000) from x -2000 to 2000; west (x -1500) and east (x 1500) between them, whose
 // ends lie on both; a middle street (x 0) from y -1000 to 2000 crossing both; and a dead end south
-// from (800, 0) to (800, -800). A car (class 1) and a truck (class 2) stand on the south street's
+// from (3200, 0) to (3200, -3200). A car (class 1) and a truck (class 2) stand on the south street's
 // eastbound lane near its west end.
 content::E4mMap ladder() {
     content::E4mMap map = yard();
-    map.objects = {placed(8, 301, "car", {-1900, -100, -782}), placed(8, 302, "truck", {-1900, -100, -782})};
-    map.streets = {street({{-2000, 0}, {2000, 0}}),     street({{-2000, 1000}, {2000, 1000}}), street({{-1500, 0}, {-1500, 1000}}),
-                   street({{1500, 0}, {1500, 1000}}),   street({{0, -1000}, {0, 2000}}),       street({{800, 0}, {800, -800}})};
+    map.objects = {placed(8, 301, "car", {-7600, -100, -782}), placed(8, 302, "truck", {-7600, -100, -782})};
+    map.streets = {street({{-8000, 0}, {8000, 0}}),     street({{-8000, 4000}, {8000, 4000}}), street({{-6000, 0}, {-6000, 4000}}),
+                   street({{6000, 0}, {6000, 4000}}),   street({{0, -4000}, {0, 8000}}),       street({{3200, 0}, {3200, -3200}})};
     return map;
 }
 
@@ -2810,10 +2810,10 @@ TEST_CASE("Streets join where an end lies on another street and where two cross 
     REQUIRE(network.lanes.size() == 30);
     const auto lane = [&](std::size_t index) { return std::pair{network.lanes[index].stretch.start, network.lanes[index].stretch.end}; };
     // Eastbound keeps to the south of the centre line, westbound to the north.
-    REQUIRE(lane(0) == std::pair{game::Vec3{-2000, -100, -782}, game::Vec3{-1500, -100, -782}});
-    REQUIRE(lane(1) == std::pair{game::Vec3{-1500, 100, -782}, game::Vec3{-2000, 100, -782}});
+    REQUIRE(lane(0) == std::pair{game::Vec3{-8000, -100, -782}, game::Vec3{-6000, -100, -782}});
+    REQUIRE(lane(1) == std::pair{game::Vec3{-6000, 100, -782}, game::Vec3{-8000, 100, -782}});
     // The west street northbound starts at its join with the south street, east of its centre.
-    REQUIRE(lane(18) == std::pair{game::Vec3{-1400, 0, -782}, game::Vec3{-1400, 1000, -782}});
+    REQUIRE(lane(18) == std::pair{game::Vec3{-5900, 0, -782}, game::Vec3{-5900, 4000, -782}});
     const auto turns = [&](std::size_t index) {
         std::vector<std::uint32_t> to;
         for (std::uint32_t t = network.lanes[index].first_turn; t < network.lanes[index].first_turn + network.lanes[index].turns; ++t) to.push_back(network.turns[t].to);
@@ -2826,7 +2826,7 @@ TEST_CASE("Streets join where an end lies on another street and where two cross 
     // The south street's west end and the dead end's end join nothing: a lane into each turns back.
     REQUIRE(turns(1) == std::vector<std::uint32_t>{0});
     REQUIRE(turns(28) == std::vector<std::uint32_t>{29});
-    REQUIRE(network.lanes[28].stretch.end == game::Vec3{700, -800, -782});
+    REQUIRE(network.lanes[28].stretch.end == game::Vec3{3100, -3200, -782});
 
     // An end 40 units from a street joins it and moves onto it; one 60 units away does not.
     const game::Network gaps = game::build_network({street({{0, 0}, {1000, 0}}), street({{500, 40}, {500, 500}}), street({{2000, 0}, {3000, 0}}), street({{2500, 60}, {2500, 500}})}, false, {});
@@ -2853,56 +2853,56 @@ TEST_CASE("A vehicle drives the right-hand lane across a T-junction, through a f
 
     SECTION("left at a T-junction") {
         const std::size_t before = world.trace.size();
-        issue_now(session, "Walk", "car", -1450, 500);
-        session.run_until(50);
+        issue_now(session, "Walk", "car", -5950, 2000);
+        session.run_until(100);
         // Along the eastbound lane, across to the west street's northbound lane, up it and off
         // the street to the point.
-        REQUIRE(via(session, "car") == std::vector<game::Vec3>{{-1500, -100, -782}, {-1400, 0, -782}, {-1400, 500, -782}, {-1450, 500, -782}});
-        session.run_until(4000);
+        REQUIRE(via(session, "car") == std::vector<game::Vec3>{{-6000, -100, -782}, {-5900, 0, -782}, {-5900, 2000, -782}, {-5950, 2000, -782}});
+        session.run_until(16000);
         REQUIRE(with_word(lines_from(world, before), "'car' action 1") == std::vector<std::string>{
-                    "0.000 push #301 'car' action 1 move to (-1450.00, 500.00, -782.00) flag true newlist queue [1]",
-                    "0.000 start #301 'car' action 1 move from (-1900.00, -100.00, -782.00) to (-1450.00, 500.00, -782.00)",
-                    "0.050 route #301 'car' action 1 by street: 4 points, 1091.42 units",
-                    // 20 units a tick.
-                    "2.750 finish #301 'car' action 1 move at (-1450.00, 500.00, -782.00)",
+                    "0.000 push #301 'car' action 1 move to (-5950.00, 2000.00, -782.00) flag true newlist queue [1]",
+                    "0.050 start #301 'car' action 1 move from (-7600.00, -100.00, -782.00) to (-5950.00, 2000.00, -782.00)",
+                    "0.100 route #301 'car' action 1 by street: 4 points, 3791.42 units",
+                    // 20 units a tick once it has gathered speed.
+                    "10.050 finish #301 'car' action 1 move at (-5950.00, 2000.00, -782.00)",
                 });
     }
     SECTION("through a four-way crossing, straight on and turning") {
-        session.world().registry.get<game::Position>(session.find_object("car")).value = {100, -900, -782};
-        issue_now(session, "Walk", "car", 100, 1900);
-        session.run_until(50);
-        REQUIRE(via(session, "car") == std::vector<game::Vec3>{{100, 0, -782}, {100, 1000, -782}, {100, 1900, -782}});
-        session.world().registry.get<game::Position>(session.find_object("truck")).value = {-1000, -100, -782};
-        issue_now(session, "Walk", "truck", 50, 500);
+        session.world().registry.get<game::Position>(session.find_object("car")).value = {100, -3600, -782};
+        issue_now(session, "Walk", "car", 100, 7600);
         session.run_until(100);
-        REQUIRE(via(session, "truck") == std::vector<game::Vec3>{{0, -100, -782}, {100, 0, -782}, {100, 500, -782}, {50, 500, -782}});
+        REQUIRE(via(session, "car") == std::vector<game::Vec3>{{100, 0, -782}, {100, 4000, -782}, {100, 7600, -782}});
+        session.world().registry.get<game::Position>(session.find_object("truck")).value = {-4000, -100, -782};
+        issue_now(session, "Walk", "truck", 50, 2000);
+        session.run_until(200);
+        REQUIRE(via(session, "truck") == std::vector<game::Vec3>{{0, -100, -782}, {100, 0, -782}, {100, 2000, -782}, {50, 2000, -782}});
     }
     SECTION("east and back west, each on its own side") {
-        issue_now(session, "Walk", "car", 1900, -100);
-        session.run_until(5000);
+        issue_now(session, "Walk", "car", 7600, -100);
+        session.run_until(20000);
         REQUIRE(position(session, "car")[1] == -100);
-        session.run_until(9600);
-        REQUIRE(position(session, "car") == game::Vec3{1900, -100, -782});
-        issue_now(session, "Walk", "car", -1900, 100);
-        session.run_until(9700);
+        session.run_until(42000);
+        REQUIRE(position(session, "car") == game::Vec3{7600, -100, -782});
+        issue_now(session, "Walk", "car", -7600, 100);
+        session.run_until(42100);
         // Across to the westbound lane first, then west on it.
-        REQUIRE(via(session, "car").front() == game::Vec3{1900, 100, -782});
-        session.run_until(15000);
+        REQUIRE(via(session, "car").front() == game::Vec3{7600, 100, -782});
+        session.run_until(65000);
         REQUIRE(position(session, "car")[1] == 100);
     }
     SECTION("into a dead end and out") {
-        issue_now(session, "Walk", "car", 750, -700);
-        session.run_until(50);
-        REQUIRE(via(session, "car") == std::vector<game::Vec3>{{-1500, -100, -782}, {0, -100, -782}, {800, -100, -782}, {700, 0, -782}, {700, -700, -782}, {750, -700, -782}});
-        session.run_until(10000);
-        REQUIRE(position(session, "car") == game::Vec3{750, -700, -782});
+        issue_now(session, "Walk", "car", 3150, -2800);
+        session.run_until(100);
+        REQUIRE(via(session, "car") == std::vector<game::Vec3>{{-6000, -100, -782}, {0, -100, -782}, {3200, -100, -782}, {3100, 0, -782}, {3100, -2800, -782}, {3150, -2800, -782}});
+        session.run_until(40000);
+        REQUIRE(position(session, "car") == game::Vec3{3150, -2800, -782});
         // Out on the northbound lane, then west on the south street's westbound lane.
-        issue_now(session, "Walk", "car", -1900, 100);
-        session.run_until(10050);
-        REQUIRE(via(session, "car")[0] == game::Vec3{900, -700, -782});
-        REQUIRE(via(session, "car")[2] == game::Vec3{800, 100, -782});
+        issue_now(session, "Walk", "car", -7600, 100);
+        session.run_until(40100);
+        REQUIRE(via(session, "car")[0] == game::Vec3{3300, -2800, -782});
+        REQUIRE(via(session, "car")[2] == game::Vec3{3200, 100, -782});
     }
-    SECTION("a street joined to nothing it can be reached from") {
+    SECTION("to a street joined to no other, over the ground") {
         content::E4mMap map = ladder();
         map.streets.push_back(street({{5000, 5000}, {6000, 5000}}));
         game::Session island({root.path}, map, "island");
@@ -2910,10 +2910,9 @@ TEST_CASE("A vehicle drives the right-hand lane across a T-junction, through a f
         const std::size_t before = island.world().trace.size();
         issue_now(island, "Walk", "car", 5500, 4950);
         island.run_until(100);
-        REQUIRE(with_word(lines_from(island.world(), before), " fail ") ==
-                std::vector<std::string>{"0.050 fail #301 'car' action 1 move: no route to (5500.00, 4950.00, -782.00): no street joins the start to the target"});
-        REQUIRE(position(island, "car") == game::Vec3{-1900, -100, -782});
-        REQUIRE_FALSE(island.world().registry.all_of<game::Actions>(island.find_object("car")));
+        const std::vector<std::string> routes = with_word(lines_from(island.world(), before), " route ");
+        REQUIRE(routes.size() == 1);
+        REQUIRE(routes[0].find("0.100 route #301 'car' action 1 over the ground: ") == 0);
     }
 }
 
@@ -2930,8 +2929,8 @@ TEST_CASE("Of routes that take equal time, every run takes the same one") {
         game::Session session({root.path}, map, "square", scheduler);
         session.load_commands();
         issue_now(session, "Walk", "car", 1400, 0);
-        session.run_until(50);
-        REQUIRE(with_word(session.world().trace, " route ") == std::vector<std::string>{"0.050 route #301 'car' action 1 by street: 5 points, 3800.00 units"});
+        session.run_until(100);
+        REQUIRE(with_word(session.world().trace, " route ") == std::vector<std::string>{"0.100 route #301 'car' action 1 by street: 5 points, 3800.00 units"});
         return via(session, "car");
     };
     const std::vector<game::Vec3> reference = run(nullptr);
@@ -2942,90 +2941,54 @@ TEST_CASE("Of routes that take equal time, every run takes the same one") {
     }
 }
 
-TEST_CASE("A street closed to a vehicle sends it the long way, and with every way closed its move fails") {
+// The third probe run's cars drove through a road block, closed before or after the order, and over
+// ground that halves their GetSpeedFactor, without slowing.
+TEST_CASE("A vehicle under orders drives through areas closed to its class or slow for it, at full speed") {
     const Root root("openem4-game-blocked");
     prepare(root);
-    content::E4mMap map = ladder();
-    map.virtual_objects = {area("Block", "Road Block", -1200, -300, -800, 300)};
-
-    SECTION("the detour") {
+    const auto drives = [&](std::string_view unit, std::vector<content::E4mVirtualObject> areas) {
+        content::E4mMap map = ladder();
+        map.virtual_objects = std::move(areas);
         game::Session session({root.path}, map, "blocked");
         session.load_commands();
         const std::size_t before = session.world().trace.size();
-        issue_now(session, "Walk", "car", -500, -100);
-        session.run_until(50);
-        // North up the west street, east along the north street, south down the middle street
-        // and west back to the point.
-        REQUIRE(via(session, "car") == std::vector<game::Vec3>{{-1500, -100, -782}, {-1400, 0, -782}, {-1400, 1000, -782}, {-1500, 900, -782}, {0, 900, -782},
-                                                               {-100, 1000, -782}, {-100, 0, -782}, {0, 100, -782}, {-500, 100, -782}, {-500, -100, -782}});
-        const game::Area& block = session.world().navigation->areas[0];
-        while (session.world().now_ms < 14000) {
-            session.run_until(session.world().now_ms + 50);
-            REQUIRE_FALSE(game::inside(block.outline, position(session, "car")));
-        }
-        REQUIRE(with_word(lines_from(session.world(), before), "'car' action 1") == std::vector<std::string>{
-                    "0.000 push #301 'car' action 1 move to (-500.00, -100.00, -782.00) flag true newlist queue [1]",
-                    "0.000 start #301 'car' action 1 move from (-1900.00, -100.00, -782.00) to (-500.00, -100.00, -782.00)",
-                    "0.050 route #301 'car' action 1 by street: 10 points, 5165.69 units",
-                    "12.950 finish #301 'car' action 1 move at (-500.00, -100.00, -782.00)",
-                });
-    }
-    SECTION("every way closed") {
-        map.virtual_objects.push_back(area("Block 2", "Road Block", -1700, 400, -1300, 600));
-        game::Session session({root.path}, map, "closed");
-        session.load_commands();
-        const std::size_t before = session.world().trace.size();
-        issue_now(session, "Errand", "car", 0, 0);
-        session.run_until(200);
-        // The move ends where the car stands, traced, and the next action starts.
-        REQUIRE(lines_from(session.world(), before, false) == std::vector<std::string>{
-                    "issue Errand [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #301 'car' at floor (0.00, 0.00, -782.00), which it does not hold",
-                    "enter Errand::PushActions(#301 'car', floor (0.00, 0.00, -782.00), 0) [load 1]",
-                    "push #301 'car' action 1 move to (1000.00, 0.00, -782.00) flag false newlist queue [1]",
-                    "push #301 'car' action 2 wait 1.000 s append queue [1 2]",
-                    "push #301 'car' action 3 wait 2.000 s append queue [1 2 3]",
-                    "return Errand::PushActions",
-                    "start #301 'car' action 1 move from (-1900.00, -100.00, -782.00) to (1000.00, 0.00, -782.00)",
-                    "fail #301 'car' action 1 move: no route to (1000.00, 0.00, -782.00): every way along the streets crosses an area its class may not enter",
-                    "start #301 'car' action 2 wait 1.000 s",
-                });
-        REQUIRE(position(session, "car") == game::Vec3{-1900, -100, -782});
-        REQUIRE_FALSE(session.failed());
-    }
+        issue_now(session, "Walk", unit, -2000, -100);
+        session.run_until(20000);
+        return lines_from(session.world(), before);
+    };
+    const std::vector<std::string> car = drives("car", {});
+    REQUIRE(with_word(car, " by street: 2 points, 5600.00 units").size() == 1);
+    REQUIRE(with_word(car, " finish #301 'car' action 1 move at (-2000.00, -100.00, -782.00)").size() == 1);
+    CHECK(drives("car", {area("Block", "Road Block", -4800, -300, -3200, 300)}) == car);
+    CHECK(drives("truck", {area("Rough", "Rough", -4800, -300, -3200, 300)}) == drives("truck", {}));
 }
 
-TEST_CASE("A gate a script opens changes a route already asked for, and a failed callback leaves the gate shut") {
+TEST_CASE("A gate a script opens while a route is asked for has it asked for again, and stays open when its callback then fails") {
     const Root root("openem4-game-gate");
     prepare(root);
     content::E4mMap map = ladder();
     // A barricade across the dead-end street just south of its junction.
-    map.virtual_objects = {area("Gate", "Barricade", 600, -300, 1000, -100)};
+    map.virtual_objects = {area("Gate", "Barricade", 2800, -600, 3600, -200)};
     game::Session session({root.path}, map, "gate");
     session.load_commands();
     game::World& world = session.world();
     const std::size_t before = world.trace.size();
 
-    SECTION("shut, there is no way to the dead end") {
-        issue_now(session, "Walk", "car", 750, -700);
-        session.run_until(100);
-        REQUIRE(with_word(lines_from(world, before), " fail ") == std::vector<std::string>{
-                    "0.050 fail #301 'car' action 1 move: no route to (750.00, -700.00, -782.00): every way along the streets crosses an area its class may not enter"});
-    }
     SECTION("opened in the tick the move asks for its route") {
-        session.issue("Walk", "car", 750, -700);
-        session.issue("OpenGate", "car", 0, 0);
-        session.run_until(50);
-        REQUIRE(with_word(lines_from(world, before), "terrain ") == std::vector<std::string>{"0.000 terrain area 0 'Gate': 'Barricade' to 'Freely accessible'"});
+        session.issue("Walk", "car", 3150, -2800);
+        session.issue("OpenGate", "car", 0, 0, 50);
+        session.run_until(100);
+        REQUIRE(with_word(lines_from(world, before), "terrain ") == std::vector<std::string>{"0.050 terrain area 0 'Gate': 'Barricade' to 'Freely accessible'"});
         REQUIRE(with_word(lines_from(world, before), " route ") == std::vector<std::string>{
-                    "0.050 discard route for #301 'car' action 1: the topology changed since it was asked for; asking again",
-                    "0.050 route #301 'car' action 1 by street: 6 points, 3591.42 units",
+                    "0.100 discard route for #301 'car' action 1: the topology changed since it was asked for; asking again",
+                    "0.100 route #301 'car' action 1 by street: 6 points, 13791.42 units",
                 });
-        session.run_until(10000);
-        REQUIRE(position(session, "car") == game::Vec3{750, -700, -782});
+        session.run_until(40000);
+        REQUIRE(position(session, "car") == game::Vec3{3150, -2800, -782});
         REQUIRE(session.capture().find("area 0 'Gate' terrain 'Freely accessible'\n") != std::string::npos);
         REQUIRE(session.executed().at("ActorList Game::GetActors(const char*)") == 1);
     }
-    SECTION("a callback that opens it and then fails is undone") {
+    SECTION("a callback that opens it and then fails leaves it open") {
         issue_now(session, "OpenGateBadly", "car", 0, 0);
         REQUIRE(lines_from(world, before, false) == std::vector<std::string>{
                     "issue OpenGateBadly [load 1 mod:Scripts/Game/Command/orders.script from root 0] to #301 'car' at floor (0.00, 0.00, -782.00)",
@@ -3034,51 +2997,22 @@ TEST_CASE("A gate a script opens changes a route already asked for, and a failed
                     "error mod:Scripts/Game/Command/orders.script:46:17: actor 1 of a list of 1 in 'ActorList::GetActor'",
                     "error   in OpenGateBadly::PushActions at mod:Scripts/Game/Command/orders.script:46:17",
                     "error   in (host) at mod:Scripts/Game/Command/orders.script:42:7",
-                    "rollback 1 changes",
                 });
-        REQUIRE(session.capture().find("area 0 'Gate' terrain 'Barricade'\n") != std::string::npos);
-        issue_now(session, "Walk", "car", 750, -700);
-        session.run_until(100);
-        REQUIRE(with_word(lines_from(world, before), " fail ").size() == 1);
+        REQUIRE(session.capture().find("area 0 'Gate' terrain 'Freely accessible'\n") != std::string::npos);
     }
 }
 
-TEST_CASE("Terrain rates each class: rough ground closed to cars slows trucks, and SetTerrain changes a car's class") {
+TEST_CASE("A vehicle's class is its prototype's until SetTerrain changes it") {
     const Root root("openem4-game-classes");
     prepare(root);
-    content::E4mMap map = ladder();
-    map.virtual_objects = {area("Rough", "Rough", -1200, -300, -800, 300)};
-    game::Session session({root.path}, map, "rough");
+    game::Session session({root.path}, ladder(), "classes");
     session.load_commands();
     game::World& world = session.world();
-    REQUIRE(session.capture().find("entity 1 vehicle #301 'car' 'mod:Prototypes/car.e4p' at c4ed8000 c2c80000 c4438000 class 1 facing 3f800000 00000000 commands") != std::string::npos);
-    REQUIRE(session.capture().find("entity 2 vehicle #302 'truck' 'mod:Prototypes/truck.e4p' at c4ed8000 c2c80000 c4438000 class 2 facing 3f800000 00000000 commands") != std::string::npos);
-
-    SECTION("the car goes round, the truck through at half speed") {
-        issue_now(session, "Walk", "car", -500, -100);
-        issue_now(session, "Walk", "truck", -500, -100);
-        session.run_until(50);
-        REQUIRE(via(session, "car").size() == 10);
-        REQUIRE(via(session, "truck") == std::vector<game::Vec3>{{-1500, -100, -782}, {-500, -100, -782}});
-        // 20 units a tick outside, 10 inside.
-        std::vector<float> steps;
-        float last = position(session, "truck")[0];
-        while (session.world().registry.all_of<game::Actions>(session.find_object("truck"))) {
-            session.run_until(world.now_ms + 50);
-            steps.push_back(position(session, "truck")[0] - last);
-            last = position(session, "truck")[0];
-        }
-        REQUIRE(std::ranges::count(steps, 20.0f) == 49);
-        REQUIRE(std::ranges::count(steps, 10.0f) == 40);
-        REQUIRE(with_word(world.trace, "finish #302").back() == "4.500 finish #302 'truck' action 2 move at (-500.00, -100.00, -782.00)");
-    }
-    SECTION("as an offroad vehicle, which the rough ground does not rate, the car goes through") {
-        issue_now(session, "Offroad", "car", 0, 0);
-        REQUIRE(with_word(world.trace, " class ") == std::vector<std::string>{"0.000 class #301 'car': 3"});
-        issue_now(session, "Walk", "car", -500, -100);
-        session.run_until(50);
-        REQUIRE(via(session, "car").size() == 2);
-    }
+    REQUIRE(session.capture().find("entity 1 vehicle #301 'car' 'mod:Prototypes/car.e4p' at c5ed8000 c2c80000 c4438000 class 1 facing 3f800000 00000000 commands") != std::string::npos);
+    REQUIRE(session.capture().find("entity 2 vehicle #302 'truck' 'mod:Prototypes/truck.e4p' at c5ed8000 c2c80000 c4438000 class 2 facing 3f800000 00000000 commands") != std::string::npos);
+    issue_now(session, "Offroad", "car", 0, 0);
+    REQUIRE(with_word(world.trace, " class ") == std::vector<std::string>{"0.000 class #301 'car': 3"});
+    REQUIRE(session.capture().find("'car' 'mod:Prototypes/car.e4p' at c5ed8000 c2c80000 c4438000 class 3 ") != std::string::npos);
 }
 
 TEST_CASE("Placed objects follow their paths: forward and backward to the open end, round a loop and back and forth") {
@@ -3117,28 +3051,35 @@ TEST_CASE("Placed objects follow their paths: forward and backward to the open e
     REQUIRE(world.registry.get<game::PathFollow>(session.find_object("shuttle")).reverse);
     session.run_until(3000);
     REQUIRE(position(session, "shuttle") == game::Vec3{3000, -3100, -782});
+    session.run_until(3500);
     REQUIRE(lines_from(world, before) == std::vector<std::string>{
                 // 550 units at 8 x 50 units a second, to the first point.
                 "1.400 path end #402 'leaver' 'Drive West'",
                 "1.400 delete #402 'leaver'",
-                "2.000 path end #403 'stayer' 'Stay': stops",
+                "2.150 path end #403 'stayer' 'Stay': stops",
                 // 300 units at 2 x 50.
-                "3.000 path end #401 'stroller' 'Walk East'",
-                "3.000 delete #401 'stroller'",
+                "3.150 path end #401 'stroller' 'Walk East'",
+                "3.150 delete #401 'stroller'",
             });
-    REQUIRE(position(session, "stayer") == game::Vec3{200, -4000, -782});
+    // On its lane's side of the line to the end.
+    REQUIRE(position(session, "stayer") == game::Vec3{200, -4014, -782});
     REQUIRE_FALSE(world.registry.all_of<game::PathFollow>(session.find_object("stayer")));
-    REQUIRE(position(session, "looper") == game::Vec3{2300, -3000, -782});
-    session.run_until(16000);
-    // A lap of 1,600 units.
-    REQUIRE(position(session, "looper") == game::Vec3{2000, -3000, -782});
-    REQUIRE(session.capture().find("  path 'Round' forward next 1\n") != std::string::npos);
+    // Persons keep to the lane too, which turns where the lanes of two segments cross: a lap of
+    // four sides of 428 units.
+    std::array<float, 4> around{3000, -4000, 3000, -4000};
+    while (world.now_ms < 21000) {
+        session.run_until(world.now_ms + 50);
+        const game::Vec3 at = position(session, "looper");
+        around = {std::min(around[0], at[0]), std::max(around[1], at[0]), std::min(around[2], at[1]), std::max(around[3], at[1])};
+    }
+    REQUIRE(around == std::array<float, 4>{1986, 2414, -3014, -2586});
+    REQUIRE(session.capture().find("  path 'Round' forward next ") != std::string::npos);
 
     SECTION("an order takes a follower off its path, and it makes for its next point once idle") {
         issue_now(session, "Walk", "looper", 2000, -2000);
-        session.run_until(26000);
-        REQUIRE(position(session, "looper") == game::Vec3{2000, -2000, -782});
-        session.run_until(28000);
+        session.run_until(36000);
+        REQUIRE(world.registry.all_of<game::PathFollow>(session.find_object("looper")));
+        session.run_until(38000);
         REQUIRE(position(session, "looper")[1] < -2000);
     }
 }
@@ -3232,11 +3173,11 @@ TEST_CASE("A person walks round a wall instead of through it, on a mesh that is 
     game::Session session({root.path}, map, "wall");
     session.load_commands();
     game::World& world = session.world();
-    REQUIRE(with_word(world.trace, "walkable ground") == std::vector<std::string>{"0.000 walkable ground: 1 router boxes of 1 objects; persons 9 tiles, 22 polygons; vehicles 4 tiles, 19 polygons"});
+    REQUIRE(with_word(world.trace, "walkable ground") == std::vector<std::string>{"0.000 walkable ground: 1 boxes of 1 objects; persons 676 tiles, 685 polygons; vehicles 324 tiles, 340 polygons"});
 
     const std::size_t before = world.trace.size();
     issue_now(session, "Walk", "walker", 600, 0);
-    session.run_until(50);
+    session.run_until(100);
     const std::vector<game::Vec3> route = via(session, "walker");
     REQUIRE(route.size() >= 3);
     REQUIRE(route.back() == game::Vec3{600, 0, -782});
@@ -3246,10 +3187,10 @@ TEST_CASE("A person walks round a wall instead of through it, on a mesh that is 
     until_done(session, "walker", [](game::Vec3 at) { REQUIRE_FALSE((at[0] > 250 && at[0] < 350 && std::abs(at[1]) < 500)); });
     REQUIRE(with_word(lines_from(world, before), "'walker' action 1") == std::vector<std::string>{
                 "0.000 push #601 'walker' action 1 move to (600.00, 0.00, -782.00) flag true newlist queue [1]",
-                "0.000 start #601 'walker' action 1 move from (0.00, 0.00, -782.00) to (600.00, 0.00, -782.00)",
+                "0.050 start #601 'walker' action 1 move from (0.00, 0.00, -782.00) to (600.00, 0.00, -782.00)",
                 // 600 units straight; round the wall, 1,266.
-                "0.050 route #601 'walker' action 1 over the ground: 4 points, 1266.27 units",
-                "12.700 finish #601 'walker' action 1 move at (600.00, 0.00, -782.00)",
+                "0.100 route #601 'walker' action 1 over the ground: 4 points, 1274.22 units",
+                "12.800 finish #601 'walker' action 1 move at (600.00, 0.00, -782.00)",
             });
 
     const std::vector<std::vector<unsigned char>> reference = tiles_of(*world.navigation->persons);
@@ -3288,17 +3229,16 @@ TEST_CASE("A fence closed to civilians sends a civilian round it while a squad m
     game::World& world = session.world();
     issue_now(session, "Walk", "walker", 600, 0);
     issue_now(session, "Walk", "guard", 600, -100);
-    session.run_until(50);
+    session.run_until(100);
     REQUIRE(via(session, "guard") == std::vector<game::Vec3>{{600, -100, -782}});
     REQUIRE(via(session, "walker").size() >= 3);
-    // The walker's way runs along the fence's edge, which counts as inside on its left and lower
-    // sides; it does not go further in, and is not held there.
     const game::Area& fence = world.navigation->areas[0];
     float deepest = 0;
     until_done(session, "walker", [&](game::Vec3 at) {
         if (game::inside(fence.outline, at)) deepest = std::max(deepest, std::min({at[0] - 250, 350 - at[0], 500 - std::abs(at[1])}));
     });
-    REQUIRE(deepest == 0.0f);
+    // It keeps out of the fence but for less than a cell of the mesh, 10 units.
+    REQUIRE(deepest < 10);
     REQUIRE(position(session, "walker") == game::Vec3{600, 0, -782});
 }
 
@@ -3318,7 +3258,7 @@ TEST_CASE("Grass halves a civilian's speed") {
     // 5 units a tick on the ground either side, 2.5 on the grass; the route itself is straight.
     REQUIRE(std::ranges::count(steps, 5.0f) == 80);
     REQUIRE(std::ranges::count(steps, 2.5f) == 80);
-    REQUIRE(with_word(world.trace, "'walker' action 1").back() == "8.000 finish #601 'walker' action 1 move at (600.00, 0.00, -782.00)");
+    REQUIRE(with_word(world.trace, "'walker' action 1").back() == "8.050 finish #601 'walker' action 1 move at (600.00, 0.00, -782.00)");
 }
 
 TEST_CASE("A target walled in all round fails loudly, and the walker stays where it stands") {
@@ -3333,7 +3273,9 @@ TEST_CASE("A target walled in all round fails loudly, and the walker stays where
     issue_now(session, "Walk", "walker", 1200, 0);
     session.run_until(100);
     REQUIRE(with_word(lines_from(session.world(), before), " fail ") ==
-            std::vector<std::string>{"0.050 fail #601 'walker' action 1 move: no route to (1200.00, 0.00, -782.00): no way over the ground joins the start to the target"});
+            std::vector<std::string>{
+                "0.100 fail #601 'walker' action 1 move: no route to (1200.00, 0.00, -782.00): no way over the ground joins the start to the target",
+    });
     REQUIRE(position(session, "walker") == game::Vec3{0, 0, -782});
     REQUIRE_FALSE(session.world().registry.all_of<game::Actions>(session.find_object("walker")));
 }
@@ -3341,9 +3283,14 @@ TEST_CASE("A target walled in all round fails loudly, and the walker stays where
 TEST_CASE("A door a script unlocks changes a person's route already asked for") {
     const Root root("openem4-game-door");
     prepare_walking(root);
-    // Barriers north and south of a gap 100 units wide, longer than the mesh is, and a locked door
-    // in the gap.
-    const content::E4mMap map = walking_map({placed(2, 603, "barrier", {300, 2550, -782}), placed(2, 604, "barrier", {300, -2550, -782})}, {area("Gate", "Locked", 250, -50, 350, 50)});
+    // Barriers across the whole map but for a gap 100 units wide, and a locked door in the gap.
+    std::vector<content::E4mObject> barriers;
+    for (const float y : {2550.0f, 7550.0f, 12550.0f, 14500.0f}) {
+        const auto id = static_cast<std::uint32_t>(603 + barriers.size());
+        barriers.push_back(placed(2, id, "barrier", {300, y, -782}));
+        barriers.push_back(placed(2, id + 1, "barrier", {300, -y, -782}));
+    }
+    const content::E4mMap map = walking_map(barriers, {area("Gate", "Locked", 250, -50, 350, 50)});
     game::Session session({root.path}, map, "door");
     session.load_commands();
     game::World& world = session.world();
@@ -3351,17 +3298,18 @@ TEST_CASE("A door a script unlocks changes a person's route already asked for") 
 
     SECTION("locked, there is no way through") {
         issue_now(session, "Walk", "walker", 600, 0);
-        session.run_until(100);
+        session.run_until(150);
         REQUIRE(with_word(lines_from(world, before), " fail ") == std::vector<std::string>{
-                    "0.050 fail #601 'walker' action 1 move: no route to (600.00, 0.00, -782.00): every way over the ground crosses an area its class may not enter"});
+                    "0.100 fail #601 'walker' action 1 move: no route to (600.00, 0.00, -782.00): every way over the ground crosses an area its class may not enter",
+        });
     }
     SECTION("unlocked in the tick the move asks for its route") {
         session.issue("Walk", "walker", 600, 0);
-        session.issue("OpenGate", "walker", 0, 0);
-        session.run_until(50);
+        session.issue("OpenGate", "walker", 0, 0, 50);
+        session.run_until(100);
         REQUIRE(with_word(lines_from(world, before), " route ") == std::vector<std::string>{
-                    "0.050 discard route for #601 'walker' action 1: the topology changed since it was asked for; asking again",
-                    "0.050 route #601 'walker' action 1 over the ground: 1 points, 600.00 units",
+                    "0.100 discard route for #601 'walker' action 1: the topology changed since it was asked for; asking again",
+                    "0.100 route #601 'walker' action 1 over the ground: 1 points, 600.00 units",
                 });
         session.run_until(7000);
         REQUIRE(position(session, "walker") == game::Vec3{600, 0, -782});
@@ -3372,25 +3320,25 @@ TEST_CASE("A vehicle drives round a building to reach the street") {
     const Root root("openem4-game-depot");
     prepare_walking(root);
     content::E4mMap map = ladder();
-    // South of the south street, behind a depot from x -1300 to -700 and y -500 to -300.
-    map.objects[0].position = {-1000, -800, -782};
-    map.objects.push_back(placed(2, 303, "depot", {-1000, -400, -782}));
+    // South of the south street, behind a depot from x -4300 to -3700 and y -500 to -300.
+    map.objects[0].position = {-4000, -800, -782};
+    map.objects.push_back(placed(2, 303, "depot", {-4000, -400, -782}));
     game::Session session({root.path}, map, "depot");
     session.load_commands();
     issue_now(session, "Walk", "car", 500, -150);
-    session.run_until(50);
+    session.run_until(100);
     const std::vector<game::Vec3> route = via(session, "car");
     // Round a corner of the depot, the car's radius clear of it, then along the eastbound lane.
-    const auto corner = std::ranges::find_if(route, [](const game::Vec3& point) { return point[0] <= -1345 || point[0] >= -655; });
+    const auto corner = std::ranges::find_if(route, [](const game::Vec3& point) { return point[0] <= -4345 || point[0] >= -3655; });
     REQUIRE(corner != route.end());
     REQUIRE((*corner)[1] < -300);
     REQUIRE(std::ranges::find(route, game::Vec3{500, -100, -782}) != route.end());
     REQUIRE(route.back() == game::Vec3{500, -150, -782});
-    until_done(session, "car", [](game::Vec3 at) { REQUIRE_FALSE((at[0] > -1300 && at[0] < -700 && at[1] > -500 && at[1] < -300)); });
+    until_done(session, "car", [](game::Vec3 at) { REQUIRE_FALSE((at[0] > -4300 && at[0] < -3700 && at[1] > -500 && at[1] < -300)); });
     REQUIRE(position(session, "car") == game::Vec3{500, -150, -782});
 }
 
-// Three walls along y -150, from x -7000 to 7000, beyond the walkable ground's extent, stand between
+// Seven walls along y -150, across the whole map, stand between
 // the car and the south and west streets, the nearest to it in a straight line. Over the ground it
 // reaches the middle street, which runs on south of the walls, and joins it there.
 TEST_CASE("A vehicle joins the nearest street it can reach over the ground when a wall shuts it off from the nearest one") {
@@ -3398,16 +3346,16 @@ TEST_CASE("A vehicle joins the nearest street it can reach over the ground when 
     prepare_walking(root);
     content::E4mMap map = ladder();
     map.objects[0].position = {-1000, -300, -782};
-    for (const float x : {-4500.0f, 0.0f, 4500.0f}) {
-        content::E4mObject wall = placed(2, static_cast<std::uint32_t>(304 + x / 4500), "barrier", {x, -150, -782});
+    for (int i = -3; i <= 3; ++i) {
+        content::E4mObject wall = placed(2, static_cast<std::uint32_t>(310 + i), "barrier", {4900.0f * static_cast<float>(i), -150, -782});
         wall.rotation = {0, -1, 0, 1, 0, 0, 0, 0, 1};
         map.objects.push_back(wall);
     }
     game::Session session({root.path}, map, "reach");
     session.load_commands();
     const game::World& world = session.world();
-    issue_now(session, "Walk", "car", 500, 500);
-    session.run_until(50);
+    issue_now(session, "Walk", "car", 500, 3600);
+    session.run_until(100);
     REQUIRE(with_word(world.trace, "fail #301").empty());
     const std::vector<game::Vec3> route = via(session, "car");
     REQUIRE_FALSE(route.empty());
@@ -3415,15 +3363,15 @@ TEST_CASE("A vehicle joins the nearest street it can reach over the ground when 
     const auto joined = std::ranges::find_if(route, [](const game::Vec3& point) { return std::abs(point[0]) <= 100 && point[1] < -200; });
     CHECK(joined != route.end());
     for (auto point = route.begin(); point != joined; ++point) CHECK((*point)[1] < -200);
-    CHECK(route.back() == game::Vec3{500, 500, -782});
+    CHECK(route.back() == game::Vec3{500, 3600, -782});
 }
 
-TEST_CASE("Objects with a physics shape, persons and vehicles have bodies, which go with deletes, undos and unloads") {
+TEST_CASE("Objects with a physics shape, persons and vehicles have bodies, which go with deletes and unloads") {
     const Root root("openem4-game-bodies");
     root.write("Game/Command/rules.script", std::string(rules) + R"(
-object Undone : CommandScript
+object Failing : CommandScript
 {
-	Undone() { SetValidTargets(ACTOR_FLOOR); }
+	Failing() { SetValidTargets(ACTOR_FLOOR); }
 	void PushActions(GameObject *Caller, Actor *Target, int childID)
 	{
 		Game::RemoveGameObject(gKept);
@@ -3457,16 +3405,12 @@ object Undone : CommandScript
     issue_now(session, "Take", "walker", "crate");
     REQUIRE(bodies() == std::pair<std::size_t, std::size_t>(1, 2));
 
-    // A callback that deletes the van and creates a box, then fails: the box's body goes with it,
-    // and the van comes back with the body it kept.
+    // A callback that deletes the van and creates a box, then fails.
     issue_now(session, "KeepTarget", "walker", "van");
-    const std::size_t before = world.trace.size();
-    issue_now(session, "Undone", "walker", 0, 0);
-    REQUIRE(lines_from(world, before, false).back() == "rollback 2 changes");
-    REQUIRE(bodies() == std::pair<std::size_t, std::size_t>(1, 2));
-    REQUIRE(world.registry.all_of<game::Body>(session.find_object("van")));
+    issue_now(session, "Failing", "walker", 0, 0);
+    REQUIRE(bodies() == std::pair<std::size_t, std::size_t>(2, 1));
     issue_now(session, "Vanish", "walker", 0, 0);
-    REQUIRE(bodies() == std::pair<std::size_t, std::size_t>(1, 1));
+    REQUIRE(bodies() == std::pair<std::size_t, std::size_t>(2, 0));
 
     session.unload_world();
     REQUIRE(world.collision == nullptr);
@@ -3497,34 +3441,38 @@ content::E4mMap meeting_map(std::array<float, 3> guard) {
 }
 }
 
-TEST_CASE("A person stops the gap short of one standing in its way, goes on when it leaves, and goes through it after five seconds") {
+TEST_CASE("A person stops the gap short of one that came to stand in its way, goes on when it leaves, and otherwise walks round it after 0.8 seconds") {
     const Root root("openem4-game-halt");
     prepare_walking(root);
-    game::Session session({root.path}, meeting_map({500, 0, -782}), "halt");
+    game::Session session({root.path}, meeting_map({500, 300, -782}), "halt");
     session.load_commands();
     game::World& world = session.world();
+    // The guard is on its way when the walker's route is planned, which goes round those that stand.
+    session.move("guard", 500, 0);
+    session.run_until(100);
     session.move("walker", 1000, 0);
-    session.run_until(6000);
+    session.run_until(4700);
     // Cylinders of radius 20 touch with their centres 40 apart; the walker stops 20 short of that.
-    REQUIRE(contact_lines(world) == std::vector<std::string>{"4.400 halt #601 'walker' behind #602 'guard' at (440.00, 0.00, -782.00)"});
+    REQUIRE(contact_lines(world) == std::vector<std::string>{"4.550 halt #601 'walker' behind #602 'guard' at (440.00, 0.00, -782.00)"});
     REQUIRE(std::abs(position(session, "walker")[0] - 440) < 0.01f);
-    REQUIRE(session.capture().find("  waiting behind 2 since 4400 through\n") != std::string::npos);
+    REQUIRE(session.capture().find("  waiting behind 2 since 4550 through\n") != std::string::npos);
 
     SECTION("the guard leaves") {
         session.move("guard", 500, 1000);
         session.run_until(15000);
+        REQUIRE(with_word(world.trace, " replan ").empty());
         REQUIRE(contact_lines(world) == std::vector<std::string>{
-                    "4.400 halt #601 'walker' behind #602 'guard' at (440.00, 0.00, -782.00)",
-                    "6.400 go on #601 'walker'",
+                    "4.550 halt #601 'walker' behind #602 'guard' at (440.00, 0.00, -782.00)",
+                    "5.150 go on #601 'walker'",
                 });
         REQUIRE(position(session, "walker") == game::Vec3{1000, 0, -782});
     }
     SECTION("the guard stays") {
         session.run_until(15000);
+        REQUIRE(with_word(world.trace, " replan ") == std::vector<std::string>{"5.350 replan #601 'walker' action 2 round #602 'guard'"});
         REQUIRE(contact_lines(world) == std::vector<std::string>{
-                    "4.400 halt #601 'walker' behind #602 'guard' at (440.00, 0.00, -782.00)",
-                    "9.400 pass #601 'walker' through #602 'guard': it has stood in the way 5.000 s",
-                    "10.050 go on #601 'walker'",
+                    "4.550 halt #601 'walker' behind #602 'guard' at (440.00, 0.00, -782.00)",
+                    "5.400 go on #601 'walker'",
                 });
         REQUIRE(position(session, "walker") == game::Vec3{1000, 0, -782});
     }
@@ -3539,19 +3487,27 @@ std::string contact_mission(std::string_view answer) {
 }
 }
 
-// The walker of the test above meets the guard standing in its way at 4.400. The mission hears of
-// it after the movement pass and its answer holds from the next tick (chosen, probe 27).
-TEST_CASE("A mission's OnCheckMoveCollision hears who meets whom and halts the mover, lets it through or ends its move") {
+// A stroller on a path meets the guard standing on it. The mission hears of it after the movement
+// pass and its answer holds from the next tick (chosen).
+TEST_CASE("A mission's OnCheckMoveCollision hears whom a person on a path meets and lets it go round, through or no further") {
     const Root root("openem4-game-contact-check");
     prepare_walking(root);
     for (const std::string_view answer : {"MCC_HALT_CONTINUE", "MCC_IGNORE_CONTINUE", "MCC_HALT_DONE"}) {
+        INFO(answer);
         root.write("Game/Mission/contact.script", contact_mission(answer));
-        game::Session session({root.path}, meeting_map({500, 0, -782}), "contact");
+        content::E4mMap map = meeting_map({500, 0, -782});
+        content::E4mPath path{};
+        path.name = "Promenade";
+        path.points = {{0, 0, -782}, {1000, 0, -782}};
+        path.lane_offsets = {0};
+        path.speed = 2;
+        map.paths = {path};
+        map.objects[0] = placed(16, 601, "walker", {0, 0, -782}, "Promenade");
+        game::Session session({root.path}, map, "contact");
         session.load_commands();
         session.load_mission("mod:Scripts/Game/Mission/contact.script");
         game::World& world = session.world();
-        session.move("walker", 1000, 0);
-        session.run_until(15000);
+        session.run_until(20000);
         REQUIRE_FALSE(session.failed());
         CHECK(with_word(world.trace, "4.400 enter Contact::OnCheckMoveCollision(#601 'walker', #602 'guard') [load 2]").size() == 1);
         CHECK(with_word(world.trace, "enter Contact::OnCheckMoveCollision").size() == 1);
@@ -3559,22 +3515,19 @@ TEST_CASE("A mission's OnCheckMoveCollision hears who meets whom and halts the m
         CHECK(capture.find("  gMover = int 601\n") != std::string::npos);
         CHECK(capture.find("  gOther = int 602\n") != std::string::npos);
         if (answer == "MCC_HALT_CONTINUE") {
-            CHECK(contact_lines(world) == std::vector<std::string>{
-                      "4.400 halt #601 'walker' behind #602 'guard' at (440.00, 0.00, -782.00)",
-                      "9.400 pass #601 'walker' through #602 'guard': it has stood in the way 5.000 s",
-                      "10.050 go on #601 'walker'",
-                  });
+            CHECK(contact_lines(world) == std::vector<std::string>{"4.400 halt #601 'walker' behind #602 'guard' at (440.00, 0.00, -782.00)"});
+            CHECK(with_word(world.trace, " route ") == std::vector<std::string>{"4.500 route #601 'walker' action 1 over the ground: 3 points, 582.31 units"});
+            CHECK(with_word(world.trace, "10.350 path end #601 'walker' 'Promenade': stops").size() == 1);
         } else if (answer == "MCC_IGNORE_CONTINUE") {
             CHECK(contact_lines(world) == std::vector<std::string>{
                       "4.400 halt #601 'walker' behind #602 'guard' at (440.00, 0.00, -782.00)",
                       "4.400 pass #601 'walker' through #602 'guard': the mission lets it",
                       "5.100 go on #601 'walker'",
                   });
-            CHECK(position(session, "walker") == game::Vec3{1000, 0, -782});
+            CHECK(with_word(world.trace, "10.000 path end #601 'walker' 'Promenade': stops").size() == 1);
         } else {
-            CHECK(with_word(world.trace, "4.400 end #601 'walker' action 1 move at (440.00, 0.00, -782.00): the mission ends it").size() == 1);
+            CHECK(with_word(world.trace, "4.400 path stop #601 'walker': the mission ends its way").size() == 1);
             CHECK(std::abs(position(session, "walker")[0] - 440) < 0.01f);
-            CHECK_FALSE(world.registry.all_of<game::Actions>(session.find_object("walker")));
         }
     }
 }
@@ -3585,32 +3538,37 @@ TEST_CASE("A car stops the gap short of a parked truck's box, measured along the
     put(root, "Prototypes/car.e4p", wall_file("mod:Prototypes/car.e4p", 200, 80, 60, 1));
     put(root, "Prototypes/truck.e4p", wall_file("mod:Prototypes/truck.e4p", 300, 100, 120, 2));
     content::E4mMap map = ladder();
-    map.objects[1].position = {0, -100, -782};
+    map.objects[1].position = {-3000, -100, -782};
     game::Session session({root.path}, map, "queue");
     session.load_commands();
     game::World& world = session.world();
-    session.move("car", 1000, -100);
-    session.run_until(8000);
+    session.move("truck", 0, -100);
+    session.run_until(1000);
+    session.move("car", 4000, -100);
+    session.run_until(25000);
     // The car's front, 100 units ahead of it, stops 20 short of the truck's rear, 150 behind it.
-    REQUIRE(contact_lines(world).size() == 1);
+    // Then it plans its way round the truck.
+    REQUIRE(contact_lines(world).size() == 2);
     REQUIRE(contact_lines(world)[0].ends_with(" halt #301 'car' behind #302 'truck' at (-270.00, -100.00, -782.00)"));
-    session.run_until(20000);
-    REQUIRE(contact_lines(world).size() == 3);
-    REQUIRE(contact_lines(world)[1].ends_with(" pass #301 'car' through #302 'truck': it has stood in the way 5.000 s"));
-    REQUIRE(position(session, "car") == game::Vec3{1000, -100, -782});
+    REQUIRE(contact_lines(world)[1].ends_with(" go on #301 'car'"));
+    session.run_until(50000);
+    REQUIRE(contact_lines(world).size() == 2);
+    REQUIRE(position(session, "car") == game::Vec3{4000, -100, -782});
 }
 
 TEST_CASE("Two persons meeting head-on and two crossing resolve the same way on every run and worker count") {
     const Root root("openem4-game-meet");
     prepare_walking(root);
-    // Head-on: each waits for the other, and the walker, first in spawn order, goes through.
+    // Head-on, the guard ordered a tick later: each is moving when the other's route is planned.
     const auto head_on = [&](jobs::Scheduler* scheduler) {
         game::Session session({root.path}, meeting_map({1000, 0, -782}), "meet", scheduler);
         session.load_commands();
         session.move("walker", 1000, 0);
+        session.run_until(100);
         session.move("guard", 0, 0);
         session.run_until(15000);
-        REQUIRE(position(session, "walker") == game::Vec3{1000, 0, -782});
+        // The guard stood on the walker's target when it set out, so it stops beside it.
+        REQUIRE(position(session, "walker") == game::Vec3{962.5f, 37.5f, -782});
         REQUIRE(position(session, "guard") == game::Vec3{0, 0, -782});
         return std::pair(contact_lines(session.world()), session.capture());
     };
@@ -3619,6 +3577,7 @@ TEST_CASE("Two persons meeting head-on and two crossing resolve the same way on 
         game::Session session({root.path}, meeting_map({500, -500, -782}), "cross", scheduler);
         session.load_commands();
         session.move("walker", 1000, 0);
+        session.run_until(100);
         session.move("guard", 500, 500);
         session.run_until(15000);
         REQUIRE(position(session, "walker") == game::Vec3{1000, 0, -782});
@@ -3627,21 +3586,18 @@ TEST_CASE("Two persons meeting head-on and two crossing resolve the same way on 
     };
     const auto meet = head_on(nullptr);
     // The walker steps first in each tick, so the guard is the first held; the walker then meets it,
-    // the two wait for each other, and the walker goes through until it is past the guard.
+    // finds no way round and goes through until it is past the guard.
     REQUIRE(meet.first == std::vector<std::string>{
-                "4.700 halt #602 'guard' behind #601 'walker' at (530.00, 0.00, -782.00)",
-                "4.750 pass #601 'walker' through #602 'guard': each waits for the other",
-                "4.900 go on #602 'guard'",
-                "5.150 go on #601 'walker'",
+                "4.850 halt #602 'guard' behind #601 'walker' at (533.15, 0.00, -782.00)",
+                "4.900 pass #601 'walker' through #602 'guard': there is no way round it",
+                "5.100 go on #602 'guard'",
+                "5.300 go on #601 'walker'",
             });
     const auto cross = crossing(nullptr);
-    // The guard is held short of the walker's way but within its width, so they wait for each other
-    // and the walker goes through.
+    // The guard is held short of the walker's way until the walker is past it.
     REQUIRE(cross.first == std::vector<std::string>{
-                "4.650 halt #602 'guard' behind #601 'walker' at (500.00, -39.37, -782.00)",
-                "4.750 pass #601 'walker' through #602 'guard': each waits for the other",
-                "4.950 go on #602 'guard'",
-                "5.100 go on #601 'walker'",
+                "4.750 halt #602 'guard' behind #601 'walker' at (500.00, -45.00, -782.00)",
+                "5.400 go on #602 'guard'",
             });
     for (const std::size_t workers : {std::size_t{1}, std::size_t{2}, std::size_t{16}}) {
         jobs::Scheduler scheduler(workers);
@@ -3668,18 +3624,18 @@ TEST_CASE("A trigger reports a mover from the tick after its shape first overlap
         session.run_until(12000);
         return with_word(session.world().trace, "trigger 'gate': #");
     };
-    REQUIRE(walk(false) == std::vector<std::string>{"3.050 trigger 'gate': #601 'walker' entered", "5.050 trigger 'gate': #601 'walker' left"});
-    REQUIRE(walk(true) == std::vector<std::string>{"2.750 trigger 'gate': #601 'walker' entered", "5.400 trigger 'gate': #601 'walker' left"});
+    REQUIRE(walk(false) == std::vector<std::string>{"3.100 trigger 'gate': #601 'walker' entered", "5.100 trigger 'gate': #601 'walker' left"});
+    REQUIRE(walk(true) == std::vector<std::string>{"2.800 trigger 'gate': #601 'walker' entered", "5.450 trigger 'gate': #601 'walker' left"});
 
     // The car's box reaches 100 units ahead of its origin: at 20 units a tick, five ticks earlier.
     const auto drive = [&](bool shapes) {
         content::E4mMap map = ladder();
         map.objects.pop_back();
-        map.triggers = {square("gate", -500, -300, -300, 100)};
+        map.triggers = {square("gate", -4000, -300, -3800, 100)};
         game::Session session({root.path}, map, "gate");
         game::set_trigger_shapes(session.world(), shapes);
         session.move("car", 1000, -100);
-        session.run_until(12000);
+        session.run_until(15000);
         const std::vector<std::string> lines = with_word(session.world().trace, "trigger 'gate': #301 'car' entered");
         REQUIRE(lines.size() == 1);
         return std::stoll(lines[0].substr(0, lines[0].find('.'))) * 1000 + std::stoll(lines[0].substr(lines[0].find('.') + 1, 3));
@@ -3692,7 +3648,7 @@ TEST_CASE("Routes, detours, gates and paths give the same trace and captures ser
     const Root root("openem4-game-routes-workers");
     prepare_walking(root);
     content::E4mMap map = ladder();
-    map.virtual_objects = {area("Gate", "Barricade", 600, -300, 1000, -100), area("Block", "Road Block", -1200, -300, -800, 300)};
+    map.virtual_objects = {area("Gate", "Barricade", 2800, -600, 3600, -200), area("Block", "Road Block", -4800, -300, -3200, 300)};
     content::E4mPath loop{};
     loop.name = "Ring";
     loop.mode = content::PathMode::loop;
@@ -3713,11 +3669,11 @@ TEST_CASE("Routes, detours, gates and paths give the same trace and captures ser
     const auto run = [&](const std::function<void(game::Session&, std::int64_t)>& drive, jobs::Scheduler* scheduler) {
         game::Session session({root.path}, map, "ladder", scheduler);
         session.load_commands();
-        session.issue("Walk", "car", 750, -700, 100);
-        session.issue("Walk", "truck", -500, -100, 100);
-        session.issue("OpenGate", "walker", 0, 0, 100);
+        session.issue("Walk", "car", 3150, -2800, 100);
+        session.issue("Walk", "truck", -2000, -100, 100);
+        session.issue("OpenGate", "walker", 0, 0, 150);
         session.issue("Walk", "walker", 500, 3500, 300);
-        session.issue("Walk", "truck", 1900, 100, 4000);
+        session.issue("Walk", "truck", 7600, 100, 4000);
         Result result;
         drive(session, 5000);
         result.middle = session.capture();
@@ -4064,7 +4020,6 @@ TEST_CASE("Game::GetActors and an ActorList of a name hold every actor of the na
     issue_now(session, "AskTrigger", "walker", 0, 0);
     const std::vector<std::string> lines = lines_from(world, before, false);
     CHECK(with_word(lines, "the object is not an object on the map in 'Actor::GetPosition'").size() == 1);
-    CHECK(lines.back() == "rollback 0 changes");
 }
 
 namespace {
@@ -8275,7 +8230,6 @@ TEST_CASE("Counters count persons by role now, those injured and dead, and the i
     CHECK(orders_global(session.capture(), "gCounts") == "gCounts = [int 6, int 3, int 2, int 1, int 1, int 1, int 2, int 2, int 2, int 0, int 1, int 1]");
 }
 
-// The rules of fleeing are chosen without evidence (probe 41).
 TEST_CASE("A person flees along its escape path, kept at the end of one a script kept from deleting and deleted at the end of another; highlights are traced when they change") {
     const Root root("openem4-game-flee");
     prepare_salvage(root);
@@ -8315,7 +8269,7 @@ TEST_CASE("A person flees along its escape path, kept at the end of one a script
     issue_now(session, "Unmark", "puller", "plank");
     CHECK(with_word(world.trace, "take the highlight off").size() == 1);
     issue_now(session, "Calm", "runner", 0, 0);
-    CHECK(with_word(world.trace, "stop fleeing #805 'runner' at (400.00, 1000.00, -782.00)").size() == 1);
+    CHECK(with_word(world.trace, "stop fleeing #805 'runner': it runs on to the end of its path").size() == 1);
     issue_now(session, "Lost", "runner", 0, 0);
     CHECK(with_word(world.trace, "no path is named 'Nowhere'").size() == 1);
 }
@@ -8337,18 +8291,16 @@ object Hold : CommandScript { Hold() { SetValidTargets(ACTOR_FLOOR); } void Push
 object Free : CommandScript { Free() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionWait(ACTION_REPLACEFIRST, 1.f); } };
 object Cough : CommandScript { Cough() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionInterruptAnim(ACTION_INSERT, "cough"); } };
 object Yodel : CommandScript { Yodel() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionInterruptAnim(ACTION_INSERT, "yodel"); } };
-object AskAnim : CommandScript { AskAnim() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { gSwitching = Caller->IsCurrentAction("EActionSwitchAnim"); } };
+object AskAnim : CommandScript { AskAnim() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { gSwitching = Caller->IsCurrentAction("EActionInterruptAnim"); } };
 object Board : CommandScript { Board() { SetValidTargets(ACTOR_VEHICLE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Vehicle v(Target); Person p(Caller); v.AddSquad(&p); } };
 object BoardBadly : CommandScript { BoardBadly() { SetValidTargets(ACTOR_VEHICLE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Vehicle v(Target); Person p(Caller); v.AddSquad(&p); Caller->PushActionFly(ACTION_APPEND); } };
 object Alight : CommandScript { Alight() { SetValidTargets(ACTOR_VEHICLE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Vehicle v(Target); Person p(Caller); v.RemovePassenger(&p); } };
 object Scrap : CommandScript { Scrap() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionDeleteOwner(ACTION_NEWLIST); } };
 object Spark : CommandScript { Spark() { SetValidTargets(ACTOR_OBJECT); } void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject o(Target); o.StartParticleEffect(); } };
-object SparkBadly : CommandScript { SparkBadly() { SetValidTargets(ACTOR_OBJECT); } void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject o(Target); o.StartParticleEffect(); Caller->PushActionFly(ACTION_APPEND); } };
 object Quench : CommandScript { Quench() { SetValidTargets(ACTOR_OBJECT); } void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject o(Target); o.StopParticleEffect(); } };
 object AskSpark : CommandScript { AskSpark() { SetValidTargets(ACTOR_OBJECT); } void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject o(Target); gEnded = o.HasParticleEffectEnded(); } };
 object Drift : CommandScript { Drift() { SetValidTargets(ACTOR_OBJECT); } void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject o(Target); o.SetObjectPath("Drift"); } };
 object Open : CommandScript { Open() { SetValidTargets(ACTOR_OPEN_HOUSE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { OpenHouse h(Target); gDoor = h.GetChildID(1); h.OpenDoor(gDoor); } };
-object OpenBadly : CommandScript { OpenBadly() { SetValidTargets(ACTOR_OPEN_HOUSE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { OpenHouse h(Target); h.OpenDoor(h.GetChildID(0)); Caller->PushActionFly(ACTION_APPEND); } };
 object Shut : CommandScript { Shut() { SetValidTargets(ACTOR_OPEN_HOUSE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { OpenHouse h(Target); h.CloseDoor(h.GetChildID(1)); } };
 object Knock : CommandScript { Knock() { SetValidTargets(ACTOR_OPEN_HOUSE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { OpenHouse h(Target); h.OpenDoor(11); } };
 object Third : CommandScript { Third() { SetValidTargets(ACTOR_OPEN_HOUSE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { OpenHouse h(Target); gDoor = h.GetChildID(2); } };
@@ -8554,21 +8506,17 @@ std::string entity_line(const std::string& capture, std::string_view name) {
 
 // None of these rules is observed in the original (probe 50); the tests pin what world.hpp and
 // session.cpp state.
-TEST_CASE("A train draws its waggons along a path at their gaps, the mission keeps it at one path's end and sends it along another that deletes it with them, and a failed callback undoes a coupling") {
+TEST_CASE("A train draws its waggons along a path at their gaps, the mission keeps it at one path's end and sends it along another that deletes it and leaves them, and a failed callback keeps a coupling") {
     const Root root("openem4-game-rails");
     prepare_rails(root);
     game::Session session({root.path}, rail_yard(), "yard");
     session.load_commands();
     session.load_mission("mod:Scripts/Game/Mission/rails.script");
     const game::World& world = session.world();
-    const std::string before = session.capture();
     issue_now(session, "CoupleBadly", "train", "waggon");
-    CHECK(with_word(world.trace, "couple #802 'waggon' to #801 'train'").size() == 1);
-    CHECK(session.capture() == before);
-    issue_now(session, "Couple", "train", "waggon");
+    CHECK(session.failed());
     issue_now(session, "Couple", "train", "tender");
     CHECK(with_word(world.trace, "couple ") == std::vector<std::string>{"0.000 couple #802 'waggon' to #801 'train' behind #801 'train' at 300.00 units",
-                                                                        "0.000 couple #802 'waggon' to #801 'train' behind #801 'train' at 300.00 units",
                                                                         "0.000 couple #803 'tender' to #801 'train' behind #802 'waggon' at 300.00 units, facing away"});
     issue_now(session, "Couple", "train", "waggon");
     CHECK(with_word(world.trace, "#802 'waggon' is coupled to #801 'train' already").size() == 1);
@@ -8581,7 +8529,7 @@ TEST_CASE("A train draws its waggons along a path at their gaps, the mission kee
     CHECK(with_word(world.trace, "no path is named 'Nowhere'").size() == 1);
     const std::size_t start = world.trace.size();
     session.issue("Ride", "train", 0, 0, 1000);
-    session.run_until(6000);
+    session.run_until(6050);
     // 4 path units of 50 units a second.
     CHECK(position(session, "train")[0] == 1000);
     CHECK(position(session, "waggon")[0] == 700);
@@ -8589,7 +8537,7 @@ TEST_CASE("A train draws its waggons along a path at their gaps, the mission kee
     capture = session.capture();
     CHECK(entity_line(capture, "waggon").find(" facing 3f800000 80000000 ") != std::string::npos);
     CHECK(entity_line(capture, "tender").find(" facing bf800000 00000000 ") != std::string::npos);
-    CHECK(capture.find("action 1 use path 'Rails' speed 00000000 forward next 1 started 1000") != std::string::npos);
+    CHECK(capture.find("action 1 use path 'Rails' speed 00000000 forward next 1 started 1050 from ") != std::string::npos);
     session.run_until(20000);
     std::vector<std::string> lines;
     for (const std::string& line : lines_from(world, start)) {
@@ -8599,25 +8547,27 @@ TEST_CASE("A train draws its waggons along a path at their gaps, the mission kee
     }
     CHECK(lines == std::vector<std::string>{
                        "1.000 push #801 'train' action 1 use path 'Rails' speed 0.00 newlist queue [1]",
-                       "1.000 start #801 'train' action 1 use path 'Rails' speed 0.00",
-                       "11.000 finish #801 'train' action 1 use path",
-                       "11.000 enter Rails::OnPathFinished('Rails', #801 'train') [load 4]",
-                       "11.000 push #801 'train' action 2 use path 'Spur' speed 0.00 append queue [2]",
-                       "11.000 return Rails::OnPathFinished = 3",
-                       "11.000 start #801 'train' action 2 use path 'Spur' speed 0.00",
-                       "11.000 path end #801 'train' 'Rails': stops (PATH_STOP)",
-                       "16.000 finish #801 'train' action 2 use path",
-                       "16.000 enter Rails::OnPathFinished('Spur', #801 'train') [load 4]",
-                       "16.000 return Rails::OnPathFinished = 0",
-                       "16.000 path end #801 'train' 'Spur'",
-                       "16.000 delete #801 'train'",
-                       "16.000 delete #802 'waggon'",
-                       "16.000 uncouple #802 'waggon' from #801 'train': deleted",
-                       "16.000 delete #803 'tender'",
-                       "16.000 uncouple #803 'tender' from #801 'train': deleted",
+                       "1.050 start #801 'train' action 1 use path 'Rails' speed 0.00",
+                       "11.050 finish #801 'train' action 1 use path",
+                       "11.050 enter Rails::OnPathFinished('Rails', #801 'train') [load 4]",
+                       "11.050 push #801 'train' action 2 use path 'Spur' speed 0.00 append queue [2]",
+                       "11.050 return Rails::OnPathFinished = 3",
+                       "11.050 path end #801 'train' 'Rails': stops (PATH_STOP)",
+                       "11.100 start #801 'train' action 2 use path 'Spur' speed 0.00",
+                       "16.100 finish #801 'train' action 2 use path",
+                       "16.100 enter Rails::OnPathFinished('Spur', #801 'train') [load 4]",
+                       "16.100 return Rails::OnPathFinished = 0",
+                       "16.100 path end #801 'train' 'Spur'",
+                       "16.100 delete #801 'train'",
+                       "16.100 uncouple #803 'tender' from #801 'train': the train was deleted",
+                       "16.100 uncouple #802 'waggon' from #801 'train': the train was deleted",
+                       "20.000 enter Rails::OnPathFinished('Walkway', #806 'holder') [load 4]",
+                       "20.000 return Rails::OnPathFinished = 0",
                        "20.000 path end #806 'holder' 'Walkway': stops",
                    });
-    CHECK(global(session.capture(), "gEnds") == "gEnds = int 2");
+    // The holder's path ends too, and the mission hears of it.
+    CHECK(global(session.capture(), "gEnds") == "gEnds = int 3");
+    CHECK(position(session, "waggon") != position(session, "tender"));
 }
 
 TEST_CASE("An action that does nothing holds a person off its path until another replaces it, and an animation played once is EActionSwitchAnim for its frames' time") {
