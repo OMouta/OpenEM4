@@ -6400,15 +6400,15 @@ std::vector<std::string> fire_lines(const game::World& world) {
 }
 }
 
-// None of the fire rules is observed in the original yet (probe 35); these pin the ones world.hpp
-// states. A brazier lit at 1 s heats from 1.100: it ignites at temperature 0 and its charge time of
-// 0 takes it to 200 at the next step, after the step has taken its sources.
-TEST_CASE("Heat lights straw, spares oak below its resistance, hurts a person to death, destroys a vehicle, and the mission hears of each") {
+// world.hpp (fire_step) says which of the fire rules are the original's. A brazier lit at 1 s heats
+// from 1.100: it ignites at temperature 0 and its charge time of 0 takes it to 200 at the next
+// step, after the step has taken its sources.
+TEST_CASE("Heat lights straw, spares oak below its resistance and a person beside the fire, destroys a vehicle, and the mission hears of each") {
     const Root root("openem4-game-fire");
     prepare_fire(root);
     game::Session session({root.path},
                           fire_yard({{2, "brazier", "brazier", 0}, {2, "straw", "straw", 150}, {2, "oak", "oak", 350}, {2, "slate", "slate", 450}, {2, "dry", "dry", 650},
-                                     {8, "tanker", "tanker", 0, 250}, {16, "bystander", "bystander", 50, 60}}),
+                                     {8, "tanker", "tanker", 0, 40}, {16, "bystander", "bystander", 50, 60}}),
                           "yard");
     session.load_commands();
     session.load_mission("mod:Scripts/Game/Mission/firewatch.script");
@@ -6417,22 +6417,20 @@ TEST_CASE("Heat lights straw, spares oak below its resistance, hurts a person to
     session.issue("Kindle", "brazier", "brazier", 1000);
     session.run_until(60000);
     REQUIRE_FALSE(session.failed());
-    // Straw 150 from the brazier, three quarters of the way out from its inner radius, gathers
-    // 150 a second: 500 in 67 steps. The bystander, 78 from it, feels 200, 50 beyond its
-    // resistance, and loses that and its drain of 2 a second. The tanker, 250 away, feels 50, its
-    // resistance, and gathers 2,500 in 50 s. Oak, 200 from the straw, feels a quarter of the
-    // straw's heat once it passes 160, too little for long enough; slate and dry wood feel nothing.
+    // The straw's fire is 155.24 from the brazier's, 40 below it, and reaches 50 of that itself, so
+    // it feels (1 - 105.24 / 300) squared of the brazier's 200, 84.3 a second, and cools by 20: 500
+    // in 156 steps. The bystander, 78 from the brazier, is left alone. The tanker, 40 away, feels
+    // 150.2 and cools by 100: 2,500 in 996 steps. Oak feels its resistance, 40, from the straw for
+    // too short a time; slate and dry wood feel nothing.
     CHECK(fire_lines(world) == std::vector<std::string>{
               "1.000 ignite #801 'brazier' fire 1 (Brazier): Burn",
-              "1.050 enter FireWatch::OnStartBurning(#801 'brazier') [load 2]",
-              "1.100 injure #807 'bystander' by fire, 50.00 a second beyond its resistance 150.00",
-              "4.400 ignite #802 'straw' fire 7 (Straw): heat",
-              "4.400 enter FireWatch::OnStartBurning(#802 'straw') [load 2]",
-              "20.250 die #807 'bystander' by fire",
-              "44.400 burn out #802 'straw' fire 7 (Straw) after 40.000 s",
-              "44.400 enter FireWatch::OnStopBurning(#802 'straw') [load 2]",
-              "51.050 destroy #806 'tanker': its material Tank reached combustion 2500.00; the explosion is not simulated",
-              "51.050 enter FireWatch::OnExplode(#806 'tanker') [load 2]",
+              "1.000 enter FireWatch::OnStartBurning(#801 'brazier') [load 2]",
+              "8.850 ignite #802 'straw' fire 7 (Straw): heat",
+              "8.850 enter FireWatch::OnStartBurning(#802 'straw') [load 2]",
+              "50.850 destroy #806 'tanker': its material Tank reached combustion 2500.00; the explosion is not simulated",
+              "50.850 enter FireWatch::OnExplode(#806 'tanker') [load 2]",
+              "58.050 burn out #802 'straw' fire 7 (Straw)",
+              "58.050 enter FireWatch::OnStopBurning(#802 'straw') [load 2]",
           });
     issue_now(session, "Ask", "straw", "straw");
     std::string capture = session.capture();
@@ -6449,22 +6447,22 @@ TEST_CASE("Heat lights straw, spares oak below its resistance, hurts a person to
     CHECK(global(capture, "gDestroyed") == "gDestroyed = true");
     CHECK(global(capture, "gEnergy") == "gEnergy = float 00000000");
     CHECK(global(capture, "gMaxEnergy") == "gMaxEnergy = float 459c4000");
-    CHECK(capture.find("'tanker' 'mod:Prototypes/tanker.e4p' at 00000000 437a0000 c4438000 energy 00000000 max 459c4000 destroyed commands") != std::string::npos);
-    CHECK(capture.find("  fire 7 energy 00000000 temperature 00000000 burnt 40000 out\n") != std::string::npos);
-    CHECK(capture.find("  condition injured 1 dead 1 classified 0 arrested 0 life 00000000 health 00000000 drain 40000000 gain 00000000\n") != std::string::npos);
+    CHECK(capture.find("'tanker' 'mod:Prototypes/tanker.e4p' at 00000000 42200000 c4438000 energy 00000000 max 459c4000 destroyed commands") != std::string::npos);
+    CHECK(capture.find("  fire 7 energy 00000000 temperature 00000000 fuel 00000000 out\n") != std::string::npos);
+    CHECK(capture.find("  condition injured") == std::string::npos);
 }
 
 namespace {
 // The brazier lit for 20 s in all, at once or in four bursts of 5 s with pauses of 5 s, with damp and
-// dry wood 150 from it on either side, too far apart to heat each other, and with or without a
+// dry wood 300 from it on either side, too far apart to heat each other, and with or without a
 // firefighter cooling each with an extinguisher from 300 away. Plays it everywhere (serially, on 0, 1,
 // 2 and all workers, at each frame rate and speed) and returns the lines of ignitions, the same in
 // every run with the capture at the end.
 std::vector<std::string> exposure(const Root& root, bool bursts, bool water) {
-    std::vector<OnYard> yard{{2, "brazier", "brazier", 0}, {2, "damp", "damp", 150}, {2, "dry", "dry", -150}};
+    std::vector<OnYard> yard{{2, "brazier", "kiln", 0}, {2, "damp", "damp", 300}, {2, "dry", "dry", -300}};
     if (water) {
-        yard.push_back({16, "left", "firefighter", 150, 300});
-        yard.push_back({16, "right", "firefighter", -150, 300});
+        yard.push_back({16, "left", "firefighter", 300, 300});
+        yard.push_back({16, "right", "firefighter", -300, 300});
     }
     using Span = std::pair<std::int64_t, std::int64_t>;
     const std::vector<Span> lit = bursts ? std::vector<Span>{{1000, 6050}, {11000, 16050}, {21000, 26050}, {31000, 36050}} : std::vector<Span>{{1000, 21050}};
@@ -6493,24 +6491,22 @@ std::vector<std::string> exposure(const Root& root, bool bursts, bool water) {
 }
 }
 
-// The item's comparison of intermittent heating and continuous exposure. Three quarters of the
-// brazier's 200, 150 a second, for 400 steps gives both woods 3,000, their combustion: continuous
-// heat lights both at its last step. In bursts, damp wood loses 100 a second in each pause, 500 a
-// pause, and ends at 1,500; dry wood keeps what it got and lights at the last step of the fourth
-// burst. Water keeps both from receiving anything.
-TEST_CASE("Continuous heat lights what the same heat in bursts lights only where the material keeps its heat, and water lights neither") {
+// Intermittent heating and continuous exposure, as the third probe run compared them: dry wood
+// lit after the same time in the heat either way, and damp wood, which cooled while it was heated
+// too, not at all. Both feel 167.8 a second here, of which damp wood keeps 67.8, too little to
+// gather its combustion of 3,000 in 20 s; dry wood has it after 358 steps, in the fourth burst's
+// 58th. Water keeps both from receiving anything.
+TEST_CASE("Dry wood lights after as much heat in bursts as in one go, damp wood cools too fast to light, and water keeps both from lighting") {
     const Root root("openem4-game-fire-exposure");
     prepare_fire(root);
+    put(root, "Prototypes/kiln.e4p", fire_file("mod:Prototypes/kiln.e4p", {{1, {0, 0, 0}, 100, 3000, "Brazier"}}));
     const auto ignitions = [&](bool bursts, bool water) {
         std::vector<std::string> lines = exposure(root, bursts, water);
         lines.pop_back();
         return lines;
     };
-    CHECK(ignitions(false, false) == std::vector<std::string>{
-              "21.050 ignite #802 'damp' fire 7 (Damp): heat",
-              "21.050 ignite #803 'dry' fire 7 (Dry): heat",
-          });
-    CHECK(ignitions(true, false) == std::vector<std::string>{"36.050 ignite #803 'dry' fire 7 (Dry): heat"});
+    CHECK(ignitions(false, false) == std::vector<std::string>{"18.950 ignite #803 'dry' fire 7 (Dry): heat"});
+    CHECK(ignitions(true, false) == std::vector<std::string>{"33.950 ignite #803 'dry' fire 7 (Dry): heat"});
     CHECK(ignitions(false, true).empty());
     CHECK(ignitions(true, true).empty());
 }
@@ -6527,7 +6523,7 @@ TEST_CASE("A fire spreads along a row of materials in the same order at the same
         game::Session session({root.path}, map, "yard", jobs);
         session.load_commands();
         session.issue("Kindle", "brazier", "brazier", 1000);
-        drive.to(session, 200000);
+        drive.to(session, 240000);
         std::vector<std::string> lines = fire_lines(session.world());
         lines.push_back(session.capture());
         return lines;
@@ -6538,22 +6534,22 @@ TEST_CASE("A fire spreads along a row of materials in the same order at the same
     }
     CHECK(ignitions == std::vector<std::string>{
               "1.000 ignite #801 'brazier' fire 1 (Brazier): Burn",
-              "6.050 ignite #802 'straw' fire 7 (Straw): heat",
-              "21.000 ignite #803 'shed' fire 11 (Straw): heat",
-              "46.050 burn out #802 'straw' fire 7 (Straw) after 40.000 s",
-              "51.450 ignite #803 'shed' fire 12 (Oak): heat",
-              "61.000 burn out #803 'shed' fire 11 (Straw) after 40.000 s",
-              "98.000 ignite #804 'dry' fire 7 (Dry): heat",
-              "141.450 burn out #803 'shed' fire 12 (Oak) after 90.000 s",
-              "158.000 burn out #804 'dry' fire 7 (Dry) after 60.000 s",
+              "19.350 ignite #802 'straw' fire 7 (Straw): heat",
+              "47.100 ignite #803 'shed' fire 11 (Straw): heat",
+              "68.550 burn out #802 'straw' fire 7 (Straw)",
+              "83.950 ignite #803 'shed' fire 12 (Oak): heat",
+              "96.300 burn out #803 'shed' fire 11 (Straw)",
+              "150.600 ignite #804 'dry' fire 7 (Dry): heat",
+              "185.800 burn out #803 'shed' fire 12 (Oak)",
+              "212.850 burn out #804 'dry' fire 7 (Dry)",
           });
     // Burnt, half burnt or untouched: the straw, the shed and the near dry wood are out; slate,
     // damp wood 330 beyond the dry wood and dry wood 1,500 out hold no heat.
     const std::string& capture = record.back();
     CHECK(capture.find("'slate' 'mod:Prototypes/slate.e4p' at 44610000 00000000 c4438000 commands") != std::string::npos);
-    CHECK(capture.find("  fire 12 energy 00000000 temperature 00000000 burnt 90000 out\n") != std::string::npos);
-    CHECK(capture.find("  fire 11 energy 00000000 temperature 00000000 burnt 40000 out\n") != std::string::npos);
-    CHECK(capture.find("energy 00000000 temperature 00000000 burnt 60000 out\n") != std::string::npos);
+    CHECK(capture.find("  fire 12 energy 00000000 temperature 00000000 fuel 00000000 out\n") != std::string::npos);
+    CHECK(capture.find("  fire 11 energy 00000000 temperature 00000000 fuel 00000000 out\n") != std::string::npos);
+    CHECK(capture.find("energy 00000000 temperature 00000000 fuel 00000000 out\n") != std::string::npos);
 }
 
 // Water from an extinguisher lowers a burning fire by 25 a second and puts it out; heat from the
@@ -6577,26 +6573,25 @@ TEST_CASE("A firefighter walks to a burning object, turns to the flame and puts 
         return lines;
     };
     // The crew stands half way between the straw's radii, 150 from it, toward where it came from.
-    // The straw at its maximum, 300, loses 25 a second; once out, the brazier's 150 a second
-    // lights it again after 500, and it burns the 2.8 s it had left.
+    // The straw, still charging, loses 25 a second; once out, the brazier lights it again as it
+    // did first, and it burns on.
     CHECK(play(false) == std::vector<std::string>{
-              "4.400 ignite #802 'straw' fire 7 (Straw): heat",
+              "8.850 ignite #802 'straw' fire 7 (Straw): heat",
               "25.000 push #803 'crew' action 1 move to #802 'straw' to spray flag false newlist queue [1]",
               "25.000 push #803 'crew' action 2 turn to (150.00, 0.00, -742.00) append queue [1 2]",
               "25.000 push #803 'crew' action 3 extinguish #802 'straw' with 25.00 a second append queue [1 2 3]",
-              "25.000 start #803 'crew' action 1 move from (0.00, 600.00, -782.00) to (113.62, 145.52, -782.00)",
-              "29.700 finish #803 'crew' action 1 move at (113.62, 145.52, -782.00)",
-              "29.700 start #803 'crew' action 2 turn to (150.00, 0.00, -742.00)",
-              "29.700 start #803 'crew' action 3 extinguish #802 'straw' with 25.00 a second",
-              "41.650 extinguish #802 'straw' fire 7 (Straw) by water, after 37.200 s burning",
-              "41.700 stop #803 'crew' action 3: nothing of #802 'straw' within 400.00 of #803 'crew' burns",
-              "41.700 finish #803 'crew' action 3 extinguish",
-              "45.000 ignite #802 'straw' fire 7 (Straw): heat",
-              "47.800 burn out #802 'straw' fire 7 (Straw) after 40.000 s",
+              "25.050 start #803 'crew' action 1 move from (0.00, 600.00, -782.00) to (113.62, 145.52, -782.00)",
+              "29.750 finish #803 'crew' action 1 move at (113.62, 145.52, -782.00)",
+              "29.800 start #803 'crew' action 2 turn to (150.00, 0.00, -742.00)",
+              "29.850 start #803 'crew' action 3 extinguish #802 'straw' with 25.00 a second",
+              "41.800 extinguish #802 'straw' fire 7 (Straw) by water, with 55.59% left to burn",
+              "41.850 stop #803 'crew' action 3: nothing of #802 'straw' within 400.00 of #803 'crew' burns",
+              "41.850 finish #803 'crew' action 3 extinguish",
+              "49.600 ignite #802 'straw' fire 7 (Straw): heat",
           });
     const std::vector<std::string> interrupted = play(true);
     CHECK(with_word(interrupted, "30.000 remove #803 'crew' action 3 extinguish: aborted at (113.62, 145.52, -782.00)").size() == 1);
-    CHECK(with_word(interrupted, "44.400 burn out #802 'straw' fire 7 (Straw) after 40.000 s").size() == 1);
+    CHECK(with_word(interrupted, " burn out #802 'straw' fire 7 (Straw)").size() == 1);
     CHECK(with_word(interrupted, " extinguish #802 'straw' fire 7").empty());
 }
 
@@ -6621,21 +6616,21 @@ TEST_CASE("A hose joined to a hydrant gives both one number, puts out a fire, an
     CHECK(global(capture, "gInUse") == "gInUse = true");
     // Before the hose is joined the spray is refused; joined, it puts the straw out, and the
     // brazier lights it again.
-    CHECK(with_word(world.trace, "0.900 extinguish #802 'straw' by #804 'crew' refused: #804 'crew''s hose is joined to no hydrant").size() == 1);
+    CHECK(with_word(world.trace, "0.950 extinguish #802 'straw' by #804 'crew' refused: #804 'crew''s hose is joined to no hydrant").size() == 1);
     CHECK(fire_lines(world) == std::vector<std::string>{
               "1.000 ignite #801 'brazier' fire 1 (Brazier): Burn",
-              "4.400 ignite #802 'straw' fire 7 (Straw): heat",
-              "6.100 hose 1 joins #804 'crew' to #803 'hydrant' (action 3)",
-              "18.400 extinguish #802 'straw' fire 7 (Straw) by water, after 13.950 s burning",
-              "21.750 ignite #802 'straw' fire 7 (Straw): heat",
+              "6.200 hose 1 joins #804 'crew' to #803 'hydrant' (action 3)",
+              "8.850 ignite #802 'straw' fire 7 (Straw): heat",
+              "16.500 extinguish #802 'straw' fire 7 (Straw) by water, with 97.25% left to burn",
+              "24.300 ignite #802 'straw' fire 7 (Straw): heat",
           });
     game::remove_object(session.world(), session.find_object("hydrant"));
     CHECK(world.trace.back() == "40.000 hose 1 off #803 'hydrant': it was deleted");
     CHECK(session.capture().find(" hose ") == std::string::npos);
 }
 
-TEST_CASE("A fire the map sets burning burns from the start unheard by the mission; a burning object deleted gives no more heat; a failed callback that lit a fire is undone") {
-    const Root root("openem4-game-fire-undo");
+TEST_CASE("A fire the map sets burning burns from the start unheard by the mission; a burning object deleted gives no more heat; a fire a failed callback lit goes on burning") {
+    const Root root("openem4-game-fire-kept");
     prepare_fire(root);
     game::Session session({root.path}, fire_yard({{2, "brazier", "brazier", 0, 0, {1}}, {2, "dry", "dry", 100}, {2, "straw", "straw", -500}}), "yard");
     session.load_commands();
@@ -6643,21 +6638,21 @@ TEST_CASE("A fire the map sets burning burns from the start unheard by the missi
     const game::World& world = session.world();
     CHECK(world.trace[1] == "0.000 ignite #801 'brazier' fire 1 (Brazier): the map");
     session.run_until(5000);
-    const std::string before = session.capture();
-    CHECK(before.find("  fire 1 energy 00000000 temperature 43480000 burnt 5000 burning\n") != std::string::npos);
-    const std::size_t lines = world.trace.size();
+    CHECK(session.capture().find("  fire 1 energy 00000000 temperature 43480000 fuel 3f7eb852 burning\n") != std::string::npos);
     issue_now(session, "KindleBadly", "straw", "straw");
-    CHECK(with_word(lines_from(world, lines), "ignite #803 'straw' fire 7 (Straw): Burn").size() == 1);
-    CHECK(with_word(lines_from(world, lines), "rollback ").size() == 1);
-    CHECK(game::compare_captures(before, session.capture()) == "");
+    CHECK(session.failed());
     game::remove_object(session.world(), session.find_object("brazier"));
     session.run_until(30000);
-    // The dry wood got 10 a step from 0.100 until the brazier went, and keeps it without lighting.
-    CHECK(fire_lines(world) == std::vector<std::string>{"0.000 ignite #801 'brazier' fire 1 (Brazier): the map", "5.000 ignite #803 'straw' fire 7 (Straw): Burn"});
+    // The dry wood got 6.52 a step from 0.100 until the brazier went, and keeps it without lighting.
+    CHECK(fire_lines(world) == std::vector<std::string>{
+              "0.000 ignite #801 'brazier' fire 1 (Brazier): the map",
+              "5.000 ignite #803 'straw' fire 7 (Straw): Burn",
+              "5.000 enter FireWatch::OnStartBurning(#803 'straw') [load 2]",
+          });
     const std::string capture = session.capture();
     const std::size_t dry = capture.find("  fire 7 energy ");
     REQUIRE(dry != std::string::npos);
-    CHECK(capture.substr(dry, capture.find('\n', dry) - dry) == "  fire 7 energy 44778000 temperature 00000000 burnt 0");
+    CHECK(capture.substr(dry, capture.find('\n', dry) - dry) == "  fire 7 energy 44217230 temperature 00000000 fuel 3f800000");
 }
 
 namespace {
@@ -6767,7 +6762,7 @@ object Count : CommandScript
 		gListBurning = l.GetNumBurningObjects();
 	}
 };
-object CountSmoke : CommandScript { CountSmoke() { SetValidTargets(ACTOR_FLOOR | ACTOR_OBJECT); } void PushActions(GameObject *Caller, Actor *Target, int childID) { gBurntHouses = Mission::GetCounter("Smoking Houses"); } };
+object CountSmoke : CommandScript { CountSmoke() { SetValidTargets(ACTOR_FLOOR | ACTOR_OBJECT); } void PushActions(GameObject *Caller, Actor *Target, int childID) { gBurntObjects = Mission::GetCounter("Smoking Houses"); } };
 object InArea : CommandScript { InArea() { SetValidTargets(ACTOR_FLOOR | ACTOR_HOUSE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { gInside = Game::IsBurningObjectInVirtualObject("yard"); gOutside = Game::IsBurningObjectInVirtualObject("Elsewhere"); } };
 object Wreck : CommandScript { Wreck() { SetValidTargets(ACTOR_VEHICLE | ACTOR_OBJECT); } void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject o(Target); o.Explode(); } };
 object Smash : CommandScript { Smash() { SetValidTargets(ACTOR_VEHICLE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Vehicle v(Target); v.Destroy(); gDestroyed = v.IsDestroyed(); } };
@@ -6829,10 +6824,10 @@ content::E4mFireObject loose_fire(std::uint32_t id, std::string name, std::array
 }
 }
 
-// None of these rules is observed in the original (probe 35); the tests pin what world.hpp states.
-// Straw burns 40 s from its ignition; a fire object switched off neither burns nor counts as
+// The tests pin what world.hpp states. Straw burns 40 s at its maximum temperature and slower in the
+// 10 s it takes to reach it; one set to its maximum burns out sooner. A fire object switched off neither burns nor counts as
 // active, one restarted can burn again, and the map's own fire objects are reached by name.
-TEST_CASE("Scripts reach an object's fire objects by index and by name and the map's by name, switch them off and on, set their temperature and restart them, and a failed callback undoes each") {
+TEST_CASE("Scripts reach an object's fire objects by index and by name and the map's by name, switch them off and on, set their temperature and restart them, and a failed callback keeps each") {
     const Root root("openem4-game-fire-objects");
     prepare_fire_objects(root);
     content::E4mMap map = fire_yard({{2, "pipe", "pipe", 0}, {2, "far", "slate", 3000}});
@@ -6846,7 +6841,7 @@ TEST_CASE("Scripts reach an object's fire objects by index and by name and the m
     CHECK(global(capture, "gNamed") == "gNamed = true");
     CHECK(global(capture, "gValid") == "gValid = false");
     CHECK(with_word(world.trace, "0.000 switch #801 'pipe' fire 22 (Straw) off").size() == 1);
-    CHECK(capture.find("  fire 22 energy 00000000 temperature 00000000 burnt 0 off\n") != std::string::npos);
+    CHECK(capture.find("  fire 22 energy 00000000 temperature 00000000 fuel 3f800000 off\n") != std::string::npos);
     session.issue("Kindle", "pipe", "pipe", 1000);
     session.issue("Ask", "pipe", "pipe", 1000);
     session.issue("LightSecond", "pipe", "pipe", 2000);
@@ -6868,36 +6863,34 @@ TEST_CASE("Scripts reach an object's fire objects by index and by name and the m
     CHECK(with_word(world.trace, "2.000 temperature of #801 'pipe' fire 22 (Straw) not set to 300.00: it does not burn").size() == 1);
     CHECK(with_word(world.trace, "3.000 temperature of #801 'pipe' fire 22 (Straw) set to 300.00").size() == 1);
     CHECK(with_word(world.trace, "4.000 temperature of fire object 901 'oil' (Straw) set to 300.00, its material's maximum").size() == 1);
-    session.issue("RestartFirst", "pipe", "pipe", 50000);
-    session.issue("Ask", "pipe", "pipe", 50000);
-    session.run_until(50000);
+    session.issue("RestartFirst", "pipe", "pipe", 60000);
+    session.issue("Ask", "pipe", "pipe", 60000);
+    session.run_until(60000);
     // Both burnt out, the pipe is fully burnt and the mission hears of it once; restarted, its first
     // fire object can burn again and the pipe is half burnt.
     CHECK(fire_lines(world) == std::vector<std::string>{
               "1.000 ignite #801 'pipe' fire 21 (Straw): Burn",
               "3.000 ignite #801 'pipe' fire 22 (Straw): Burn",
               "4.000 ignite fire object 901 'oil' (Straw): Burn",
-              "41.000 burn out #801 'pipe' fire 21 (Straw) after 40.000 s",
-              "43.000 burn out #801 'pipe' fire 22 (Straw) after 40.000 s",
-              "44.000 burn out fire object 901 'oil' (Straw) after 40.000 s",
+              "43.000 burn out #801 'pipe' fire 22 (Straw)",
+              "44.000 burn out fire object 901 'oil' (Straw)",
+              "51.000 burn out #801 'pipe' fire 21 (Straw)",
           });
-    CHECK(with_word(world.trace, "43.000 enter FireLog::OnObjectFullburned(#801 'pipe') [load 3]").size() == 1);
+    CHECK(with_word(world.trace, "51.000 enter FireLog::OnObjectFullburned(#801 'pipe') [load 3]").size() == 1);
     CHECK(with_word(world.trace, "enter FireLog::OnObjectFullburned").size() == 1);
     capture = session.capture();
     CHECK(global(capture, "gFull") == "gFull = int 801");
     CHECK(global(capture, "gStatus") == "gStatus = int 1");
     CHECK(global(capture, "gActive") == "gActive = int 1");
     CHECK(capture.find("  fire 21 energy") == std::string::npos);
-    session.issue("Kindle", "pipe", "pipe", 51000);
-    session.run_until(52000);
-    CHECK(with_word(world.trace, "51.000 ignite #801 'pipe' fire 21 (Straw): Burn").size() == 1);
-    const std::string before = session.capture();
+    session.issue("Kindle", "pipe", "pipe", 61000);
+    session.run_until(62000);
+    CHECK(with_word(world.trace, "61.000 ignite #801 'pipe' fire 21 (Straw): Burn").size() == 1);
     const std::size_t lines = world.trace.size();
     issue_now(session, "SwitchBadly", "pipe", "pipe");
-    CHECK(with_word(lines_from(world, lines), "switch #801 'pipe' fire 21 (Straw) off, which puts it out after 1.000 s burning").size() == 1);
+    CHECK(with_word(lines_from(world, lines), "switch #801 'pipe' fire 21 (Straw) off, which puts it out").size() == 1);
     CHECK(with_word(lines_from(world, lines), "restart fire object 901 'oil' (Straw)").size() == 1);
-    CHECK(with_word(lines_from(world, lines), "rollback ").size() == 1);
-    CHECK(game::compare_captures(before, session.capture()) == "");
+    CHECK(session.capture().find("  fire 21 energy 00000000 temperature 00000000 fuel 3f7fd4fe off, to burn again\n") != std::string::npos);
 }
 
 TEST_CASE("Counters count burning and burnt houses, objects and vehicles; a list counts its burning objects; a house tells its fire inside from its fire outside") {
@@ -6940,23 +6933,25 @@ TEST_CASE("Counters count burning and burnt houses, objects and vehicles; a list
     CHECK(global(capture, "gBurntVehicles") == "gBurntVehicles = int 1");
     CHECK(global(capture, "gListBurning") == "gListBurning = int 1");
     CHECK(global(capture, "gBurntObjects") == "gBurntObjects = int 0");
-    // Straw burns 40 s; the hut's roof, dry wood 100 from its inside fire, does not catch.
-    session.issue("Count", "far", "far", 45000);
-    session.issue("InArea", "far", "far", 45000);
-    session.run_until(45000);
+    // Straw is out 50 s after it was lit; the hut's roof, dry wood 100 from its inside fire, does not
+    // catch.
+    session.issue("Count", "far", "far", 55000);
+    session.issue("InArea", "far", "far", 55000);
+    session.run_until(55000);
     capture = session.capture();
     CHECK(global(capture, "gBurntObjects") == "gBurntObjects = int 1");
     CHECK(global(capture, "gBurntHouses") == "gBurntHouses = int 0");
     CHECK(global(capture, "gBurningHouses") == "gBurningHouses = int 0");
     CHECK(global(capture, "gInside") == "gInside = false");
     const std::size_t lines = world.trace.size();
+    // A name nothing counts reads 0, as on the original.
     issue_now(session, "CountSmoke", "far", "far");
-    CHECK(with_word(lines_from(world, lines), "no mission condition is named 'Smoking Houses'").size() == 1);
+    CHECK(global(session.capture(), "gBurntObjects") == "gBurntObjects = int 0");
     issue_now(session, "LightNothing", "hut", "hut");
     CHECK(with_word(lines_from(world, lines), "#801 'hut' has no fire child named 'Cellar'").size() == 1);
 }
 
-TEST_CASE("Explode, Destroy, Damage and SetEnergy destroy vehicles, Explode sets off what explodes in an object, and Injure, Hurt and Kill harm persons; a fire resistance a script sets spares a person") {
+TEST_CASE("Explode, Destroy and Damage destroy vehicles, SetEnergy only sets it, Explode sets off what explodes in an object, Injure, Hurt and Kill harm persons, and a fire harms none") {
     const Root root("openem4-game-fire-harm");
     prepare_fire_objects(root);
     game::Session session({root.path},
@@ -6983,7 +6978,8 @@ TEST_CASE("Explode, Destroy, Damage and SetEnergy destroy vehicles, Explode sets
     CHECK(has("1.000 energy of #801 'one' 5000.00 to 3300.00 (Damage 1700.000)"));
     CHECK(has("3.000 energy of #801 'one' -100.00 to 0.00 (Damage 1700.000)") == false);
     CHECK(has("3.000 destroy #801 'one': no energy is left"));
-    CHECK(has("1.000 destroy #802 'two': no energy is left"));
+    CHECK(has("1.000 energy of #802 'two' 5000.000 to 0.000 (SetEnergy)"));
+    CHECK(with_word(world.trace, "destroy #802").empty());
     CHECK(has("1.000 destroy #803 'three': Destroy"));
     CHECK(has("1.000 explode #804 'four' (Explode): the blast is not simulated"));
     CHECK(has("1.000 destroy #804 'four': it exploded"));
@@ -6994,27 +6990,27 @@ TEST_CASE("Explode, Destroy, Damage and SetEnergy destroy vehicles, Explode sets
     CHECK(has("3.000 injure #807 'bruised' (no health is left), losing 2.00 life a second"));
     CHECK(has("1.000 die #808 'slain' (Kill)"));
     CHECK(has("0.500 resistance of #811 'shielded' to INJUREREASON_FIRE set to 300.000"));
-    // The brazier's 200 beside both is beyond Skin's resistance of 150 but not the 300 given.
-    CHECK(has("1.100 injure #812 'bare' by fire, 50.00 a second beyond its resistance 150.00"));
-    CHECK(with_word(world.trace, "'shielded' by fire").empty());
+    // The brazier's 200 beside both, beyond Skin's resistance of 150, does nothing to either.
+    CHECK(with_word(world.trace, "injure #812").empty());
+    CHECK(with_word(world.trace, "injure #811").empty());
     // Each person screams by what harmed it: the one shot by the script screams shot, the slain
     // death, the others injured.
     std::vector<std::string> screams;
     for (const game::Presented& call : session.presented()) {
         if (call.call == "scream") screams.push_back(std::to_string(call.ms) + " " + std::get<std::string>(call.arguments.at(0)) + " " + game::label(world, *call.object));
     }
-    CHECK(screams == std::vector<std::string>{"1000 shot #806 'shot'", "1000 death #808 'slain'", "1000 injured #809 'fallen'", "1100 injured #812 'bare'", "3000 injured #807 'bruised'"});
+    CHECK(screams == std::vector<std::string>{"1000 shot #806 'shot'", "1000 death #808 'slain'", "1000 injured #809 'fallen'", "3000 injured #807 'bruised'"});
     const std::string capture = session.capture();
     CHECK(capture.find("'shielded' 'mod:Prototypes/bystander.e4p' at 460d6800 42700000 c4438000 role 1 resistance 1 43960000 commands") != std::string::npos);
-    CHECK(capture.find("  fire 23 energy 00000000 temperature 00000000 burnt 0 out\n") != std::string::npos);
+    CHECK(capture.find("  fire 23 energy 00000000 temperature 00000000 fuel 3f800000 out\n") != std::string::npos);
     CHECK(global(capture, "gDead") == "gDead = true");
     CHECK(global(capture, "gInjured") == "gInjured = true");
     std::size_t lines = world.trace.size();
     issue_now(session, "Crush", "fallen", "fallen");
-    CHECK(with_word(lines_from(world, lines), "Injure with an amount, 250.000, is not implemented").size() == 1);
+    CHECK(with_word(lines_from(world, lines), "injure #809 'fallen' (Injure INJUREREASON_ENERGY, 250.000): it is injured already").size() == 1);
     lines = world.trace.size();
     issue_now(session, "Overfill", "two", "two");
-    CHECK(with_word(lines_from(world, lines), "an energy of 5001.000 for #802 'two', whose maximum is 5000.000").size() == 1);
+    CHECK(with_word(lines_from(world, lines), "energy of #802 'two' 0.000 to 5001.000 (SetEnergy)").size() == 1);
 }
 
 // A vehicle on a map without a collision world faces nowhere until it turns; turned to face y, its
@@ -7444,7 +7440,7 @@ TEST_CASE("A vehicle's cannon puts out a fire from within its reach, driving the
     REQUIRE_FALSE(session.failed());
     CHECK(global(session.capture(), "gReach") == "gReach = false");
     const std::vector<std::string> lines = fire_lines(world);
-    CHECK(std::ranges::find(lines, "4.400 ignite #802 'straw' fire 7 (Straw): heat") != lines.end());
+    CHECK(std::ranges::find(lines, "8.850 ignite #802 'straw' fire 7 (Straw): heat") != lines.end());
     CHECK(std::ranges::count_if(lines, [](const std::string& line) { return line.find("extinguish #802 'straw' fire 7 (Straw) by water") != std::string::npos; }) >= 1);
     CHECK(std::ranges::none_of(lines, [](const std::string& line) { return line.find("'dry'") != std::string::npos; }));
     CHECK(with_word(world.trace, "start #805 'cooler' action 1 cool #803 'dry'").size() == 1);
@@ -7582,19 +7578,18 @@ TEST_CASE("Installed commands put out mission 01's heap with an extinguisher and
         session->issue(hose ? "GetFirehose" : "GetExtinguisher", "FIREFIGHTER", "RW", 42000);
         if (hose) session->issue("AttachFireHose", "FIREFIGHTER", "#3475", 52000);
         session->issue("Extinguish", "FIREFIGHTER", "Heap", hose ? 75000 : 50000);
-        session->run_until(hose ? 100000 : 95000);
+        session->run_until(100000);
         return session;
     };
     const auto extinguisher = play(false);
     const std::vector<std::string>& e = extinguisher->world().trace;
-    CHECK(with_word(e, "25.550 ignite #562 'Unnamed' fire 1293 (TreeSmall): heat").size() == 1);
-    CHECK(with_word(e, "48.950 equip #96309 'FIREFIGHTER' with fire extinguisher (from #96308 'RW', action 7)").size() == 1);
-    CHECK(with_word(e, "92.050 extinguish #70274 'Heap' fire 1807 (heapm01) by water, after 91.000 s burning").size() == 1);
-    CHECK(with_word(e, "92.250 ignite #30559 'HintBurner' fire 1212 (TreeLarge): heat").size() == 1);
+    CHECK(with_word(e, "46.250 equip #96309 'FIREFIGHTER' with fire extinguisher (from #96308 'RW', action 114)").size() == 1);
+    CHECK(with_word(e, "78.800 extinguish #70274 'Heap' fire 1807 (heapm01) by water, with 75.94% left to burn").size() == 1);
     const auto with_hose = play(true);
     const std::vector<std::string>& h = with_hose->world().trace;
-    CHECK(with_word(h, "67.450 hose 1 joins #96309 'FIREFIGHTER' to #3475 'hydrant01' (action 9)").size() == 1);
-    CHECK(with_word(h, "97.600 extinguish #70274 'Heap' fire 1807 (heapm01) by water, after 96.550 s burning").size() == 1);
+    CHECK(with_word(h, "63.400 hose 1 joins #96309 'FIREFIGHTER' to #3475 'hydrant01' (action 118)").size() == 1);
+    CHECK(with_word(h, "62.700 ignite #562 'Unnamed' fire 1293 (TreeSmall): heat").size() == 1);
+    CHECK(with_word(h, "98.850 extinguish #70274 'Heap' fire 1807 (heapm01) by water, with 62.31% left to burn").size() == 1);
 }
 
 namespace {
