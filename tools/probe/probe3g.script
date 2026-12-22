@@ -1,0 +1,421 @@
+// OpenEM4 third probe run, mission G: the engine. Which files, names and handles it takes, every
+// map object's flags, the camera, and a picture of each part of the interface. It runs by itself
+// on mission 1's map for about three minutes. run.ps1 photographs the game's window at every line
+// "PRB SHOT <name>". Boxes: T04's file choice, T05's views, T06's handles, T09's camera and HUD.
+// Probes 2 to 4, 7, 11, 32, 38, 47, 52, 53 and 56.
+
+const char PR_FF[]   = "mod:Prototypes/Persons/Fire Department/firefighternorm.e4p";
+const char PR_CIV[]  = "mod:Prototypes/Persons/Civil/civilman01.e4p";
+const char PR_ITW[]  = "mod:Prototypes/Vehicles/Ambulance/itw.e4p";
+const char PR_RTW[]  = "mod:Prototypes/Vehicles/Ambulance/rtw.e4p";
+const char PR_PILE[] = "mod:Prototypes/Objects/Construction/woodenslatpile01.e4p";
+const float GZ = -781.f;
+
+int gPrbCounter = 0;
+
+object PrbEngine : MissionScript
+{
+	int mCam;
+	int mCx;
+	int mCy;
+	int mCz;
+	int mCa;
+	int mCb;
+	int mCc;
+
+	//@include probe3.inc
+
+	PrbEngine()
+	{
+		PbInit();
+		mCam = 0;
+		mCx = 0;
+		mCy = 0;
+		mCz = 0;
+		mCa = 0;
+		mCb = 0;
+		mCc = 0;
+	}
+
+	~PrbEngine()
+	{
+	}
+
+	// The camera, whenever it moved.
+	void PbFast()
+	{
+		if (mCam == 0)
+			return;
+		Vector c = Camera::Get();
+		float roll;
+		float pitch;
+		float yaw;
+		Camera::GetRotation(roll, pitch, yaw);
+		int a = (int)(roll * 100.f);
+		int b = (int)(pitch * 100.f);
+		int d = (int)(yaw * 100.f);
+		if (T(c.x) != mCx || T(c.y) != mCy || T(c.z) != mCz || a != mCa || b != mCb || d != mCc)
+		{
+			mCx = T(c.x);
+			mCy = T(c.y);
+			mCz = T(c.z);
+			mCa = a;
+			mCb = b;
+			mCc = d;
+			System::Log("PRB CAM %d %d %d %d roll %d pitch %d yaw %d", mUpd, mCx, mCy, mCz, a, b, d);
+		}
+	}
+
+	void PbSlow()
+	{
+	}
+
+	void PbTimer(const char *Timer)
+	{
+		System::Log("PRB TIMER %d %s", mUpd, Timer);
+	}
+
+	void OnCameraTransitionFinished()
+	{
+		System::Log("PRB P56 transition finished %d", mUpd);
+	}
+
+	void Shot(const char *Name)
+	{
+		Vector c = Camera::Get();
+		System::Log("PRB SHOT %s %d cam %d %d %d", Name, mUpd, T(c.x), T(c.y), T(c.z));
+	}
+
+	// ---- files (T04) ----------------------------------------------------------------------------
+
+	// The mod holds civilski01.e4p, a copy of Data's civilwoman01_red.e4p, and prb_new.e4p, a copy of
+	// civilwoman02_red.e4p. The model's name tells which file was read. No path has a backslash: the
+	// original does not run a mission script that holds one in a string.
+	void WhichPerson(const char *Path)
+	{
+		Person p = Game::CreatePerson(Path, "prb_file");
+		System::Log("PRB T04 %s: valid %d", Path, B(p.IsValid()));
+		if (!p.IsValid())
+			return;
+		System::Log("PRB T04 model %s prototype %s gender %d", p.GetModelFileName(), p.GetPrototypeFileName(), p.GetGender());
+		Game::RemoveGameObject(&p);
+	}
+
+	void StepStrings()
+	{
+		char buf[256];
+		Game::GetGameString("Heal", buf, 255);
+		System::Log("PRB P52 string Heal '%s'", buf);
+		Game::GetGameString("Arrest", buf, 255);
+		System::Log("PRB P52 string Arrest '%s'", buf);
+		Game::GetGameString("PRB_TWICE", buf, 255);
+		System::Log("PRB P52 string twice '%s'", buf);
+		Game::GetGameString("PRB_MARKS", buf, 255);
+		System::Log("PRB P52 string marks '%s'", buf);
+		char small[8];
+		Game::GetGameString("Arrest", small, 7);
+		System::Log("PRB P52 string cut '%s'", small);
+	}
+
+	void LogEnv(const char *Name)
+	{
+		System::Log("PRB P53 env %s before", Name);
+		System::Log("PRB P53 env %s %d", Name, System::GetEnvInt(Name));
+	}
+
+	// ---- commands (T06) ----------------------------------------------------------------------------
+
+	// MD01StopConvoy is in the mod at Data's own path, MD01StartConvoy at a path of the mod's own.
+	void StepCommands()
+	{
+		NewP(0, PR_FF, -1500.f, -300.f, GZ);
+		mP[0].AssignCommand("MD01StopConvoy");
+		mP[0].AssignCommand("MD01StartConvoy");
+		mP[0].AssignCommand("PrbCount");
+		mP[0].AssignCommand("PrbCountTwin");
+		mP[0].AssignCommand("PrbForeign");
+		mP[0].AssignCommand("PrbBroken");
+	}
+
+	void Run(const char *Name)
+	{
+		System::Log("PRB T06 run %s n %d", Name, mP[0].GetNumActions());
+		Game::ExecuteCommand(Name, &mP[0], &mP[0]);
+		System::Log("PRB T06 ran %s n %d", Name, mP[0].GetNumActions());
+	}
+
+	// ---- handles (probe 7) ------------------------------------------------------------------------
+
+	// Only whether they are valid. PrbLast, in probe3cmd.script, calls
+	// more of handles that are not.
+
+	void StepHandles()
+	{
+		NewV(0, PR_RTW, -1100.f, -405.f, GZ);
+		NewP(1, PR_CIV, -1300.f, -250.f, GZ);
+		Person p(&mV[0]);
+		Vehicle v(&mP[1]);
+		System::Log("PRB P7 person of a car valid %d", B(p.IsValid()));
+		System::Log("PRB P7 car of a person valid %d", B(v.IsValid()));
+		GameObject none;
+		System::Log("PRB P7 unset handle valid %d", B(none.IsValid()));
+	}
+
+	void StepDeleted()
+	{
+		GameObject kept = mP[1];
+		Game::RemoveGameObject(&mP[1]);
+		System::Log("PRB P7 deleted in this callback valid %d copy %d", B(mP[1].IsValid()), B(kept.IsValid()));
+	}
+
+	void StepDeletedLater()
+	{
+		System::Log("PRB P7 deleted a step ago valid %d", B(mP[1].IsValid()));
+	}
+
+	// ---- everything on the map (probes 32 and 38) --------------------------------------------------
+
+	void StepDump(int Part)
+	{
+		GameObjectList l = Game::GetGameObjects();
+		int n = l.GetNumObjects();
+		for (int i = Part * 250; i < n && i < Part * 250 + 250; i++)
+		{
+			GameObject *o = l.GetObject(i);
+			Vector p = o->GetPosition();
+			System::Log("PRB O %d id %d type %d eq %d at %d %d %d", i, o->GetID(), o->GetType(), o->GetEquipment(), T(p.x), T(p.y), T(p.z));
+		}
+	}
+
+	void StepDumpFlags(int Part)
+	{
+		GameObjectList l = Game::GetGameObjects();
+		int n = l.GetNumObjects();
+		for (int i = Part * 250; i < n && i < Part * 250 + 250; i++)
+			System::Log("PRB O %d id %d flags %d", i, l.GetObject(i)->GetID(), l.GetObject(i)->GetFlags());
+	}
+
+	// ---- the camera (probe 56) -------------------------------------------------------------------------
+
+	void StepTransition(const char *Name, bool Stop, bool Begin)
+	{
+		Camera::StartTransition(Name, 2.f, Stop, Begin);
+		System::Log("PRB P56 to %s stop %d start %d at %d", Name, B(Stop), B(Begin), mUpd);
+	}
+
+	void StepTransitionPoint(float Height)
+	{
+		Camera::StartTransition(Vector(-1500.f, 0.f, GZ), Height, 0.f, 50.f, 0.f, 2.f);
+		System::Log("PRB P56 to a point height %d at %d", (int)Height, mUpd);
+	}
+
+	void LogCamera(const char *Tag)
+	{
+		Vector c = Camera::Get();
+		float x;
+		float y;
+		float z;
+		Camera::GetDirection(x, y, z);
+		System::Log("PRB P56 %s at %d %d %d direction %d %d %d", Tag, T(c.x), T(c.y), T(c.z), (int)(x * 1000.f), (int)(y * 1000.f), (int)(z * 1000.f));
+	}
+
+	void LogLimits()
+	{
+		System::Log("PRB P56 limits z %d %d pitch %d %d", T(Camera::GetMinCamZ()), T(Camera::GetMaxCamZ()), T(Camera::GetMinCamPitch()), T(Camera::GetMaxCamPitch()));
+	}
+
+	// The ITW from its front, its side, behind and above, for the comparison with OpenEM4's.
+	void StepItw()
+	{
+		NewV(1, PR_ITW, 8000.f, 0.f, GZ);
+		Camera::SetMinCamZ(0.f);
+		Camera::SetMinCamPitch(5.f);
+	}
+
+	void StepItwView(int View)
+	{
+		Vector at(8000.f, 0.f, GZ + 100.f);
+		if (View == 0)
+			Camera::LookAt(Vector(8700.f, 0.f, GZ + 400.f), at);
+		if (View == 1)
+			Camera::LookAt(Vector(8000.f, -700.f, GZ + 400.f), at);
+		if (View == 2)
+			Camera::LookAt(Vector(7300.f, 0.f, GZ + 400.f), at);
+		if (View == 3)
+			Camera::LookAt(Vector(7600.f, 600.f, GZ + 900.f), at);
+	}
+
+	// ---- the interface (probe 52) ---------------------------------------------------------------------------
+
+	void StepSelect()
+	{
+		NewP(2, PR_FF, -1400.f, -200.f, GZ);
+		mP[2].Select();
+		System::Log("PRB P52 selected %d count %d", B(mP[2].IsSelected()), Game::GetNumSelectedGameObjects());
+	}
+
+	void StepSelectCar()
+	{
+		mP[2].Deselect();
+		mV[0].Select();
+		System::Log("PRB P52 car selected %d count %d", B(mV[0].IsSelected()), Game::GetNumSelectedGameObjects());
+	}
+
+	void StepSelectCivil()
+	{
+		NewP(3, PR_CIV, -1300.f, -200.f, GZ);
+		mP[3].Select();
+		System::Log("PRB P31 civil selected %d count %d", B(mP[3].IsSelected()), Game::GetNumSelectedGameObjects());
+	}
+
+	void StepObjectives()
+	{
+		Mission::AddObjective("SUPERV_M01_OBJ01");
+		Mission::AddObjective("SUPERV_M01_OBJ02");
+		ScriptInterface::ShowObjectives();
+		System::Log("PRB P52 objectives open %d", B(ScriptInterface::IsObjectivesWindowOpen()));
+	}
+
+	void StepTicker()
+	{
+		Mission::ShowMessageTickerText("OpenEM4 probe: message ticker", 1.f, 1.f, 1.f);
+		System::Log("PRB P52 ticker %d", mUpd);
+	}
+
+	void StepBlue()
+	{
+		mV[0].EnableBlueLights(true);
+		mV[0].EnableHeadLights(true);
+		NewO(0, PR_PILE, -1500.f, 100.f, GZ);
+	}
+
+	// An order pushed before an error in the same callback (probe 11).
+	void StepPushThenError()
+	{
+		mP[0].PushActionWait(ACTION_NEWLIST, 3.f);
+		System::Log("PRB P11 pushed n %d", mP[0].GetNumActions());
+		PrbThisFunctionDoesNotExist();
+	}
+
+	void StepFaults()
+	{
+		NewP(20, PR_FF, 8000.f, 0.f, GZ);
+		mP[20].AssignCommand("PrbFaultNot");
+		mP[20].AssignCommand("PrbFaultParen");
+		mP[20].AssignCommand("PrbFaultChar");
+		mP[20].AssignCommand("PrbFaultLabel");
+	}
+
+	void PbStep(int N)
+	{
+		switch(N)
+		{
+			case 1: Say("OpenEM4 probe G: runs by itself, about 3 minutes. Please do not click."); break;
+			case 2: Shot("start"); break;
+			case 3: StepCommands(); break;
+			case 4: Run("MD01StopConvoy"); break;
+			case 5: Run("MD01StartConvoy"); break;
+			case 6: Run("PrbCount"); break;
+			case 7: Run("PrbCount"); break;
+			case 8: Run("PrbCountTwin"); break;
+			case 9: Run("PrbForeign"); break;
+			case 10: Run("PrbBroken"); break;
+			case 11: System::Log("PRB P11 after the error n %d", mP[0].GetNumActions()); break;
+			case 12: StepPushThenError(); break;
+			case 13: System::Log("PRB P11 after the error n %d", mP[0].GetNumActions()); break;
+			case 14: StepHandles(); break;
+			case 16: StepDeleted(); break;
+			case 17: StepDeletedLater(); break;
+			case 20: WhichPerson("mod:Prototypes/Persons/Civil/civilman01.e4p"); break;
+			case 21: WhichPerson("mod:Prototypes/Persons/Civil/civilski01.e4p"); break;
+			case 22: WhichPerson("base:Prototypes/Persons/Civil/civilski01.e4p"); break;
+			case 23: WhichPerson("Prototypes/Persons/Civil/civilski01.e4p"); break;
+			case 25: WhichPerson("mod:PROTOTYPES/PERSONS/CIVIL/CIVILSKI01.E4P"); break;
+			case 26: WhichPerson("mod:Prototypes/Persons/Civil/prb_new.e4p"); break;
+			case 28: StepStrings(); break;
+			case 29: LogEnv("e4_detaillevel"); break;
+			case 30: LogEnv("e4_difficulty"); break;
+			case 31: LogEnv("prb_no_such_setting"); break;
+			case 32: StepDump(0); break;
+			case 33: StepDump(1); break;
+			case 34: StepDump(2); break;
+			case 35: StepDump(3); break;
+			case 36: StepDumpFlags(0); break;
+			case 37: StepDumpFlags(1); break;
+			case 38: StepDumpFlags(2); break;
+			case 39: StepDumpFlags(3); break;
+
+			case 40: LogLimits(); mCam = 1; break;
+			case 41: StepTransition("cs0", true, false); break;
+			case 47: Shot("cs0"); LogCamera("cs0"); break;
+			case 48: StepTransition("cs1", true, true); break;
+			case 54: StepTransition("cs2", false, false); break;
+			case 60: StepTransition("cs0", false, true); break;
+			case 62: StepTransition("cs1", true, false); break;
+			case 68: StepTransitionPoint(500.f); break;
+			case 74: Shot("point500"); LogCamera("point500"); break;
+			case 75: StepTransitionPoint(3000.f); break;
+			case 81: Shot("point3000"); LogCamera("point3000"); break;
+			case 82: Camera::SetCameraToLocation("cs2"); LogCamera("cs2"); break;
+			case 84: Shot("cs2"); break;
+
+			case 86: Mission::StartCutScene(); System::Log("PRB P56 cutscene %d", mUpd); break;
+			case 87: Mission::ShowBlackBars(1.f); System::Log("PRB P56 bars %d", mUpd); break;
+			case 88: Shot("bars1"); break;
+			case 90: Shot("bars2"); break;
+			case 91: StepTransition("cs0", true, false); break;
+			case 97: Mission::CloseBlackBars(1.f, 2.f); System::Log("PRB P56 close %d", mUpd); break;
+			case 98: Shot("close1"); break;
+			case 100: Shot("close2"); break;
+			case 102: Shot("close3"); break;
+			case 106: Mission::HideBlackBars(0.f); System::Log("PRB P56 hide %d", mUpd); break;
+			case 108: Shot("hide1"); break;
+			case 110: Mission::EndCutScene(true, 2.f); System::Log("PRB P56 cutscene end %d", mUpd); break;
+			case 118: Camera::StartCamShake(1.f, 2.f); System::Log("PRB P56 shake %d", mUpd); break;
+
+			case 122: StepItw(); break;
+			case 124: StepItwView(0); break;
+			case 126: Shot("itw_front"); LogCamera("itw_front"); break;
+			case 127: StepItwView(1); break;
+			case 129: Shot("itw_side"); LogCamera("itw_side"); break;
+			case 130: StepItwView(2); break;
+			case 132: Shot("itw_back"); LogCamera("itw_back"); break;
+			case 133: StepItwView(3); break;
+			case 135: Shot("itw_above"); LogCamera("itw_above"); break;
+
+			case 136: Camera::SetCameraToLocation("cs0"); StepBlue(); break;
+			case 137: Camera::LookAt(Vector(-1400.f, -1500.f, 700.f), Vector(-1400.f, 0.f, GZ)); break;
+			case 138: StepSelect(); break;
+			case 140: Shot("hud_person"); break;
+			case 141: StepSelectCar(); break;
+			case 143: Shot("hud_car"); break;
+			case 144: StepSelectCivil(); break;
+			case 145: StepObjectives(); break;
+			case 147: Shot("hud_objectives"); break;
+			case 148: StepTicker(); break;
+			case 150: Shot("hud_ticker"); break;
+			case 151: mO[0].Burn(); break;
+			case 152: Mission::PlayHint("OpenEM4 probe hint text"); break;
+			case 154: Shot("hud_hint"); break;
+			case 156: Shot("lights1"); break;
+			case 157: Shot("lights2"); break;
+			case 158: Shot("lights3"); break;
+			case 160: ScriptInterface::ShowNavigator(); break;
+			case 162: Shot("hud_navigator"); break;
+			case 163: ScriptInterface::ShowVehicleBrowser(); break;
+			case 165: Shot("hud_browser"); break;
+			case 170: StepFaults(); break;
+			case 171: Game::ExecuteCommand("PrbFaultNot", &mP[20], &mP[20]); break;
+			case 172: Game::ExecuteCommand("PrbFaultParen", &mP[20], &mP[20]); break;
+			case 173: Game::ExecuteCommand("PrbFaultChar", &mP[20], &mP[20]); break;
+			case 174: Game::ExecuteCommand("PrbFaultLabel", &mP[20], &mP[20]); break;
+			case 178: PbFinish(); break;
+		}
+	}
+
+	void Start()
+	{
+		gPrbCounter = gPrbCounter + 1;
+		PbStart();
+	}
+};

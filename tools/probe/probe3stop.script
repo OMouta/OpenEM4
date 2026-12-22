@@ -1,0 +1,23 @@
+// Goes to Scripts/Game/Command/MD01StopConvoy.script, over Data's file of that name (probe 3).
+object MD01StopConvoy : CommandScript
+{
+	MD01StopConvoy()
+	{
+		System::Log("PRB P3 MD01StopConvoy constructed from the mod's file");
+	}
+
+	bool CheckPossible(GameObject *Caller)
+	{
+		return true;
+	}
+
+	bool CheckTarget(GameObject *Caller, Actor *Target, int childID)
+	{
+		return true;
+	}
+
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		System::Log("PRB P3 MD01StopConvoy ran from the mod's file");
+	}
+};

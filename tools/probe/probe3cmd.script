@@ -1,0 +1,442 @@
+// Commands of the third probe run. Mission G gives the first ones to a firefighter and runs them;
+// PrbFreeplay logs a freeplay game.
+
+const char PRB_LOCAL[] = "from probe3cmd";
+int gPrbShared = 0;
+
+// Two commands of one file that count in one global (probe 4).
+object PrbCount : CommandScript
+{
+	PrbCount()
+	{
+		System::Log("PRB P4 PrbCount constructed, global %d", gPrbShared);
+	}
+
+	bool CheckPossible(GameObject *Caller)
+	{
+		return true;
+	}
+
+	bool CheckTarget(GameObject *Caller, Actor *Target, int childID)
+	{
+		return true;
+	}
+
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		gPrbShared = gPrbShared + 1;
+		System::Log("PRB P4 PrbCount global %d text %s", gPrbShared, PRB_LOCAL);
+	}
+};
+
+object PrbCountTwin : CommandScript
+{
+	PrbCountTwin()
+	{
+		System::Log("PRB P4 PrbCountTwin constructed, global %d", gPrbShared);
+	}
+
+	bool CheckPossible(GameObject *Caller)
+	{
+		return true;
+	}
+
+	bool CheckTarget(GameObject *Caller, Actor *Target, int childID)
+	{
+		return true;
+	}
+
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		gPrbShared = gPrbShared + 1;
+		System::Log("PRB P4 PrbCountTwin global %d", gPrbShared);
+	}
+};
+
+// Pushes an order and then fails (probe 11).
+object PrbBroken : CommandScript
+{
+	PrbBroken()
+	{
+	}
+
+	bool CheckPossible(GameObject *Caller)
+	{
+		return true;
+	}
+
+	bool CheckTarget(GameObject *Caller, Actor *Target, int childID)
+	{
+		return true;
+	}
+
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Caller->PushActionWait(ACTION_NEWLIST, 2.f);
+		System::Log("PRB P11 PrbBroken pushed, n %d", Caller->GetNumActions());
+		PrbThisFunctionDoesNotExist();
+		System::Log("PRB P11 PrbBroken went on");
+	}
+};
+
+// The same object name as a command of Data's, in a file of another name (probe 3).
+object MD01StartConvoy : CommandScript
+{
+	MD01StartConvoy()
+	{
+		System::Log("PRB P3 MD01StartConvoy constructed from the mod's new file");
+	}
+
+	bool CheckPossible(GameObject *Caller)
+	{
+		return true;
+	}
+
+	bool CheckTarget(GameObject *Caller, Actor *Target, int childID)
+	{
+		return true;
+	}
+
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		System::Log("PRB P3 MD01StartConvoy ran from the mod's new file");
+	}
+};
+
+// ---- freeplay (probe 55) ----------------------------------------------------------------------
+
+int gFpSteps = 0;
+int gFpOwner = 0;
+int gFpBurning = -1;
+int gFpWaiting = -1;
+int gFpPersons = -1;
+int gFpHurt[300];
+int gFpHurtN = 0;
+
+object PrbFreeplay : CommandScript
+{
+	PrbFreeplay()
+	{
+	}
+
+	bool CheckPossible(GameObject *Caller)
+	{
+		return true;
+	}
+
+	bool CheckTarget(GameObject *Caller, Actor *Target, int childID)
+	{
+		return true;
+	}
+
+	int B(bool Value)
+	{
+		if (Value)
+			return 1;
+		return 0;
+	}
+
+	bool Known(int ID)
+	{
+		for (int i = 0; i < gFpHurtN; i++)
+		{
+			if (gFpHurt[i] == ID)
+				return true;
+		}
+		return false;
+	}
+
+	void LogHurt()
+	{
+		PersonList l(ROLE_CIVILIAN);
+		int n = l.GetNumPersons();
+		for (int i = 0; i < n; i++)
+		{
+			Person *p = l.GetPerson(i);
+			if (p->IsInjured() && !Known(p->GetID()) && gFpHurtN < 300)
+			{
+				gFpHurt[gFpHurtN] = p->GetID();
+				gFpHurtN = gFpHurtN + 1;
+				Vector v = p->GetPosition();
+				System::Log("PRB FP hurt %d id %d %s at %d %d %d life %d health %d n %d", gFpSteps, p->GetID(), p->GetName(), (int)v.x, (int)v.y, (int)v.z, (int)p->GetLife(), (int)p->GetHealth(), p->GetNumActions());
+			}
+		}
+	}
+
+	void LogFires()
+	{
+		GameObjectList l = Game::GetGameObjects();
+		int n = l.GetNumObjects();
+		int k = 0;
+		for (int i = 0; i < n && k < 40; i++)
+		{
+			GameObject *o = l.GetObject(i);
+			if (o->IsBurning())
+			{
+				k = k + 1;
+				Vector v = o->GetPosition();
+				System::Log("PRB FP fire %d id %d %s type %d at %d %d fires %d of %d", gFpSteps, o->GetID(), o->GetName(), o->GetType(), (int)v.x, (int)v.y, o->GetNumActiveFireChilds(), o->GetNumFireChilds());
+			}
+		}
+	}
+
+	// Calls not known to work go to a second object. An error in this command might end its loop.
+	void Aside(const char *Name)
+	{
+		GameObjectList l("prb_aside");
+		if (l.GetNumObjects() > 0)
+			l.GetObject(0)->PushActionExecuteCommand(ACTION_NEWLIST, Name, l.GetObject(0), 0, false);
+	}
+
+	// Every half second of game time, for ten minutes, with events asked for five times as often. Two
+	// objects begin (childID 0). The first whose order to itself runs (childID 1) does the logging.
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		if (childID == 1)
+		{
+			if (gFpOwner == 0)
+			{
+				gFpOwner = Caller->GetID();
+				System::Log("PRB FP owner %d", gFpOwner);
+			}
+			if (gFpOwner != Caller->GetID())
+				return;
+		}
+		GameObject me(Caller);
+		me.PushActionWait(ACTION_NEWLIST, 0.5f);
+		me.PushActionExecuteCommand(ACTION_APPEND, "PrbFreeplay", Caller, 1, false);
+		if (childID == 0)
+			return;
+		gFpSteps = gFpSteps + 1;
+		// run.ps1 beeps at the first of these, and sounds the alarm when they stop.
+		if (gFpSteps % 10 == 2)
+			System::Log("PRB FP beat %d", gFpSteps);
+		if (gFpSteps % 20 == 1)
+			Game::ExecuteCommand("PrbFreeplayMoney", Caller, Caller);
+		if (gFpSteps == 10)
+			Mission::PlayHint("OpenEM4 probe: freeplay is being logged for 5 minutes. You can leave it alone.");
+		if (gFpSteps == 20)
+			Game::SetGameSpeed(2.f);
+		if (gFpSteps == 5)
+			Aside("PrbFreeplayFactor");
+		if (gFpSteps == 1200)
+		{
+			Game::SetGameSpeed(1.f);
+			System::Log("PRB END FP %d", gFpSteps);
+		}
+		if (gFpSteps > 1200)
+		{
+			if (gFpSteps == 1224)
+				Mission::PlayHint("OpenEM4 probe: all done. Please quit the game.");
+			if (gFpSteps % 2 == 0 && gFpSteps < 1224)
+				Aside("PrbLast");
+			return;
+		}
+		// Last, since an error here would keep what follows it from running.
+		int w = Game::GetNumInjuredPersonNotOnTransport(false);
+		if (w != gFpWaiting)
+		{
+			System::Log("PRB FP waiting %d was %d now %d", gFpSteps, gFpWaiting, w);
+			gFpWaiting = w;
+			LogHurt();
+		}
+		if (gFpSteps % 4 == 0)
+		{
+			GameObjectList l = Game::GetGameObjects();
+			int b = l.GetNumBurningObjects();
+			if (b != gFpBurning)
+			{
+				System::Log("PRB FP burning %d was %d now %d", gFpSteps, gFpBurning, b);
+				gFpBurning = b;
+				LogFires();
+			}
+		}
+		if (gFpSteps % 10 == 0)
+			Aside("PrbFreeplayHurt");
+	}
+};
+
+object PrbFreeplayMoney : CommandScript
+{
+	PrbFreeplayMoney()
+	{
+	}
+
+	bool CheckPossible(GameObject *Caller)
+	{
+		return true;
+	}
+
+	bool CheckTarget(GameObject *Caller, Actor *Target, int childID)
+	{
+		return true;
+	}
+
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		int h;
+		int m;
+		int s;
+		Game::GetTime(h, m, s);
+		System::Log("PRB FP clock %d ms %d time %d %d %d money %d", gFpSteps, System::GetTickCount(), h, m, s, Mission::GetMoneyLeft());
+	}
+};
+
+object PrbFreeplayHurt : CommandScript
+{
+	PrbFreeplayHurt()
+	{
+	}
+
+	bool CheckPossible(GameObject *Caller)
+	{
+		return true;
+	}
+
+	bool CheckTarget(GameObject *Caller, Actor *Target, int childID)
+	{
+		return true;
+	}
+
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		PersonList l(ROLE_CIVILIAN);
+		int n = l.GetNumPersons();
+		for (int i = 0; i < n; i++)
+		{
+			Person *p = l.GetPerson(i);
+			Vector v = p->GetPosition();
+			// The casualties of accidents still to come wait outside the map.
+			if (p->IsInjured() && v.x > -60000.f)
+			{
+				System::Log("PRB FP life %d id %d %s at %d %d life %d health %d", gFpSteps, p->GetID(), p->GetName(), (int)v.x, (int)v.y, (int)p->GetLife(), (int)p->GetHealth());
+				System::Log("PRB FP drain id %d drain %d", p->GetID(), (int)(p->GetInjuredLifeDrain() * 10.f));
+				System::Log("PRB FP drain id %d reason %d", p->GetID(), p->GetInjuryReason());
+			}
+		}
+	}
+};
+
+object PrbFreeplayFactor : CommandScript
+{
+	PrbFreeplayFactor()
+	{
+	}
+
+	bool CheckPossible(GameObject *Caller)
+	{
+		return true;
+	}
+
+	bool CheckTarget(GameObject *Caller, Actor *Target, int childID)
+	{
+		return true;
+	}
+
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Game::SetGlobalEventFrequencyFactor(5.f);
+		System::Log("PRB FP factor set");
+	}
+};
+
+// Calls that may close the game, one a second, once everything is recorded. Each says first what it
+// does. Handles that are not valid (probe 7), files that do not exist (T04) and a shot without a
+// weapon (probe 49).
+object PrbLast : CommandScript
+{
+	int mN;
+	Person mGone;
+
+	PrbLast()
+	{
+		mN = 0;
+	}
+
+	bool CheckPossible(GameObject *Caller)
+	{
+		return true;
+	}
+
+	bool CheckTarget(GameObject *Caller, Actor *Target, int childID)
+	{
+		return true;
+	}
+
+	int B(bool Value)
+	{
+		if (Value)
+			return 1;
+		return 0;
+	}
+
+	void Last(int N, GameObject *Caller)
+	{
+		if (N == 1)
+		{
+			System::Log("PRB FP last: the factor");
+			System::Log("PRB FP last: it is %d", (int)(Game::GetGlobalEventFrequencyFactor() * 100.f));
+		}
+		if (N == 2)
+		{
+			mGone = Game::CreatePerson("mod:Prototypes/Persons/Civil/civilman01.e4p", "prb_last");
+			System::Log("PRB P7 last: a person with id %d", mGone.GetID());
+			Game::RemoveGameObject(&mGone);
+		}
+		if (N == 3)
+		{
+			System::Log("PRB P7 last: a deleted person's id");
+			System::Log("PRB P7 last: it is %d", mGone.GetID());
+		}
+		if (N == 4)
+		{
+			System::Log("PRB P7 last: a deleted person's health");
+			System::Log("PRB P7 last: it is %d", (int)mGone.GetHealth());
+		}
+		if (N == 5)
+		{
+			Vehicle v = Game::CreateVehicle("mod:Prototypes/Vehicles/Civil - Cars/civilcar01_silver.e4p", "prb_last");
+			Person p(&v);
+			System::Log("PRB P7 last: the id of a car as a person, car %d", v.GetID());
+			System::Log("PRB P7 last: it is %d", p.GetID());
+		}
+		if (N == 6)
+		{
+			GameObject none;
+			System::Log("PRB P7 last: the id of an unset object");
+			System::Log("PRB P7 last: it is %d", none.GetID());
+		}
+		if (N == 7)
+			Missing("base:Prototypes/Persons/Civil/prb_new.e4p");
+		if (N == 8)
+			Missing("mod:Prototypes/Persons/Civil/prb_missing.e4p");
+		if (N == 9)
+			Unarmed(Caller);
+	}
+
+	void Missing(const char *Path)
+	{
+		System::Log("PRB T04 last: %s", Path);
+		Person p = Game::CreatePerson(Path, "prb_last");
+		System::Log("PRB T04 last: valid %d", B(p.IsValid()));
+	}
+
+	void Unarmed(GameObject *Caller)
+	{
+		System::Log("PRB P49 last: an unarmed shot");
+		Vector at = Caller->GetPosition();
+		Person a = Game::CreatePerson("mod:Prototypes/Persons/Police/policeman_m.e4p", "prb_last");
+		Person b = Game::CreatePerson("mod:Prototypes/Persons/Civil/civilman01.e4p", "prb_last");
+		a.SetPosition(at);
+		b.SetPosition(Vector(at.x + 500.f, at.y, at.z));
+		a.RemoveEquipment();
+		a.PushActionShoot(ACTION_NEWLIST, &b);
+		System::Log("PRB P49 last: pushed, n %d", a.GetNumActions());
+	}
+
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		mN = mN + 1;
+		Last(mN, Caller);
+	}
+};

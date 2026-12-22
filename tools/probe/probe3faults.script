@@ -1,0 +1,127 @@
+// Faults that shipped mission scripts hold and the game runs past, one a command, so that one that
+// does not load or run leaves the others alone. Mission G runs them last. Probe 47.
+
+const char PRB_HALFWAY = "halfway";
+
+// Mission 8's.
+object PrbFaultNot : CommandScript
+{
+	PrbFaultNot()
+	{
+	}
+
+	bool CheckPossible(GameObject *Caller)
+	{
+		return true;
+	}
+
+	bool CheckTarget(GameObject *Caller, Actor *Target, int childID)
+	{
+		return true;
+	}
+
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Vehicle v = Game::CreateVehicle("mod:Prototypes/Vehicles/Civil - Cars/civilcar01_silver.e4p", "prb_fault");
+		if (v.!IsCivilCar())
+			System::Log("PRB P47 not: civil car, taken");
+		else
+			System::Log("PRB P47 not: civil car, not taken");
+		Vehicle w = Game::CreateVehicle("mod:Prototypes/Vehicles/Police/stw.e4p", "prb_fault");
+		if (w.!IsCivilCar())
+			System::Log("PRB P47 not: police car, taken");
+		else
+			System::Log("PRB P47 not: police car, not taken");
+	}
+};
+
+// Mission 9's.
+object PrbFaultParen : CommandScript
+{
+	PrbFaultParen()
+	{
+	}
+
+	bool CheckPossible(GameObject *Caller)
+	{
+		return true;
+	}
+
+	bool CheckTarget(GameObject *Caller, Actor *Target, int childID)
+	{
+		return true;
+	}
+
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		int x = 1;
+		x = (int)2.5f);
+		System::Log("PRB P47 parenthesis: x %d", x);
+	}
+};
+
+// Mission d01's constant and, below, its switch.
+object PrbFaultChar : CommandScript
+{
+	PrbFaultChar()
+	{
+	}
+
+	bool CheckPossible(GameObject *Caller)
+	{
+		return true;
+	}
+
+	bool CheckTarget(GameObject *Caller, Actor *Target, int childID)
+	{
+		return true;
+	}
+
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		System::Log("PRB P47 char %d", PRB_HALFWAY);
+	}
+};
+
+object PrbFaultLabel : CommandScript
+{
+	PrbFaultLabel()
+	{
+	}
+
+	bool CheckPossible(GameObject *Caller)
+	{
+		return true;
+	}
+
+	bool CheckTarget(GameObject *Caller, Actor *Target, int childID)
+	{
+		return true;
+	}
+
+	void Which(const char *Name)
+	{
+		System::Log("PRB P47 label: called with %s", Name);
+		switch(Name)
+		{
+			case "gate":
+			{
+				System::Log("PRB P47 label: gate");
+			}
+			break;
+			const char PRB_HALFWAY:
+			{
+				System::Log("PRB P47 label: halfway");
+			}
+			break;
+		}
+	}
+
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Which("gate");
+		Which("halfway");
+		Which("other");
+		System::Log("PRB P47 label: end");
+	}
+};

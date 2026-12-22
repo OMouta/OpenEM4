@@ -1,0 +1,283 @@
+// OpenEM4 third probe run, mission S: sound. It plays test tones, which install3.ps1 makes, at
+// known places while run.ps1 records what the game plays. It runs by itself on mission 1's map
+// for about two and a half minutes. Box: T09's audio. Probes 42 to 45 and 51.
+
+const char TONE[]   = "mod:Audio/FX/prb/tone.wav";
+const char TONE2[]  = "mod:Audio/FX/prb/tone2.wav";
+const char BEEP[]   = "mod:Audio/FX/prb/beep.wav";
+const char PR_CAR[] = "mod:Prototypes/Vehicles/Civil - Cars/civilcar01_silver.e4p";
+const char PR_CIV[] = "mod:Prototypes/Persons/Civil/civilman01.e4p";
+const char PR_RTW[] = "mod:Prototypes/Vehicles/Ambulance/rtw.e4p";
+const float GZ = -781.f;
+
+object PrbSound : MissionScript
+{
+	int mTone;
+	int mMany[45];
+	int mSpeaking;
+	bool mMoving;
+	float mAt;
+
+	//@include probe3.inc
+
+	PrbSound()
+	{
+		PbInit();
+		mTone = -1;
+		mSpeaking = -1;
+		mMoving = false;
+		mAt = 0.f;
+	}
+
+	~PrbSound()
+	{
+	}
+
+	void PbFast()
+	{
+		int s = B(Mission::IsCommentPlaying());
+		if (s != mSpeaking)
+		{
+			mSpeaking = s;
+			System::Log("PRB P45 comment playing %d at %d ms %d", s, mUpd, Ms());
+		}
+		if (mMoving)
+		{
+			mAt = mAt + 100.f;
+			Audio::UpdatePos(mTone, Vector(4000.f + mAt, 0.f, GZ), true);
+		}
+	}
+
+	void PbSlow()
+	{
+	}
+
+	void PbTimer(const char *Timer)
+	{
+		System::Log("PRB TIMER %d %s", mUpd, Timer);
+	}
+
+	// The camera looks straight at (8000, 0) on the empty ground from the south.
+	void StepQuiet()
+	{
+		Audio::StopSoundtrack();
+		Camera::LookAt(Vector(8000.f, -2000.f, GZ + 2500.f), Vector(8000.f, 0.f, GZ));
+		Game::SetAmbientSoundVolumeByName("streets01", 0.f);
+		Game::SetAmbientSoundVolumeByName("town01", 0.f);
+		Game::SetAmbientSoundVolumeByName("town02", 0.f);
+		Game::SetAmbientSoundVolumeByName("town03", 0.f);
+		Game::SetAmbientSoundVolumeByName("town04", 0.f);
+		Game::SetAmbientSoundVolumeByName("rain", 0.f);
+		Weather::SetRainIntensity(0.f);
+	}
+
+	void LogCamera()
+	{
+		Vector c = Camera::Get();
+		System::Log("PRB P43 camera %d %d %d max distance %d", T(c.x), T(c.y), T(c.z), System::GetEnvInt("soundMaxDistance"));
+	}
+
+	void Off()
+	{
+		if (mTone >= 0)
+			Audio::StopSample(mTone);
+		mTone = -1;
+	}
+
+	// The tone at one place, until the next step stops it.
+	void ToneAt(const char *Tag, float X, float Y, float Z)
+	{
+		Off();
+		mTone = Audio::PlaySample3D(TONE, Vector(X, Y, Z), true);
+		System::Log("PRB SND %s %d ms %d ref %d at %d %d %d", Tag, mUpd, Ms(), mTone, (int)X, (int)Y, (int)Z);
+	}
+
+	void StepPlaces(int N)
+	{
+		if (N == 0) ToneAt("d0", 8000.f, 0.f, GZ);
+		if (N == 1) ToneAt("d500", 8000.f, 500.f, GZ);
+		if (N == 2) ToneAt("d1000", 8000.f, 1000.f, GZ);
+		if (N == 3) ToneAt("d2000", 8000.f, 2000.f, GZ);
+		if (N == 4) ToneAt("d4000", 8000.f, 4000.f, GZ);
+		if (N == 5) ToneAt("d6000", 8000.f, 6000.f, GZ);
+		if (N == 6) ToneAt("d8000", 8000.f, 8000.f, GZ);
+		if (N == 7) ToneAt("left1000", 7000.f, 0.f, GZ);
+		if (N == 8) ToneAt("right1000", 9000.f, 0.f, GZ);
+		if (N == 9) ToneAt("left3000", 5000.f, 0.f, GZ);
+		if (N == 10) ToneAt("right3000", 11000.f, 0.f, GZ);
+		if (N == 11) ToneAt("behind1000", 8000.f, -3000.f, GZ);
+		if (N == 12) ToneAt("eye", 8000.f, -2000.f, GZ + 2500.f);
+		if (N == 13) ToneAt("undereye", 8000.f, -2000.f, GZ);
+		if (N == 14) ToneAt("above", 8000.f, 0.f, GZ + 2000.f);
+	}
+
+	// Flat, beside the 3D ones: the same tone without a place.
+	void StepFlat()
+	{
+		Off();
+		mTone = Audio::PlaySample(BEEP);
+		System::Log("PRB SND flat %d ms %d ref %d", mUpd, Ms(), mTone);
+	}
+
+	void StepHigher()
+	{
+		Camera::SetMaxCamZ(9000.f);
+		Camera::LookAt(Vector(8000.f, -4000.f, GZ + 5000.f), Vector(8000.f, 0.f, GZ));
+		ToneAt("d0high", 8000.f, 0.f, GZ);
+	}
+
+	void StepPass(bool On)
+	{
+		if (On)
+		{
+			Camera::LookAt(Vector(8000.f, -2000.f, GZ + 2500.f), Vector(8000.f, 0.f, GZ));
+			ToneAt("pass", 4000.f, 0.f, GZ);
+			mAt = 0.f;
+		}
+		else
+			Off();
+		mMoving = On;
+	}
+
+	void StepVolume(float V)
+	{
+		Audio::SetVolume(mTone, V);
+		System::Log("PRB SND volume %d %d ms %d", (int)(V * 100.f), mUpd, Ms());
+	}
+
+	// Forty-five looping tones started in one tick, then one other tone (probe 44).
+	void StepMany()
+	{
+		for (int i = 0; i < 45; i++)
+			mMany[i] = Audio::PlaySample3D(TONE, Vector(8000.f, 0.f, GZ), true);
+		for (int j = 0; j < 45; j = j + 5)
+			System::Log("PRB P44 refs %d %d %d %d %d", mMany[j], mMany[j + 1], mMany[j + 2], mMany[j + 3], mMany[j + 4]);
+		mTone = Audio::PlaySample3D(TONE2, Vector(8000.f, 0.f, GZ), true);
+		System::Log("PRB SND many %d ms %d ref %d playing first %d last %d", mUpd, Ms(), mTone, B(Audio::IsPlaying(mMany[0])), B(Audio::IsPlaying(mMany[44])));
+	}
+
+	void StepManyEnd()
+	{
+		for (int i = 0; i < 45; i++)
+			Audio::StopSample(mMany[i]);
+		Off();
+		System::Log("PRB P44 stopped %d playing first %d", mUpd, B(Audio::IsPlaying(mMany[0])));
+		Audio::StopSample(mMany[0]);
+		System::Log("PRB P44 stopped twice");
+	}
+
+	// A tone on a car that drives by and is deleted.
+	void StepAttach()
+	{
+		NewV(0, PR_CAR, 5000.f, 0.f, GZ);
+		mTone = Audio::PlaySample3D(TONE, Vector(5000.f, 0.f, GZ), true);
+		mV[0].AttachSound(mTone);
+		mV[0].PushActionMove(ACTION_NEWLIST, Vector(11000.f, 0.f, GZ));
+		System::Log("PRB SND attached %d ms %d ref %d", mUpd, Ms(), mTone);
+	}
+
+	void StepAttachEnd()
+	{
+		DelV(0);
+		System::Log("PRB SND carrier deleted %d ms %d playing %d", mUpd, Ms(), B(Audio::IsPlaying(mTone)));
+	}
+
+	// ---- music (probe 42) ------------------------------------------------------------------------
+
+	// Soundtrack prb: a at level 0.0, repeating; b at 0.3, reached by start, repeating; c at 0.5,
+	// by fade_sync, then previous; d at 0.7, no transition to it, then stop.
+	void StepMusic(const char *Name, float Level)
+	{
+		Audio::PlaySoundtrack(Name, Level);
+		System::Log("PRB SND soundtrack %s %d at %d ms %d level %d", Name, (int)(Level * 10.f), mUpd, Ms(), (int)(Audio::GetMusicLevel() * 10.f));
+	}
+
+	void StepLevel(float Level)
+	{
+		Audio::SetMusicLevel(Level);
+		System::Log("PRB SND level %d at %d ms %d reads %d", (int)(Level * 10.f), mUpd, Ms(), (int)(Audio::GetMusicLevel() * 10.f));
+	}
+
+	// ---- voices and screams (probes 45 and 51) --------------------------------------------------------
+
+	void StepComments()
+	{
+		Mission::PlayComment("SUPERV_M01_OBJ03");
+		Mission::PlayComment("SUPERV_M01_OBJ02");
+		System::Log("PRB P45 two comments %d ms %d", mUpd, Ms());
+	}
+
+	void StepComment()
+	{
+		Mission::PlayComment("SUPERV_M01_OBJ01");
+		System::Log("PRB P45 a third %d ms %d", mUpd, Ms());
+	}
+
+	void StepScream(int N)
+	{
+		NewP(N, PR_CIV, 7800.f + 100.f * N, 0.f, GZ);
+		if (N == 0)
+			mP[N].Injure(INJUREREASON_SHOT);
+		if (N == 1)
+			mP[N].Injure(INJUREREASON_FIRE);
+		if (N == 2)
+			mP[N].Kill();
+		System::Log("PRB SND scream %d %d ms %d", N, mUpd, Ms());
+	}
+
+	void StepSiren(bool On)
+	{
+		if (On)
+			NewV(1, PR_RTW, 8000.f, 0.f, GZ);
+		mV[1].EnableBlueLights(On);
+		System::Log("PRB SND siren %d %d ms %d", B(On), mUpd, Ms());
+	}
+
+	void PbStep(int N)
+	{
+		// Fifteen places, a second and a half each, from step 10.
+		if (N >= 10 && N < 55 && N % 3 == 1)
+			StepPlaces((N - 10) / 3);
+		switch(N)
+		{
+			case 1: Say("OpenEM4 probe S: test tones for 2 minutes. Please do not click or change the volume."); break;
+			case 2: StepQuiet(); break;
+			case 4: LogCamera(); break;
+			case 55: StepFlat(); break;
+			case 60: StepHigher(); break;
+			case 64: StepPass(true); break;
+			case 72: StepPass(false); break;
+			case 74: ToneAt("vol", 8000.f, 0.f, GZ); break;
+			case 76: StepVolume(0.5f); break;
+			case 78: StepVolume(2.f); break;
+			case 80: Off(); break;
+			case 82: StepMany(); break;
+			case 86: StepManyEnd(); break;
+			case 88: StepAttach(); break;
+			case 98: StepAttachEnd(); break;
+			case 101: Off(); break;
+
+			case 104: StepMusic("prb", 0.f); break;
+			case 120: StepLevel(0.3f); break;
+			case 132: StepLevel(0.5f); break;
+			case 144: StepLevel(0.7f); break;
+			case 152: StepLevel(0.4f); break;
+			case 160: StepMusic("prb", 0.5f); break;
+			case 170: StepComments(); break;
+			case 178: StepComment(); break;
+			case 206: Audio::StopSoundtrack(); System::Log("PRB SND music off %d ms %d", mUpd, Ms()); break;
+
+			case 210: StepScream(0); break;
+			case 216: StepScream(1); break;
+			case 222: StepScream(2); break;
+			case 228: StepSiren(true); break;
+			case 238: StepSiren(false); break;
+			case 244: PbFinish(); break;
+		}
+	}
+
+	void Start()
+	{
+		PbStart();
+	}
+};

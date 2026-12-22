@@ -1,0 +1,38 @@
+// OpenEM4 third probe run, freeplay. The game calls OnLoad when a freeplay map has loaded; no
+// mission script runs there, so a command that orders itself again does the logging. See
+// probe3cmd.script.
+//
+// The first version ran that command on a container without a position and did not end with
+// Process::Kill(). The command ran once and never again. This one does what the installed mods do,
+// and starts the command on an object of the map too; the first of the two to come back goes on.
+
+bool OnLoad()
+{
+	System::Log("PRB START FP version 4");
+	GameObject logger = Game::CreateObject("mod:Prototypes/Objects/Misc/empty.e4p", "prb_logger");
+	Begin(&logger);
+	GameObject aside = Game::CreateObject("mod:Prototypes/Objects/Misc/empty.e4p", "prb_aside");
+	aside.AssignCommand("PrbFreeplayHurt");
+	aside.AssignCommand("PrbFreeplayFactor");
+	aside.AssignCommand("PrbLast");
+	GameObjectList l = Game::GetGameObjects();
+	for (int i = 0; i < l.GetNumObjects(); i++)
+	{
+		if (l.GetObject(i)->GetType() == ACTOR_OBJECT && l.GetObject(i)->GetID() != logger.GetID() && l.GetObject(i)->GetID() != aside.GetID())
+		{
+			Begin(l.GetObject(i));
+			break;
+		}
+	}
+	System::Log("PRB FP started");
+	Process::Kill();
+	return true;
+}
+
+void Begin(GameObject *Logger)
+{
+	System::Log("PRB FP logger %d %s", Logger->GetID(), Logger->GetName());
+	Logger->AssignCommand("PrbFreeplay");
+	Logger->AssignCommand("PrbFreeplayMoney");
+	Game::ExecuteCommand("PrbFreeplay", Logger, Logger);
+}

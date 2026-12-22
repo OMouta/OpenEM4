@@ -1,0 +1,338 @@
+// OpenEM4 third probe run, mission H: the player's part, on mission 1's map, about six minutes.
+// Each stage asks for one thing on the screen and goes on when it was done or its time is up, so
+// nothing can go wrong. It logs what clicks, orders, calls, pausing, saving and loading reach a
+// mission. Boxes: T06's callback order, T08's dispatch, T09's HUD and saves. Probes 8, 9, 13, 31,
+// 39, 52 and 57.
+
+const char PR_FF[]  = "mod:Prototypes/Persons/Fire Department/firefighternorm.e4p";
+const char PR_CIV[] = "mod:Prototypes/Persons/Civil/civilman01.e4p";
+const float GZ = -781.f;
+
+object PrbHands : MissionScript
+{
+	int mStage;
+	int mStageAt;
+	int mMoney;
+	int mSelected;
+	int mOrders;
+	int mSaved;
+	int mNotSaved;
+	int mCx;
+	int mCy;
+	int mCz;
+	int mCp;
+	int mSquadSeen;
+	int mLoaded;
+
+	//@include probe3.inc
+
+	PrbHands()
+	{
+		PbInit();
+		mStage = 0;
+		mStageAt = 0;
+		mMoney = -1;
+		mSelected = -1;
+		mOrders = 0;
+		mSaved = 11;
+		mNotSaved = 22;
+		mCx = 0;
+		mCy = 0;
+		mCz = 0;
+		mCp = 0;
+		mSquadSeen = 0;
+		mLoaded = 0;
+	}
+
+	~PrbHands()
+	{
+	}
+
+	// ---- saving (probe 57) ---------------------------------------------------------------------
+
+	bool SerializeTo(ScriptSerializer *Serializer)
+	{
+		System::Log("PRB P57 SerializeTo %d saved %d not %d stage %d", mUpd, mSaved, mNotSaved, mStage);
+		Serializer->Write(mSaved);
+		Serializer->Write(mStage);
+		Serializer->Write(mStageAt);
+		Serializer->Write(mUpd);
+		Serializer->Write(mStep);
+		Serializer->Write(mT0);
+		return true;
+	}
+
+	bool SerializeFrom(ScriptSerializer *Serializer)
+	{
+		System::Log("PRB P57 SerializeFrom before %d saved %d not %d stage %d", mUpd, mSaved, mNotSaved, mStage);
+		Serializer->Read(mSaved);
+		Serializer->Read(mStage);
+		Serializer->Read(mStageAt);
+		Serializer->Read(mUpd);
+		Serializer->Read(mStep);
+		Serializer->Read(mT0);
+		mLoaded = 1;
+		System::Log("PRB P57 SerializeFrom after %d saved %d not %d stage %d", mUpd, mSaved, mNotSaved, mStage);
+		return true;
+	}
+
+	// ---- what is watched every tick --------------------------------------------------------------
+
+	void PbFast()
+	{
+		int m = Mission::GetMoneyLeft();
+		if (m != mMoney)
+		{
+			mMoney = m;
+			System::Log("PRB P31 money %d at %d ms %d", m, mUpd, Ms());
+		}
+		int n = Game::GetNumSelectedGameObjects();
+		if (n != mSelected)
+		{
+			mSelected = n;
+			GameObjectList l = Game::GetSelectedGameObjects();
+			System::Log("PRB P31 selected %d at %d", n, mUpd);
+			for (int i = 0; i < l.GetNumObjects(); i++)
+				System::Log("PRB P31 selected %d id %d type %d", i, l.GetObject(i)->GetID(), l.GetObject(i)->GetType());
+		}
+		Vector c = Camera::Get();
+		float roll;
+		float pitch;
+		float yaw;
+		Camera::GetRotation(roll, pitch, yaw);
+		int s = (int)(pitch * 100.f) * 3 + (int)(yaw * 100.f);
+		if (T(c.x) != mCx || T(c.y) != mCy || T(c.z) != mCz || s != mCp)
+		{
+			mCx = T(c.x);
+			mCy = T(c.y);
+			mCz = T(c.z);
+			mCp = s;
+			System::Log("PRB CAM %d ms %d %d %d %d pitch %d yaw %d", mUpd, Ms(), mCx, mCy, mCz, (int)(pitch * 100.f), (int)(yaw * 100.f));
+		}
+	}
+
+	// Vehicles and persons the player called join the samples when they appear.
+	void PbSlow()
+	{
+		System::Log("PRB P8 slow %d ms %d tick %d time %d timer %d", mUpd, Ms(), Game::GetTick(), (int)(Mission::GetMissionTime() * 1000.f), Mission::GetCounter("Injured Persons"));
+		VehicleList v(VT_ALL_SQUAD_VEHICLES);
+		for (int i = 0; i < v.GetNumVehicles(); i++)
+			Watch(v.GetVehicle(i));
+	}
+
+	void Watch(Vehicle *V)
+	{
+		int id = V->GetID();
+		for (int i = 0; i < mVMax; i++)
+		{
+			if (mVId[i] == id)
+				return;
+		}
+		if (mVMax >= 24)
+			return;
+		mV[mVMax] = *V;
+		mVId[mVMax] = id;
+		mVOn[mVMax] = 1;
+		mVn[mVMax] = -1;
+		System::Log("PRB P31 seen v%d %d id %d type %d pass %d free %d %d", mVMax, mUpd, id, V->GetVehicleType(), V->GetNumPassengers(), V->GetFreePassengers(), V->GetFreeTransports());
+		mVMax = mVMax + 1;
+	}
+
+	void WatchPerson(Person *P)
+	{
+		int id = P->GetID();
+		for (int i = 0; i < mPMax; i++)
+		{
+			if (mPId[i] == id)
+				return;
+		}
+		if (mPMax >= 40)
+			return;
+		mP[mPMax] = *P;
+		mPId[mPMax] = id;
+		mPOn[mPMax] = 1;
+		mPn[mPMax] = -1;
+		System::Log("PRB P31 seen p%d %d id %d type %d car %d", mPMax, mUpd, id, P->GetPersonType(), P->GetEnteredCarID());
+		mPMax = mPMax + 1;
+	}
+
+	void OnSquadVehicleArrived(Vehicle *V)
+	{
+		System::Log("PRB P31 vehicle arrived %d ms %d id %d n %d", mUpd, Ms(), V->GetID(), V->GetNumActions());
+		Watch(V);
+		PersonList l = V->GetPassengers();
+		for (int i = 0; i < l.GetNumPersons(); i++)
+			WatchPerson(l.GetPerson(i));
+	}
+
+	void OnSquadArrived(Person *P)
+	{
+		System::Log("PRB P31 squad arrived %d ms %d id %d car %d", mUpd, Ms(), P->GetID(), P->GetEnteredCarID());
+		WatchPerson(P);
+	}
+
+	void OnVehicleArrived(Vehicle *V, const char *Name)
+	{
+		System::Log("PRB P31 OnVehicleArrived %d id %d %s", mUpd, V->GetID(), Name);
+	}
+
+	void OnPersonArrived(Person *P, const char *Name)
+	{
+		System::Log("PRB P31 OnPersonArrived %d id %d %s", mUpd, P->GetID(), Name);
+	}
+
+	bool OnUnitSelected(GameObject *Unit)
+	{
+		System::Log("PRB P9 OnUnitSelected %d id %d", mUpd, Unit->GetID());
+		return true;
+	}
+
+	bool OnCheckCommand(const char *Cmd, GameObject *Caller, Actor *Target)
+	{
+		int t = -1;
+		if (Target)
+			t = Target->GetType();
+		System::Log("PRB P9 OnCheckCommand %d %s caller %d target type %d", mUpd, Cmd, Caller->GetID(), t);
+		return true;
+	}
+
+	bool OnPreCommand(const char *Cmd, GameObject *Caller, Actor *Target)
+	{
+		System::Log("PRB P9 OnPreCommand %d %s caller %d n %d", mUpd, Cmd, Caller->GetID(), Caller->GetNumActions());
+		return true;
+	}
+
+	bool OnPostCommand(const char *Cmd, GameObject *Caller, Actor *Target)
+	{
+		mOrders = mOrders + 1;
+		System::Log("PRB P9 OnPostCommand %d %s caller %d n %d", mUpd, Cmd, Caller->GetID(), Caller->GetNumActions());
+		return true;
+	}
+
+	bool OnCheckSendToTarget(Vector *Pos)
+	{
+		System::Log("PRB P31 OnCheckSendToTarget %d %d %d", mUpd, T(Pos->x), T(Pos->y));
+		return true;
+	}
+
+	void OnJumpToEntryPoint()
+	{
+		System::Log("PRB P56 OnJumpToEntryPoint %d", mUpd);
+	}
+
+	void PbTimer(const char *Timer)
+	{
+		System::Log("PRB P57 timer %s %d ms %d", Timer, mUpd, Ms());
+	}
+
+	// ---- the stages ------------------------------------------------------------------------------------
+
+	void Stage(int N, const char *Text)
+	{
+		mStage = N;
+		mStageAt = mStep;
+		mOrders = 0;
+		Say(Text);
+		System::Log("PRB STAGE %d at %d ms %d", N, mUpd, Ms());
+	}
+
+	// Half seconds since the stage began.
+	int For()
+	{
+		return mStep - mStageAt;
+	}
+
+	void StepScene()
+	{
+		NewP(0, PR_FF, -1700.f, -250.f, GZ);
+		NewP(1, PR_FF, -1550.f, -250.f, GZ);
+		NewP(2, PR_CIV, -1400.f, -160.f, GZ);
+		mP[2].Injure(INJUREREASON_SHOT);
+		mP[2].SetInjuredLifeDrain(0.5f);
+		Camera::LookAt(Vector(-1600.f, -1600.f, 700.f), Vector(-1600.f, -250.f, GZ));
+	}
+
+	bool AnyVehicle()
+	{
+		return mVMax > 0;
+	}
+
+	void PbStep(int N)
+	{
+		if (N == 2)
+			StepScene();
+		// Fails, and stays 0, unless this session asked for a load before.
+		if (N == 3)
+			mLoaded = System::GetEnvInt("prb_loaded");
+		if (N < 4)
+			return;
+		// A load that starts the mission's script again goes on where it was asked for.
+		if (mStage == 0 && mLoaded == 1)
+			Stage(10, "9 of 9: send the ambulance back to base, then wait for the end.");
+		if (mStage == 0)
+			Stage(1, "1 of 9: click one of the two firefighters in the middle.");
+		if (mStage == 1 && ((For() > 6 && mSelected > 0) || For() > 60))
+			Stage(2, "2 of 9: send him along the street, and send him somewhere else before he arrives.");
+		if (mStage == 2 && ((For() > 16 && mOrders >= 2) || For() > 80))
+			Stage(3, "3 of 9: draw a frame round both firefighters with the mouse, then send both off.");
+		if (mStage == 3 && ((For() > 16 && mOrders >= 1) || For() > 80))
+			Stage(4, "4 of 9: move the view for 15 seconds: W A S D, mouse wheel, Page Up, Page Down.");
+		if (mStage == 4 && For() > 32)
+			Stage(5, "5 of 9: press P to pause, count to five, press P again.");
+		if (mStage == 5 && For() > 24)
+			Stage(6, "6 of 9: order an ambulance (RTW) with a doctor and paramedics, and send it to this street.");
+		if (mStage == 6 && ((AnyVehicle() && For() > 40 && mV[0].IsIdle()) || For() > 200))
+			Stage(7, "7 of 9: B with the ambulance selected, everyone out, treat the injured man, carry him to it.");
+		if (mStage == 7 && For() > 130)
+			Stage(8, "8 of 9: press F5 to save. Then wait.");
+		if (mStage == 8 && For() == 10)
+			StepMark();
+		if (mStage == 8 && For() > 30)
+			StepAskLoad();
+		if (mStage == 9 && For() > 70)
+			StepNoLoad();
+		if (mStage == 10 && For() > 60)
+		{
+			mStage = 11;
+			System::SetEnv("prb_loaded", 0);
+			PbFinish();
+		}
+	}
+
+	// Things that change after the save and should come back with it.
+	void StepMark()
+	{
+		mSaved = 111;
+		mNotSaved = 222;
+		System::SetEnv("prb_loaded", 0);
+		Mission::StartSingleTimer("after_save", 20.f);
+		System::Log("PRB P57 marked %d rand %d", mUpd, Math::rand());
+	}
+
+	// SerializeFrom tells a second pass, after the load, from the first. The original does not keep the
+	// setting over a load: it read 0 here after both of the recorded ones, and asked for another.
+	void StepAskLoad()
+	{
+		int again = System::GetEnvInt("prb_loaded");
+		System::Log("PRB P57 before asking %d again %d saved %d not %d rand %d", mUpd, again, mSaved, mNotSaved, Math::rand());
+		if (again == 1 || mLoaded == 1)
+		{
+			Stage(10, "9 of 9: send the ambulance back to base, then wait for the end.");
+			return;
+		}
+		System::SetEnv("prb_loaded", 1);
+		Stage(9, "8 of 9: now press F9 to load that save.");
+	}
+
+	void StepNoLoad()
+	{
+		System::Log("PRB P57 no load seen %d", mUpd);
+		Stage(10, "9 of 9: send the ambulance back to base, then wait for the end.");
+	}
+
+	void Start()
+	{
+		PbStart();
+		System::Log("PRB P57 Start saved %d not %d", mSaved, mNotSaved);
+	}
+};

@@ -1,0 +1,23 @@
+// A command that reads a constant only probe3cmd.script declares (probe 4).
+object PrbForeign : CommandScript
+{
+	PrbForeign()
+	{
+	}
+
+	bool CheckPossible(GameObject *Caller)
+	{
+		return true;
+	}
+
+	bool CheckTarget(GameObject *Caller, Actor *Target, int childID)
+	{
+		return true;
+	}
+
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		System::Log("PRB P4 PrbForeign before");
+		System::Log("PRB P4 PrbForeign reads %s", PRB_LOCAL);
+	}
+};
