@@ -47,7 +47,9 @@ FetchContent_Declare(stb URL https://codeload.github.com/nothings/stb/tar.gz/6b5
 FetchContent_Declare(recastnavigation URL https://codeload.github.com/recastnavigation/recastnavigation/tar.gz/6dc1667f580357e8a2154c28b7867bea7e8ad3a7 SOURCE_SUBDIR unused)
 # miniaudio 0.11.26, for music, speech and sound (T09).
 FetchContent_Declare(miniaudio URL https://codeload.github.com/mackron/miniaudio/tar.gz/877ea4a7c2601c7b0f2a44e83dfac42e6470fea6 SOURCE_SUBDIR unused)
-FetchContent_MakeAvailable(SDL Catch2 zlib flecs entt imgui stb recastnavigation miniaudio)
+# pl_mpeg at a revision of December 2025, for the game's MPEG-1 videos.
+FetchContent_Declare(pl_mpeg URL https://codeload.github.com/phoboslab/pl_mpeg/tar.gz/c871f2be022ece7ef4f64230b4fb8e1fb9eb6023 SOURCE_SUBDIR unused)
+FetchContent_MakeAvailable(SDL Catch2 zlib flecs entt imgui stb recastnavigation miniaudio pl_mpeg)
 # Jolt Physics 5.7.0, for contact between movers (T08). Only the library: as a subproject its
 # build file adds no samples, tests or viewer. Results are the same on every platform and compiler
 # (CROSS_PLATFORM_DETERMINISTIC, which also turns off FMA). On x86-64 it uses SSE2 alone, which
@@ -85,10 +87,10 @@ foreach(shader model sprite)
   endforeach()
 endforeach()
 
-add_executable(openem4 src/main.cpp src/gpu.cpp src/loader.cpp src/model_view.cpp src/hud.cpp src/hud_buttons.cpp src/overlay.cpp src/play.cpp src/viewer.cpp ${shader_outputs})
+add_executable(openem4 src/main.cpp src/gpu.cpp src/loader.cpp src/model_view.cpp src/hud.cpp src/hud_buttons.cpp src/overlay.cpp src/play.cpp src/video.cpp src/viewer.cpp ${shader_outputs})
 set_target_properties(openem4 PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${output_dir}")
 target_include_directories(openem4 PRIVATE src)
-target_link_libraries(openem4 PRIVATE SDL3::SDL3 openem4_content openem4_audio imgui)
+target_link_libraries(openem4 PRIVATE SDL3::SDL3 openem4_content openem4_audio imgui pl_mpeg)
 configure_file("${sdl_SOURCE_DIR}/LICENSE.txt" "${output_dir}/licenses/SDL.txt" COPYONLY)
 
 # The core and the SDL3 and SDL GPU backends; no demo window.
@@ -162,6 +164,10 @@ if(APPLE)
   target_link_libraries(miniaudio PRIVATE "-framework CoreFoundation" "-framework CoreAudio" "-framework AudioToolbox")
 endif()
 configure_file("${miniaudio_SOURCE_DIR}/LICENSE" "${output_dir}/licenses/miniaudio.txt" COPYONLY)
+# The game's videos. The notice is in the header, which names the licence without its text.
+add_library(pl_mpeg STATIC src/pl_mpeg.c)
+target_include_directories(pl_mpeg SYSTEM PUBLIC "${pl_mpeg_SOURCE_DIR}")
+configure_file("${pl_mpeg_SOURCE_DIR}/pl_mpeg.h" "${output_dir}/licenses/pl_mpeg.txt" COPYONLY)
 # Music, sound and speech from the content roots, fed by a session's presentation calls.
 add_library(openem4_audio STATIC src/audio/formats.cpp src/audio/player.cpp)
 target_link_libraries(openem4_audio PUBLIC openem4_content PRIVATE miniaudio)
