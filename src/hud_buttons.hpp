@@ -8,7 +8,8 @@
 
 // A button of the HUD under the key the stopgap panel gave the same order, which play scripts
 // name: "pause", "speed <n>", "command <name>" and "unit <ID>", the equipment menu's "equipment",
-// the departments' keys, and the vehicle browser's "browser up", "browser down" and "browser close".
+// the departments' keys, the vehicle browser's "browser up", "browser down" and "browser close", and
+// the crew screen's (crew_buttons).
 struct HudButton {
     std::string key;
     content::UiPlaced placed;
@@ -43,6 +44,13 @@ std::size_t browser_rows(const content::UiPlaced& list);
 // The vehicle browser's buttons: each row's btnSelect for the units from first on, the list's prev
 // and next, and btnClose.
 std::vector<HudButton> browser_buttons(std::span<const content::UiPlaced> browser, std::span<const std::string> units, std::size_t first);
+
+// How many persons, and pieces of equipment, the crew screen has places for.
+inline constexpr std::size_t crew_places = 6;
+// The buttons of the crew screen, VehicleBrowser/VehicleInfo.xml: "add <ID>" on the mini-portrait of
+// each person unit the vehicle takes, "remove <seat>", from 1, on each of its crew, "more" and "fewer"
+// for how many vehicles go, "send", "send to" and "crew close".
+std::vector<HudButton> crew_buttons(std::span<const content::UiPlaced> screen, std::span<const std::string> persons, std::size_t crew);
 
 // Where the objectives window, BaseWindow/basewindow.xml, has its top: at the window's top while
 // open; closed, as far above it as its btnOpen lies below the dialog's top, so that only the row

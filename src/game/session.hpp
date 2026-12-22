@@ -6,6 +6,7 @@
 #include "game/world.hpp"
 #include "jobs/scheduler.hpp"
 #include "script/runtime.hpp"
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -53,6 +54,16 @@ struct Command {
 
     // Whether a click on its icon alone gives it, the unit being its target (RESTRICT_SELFEXECUTE).
     bool self_executes() const { return restrictions < 0; }
+};
+
+// A vehicle to call: the ID of its unit, compared without case; the ground it goes to, or none to
+// leave it at the meeting point, where it stops once it is on the map; and the unit IDs of its
+// crew, of the persons its unit file names and as many as it has seats, or none for the crew the
+// file gives it.
+struct Calling {
+    std::string unit;
+    std::optional<std::array<float, 2>> to;
+    std::optional<std::vector<std::string>> crew;
 };
 
 // A command as the command bar shows it for a unit.
@@ -161,12 +172,13 @@ public:
     // when it runs, in the order selected. select replaces the selection with the objects named,
     // in that order, at the boundary as the player's click would; none clears it.
     void select(const std::vector<std::string>& objects, std::optional<std::int64_t> at_ms = {});
-    // Calls the vehicle unit of that ID, compared without case, to (x, y) on the ground, as the
-    // vehicle browser's SEND TO does: at the boundary, in the commands' turn, the call is checked
-    // against the unit files, the map's entry points, the freeplay base and the money, and
-    // charged or refused; on a campaign mission the unit arrives at its entry point after
-    // World::campaign_travel_ms, in freeplay at once. Returns the call's number, from 1.
-    std::uint32_t call(std::string_view unit, float x, float y, std::optional<std::int64_t> at_ms = {});
+    // Calls a vehicle, as the crew screen's SEND and SEND TO do: at the boundary, in the commands'
+    // turn, the call is checked against the unit files, the map's entry points, the freeplay base
+    // and the money, and charged or refused; on a campaign mission the unit arrives at its entry
+    // point after World::campaign_travel_ms, in freeplay at once. Returns the call's number, from 1.
+    std::uint32_t call(const Calling& calling, std::optional<std::int64_t> at_ms = {});
+    // The vehicle unit of that ID with its default crew, to (x, y) on the ground.
+    std::uint32_t call(std::string_view unit, float x, float y, std::optional<std::int64_t> at_ms = {}) { return call(Calling{std::string(unit), {{x, y}}, {}}, at_ms); }
     // Sends a vehicle home as the manual's return to base: at the boundary its queue is replaced
     // by a drive to its exit, after which it leaves the map with its occupants. A person is
     // refused, traced.
@@ -230,6 +242,12 @@ public:
     // The IDs and prices of the vehicle units the vehicle browser offers on this map, in the order
     // the unit files are read; call takes the ID.
     std::vector<std::pair<std::string, std::int32_t>> offers() const;
+    // What the unit file of a vehicle, or of a person, with this ID offers on this map, or null.
+    const content::UnitOffer* offer(std::string_view unit, bool vehicle) const;
+    // How many vehicles of the unit are on their way or on the map after a call, and in freeplay how
+    // many there are with those at the base, if freeplaybase.xml counts them.
+    std::int32_t deployed(std::string_view unit) const;
+    std::optional<std::int32_t> based(std::string_view unit) const;
     // The game strings of the world's roots, which GetGameString and the HUD read.
     const content::GameStrings& strings() const;
     // Host functions run so far, by signature, with how many times.

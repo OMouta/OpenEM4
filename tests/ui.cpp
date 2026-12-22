@@ -383,6 +383,20 @@ TEST_CASE("The navigator's department buttons come before its others, and the br
     REQUIRE(button_at(browser_buttons(content::place(browser.root, 0, 0), {}, 0), 155, 230)->key == "browser close");
 }
 
+TEST_CASE("The crew screen has a button for each person it can add, each seated and each way to send") {
+    const content::UiFile screen =
+        content::read_ui(utf16(u"<dialog><button id=\"btnOk\" y=\"90\" width=\"10\" height=\"10\"/><button id=\"btnTargetOk\" x=\"20\" y=\"90\" width=\"10\" height=\"10\"/>"
+                               u"<em3simplebutton id=\"bntActCrewp0\" width=\"10\" height=\"10\"/><em3simplebutton id=\"bntActCrewp1\" x=\"20\" width=\"10\" height=\"10\"/>"
+                               u"<em3simplebutton id=\"bntPotCrewp0\" y=\"30\" width=\"10\" height=\"10\"/><em3simplebutton id=\"bntPotCrewp1\" x=\"20\" y=\"30\" width=\"10\" height=\"10\"/></dialog>"));
+    const std::vector<std::string> persons{"HOSEMAN", "MEDIC"};
+    const std::vector<HudButton> buttons = crew_buttons(content::place(screen.root, 0, 0), persons, 1);
+    REQUIRE(button_at(buttons, 25, 35)->key == "add MEDIC");
+    REQUIRE(button_at(buttons, 5, 5)->key == "remove 1");
+    REQUIRE(button_at(buttons, 25, 5) == nullptr);
+    REQUIRE(button_at(buttons, 5, 95)->key == "send");
+    REQUIRE(button_at(buttons, 25, 95)->key == "send to");
+}
+
 TEST_CASE("The objectives window opens down from above the view") {
     // Written for this test, as basewindow.xml lays these out.
     const content::UiElement window = content::resolve(

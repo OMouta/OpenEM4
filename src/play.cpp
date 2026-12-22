@@ -231,10 +231,15 @@ struct Play {
     std::optional<Press> press;
     float mouse_x = 0, mouse_y = 0;
     scene::ScrollSource scroll;
-    // A command chosen in the bar, by its index in Session::commands(), or a unit chosen in the
-    // browser, waiting for the right click that gives its target.
+    // Vehicles of a unit to call, all with one crew.
+    struct Sending {
+        game::Calling calling;
+        std::int32_t count = 1;
+    };
+    // A command chosen in the bar, by its index in Session::commands(), or the vehicles sent with
+    // the crew screen's SEND TO, waiting for the right click that gives their target.
     std::optional<std::size_t> aim_command;
-    std::string aim_unit;
+    std::optional<Sending> aim_sending;
     // A selection ordered for the next tick boundary, and what it will hold: paused, that is far off.
     bool selecting = false;
     std::vector<Entity> chosen;
@@ -253,8 +258,10 @@ struct Play {
     std::optional<std::string> hud_down;
     const Department* department = nullptr;  // The one whose units the vehicle browser shows, or null while it is closed.
     std::size_t browser_first = 0;           // The first unit it shows.
+    std::optional<Sending> crewing;          // What the crew screen shows, or none while it is closed.
     bool objectives_open = false;            // The objectives window.
     std::vector<content::UiPlaced> tooltips;  // The HUD's elements that have a tooltip, as last drawn.
+    std::deque<content::UiElement> named;     // Those of them that no dialog holds.
     // The campaign mission the player continued into from the success dialog, which play() loads,
     // and whether the session said none follows.
     std::optional<content::CampaignMission> next_up;
@@ -514,10 +521,11 @@ struct Play {
     // Gives an order for the next tick boundary, which the window's clicks fall on, as the
     // simulation next runs there: when the original applies a click within its step is not
     // known. Logged as the `openem4 run` option that gives it; a refusal is shown in the infobar.
+    // One may wait longer.
     template <typename Give>
-    void order(const std::string& option, Give&& give) {
+    void order(const std::string& option, Give&& give, std::int64_t wait_ms = 0) {
         const game::World& state = world();
-        const std::int64_t due = state.now_ms + state.step_ms;
+        const std::int64_t due = state.now_ms + state.step_ms + wait_ms;
         const std::size_t space = std::min(option.find(' '), option.size());
         const std::string text = option.substr(0, space) + " " + seconds_text(due) + option.substr(space);
         try {
@@ -543,7 +551,7 @@ struct Play {
         selecting = true;
         chosen = units;
         aim_command.reset();
-        aim_unit.clear();
+        aim_sending.reset();
         equipment_open = false;
     }
 
@@ -611,7 +619,7 @@ struct Play {
             }
             return;
         }
-        aim_unit.clear();
+        aim_sending.reset();
         aim_command = aim_command == command ? std::nullopt : std::optional(command);
         if (!aim_command || !fetches(command)) return;
         for (const Entity unit : units) {
@@ -638,6 +646,7 @@ struct Play {
     // the selection, as the tutorial has the player do (TUT43). A second click at once on a unit gives
     // it the command its own right click would, if that takes a double click (SetDoubleClickable).
     void left_click(float x, float y, int clicks) {
+        aim_sending.reset();
         const std::optional<Entity> picked = entity_at(x, y);
         if (clicks == 2 && picked && std::ranges::contains(selected(), *picked)) {
             const std::optional<std::size_t> command = session.fitting(*picked, *picked);
@@ -648,7 +657,47 @@ struct Play {
         else if (!selected().empty()) select({});
     }
 
-    // A right click gives an order. The unit chosen in the browser is called to the ground there. The
+    // The persons of a unit's default crew, by ID.
+    std::vector<std::string> default_crew(std::string_view unit) const {
+        std::vector<std::string> crew;
+        if (const content::UnitOffer* offer = session.offer(unit, true)) {
+            for (const auto& [id, count] : offer->crew) crew.insert(crew.end(), static_cast<std::size_t>(std::max(count, 0)), id);
+        }
+        return crew;
+    }
+
+    // What the vehicles cost with their crews.
+    std::int64_t cost_of(const Sending& sending) const {
+        const content::UnitOffer* vehicle = session.offer(sending.calling.unit, true);
+        std::int64_t cost = vehicle ? vehicle->price : 0;
+        for (const std::string& id : *sending.calling.crew) {
+            if (const content::UnitOffer* person = session.offer(id, false)) cost += person->price;
+        }
+        return cost * sending.count;
+    }
+
+    // Whether the money, and in freeplay the base, allows that many vehicles.
+    bool affordable(const Sending& sending) {
+        const std::string& unit = sending.calling.unit;
+        const std::optional<std::int32_t> based = session.based(unit);
+        return cost_of(sending) <= world().money && (!based || session.deployed(unit) + sending.count <= *based);
+    }
+
+    // Calls the vehicles, each with an order of its own, 2 s after the one before and to a place
+    // 500 units beside its, since vehicles drive and stand in each other (chosen without evidence).
+    void send(const Sending& sending) {
+        game::Calling calling = sending.calling;
+        std::string crew;
+        for (const std::string& id : *calling.crew) crew += (crew.empty() ? "" : ",") + id;
+        const std::string crewed = *calling.crew == default_crew(calling.unit) ? "" : " --crew " + in_quotes(crew.empty() ? "none" : crew);
+        for (std::int32_t i = 0; i < sending.count; ++i) {
+            const std::string place = calling.to ? float_text((*calling.to)[0]) + " " + float_text((*calling.to)[1]) : "meeting-point";
+            order("--call " + in_quotes(calling.unit) + " " + place + crewed, [&](std::int64_t due) { session.call(calling, due); }, i * 2000);
+            if (calling.to) (*calling.to)[0] += 500;
+        }
+    }
+
+    // A right click gives an order. The vehicles sent with SEND TO are called to the ground there. The
     // command chosen in the bar goes to the units that can give it to what was clicked, and stays
     // chosen if none can. With none chosen, each unit gets the command that fits what was clicked.
     // On anything but a person or vehicle that no command takes, the click counts for the ground
@@ -666,11 +715,10 @@ struct Play {
             return;
         }
         const std::optional<scene::Vec3> ground = ground_at(x, y);
-        if (!aim_unit.empty()) {
+        if (aim_sending) {
             if (!ground) return;
-            const std::string unit = std::exchange(aim_unit, {});
-            order("--call " + in_quotes(unit) + " " + float_text((*ground)[0]) + " " + float_text((*ground)[1]),
-                  [&](std::int64_t due) { session.call(unit, (*ground)[0], (*ground)[1], due); });
+            aim_sending->calling.to = {(*ground)[0], (*ground)[1]};
+            send(*std::exchange(aim_sending, {}));
             return;
         }
         std::vector<Target> targets;
@@ -814,14 +862,20 @@ struct Play {
         } else if (key == "equipment") {
             equipment_open = !equipment_open;
         } else if (key.starts_with("unit ")) {
-            aim_unit = key.substr(5);
+            const std::string unit = key.substr(5);
+            crewing = Sending{.calling = {.unit = unit, .to = {}, .crew = default_crew(unit)}};
             aim_command.reset();
+            aim_sending.reset();
+        } else if (crewing && press_crew_button(key)) {
+            return;
         } else if (const auto chosen_department = std::ranges::find(departments, key, &Department::key); chosen_department != std::end(departments)) {
             if (offers_of(*chosen_department).empty()) return;
             department = department == chosen_department ? nullptr : chosen_department;
             browser_first = 0;
+            crewing.reset();
         } else if (key == "browser close") {
             department = nullptr;
+            crewing.reset();
         } else if (key == "browser up") {
             browser_first -= std::min<std::size_t>(browser_first, 1);
         } else if (key == "browser down") {
@@ -835,6 +889,38 @@ struct Play {
             to_menu = true;
         }
     }
+
+    // What a button of the crew screen does; false for another button. Sending closes the screen and
+    // the browser with it (chosen without evidence).
+    bool press_crew_button(const std::string& key) {
+        std::vector<std::string>& crew = *crewing->calling.crew;
+        const content::UnitOffer* offer = session.offer(crewing->calling.unit, true);
+        if (!offer) return false;
+        if (key.starts_with("add ")) {
+            if (crew.size() < seats(*offer)) crew.push_back(key.substr(4));
+        } else if (key.starts_with("remove ")) {
+            crew.erase(crew.begin() + (std::atoi(key.c_str() + 7) - 1));
+        } else if (key == "more") {
+            ++crewing->count;
+            if (!affordable(*crewing)) --crewing->count;
+        } else if (key == "fewer") {
+            crewing->count = std::max(crewing->count - 1, 1);
+        } else if (key == "send" || key == "send to") {
+            if (!affordable(*crewing) || (key == "send" && offer->to_target_only)) return true;
+            if (key == "send") send(*crewing);
+            else aim_sending = crewing;
+            crewing.reset();
+            department = nullptr;
+        } else if (key == "crew close") {
+            crewing.reset();
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    // How many persons a vehicle takes, of those the crew screen has places for.
+    static std::size_t seats(const content::UnitOffer& offer) { return std::min(static_cast<std::size_t>(std::max(offer.space, 0)), crew_places); }
 
     // Forgets the keys and buttons held, whose release something else took.
     void let_go() {
@@ -1009,6 +1095,13 @@ struct Play {
         camera.target = registry.get<game::Position>(*unit).value;
     }
 
+    // Gives a place of the HUD a tooltip its dialog does not, a game string.
+    void name(const content::UiPlaced& at, const std::string& string) {
+        named.push_back({.kind = {}, .attributes = {{"tooltip", string}}, .children = {}});
+        tooltips.push_back(at);
+        tooltips.back().element = &named.back();
+    }
+
     // Draws a HUD element as the painter does, and keeps it if it has a tooltip.
     void draw(ImDrawList& list, const content::UiPlaced& entry, std::string_view state = "normal", const std::string* text = nullptr) {
         painter.draw(list, entry, session.strings(), state, text);
@@ -1162,16 +1255,22 @@ struct Play {
         }
     }
 
-    // The picture of a person or vehicle in its unit's folder: "big", or "icon" in a state, as "on".
-    // Null for one Specs/portraits.xml does not list, as a civilian.
-    const UiPainter::Image* picture(Entity entity, std::string_view size, std::string_view state = {}) {
-        const content::Portrait* portrait = painter.portrait(world().registry.get<game::Identity>(entity).prototype);
+    // The picture of a person or vehicle in its unit's folder, by its prototype: "big", or in a
+    // state, as "on", "icon", or "portr", which leaves room for a bar of health. Null for one
+    // Specs/portraits.xml does not list, as a civilian.
+    const UiPainter::Image* picture(std::string_view prototype, std::string_view size, std::string_view state = {}) {
+        const content::Portrait* portrait = painter.portrait(prototype);
         const std::string folder = portrait ? painter.unit_folder(portrait->unit) : std::string();
         if (folder.empty()) return nullptr;
         std::string name(size);
         if (!portrait->big.empty()) name += "_" + portrait->big;
         if (!state.empty()) name += "_" + std::string(state);
         return painter.image(folder + name + ".dds");
+    }
+
+    // A picture in a place a dialog has for one, its texels at the place's size.
+    static void put(ImDrawList& list, const content::UiPlaced* at, const UiPainter::Image* image) {
+        if (at && image) UiPainter::draw_image(list, *image, {at->x, at->y}, {at->x + at->width, at->y + at->height});
     }
 
     // How much of its health a unit has, from 0 to 1.
@@ -1199,15 +1298,18 @@ struct Play {
         };
         show("bg");
         show("btnClose");
+        const auto text_of = [&](const std::string& name) {
+            const std::string* text = session.strings().find(name);
+            return text ? *text : name;
+        };
         std::string line = message;
+        if (line.empty() && aim_sending) line = text_of("ID_NAME_" + aim_sending->calling.unit) + " - " + text_of("ID_TOOLTIP_SEND_TARGET");
         const std::vector<Entity> units = selected();
         if (!units.empty()) {
             const Entity unit = units.front();
             const game::Registry& registry = world().registry;
-            // A picture's texels at the element's size, and a bar of health, full from the bottom up.
-            const auto fill = [&](const content::UiPlaced* at, const UiPainter::Image* image) {
-                if (at && image) UiPainter::draw_image(list, *image, {at->x, at->y}, {at->x + at->width, at->y + at->height});
-            };
+            const auto fill = [&](const content::UiPlaced* at, const UiPainter::Image* image) { put(list, at, image); };
+            // A bar of health, full from the bottom up.
             const auto bar = [&](const content::UiPlaced* at, float share) {
                 if (!at) return;
                 content::UiPlaced left = *at;
@@ -1221,12 +1323,12 @@ struct Play {
                 return at ? content::place(*at->element, at->x - at->element->number("x"), at->y - at->element->number("y")) : std::vector<content::UiPlaced>();
             };
             const std::vector<content::UiPlaced> selection = panel("selection");
-            fill(content::find(selection, "selected"), picture(unit, "big"));
+            fill(content::find(selection, "selected"), picture(registry.get<game::Identity>(unit).prototype, "big"));
             bar(content::find(selection, "selstate"), health_of(unit));
             const auto seats = [&](std::string_view box, const std::vector<Entity>& people) {
                 const std::vector<content::UiPlaced> parts = panel(box);
                 for (std::size_t i = 0; i < people.size(); ++i) {
-                    const UiPainter::Image* icon = picture(people[i], "icon", "on");
+                    const UiPainter::Image* icon = picture(registry.get<game::Identity>(people[i]).prototype, "portr", "on");
                     fill(content::find(parts, "seat" + std::to_string(i)), icon ? icon : painter.image("base:UI/Game/InfoBar/icon_civil_on.dds"));
                     bar(content::find(parts, "seat" + std::to_string(i) + "state"), health_of(people[i]));
                 }
@@ -1238,10 +1340,6 @@ struct Play {
             if (line.empty()) {
                 const game::Identity& identity = registry.get<game::Identity>(unit);
                 const content::Portrait* portrait = painter.portrait(identity.prototype);
-                const auto text_of = [&](const std::string& name) {
-                    const std::string* text = session.strings().find(name);
-                    return text ? *text : name;
-                };
                 line = (portrait ? text_of("ID_PORTRAIT_" + portrait->text) : identity.name) + " - " +
                        text_of(aim_command ? session.commands()[*aim_command].name : "MoveTo");
             }
@@ -1289,7 +1387,7 @@ struct Play {
                     if (id == "textPrice") {
                         draw(list, part, "normal", &price_text);
                     } else if (id == "btnSelect") {
-                        const std::string_view shown = state_of("unit " + unit, aim_unit == unit);
+                        const std::string_view shown = state_of("unit " + unit, crewing && crewing->calling.unit == unit);
                         const std::string suffix = price > world().money ? "dis" : shown == "normal" ? "on" : shown == "highlighted" ? "ov" : "cl";
                         const std::string folder = painter.unit_folder(unit);
                         if (const UiPainter::Image* image = folder.empty() ? nullptr : painter.image(folder + "browser_" + suffix + ".dds")) {
@@ -1298,6 +1396,93 @@ struct Play {
                     }
                     // The count, slots and remaining time of a unit are not kept, so not shown.
                 }
+            }
+        }
+    }
+
+    // The crew screen beside the browser: the vehicle chosen there, who goes with it and what it
+    // costs. A click on a mini-portrait below adds that person while a seat is free, and one on a
+    // person seated takes them out. Chosen without evidence: the still picture in place of the
+    // turning model, the grey tile on seats the vehicle does not have, and that the game runs on.
+    // Left out: the window with more information, its button and the line of help that names it, and
+    // freeplay's buying and selling, whose buttons are disabled, with its parking spaces.
+    void crew_screen(ImDrawList& list) {
+        if (!crewing) return;
+        const content::UiElement* dialog = painter.dialog("base:UI/Game/VehicleBrowser/VehicleInfo.xml");
+        const content::UnitOffer* offer = session.offer(crewing->calling.unit, true);
+        if (!dialog || !offer) return;
+        const std::vector<content::UiPlaced> placed = content::place(*dialog, 0, 0);
+        const std::string& unit = crewing->calling.unit;
+        const std::vector<std::string>& crew = *crewing->calling.crew;
+        std::vector<std::string> persons;
+        for (const auto& [id, count] : offer->crew) {
+            if (session.offer(id, false) && persons.size() < crew_places) persons.push_back(id);
+        }
+        add_buttons(crew_buttons(placed, persons, crew.size()));
+        const bool freeplay = session.freeplay();
+        // The elements of the box of the other kind of game.
+        std::set<const content::UiElement*> hidden;
+        if (const content::UiPlaced* box = content::find(placed, freeplay ? "boxMission" : "boxFreeplay")) {
+            for (const content::UiPlaced& part : content::place(*box->element, 0, 0)) hidden.insert(part.element);
+        }
+        Sending more = *crewing;
+        ++more.count;
+        const std::int64_t left = world().money - cost_of(*crewing);
+        const std::optional<std::int32_t> based = session.based(unit);
+        const std::map<std::string, std::string> texts{
+            {"v_name_p", "ID_NAME_" + unit},
+            {"textPrice", money_text(cost_of(*crewing))},
+            {"textVehicleCounter", std::to_string(session.deployed(unit)) + (based ? " / " + std::to_string(*based) : "")},
+            {"textCount", std::to_string(crewing->count)},
+            {"budget_p", money_text(world().money)},
+            {"budget_p_FP", money_text(world().money)},
+            {"textRemainingBudget", money_text(left)},
+            {"textRemainingBudget_FP", money_text(left)}};
+        const std::map<std::string, std::pair<std::string, bool>> buttons{
+            {"btnCountUp", {"more", affordable(more)}},
+            {"btnCountDown", {"fewer", crewing->count > 1}},
+            {"btnOk", {"send", affordable(*crewing) && !offer->to_target_only}},
+            {"btnTargetOk", {"send to", affordable(*crewing)}},
+            {"btnCancel", {"crew close", true}}};
+        for (const content::UiPlaced& entry : placed) {
+            const std::string* own = entry.element->attribute("id");
+            const std::string id = own ? *own : std::string();
+            if (hidden.contains(entry.element) || id == "bmpPauseOverlay" || id == "overlay" || id == "btnInfo" || id == "textHelp" || id.starts_with("textRemainingParkingSpace")) continue;
+            if (id == "box_p") {
+                hud_areas.push_back(entry);
+            } else if (id == "bmpWndBackground" && freeplay) {
+                put(list, &entry, painter.image("base:UI/Game/VehicleBrowser/info_background_fp.dds"));
+            } else if (id == "v_bitmap_p") {
+                // Without the bar of health at its right, to fill the place.
+                if (const UiPainter::Image* image = picture(offer->prototype, "big")) {
+                    UiPainter::draw_image(list, *image, {entry.x, entry.y}, {entry.x + entry.width, entry.y + entry.height}, IM_COL32_WHITE,
+                                          {image->width * entry.width / 99, image->height * entry.height / 92});
+                }
+            } else if (id.starts_with("btnFreeplay")) {
+                if (freeplay) draw(list, entry, "disabled");
+            } else if (const auto text = texts.find(id); text != texts.end()) {
+                draw(list, entry, "normal", &text->second);
+            } else if (const auto button = buttons.find(id); button != buttons.end()) {
+                draw(list, entry, button->second.second ? state_of(button->second.first, false) : "disabled");
+            } else {
+                draw(list, entry);
+            }
+        }
+        const auto portrait = [&](const std::string& slot, const std::string& person, const std::string& key) {
+            const std::string_view shown = state_of(key, false);
+            const content::UiPlaced* at = content::find(placed, slot);
+            put(list, at, picture(session.offer(person, false)->prototype, "icon", shown == "normal" ? "on" : shown == "highlighted" ? "ov" : "cl"));
+            if (at) name(*at, "ID_TOOLTIP_" + person);
+        };
+        for (std::size_t i = 0; i < crew_places; ++i) {
+            const std::string at = std::to_string(i);
+            if (i < crew.size()) portrait("bntActCrewp" + at, crew[i], "remove " + std::to_string(i + 1));
+            else if (i >= seats(*offer)) put(list, content::find(placed, "bntActCrewp" + at), painter.image("base:UI/Game/VehicleBrowser/empty.dds"));
+            if (i < persons.size()) portrait("bntPotCrewp" + at, persons[i], "add " + persons[i]);
+            if (i < offer->equipment.size()) {
+                const content::UiPlaced* place = content::find(placed, "bntEquipp" + at);
+                if (const std::string folder = painter.unit_folder(offer->equipment[i]); !folder.empty()) put(list, place, painter.image(folder + "icon.dds"));
+                if (place) name(*place, "ID_TOOLTIP_" + offer->equipment[i]);
             }
         }
     }
@@ -1505,6 +1690,7 @@ struct Play {
         hud_buttons.clear();
         hud_areas.clear();
         tooltips.clear();
+        named.clear();
         read_trace();
         ImDrawList& list = *ImGui::GetBackgroundDrawList();
         const float across = width / hud_width, down = height / hud_height;
@@ -1514,6 +1700,7 @@ struct Play {
         navigator(list);
         infobar(list);
         vehicle_browser(list);
+        crew_screen(list);
         help_text(list);
         objectives_window(list);
         if (session.outcome() != game::Outcome::running) outcome(list);
@@ -1659,9 +1846,10 @@ std::optional<float> number_in(const std::string& word) {
 //   <seconds> drag <x> <y> <x> <y>    left drag from one ground point to another
 //   <seconds> button <key>            left click on a HUD button: pause, speed <n>, command <name>,
 //                                     equipment, fire department, police, ambulance, tec, unit <ID>,
-//                                     browser up, browser down, browser close, objectives, or next,
-//                                     which continues the campaign; the lines after it give times
-//                                     in the next mission
+//                                     browser up, browser down, browser close, the crew screen's
+//                                     add <ID>, remove <seat>, more, fewer, send, send to and crew
+//                                     close, objectives, or next, which continues the campaign; the
+//                                     lines after it give times in the next mission
 //   <seconds> look <x> <y>            centres the camera on the ground at (x, y)
 //   <seconds> capture <file.png>      writes the frame to a PNG
 //   <seconds> size <width> <height> [<density>]

@@ -69,6 +69,10 @@ UnitOffer offer(const XmlElement& missions, std::vector<std::string>& listed) {
                 }
                 result.crew.emplace_back(needed(member, "id"), count);
             }
+        } else if (field.name == "equipment") {
+            for (const XmlElement& piece : field.children) result.equipment.push_back(needed(piece, "id"));
+        } else if (field.name == "sendmode") {
+            result.to_target_only = value_of(field) == 2;
         }
     }
     return result;

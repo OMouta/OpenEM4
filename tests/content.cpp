@@ -3064,12 +3064,12 @@ constexpr std::string_view truck_unit_text = R"(<unit id="PUMPER">
 			<prototype name="mod:Prototypes/Vehicles/pumper.e4p" />
 			<price value="900" /><speed value="80" /><space value="3" /><loadspace value="1" /><hidden value="0" />
 			<personnel><unit id="HOSEMAN"><defaultcount value="2" /></unit><unit id="MEDIC" /></personnel>
-			<equipment />
+			<equipment><unit id="HOSE" /><unit id="FIRE AXE" /></equipment>
 		</missions>
 		<missions value="" />
 	</campaign>
 	<freeplay>
-		<missions value="22"><prototype name="mod:Prototypes/Vehicles/pumper.e4p" /><count value="4" /><price value="700" /><hidden value="1" /></missions>
+		<missions value="22"><prototype name="mod:Prototypes/Vehicles/pumper.e4p" /><count value="4" /><sendmode value = "2" /><price value="700" /><hidden value="1" /></missions>
 	</freeplay>
 </unit>)";
 constexpr std::string_view hoseman_unit_text = R"(<unit id="HOSEMAN"><campaign><missions value="3"><prototypes>
@@ -3093,6 +3093,8 @@ TEST_CASE("A unit file reads into the missions each block offers the unit in, it
     REQUIRE(unit.campaign[0].price == 900);
     REQUIRE((unit.campaign[0].space == 3 && unit.campaign[0].loadspace == 1 && !unit.campaign[0].hidden));
     REQUIRE(unit.campaign[0].crew == std::vector<std::pair<std::string, std::int32_t>>{{"HOSEMAN", 2}, {"MEDIC", 0}});
+    REQUIRE(unit.campaign[0].equipment == std::vector<std::string>{"HOSE", "FIRE AXE"});
+    REQUIRE((!unit.campaign[0].to_target_only && unit.freeplay[0].to_target_only));
     REQUIRE(unit.campaign[1].missions.empty());
     REQUIRE(unit.freeplay.size() == 1);
     REQUIRE((unit.freeplay[0].price == 700 && unit.freeplay[0].hidden));

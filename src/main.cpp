@@ -137,6 +137,8 @@ Orders, each given at a simulated time:
   --issue <at> <command> <object> <x> <y>   Give a command, aimed at the ground
   --issue <at> <command> <object> <target>  Give a command, aimed at an object
   --call <at> <unit> <x> <y>                Call a unit from base
+  --call <at> <unit> meeting-point          Call a unit and leave it where it arrives
+  --crew <unit>[,...]                       Who the last --call brings, or none
   --home <at> <object>                      Send a vehicle back to base
   --cancel <at> <call>                      Cancel a call. The first is 1
   --cancel <at> <object>                    Cancel an object's orders
@@ -412,6 +414,17 @@ void print_report(game::Session& session) {
     std::fflush(stdout);
 }
 
+// The names a list gives with commas between them; none for "none".
+std::vector<std::string> listed(const std::string& names) {
+    std::vector<std::string> out;
+    for (std::size_t start = 0; names != "none" && start <= names.size();) {
+        const std::size_t comma = std::min(names.find(',', start), names.size());
+        out.push_back(names.substr(start, comma - start));
+        start = comma + 1;
+    }
+    return out;
+}
+
 // Returns 1 if a callback failed.
 int run_scenario(const std::vector<std::string_view>& args, const Choice& choice) {
     struct Order {
@@ -421,8 +434,8 @@ int run_scenario(const std::vector<std::string_view>& args, const Choice& choice
         std::string target;  // An object clicked instead of the floor.
         std::vector<std::string> chosen;  // A --select's objects.
         bool selects = false;
-        bool calls = false;  // A --call, whose object is the unit.
         bool homes = false, cancels = false, burns = false;
+        std::optional<game::Calling> calling;  // A --call's.
         std::optional<game::View> view;  // A --camera's.
         bool enters = false;  // An --entry.
         bool toggles_lights = false;  // A --blue-lights.
@@ -471,17 +484,23 @@ int run_scenario(const std::vector<std::string_view>& args, const Choice& choice
             order.y = static_cast<float>(std::atof(value().c_str()));
             orders.push_back(order);
         } else if (args[i] == "--call") {
-            Order order{std::atof(value().c_str()), {}, value(), 0, 0, {}, {}, false, true};
-            order.x = static_cast<float>(std::atof(value().c_str()));
-            order.y = static_cast<float>(std::atof(value().c_str()));
+            Order order{std::atof(value().c_str()), {}, {}, 0, 0};
+            game::Calling calling{.unit = value(), .to = {}, .crew = {}};
+            if (const std::string first = value(); first != "meeting-point") {
+                calling.to = {static_cast<float>(std::atof(first.c_str())), static_cast<float>(std::atof(value().c_str()))};
+            }
+            order.calling = std::move(calling);
             orders.push_back(order);
+        } else if (args[i] == "--crew") {
+            if (orders.empty() || !orders.back().calling) throw UsageError("--crew must follow a --call");
+            orders.back().calling->crew = listed(value());
         } else if (args[i] == "--burn") {
             Order order{std::atof(value().c_str()), {}, value(), 0, 0};
             order.burns = true;
             orders.push_back(order);
         } else if (args[i] == "--home" || args[i] == "--cancel") {
             const bool home = args[i] == "--home";
-            orders.push_back({std::atof(value().c_str()), {}, value(), 0, 0, {}, {}, false, false, home, !home});
+            orders.push_back({std::atof(value().c_str()), {}, value(), 0, 0, {}, {}, false, home, !home});
         } else if (args[i] == "--camera") {
             Order order{std::atof(value().c_str()), {}, {}, 0, 0};
             game::View view;
@@ -500,12 +519,7 @@ int run_scenario(const std::vector<std::string_view>& args, const Choice& choice
             orders.push_back(order);
         } else if (args[i] == "--select") {
             Order order{std::atof(value().c_str()), {}, {}, 0, 0, {}, {}, true};
-            const std::string names = value();
-            for (std::size_t start = 0; names != "none" && start <= names.size();) {
-                const std::size_t comma = std::min(names.find(',', start), names.size());
-                order.chosen.push_back(names.substr(start, comma - start));
-                start = comma + 1;
-            }
+            order.chosen = listed(value());
             orders.push_back(order);
         } else if (args[i] == "--for") {
             duration = std::atof(value().c_str());
@@ -578,7 +592,7 @@ int run_scenario(const std::vector<std::string_view>& args, const Choice& choice
         else if (order.cancels && call_number) session.cancel_call(static_cast<std::uint32_t>(std::atol(order.object.c_str())), ms(order.at));
         else if (order.cancels) session.cancel(order.object, ms(order.at));
         else if (order.homes) session.send_home(order.object, ms(order.at));
-        else if (order.calls) session.call(order.object, order.x, order.y, ms(order.at));
+        else if (order.calling) session.call(*order.calling, ms(order.at));
         else if (order.selects) session.select(order.chosen, ms(order.at));
         else if (order.command.empty()) session.move(order.object, order.x, order.y, ms(order.at));
         else if (!order.target.empty()) session.issue(order.command, order.object, order.target, ms(order.at));

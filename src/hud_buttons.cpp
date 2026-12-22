@@ -52,6 +52,21 @@ std::vector<HudButton> browser_buttons(std::span<const content::UiPlaced> browse
     return out;
 }
 
+std::vector<HudButton> crew_buttons(std::span<const content::UiPlaced> screen, std::span<const std::string> persons, std::size_t crew) {
+    std::vector<HudButton> out;
+    const auto add = [&](const std::string& id, std::string key) {
+        if (const content::UiPlaced* button = content::find(screen, id)) out.push_back({std::move(key), *button});
+    };
+    for (std::size_t i = 0; i < persons.size(); ++i) add("bntPotCrewp" + std::to_string(i), "add " + persons[i]);
+    for (std::size_t i = 0; i < crew; ++i) add("bntActCrewp" + std::to_string(i), "remove " + std::to_string(i + 1));
+    add("btnCountUp", "more");
+    add("btnCountDown", "fewer");
+    add("btnOk", "send");
+    add("btnTargetOk", "send to");
+    add("btnCancel", "crew close");
+    return out;
+}
+
 float objectives_top(const content::UiElement& window, bool open) {
     if (open) return 0;
     const std::vector<content::UiPlaced> placed = content::place(window, 0, 0);

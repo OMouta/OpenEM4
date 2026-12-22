@@ -4367,6 +4367,62 @@ TEST_CASE("A called unit is charged with its crew, comes in at its entry point a
     REQUIRE_FALSE(session.failed());
 }
 
+TEST_CASE("A unit is called with the crew chosen, and one sent nowhere stops where its way in ends") {
+    const Root root("openem4-game-crew");
+    prepare_dispatch(root);
+    game::Session session({root.path}, depot(), "mod:Maps/depot.e4m");
+    const game::World& world = session.world();
+    REQUIRE(session.offer("pumper", true)->space == 3);
+    REQUIRE(session.offer("HOSEMAN", false)->price == 40);
+    REQUIRE(session.offer("HOSEMAN", true) == nullptr);
+    session.call({.unit = "PUMPER", .to = {}, .crew = {{"HOSEMAN", "hoseman", "HOSEMAN", "HOSEMAN"}}}, 1000);
+    session.call({.unit = "PUMPER", .to = {}, .crew = {{"CLERK"}}}, 1000);
+    session.call({.unit = "PUMPER", .to = {}, .crew = {{"HOSEMAN", "hoseman", "HOSEMAN"}}}, 1000);
+    session.call({.unit = "PUMPER", .to = {{500, 0}}, .crew = {{}}}, 1000);
+    session.run_until(1000);
+    CHECK(std::ranges::contains(world.trace, std::string("1.000 call 1 'PUMPER' refused: its crew of 4 exceeds its 3 seats")));
+    CHECK(std::ranges::contains(world.trace, std::string("1.000 call 2 'PUMPER' refused: it takes no 'CLERK'")));
+    CHECK(std::ranges::contains(world.trace, std::string("1.000 call 3 'PUMPER' to the meeting point")));
+    CHECK(with_word(world.trace, "1.000 money ") == std::vector<std::string>{
+                "1.000 money 2000 -> 980: call 3 'PUMPER', vehicle 900, crew 120",
+                "1.000 money 980 -> 80: call 4 'PUMPER', vehicle 900, crew 0",
+            });
+    CHECK(session.deployed("PUMPER") == 2);
+    CHECK_FALSE(session.based("PUMPER"));
+
+    // A save holds a crew and place chosen for a call that is not made yet.
+    session.call({.unit = "PUMPER", .to = {}, .crew = {{"CLERK"}}}, 2000);
+    const std::unique_ptr<game::Session> resumed = game::Session::resume({root.path}, depot(), "mod:Maps/depot.e4m", session.save(), "crew");
+    resumed->run_until(2000);
+    CHECK(std::ranges::contains(resumed->world().trace, std::string("2.000 call 5 'PUMPER' to the meeting point")));
+    CHECK(std::ranges::contains(resumed->world().trace, std::string("2.000 call 5 'PUMPER' refused: it takes no 'CLERK'")));
+
+    // The first, its three hosemen aboard, drives the entry's 300 units and stays there; the second,
+    // with nobody aboard, drives on to its target.
+    session.run_until(30000);
+    CHECK(session.capture().find("  occupants passengers 3 4 5 transports\n") != std::string::npos);
+    CHECK(position(session, "#802") == game::Vec3{0, -1700, -782});
+    CHECK(position(session, "#806") == game::Vec3{500, 0, -782});
+}
+
+TEST_CASE("Units sent to the meeting point stop behind each other, and one that has left makes room") {
+    const Root root("openem4-game-meeting");
+    prepare_dispatch(root);
+    content::E4mMap map = depot();
+    map.entries_and_exits[0].length = 1500;
+    game::Session session({root.path}, map, "mod:Maps/depot.e4m");
+    for (const std::int64_t at : {1000, 1000, 20000}) session.call({.unit = "CAB", .to = {}, .crew = {}}, at);
+    session.run_until(40000);
+    CHECK(position(session, "#802") == game::Vec3{-500, 0, -782});
+    CHECK(position(session, "#803") == game::Vec3{-1100, 0, -782});
+    CHECK(position(session, "#804") == game::Vec3{-1700, 0, -782});
+    session.move("#803", 0, 1000);
+    session.run_until(60000);
+    session.call({.unit = "CAB", .to = {}, .crew = {}});
+    session.run_until(80000);
+    CHECK(position(session, "#805") == game::Vec3{-1100, 0, -782});
+}
+
 TEST_CASE("In freeplay a called unit comes at once, and the base holds only so many of a vehicle") {
     const Root root("openem4-game-dispatch-freeplay");
     prepare_dispatch(root);

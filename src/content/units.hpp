@@ -25,11 +25,14 @@ struct UnitOffer {
     std::int32_t speed = 0;  // In km/h, 0 where none is given.
     // The personnel units a vehicle carries, by ID, each with its defaultcount, 0 where none is given.
     std::vector<std::pair<std::string, std::int32_t>> crew;
+    std::vector<std::string> equipment;  // The equipment units it carries, by ID.
+    // Its sendmode is 2, which the LF, a plane, alone has: read as sent to a target only, not to
+    // the meeting point.
+    bool to_target_only = false;
     bool hidden = false;  // Left out of the vehicle browser: the FMB and RL, which other vehicles bring.
 };
 
-// A unit: its ID, and the blocks of its campaign and freeplay sections. Not read: count, equipment
-// and sendmode.
+// A unit: its ID, and the blocks of its campaign and freeplay sections. Not read: count.
 struct Unit {
     std::string id;
     std::vector<UnitOffer> campaign, freeplay;

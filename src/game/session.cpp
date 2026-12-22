@@ -685,6 +685,8 @@ struct Session::State {
         enum class Stage : std::uint8_t { ordered, refused, travelling, arrived, cancelled };
         std::uint32_t number = 0;  // From 1, in the order called.
         std::string unit;  // As called.
+        bool meets = false;  // It stops at the meeting point, which is its target once made.
+        std::optional<std::vector<std::string>> chosen;  // The crew's unit IDs, if not the default.
         std::string id;    // As its unit file names it, which names the vehicle.
         Vec3 target{};
         Stage stage = Stage::ordered;
@@ -2593,12 +2595,20 @@ struct Session::State {
     }
     std::string here() const { return freeplay ? "in freeplay" : "in campaign mission " + std::to_string(mission_index); }
 
+    // The vehicles of a prototype called that are on their way or on the map.
+    std::int32_t deployed(const std::string& prototype) const {
+        return static_cast<std::int32_t>(std::ranges::count_if(calls, [&](const Call& call) {
+            const bool counts = call.stage == Call::Stage::travelling || (call.stage == Call::Stage::arrived && alive(world, call.vehicle));
+            return counts && lower(call.prototype) == lower(prototype);
+        }));
+    }
+
     // Makes a call at its tick boundary. The manual charges each vehicle sent and each squad
     // member it carries when it is sent, and does not let the budget go below 0. Refused, it
     // charges nothing.
     void make_call(Call& call) {
         const std::string name = "call " + std::to_string(call.number) + " '" + call.unit + "'";
-        note(world, name + " to " + text(call.target));
+        note(world, name + " to " + (call.meets ? "the meeting point" : text(call.target)));
         const auto refuse = [&](const std::string& why) {
             call.stage = Call::Stage::refused;
             note(world, name + " refused: " + why);
@@ -2607,16 +2617,23 @@ struct Session::State {
         if (!file) return refuse("no vehicle unit is named '" + call.unit + "'");
         if (!offer) return refuse("it is not offered " + here());
         if (offer->hidden) return refuse("the vehicle browser does not show it");
+        if (call.meets && offer->to_target_only) return refuse("it is sent to a target only");
+        std::vector<std::string> members;
+        if (call.chosen) {
+            for (const std::string& id : *call.chosen) {
+                if (!std::ranges::contains(offer->crew, lower(id), [](const auto& member) { return lower(member.first); })) return refuse("it takes no '" + id + "'");
+            }
+            members = *call.chosen;
+        } else {
+            for (const auto& [id, count] : offer->crew) members.insert(members.end(), static_cast<std::size_t>(std::max(count, 0)), id);
+        }
         std::int64_t crew_price = 0;
         std::vector<std::pair<std::string, std::string>> crew;
-        for (const auto& [id, count] : offer->crew) {
-            if (count <= 0) continue;
+        for (const std::string& id : members) {
             const auto [person, person_offer] = unit_named(id, false);
             if (!person_offer) return refuse("its crew '" + id + "' is not offered " + here());
-            for (std::int32_t i = 0; i < count; ++i) {
-                crew.emplace_back(person_offer->prototype, person->unit.id);
-                crew_price += person_offer->price;
-            }
+            crew.emplace_back(person_offer->prototype, person->unit.id);
+            crew_price += person_offer->price;
         }
         if (static_cast<std::int64_t>(crew.size()) > offer->space) return refuse("its crew of " + std::to_string(crew.size()) + " exceeds its " + std::to_string(offer->space) + " seats");
         const Prototype& read = prototype_of(offer->prototype);
@@ -2626,11 +2643,7 @@ struct Session::State {
         const content::E4mEntryExit* entry = gate(world, false, kind, type);
         if (!entry) return refuse("the map has no entry point for " + std::string(kinds[static_cast<int>(kind)]) + " vehicles of type " + std::to_string(type));
         if (const auto held = base.find(lower(offer->prototype)); freeplay && held != base.end()) {
-            std::int64_t out = 0;
-            for (const Call& other : calls) {
-                const bool counts = other.stage == Call::Stage::travelling || (other.stage == Call::Stage::arrived && alive(world, other.vehicle));
-                out += counts && lower(other.prototype) == held->first;
-            }
+            const std::int32_t out = deployed(offer->prototype);
             if (out >= held->second) return refuse("the base holds " + std::to_string(held->second) + " and " + std::to_string(out) + " are out");
         }
         const std::int64_t cost = offer->price + crew_price;
@@ -2641,6 +2654,7 @@ struct Session::State {
         call.id = file->unit.id;
         call.prototype = offer->prototype;
         call.entry = *entry;
+        if (call.meets) call.target = meeting_place(*entry);
         call.space = offer->space;
         call.loadspace = offer->loadspace;
         call.speed = offer->speed;
@@ -2652,6 +2666,29 @@ struct Session::State {
         acknowledge(freeplay && base.contains(lower(offer->prototype)) ? "SpawnBase" : "Spawn", call.crew.empty() ? offer->prototype : call.crew.front().first, {});
         queue({.due_ms = call.arrives_ms, .number = 0, .command = {}, .caller = floor, .caller_label = "floor", .target = floor, .target_label = "floor", .point = {},
                .child = 0, .scripted = false, .selects = false, .to_selection = false, .names = {}, .call = call.number, .arrives = true});
+    }
+
+    // Where the next vehicle sent to the meeting point stops: at the end of its way in, or behind
+    // those sent there before that stand there or are on their way, 600 units apart, as nothing else
+    // keeps vehicles from standing in each other. With the way in full, at its end (chosen without
+    // evidence).
+    Vec3 meeting_place(const content::E4mEntryExit& entry) {
+        const auto along = [&](float length) {
+            Vec3 point = entry.position;
+            for (std::size_t i = 0; i < 3; ++i) point[i] += entry.direction[i] * length;
+            return point;
+        };
+        const auto near = [](const Vec3& a, const Vec3& b) { return std::hypot(a[0] - b[0], a[1] - b[1]) < 300; };
+        const auto taken = [&](const Vec3& place) {
+            return std::ranges::any_of(calls, [&](const Call& other) {
+                if (!other.meets || other.stage != Call::Stage::arrived || !near(other.target, place) || !alive(world, other.vehicle)) return false;
+                return world.registry.all_of<Actions>(other.vehicle) || near(world.registry.get<Position>(other.vehicle).value, place);
+            });
+        };
+        for (float length = entry.length; length > 0; length -= 600) {
+            if (const Vec3 place = along(length); !taken(place)) return place;
+        }
+        return along(entry.length);
     }
 
     // A called unit comes onto the map: its vehicle at the entry point facing the entry's way,
@@ -2681,6 +2718,7 @@ struct Session::State {
         }
         call.vehicle = vehicle;
         acknowledge("VehicleArrived", vehicle);
+        if (call.meets) call.target = meeting_place(call.entry);
         call.stage = Call::Stage::arrived;
         if (call.entry.length > 0) {
             Vec3 end = at;
@@ -2688,9 +2726,10 @@ struct Session::State {
                 const float along = way[i] * call.entry.length;
                 end[i] += along;
             }
+            if (call.meets) end = call.target;
             push(world, vehicle, Insert::append, Action{.type = Action::Type::move, .target = end, .straight = true});
         }
-        push(world, vehicle, Insert::append, Action{.type = Action::Type::move, .target = call.target});
+        if (!call.meets) push(world, vehicle, Insert::append, Action{.type = Action::Type::move, .target = call.target});
         tell("OnSquadVehicleArrived", vehicle);
         for (const Entity person : crew) tell("OnSquadArrived", person);
     }
@@ -2789,8 +2828,8 @@ struct Session::State {
                burns, cancels, toggles_lights, caller_name, target_name, view, enters);
     }
     friend void io(Archive& a, Call& call) {
-        auto& [number, unit, id, target, stage, arrives_ms, charged, prototype, entry, space, loadspace, speed, crew, vehicle] = call;
-        fields(a, number, unit, id, target);
+        auto& [number, unit, meets, chosen, id, target, stage, arrives_ms, charged, prototype, entry, space, loadspace, speed, crew, vehicle] = call;
+        fields(a, number, unit, meets, chosen, id, target);
         auto raw = static_cast<std::uint8_t>(stage);
         io(a, raw);
         if (raw > static_cast<std::uint8_t>(Call::Stage::cancelled)) a.fail("a call's stage of " + std::to_string(raw));
@@ -6848,11 +6887,13 @@ void Session::move(std::string_view object, float x, float y, std::optional<std:
     state.queue(std::move(order));
 }
 
-std::uint32_t Session::call(std::string_view unit, float x, float y, std::optional<std::int64_t> at_ms) {
+std::uint32_t Session::call(const Calling& calling, std::optional<std::int64_t> at_ms) {
     State& state = *state_;
     const std::int64_t due = boundary(state.world, at_ms);
     const auto number = static_cast<std::uint32_t>(state.calls.size() + 1);
-    state.calls.push_back({.number = number, .unit = std::string(unit), .target = Vec3{x, y, state.ground(x, y)}});
+    State::Call call{.number = number, .unit = calling.unit, .meets = !calling.to, .chosen = calling.crew, .id = {}};
+    if (calling.to) call.target = {(*calling.to)[0], (*calling.to)[1], state.ground((*calling.to)[0], (*calling.to)[1])};
+    state.calls.push_back(std::move(call));
     state.queue({.due_ms = due, .number = 0, .command = {}, .caller = state.floor, .caller_label = "floor", .target = state.floor, .target_label = "floor", .point = {},
                  .child = 0, .scripted = false, .selects = false, .to_selection = false, .names = {}, .call = number, .arrives = false});
     return number;
@@ -6985,6 +7026,16 @@ std::vector<std::pair<std::string, std::int32_t>> Session::offers() const {
         if (offer && !offer->hidden) offered.emplace_back(file.unit.id, offer->price);
     }
     return offered;
+}
+const content::UnitOffer* Session::offer(std::string_view unit, bool vehicle) const { return state_->unit_named(unit, vehicle).second; }
+std::int32_t Session::deployed(std::string_view unit) const {
+    const content::UnitOffer* found = offer(unit, true);
+    return found ? state_->deployed(found->prototype) : 0;
+}
+std::optional<std::int32_t> Session::based(std::string_view unit) const {
+    const content::UnitOffer* found = state_->freeplay ? offer(unit, true) : nullptr;
+    const auto held = found ? state_->base.find(lower(found->prototype)) : state_->base.end();
+    return held == state_->base.end() ? std::nullopt : std::optional(held->second);
 }
 const content::GameStrings& Session::strings() const { return state_->strings; }
 const std::map<std::string, std::size_t>& Session::executed() const { return state_->executed; }
