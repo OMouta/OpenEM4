@@ -2343,6 +2343,7 @@ void start_action(World& world, Entity entity) {
             if (!cabin) failure = "it is not a vehicle";
             else if (!exit) failure = "the map has no exit for " + std::string(kinds[static_cast<int>(cabin->gate)]) + " vehicles of type " + std::to_string(cabin->type);
             else action.target = exit->position;
+            if (failure.empty()) switch_lights(world, entity, true, false, "its return to base");
         }
         if (!failure.empty()) {
             note(world, "fail " + who + " move: " + failure);

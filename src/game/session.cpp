@@ -579,6 +579,7 @@ struct Session::State {
         std::int32_t squad_type = 0;  // A person's department: 1 fire, 2 police, 3 ambulance, 4 TEC.
         std::int32_t passengers = 0, transports = 0;
         std::int32_t gender = 0, voice = 0;  // A person's Gender and Voice: the voice it answers and screams in.
+        bool blue_lights = false;  // Whether a light of it is a blue one. Data's helicopters and two of its boats have none.
         std::uint32_t flags = 0;  // Its Flags, which an object made from it starts with.
         std::shared_ptr<const std::vector<Door>> doors, connectors;
         std::optional<content::MoverClass> mover;
@@ -1120,7 +1121,8 @@ struct Session::State {
         const Prototype& read = prototype_of(prototype);
         presented.push_back(Presented{.ms = world.now_ms, .call = "acknowledge", .arguments = {std::string(command), read.gender, read.voice}, .object = unit});
     }
-    // A vehicle sounds its siren while its blue lights are on: the executable holds
+    // A vehicle sounds its siren while it drives with its blue lights on, and stands with the lights
+    // alone (chosen without evidence, probe 51). The executable holds
     // "mod:Audio/FX/sirens/Emsiren01.wav" to 05 among its vehicle code beside EnableBlueLights,
     // and LA Mod, which plays its own sirens, replaces 01 to 04 with silent files. Which of the
     // five a vehicle sounds no file says; every vehicle sounds the first (chosen without evidence,
@@ -1138,7 +1140,11 @@ struct Session::State {
             if (alive(world, entity) && kind(entity) == Kind::vehicle) {
                 const std::uint64_t spawn = world.registry.get<Identity>(entity).spawn;
                 if (spawn >= sirens.size()) sirens.resize(spawn + 1);
-                const bool on = lights_on(world, entity, true);
+                // Between two moves the next one is first in the queue and has not started yet. A
+                // return to base puts the lights out as it starts.
+                const auto* actions = world.registry.try_get<Actions>(entity);
+                const bool drives = moving(world, entity) || (actions && actions->queue.front().type == Action::Type::move && !actions->queue.front().home);
+                const bool on = drives && lights_on(world, entity, true);
                 if (on == static_cast<bool>(sirens[spawn])) continue;
                 sirens[spawn] = on;
                 if (loud) {
@@ -1568,6 +1574,11 @@ struct Session::State {
                 if (const content::E4pValue* model = file.root.attribute("ModelName"); model && std::holds_alternative<std::string>(*model)) read.model = std::get<std::string>(*model);
                 read.particle = integer_attribute(file.root, "isparticle").value_or(0) == 1;
                 for (const content::E4pElement& group : file.root.children) {
+                    if (group.name == "lights") {
+                        read.blue_lights = std::ranges::any_of(group.children, [](const content::E4pElement& light) {
+                            return light.name == "light" && integer_attribute(light, "lighttype") == static_cast<std::int32_t>(content::LightType::blue);
+                        });
+                    }
                     if (group.name != "Doors") continue;
                     for (const content::E4pElement& child : group.children) {
                         if (child.name != "Child") continue;
@@ -2717,6 +2728,10 @@ struct Session::State {
             crew.push_back(person);
         }
         call.vehicle = vehicle;
+        // It responds with its blue lights on, and so with its siren (listen). No script of Data
+        // switches them, so the engine must; until when is chosen without evidence (probe 51): they
+        // stay on at the scene and go off when it returns to base.
+        if (prototype_of(call.prototype).blue_lights) switch_lights(world, vehicle, true, true, name);
         acknowledge("VehicleArrived", vehicle);
         if (call.meets) call.target = meeting_place(call.entry);
         call.stage = Call::Stage::arrived;

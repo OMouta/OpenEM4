@@ -3803,9 +3803,10 @@ TEST_CASE("Routes, detours, gates and paths give the same trace and captures ser
 
 namespace {
 // A prototype file of a person or vehicle: integer attributes on its root, and for a vehicle its
-// doors, each an ActionType and a position in the model, as the installed prototypes hold them.
+// doors, each an ActionType and a position in the model, as the installed prototypes hold them, and
+// a light of each given lighttype.
 std::string unit_file(std::string_view logical, const std::vector<std::pair<std::string, std::int32_t>>& attributes,
-                      const std::vector<std::pair<std::int32_t, std::array<float, 3>>>& doors = {}) {
+                      const std::vector<std::pair<std::int32_t, std::array<float, 3>>>& doors = {}, const std::vector<std::int32_t>& lights = {}) {
     std::string out;
     const auto u32 = [&](std::uint32_t value) {
         for (int i = 0; i < 4; ++i) out.push_back(static_cast<char>(value >> (8 * i)));
@@ -3831,7 +3832,16 @@ std::string unit_file(std::string_view logical, const std::vector<std::pair<std:
     };
     text(logical);
     u32(1);
-    open("Prototype", doors.empty() ? 0 : 1);
+    open("Prototype", !doors.empty() + !lights.empty());
+    if (!lights.empty()) {
+        open("lights", static_cast<std::uint32_t>(lights.size()));
+        for (const std::int32_t type : lights) {
+            open("light", 0);
+            u32(1);
+            integer("lighttype", type);
+        }
+        u32(0);
+    }
     if (!doors.empty()) {
         open("Doors", static_cast<std::uint32_t>(doors.size()));
         for (const auto& [action, at] : doors) {
@@ -4421,6 +4431,31 @@ TEST_CASE("Units sent to the meeting point stop behind each other, and one that 
     session.call({.unit = "CAB", .to = {}, .crew = {}});
     session.run_until(80000);
     CHECK(position(session, "#805") == game::Vec3{-1100, 0, -782});
+}
+
+TEST_CASE("A called vehicle with blue lights drives in with them on and its siren sounding, stands with the lights alone, and returns with neither") {
+    const Root root("openem4-game-respond");
+    prepare_dispatch(root);
+    put(root, "Prototypes/pumper.e4p", unit_file("mod:Prototypes/pumper.e4p", {{"TaskType", 8}}, {}, {3, 2}));
+    put(root, "Prototypes/cab.e4p", unit_file("mod:Prototypes/cab.e4p", {{"TaskType", 7}}, {}, {3}));
+    game::Session session({root.path}, depot(), "mod:Maps/yard.e4m");
+    session.call("PUMPER", 500, 0, 1000);
+    session.call("CAB", 0, 300, 1000);
+    session.send_home("PUMPER", 30000);
+    session.run_until(40000);
+    const game::World& world = session.world();
+    CHECK(with_word(world.trace, " lights of ") ==
+          std::vector<std::string>{"1.000 blue lights of #802 'PUMPER' switched on by call 1 'PUMPER'", "30.050 blue lights of #802 'PUMPER' switched off by its return to base"});
+    std::vector<std::pair<std::int64_t, bool>> sirens;
+    for (const game::Presented& call : session.presented()) {
+        if (call.call == "siren") sirens.emplace_back(call.ms, std::get<bool>(call.arguments.at(1)));
+    }
+    // One sound from its arrival to its last stop, though it drives there in two moves.
+    REQUIRE(sirens.size() == 2);
+    CHECK(sirens[0] == std::pair<std::int64_t, bool>(1000, true));
+    CHECK(!sirens[1].second);
+    const std::string stopped = std::to_string(sirens[1].first / 1000) + "." + std::to_string(1000 + sirens[1].first % 1000).substr(1);
+    CHECK(with_word(world.trace, stopped + " finish #802 'PUMPER' action 2 move").size() == 1);
 }
 
 TEST_CASE("In freeplay a called unit comes at once, and the base holds only so many of a vehicle") {
