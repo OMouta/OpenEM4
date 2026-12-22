@@ -56,8 +56,8 @@ public:
               const std::string* text = nullptr);
     // Text in a rectangle, laid out as the element's attributes say: font, charspaceh in tenths
     // of a unit (chosen, probe 52), charspacev in tenths added to the line height, color or textcolor, texthalign,
-    // textvalign and singleline.
-    void draw_text_in(ImDrawList& list, const content::UiElement& style, const content::UiPlaced& rect, std::string_view text);
+    // textvalign, singleline and textmarginleft, top, right and bottom.
+    void draw_text_in(ImDrawList& list, const content::UiElement& style, const content::UiPlaced& placed, std::string_view text);
 
     // Draws an image's texels from the top left, one texel a unit, across a rectangle; past the
     // image's edge the edge texels repeat, as a 4-by-4 white image fills a bar. With a size, the

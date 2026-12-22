@@ -293,6 +293,10 @@ void UiPainter::draw(ImDrawList& list, const content::UiPlaced& placed, const co
         look = element.child(state);
         if (!look) look = element.child("normal");
         if (!look) return;
+        // Some buttons of the main menu hold a state's image and text as elements of their own.
+        for (const content::UiPlaced& part : content::place(*look, placed.x, placed.y)) {
+            if (part.element != look) draw(list, part, strings);
+        }
     }
     if (const std::string* name = look->attribute("image")) {
         if (const Image* shown = image(*name)) {
@@ -303,12 +307,17 @@ void UiPainter::draw(ImDrawList& list, const content::UiPlaced& placed, const co
         }
     }
     const std::string* own = text ? text : look->attribute("text");
+    // The results' buttons give their text in the normal state alone.
+    if (const content::UiElement* normal = look != &element && !own ? element.child("normal") : nullptr) own = normal->attribute("text");
     if (!own || own->empty()) return;
     const std::string* found = strings.find(*own);
     draw_text_in(list, *look, placed, found ? *found : *own);
 }
 
-void UiPainter::draw_text_in(ImDrawList& list, const content::UiElement& style, const content::UiPlaced& rect, std::string_view text) {
+void UiPainter::draw_text_in(ImDrawList& list, const content::UiElement& style, const content::UiPlaced& placed, std::string_view text) {
+    const float left = style.number("textmarginleft"), top = style.number("textmargintop");
+    const content::UiPlaced rect{.element = placed.element, .x = placed.x + left, .y = placed.y + top,
+                                 .width = placed.width - left - style.number("textmarginright"), .height = placed.height - top - style.number("textmarginbottom")};
     const std::string* name = style.attribute("font");
     const Font* shown = name ? font(*name) : nullptr;
     if (!shown) return;
