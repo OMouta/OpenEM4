@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -64,6 +65,14 @@ public:
     // order the scene batched them in where they were placed, which decides only which of two
     // surfaces meeting at one depth shows.
     void pose(std::size_t instance, const scene::Mat4& world_from_model, bool shown);
+    // Turns a part of an instance in its own space and shows or hides it, whatever pose does to the
+    // whole: a cannon that aims, or a flame that is out.
+    void pose_part(std::size_t instance, std::size_t part, const scene::Mat4& turn, bool shown);
+    // The model that draws an instance.
+    const load::Model& model(std::size_t instance) const { return models_.at(instances_.at(instance).model); }
+    // Where a bone of an instance placed alone stood in its model's space when it was last drawn, or
+    // nothing if it has no such bone or was not in view yet.
+    std::optional<scene::Mat4> bone(std::size_t instance, std::string_view name) const;
     // Has an instance placed alone play the first of the names its skeletal parts have an animation
     // for, from the next draw on, or their prototype's own if they have none of them. Playing it
     // already, it goes on, unless the animation plays once and take has changed since. The first
@@ -215,6 +224,7 @@ private:
         std::shared_ptr<const load::Rig> rig;
         SDL_GPUBuffer* buffer = nullptr;
         std::vector<scene::Vertex> vertices;
+        std::vector<scene::Mat4> bones;  // As last posed, in the part's space.
         scene::ClipPlayer player;
         std::vector<std::string> asked;  // The names it was last given to play, and the one it plays.
         const content::VmoAnimation* playing = nullptr;
@@ -236,6 +246,8 @@ private:
         std::size_t vertices;  // The number of the buffer it draws from.
         scene::Mat4 world_from_part;
         scene::Box bounds;
+        scene::Mat4 turn;  // As pose_part left it.
+        bool hidden = false;
     };
     struct PlacedLayer {
         std::size_t placed_part, layer;
@@ -247,6 +259,7 @@ private:
         scene::Box bounds;
     };
     std::vector<PlacedPart> placed_parts_;
+    bool hidden(const PlacedPart& part) const { return part.hidden || instances_[part.instance].hidden; }
     scene::Box shape(const PlacedPart& part) const;  // Its part's shape, in the world.
     scene::Box reach(const PlacedPart& part) const;  // What its part can fill at any time, in the world.
     std::vector<PlacedLayer> placed_layers_;  // Only layers with a texture.

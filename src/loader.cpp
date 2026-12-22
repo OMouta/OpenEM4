@@ -436,7 +436,9 @@ Decoded decode_model(Load& load, std::size_t piece) {
         ModelDecoder decoder{.load = load, .decoded = decoded, .model = {}, .indices = {}};
         decoder.add(tree.root, animation.empty() ? std::string_view(tree.root->default_animation) : animation, scene::Mat4{});
         for (const Child& child : tree.children) {
+            const std::size_t parts = decoder.model.parts.size();
             decoder.add(child.assets, child.assets->default_animation, scene::placement(child.placement.position, child.placement.rotation));
+            if (decoder.model.parts.size() > parts) decoder.model.parts.back().child = child.placement;
         }
         decoded.model = std::move(decoder.model);
     } catch (const content::Error& error) {

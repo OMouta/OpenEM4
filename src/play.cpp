@@ -2,6 +2,7 @@
 #include "audio/player.hpp"
 #include "content/e4m.hpp"
 #include "content/files.hpp"
+#include "content/fire.hpp"
 #include "content/keys.hpp"
 #include "content/map.hpp"
 #include "game/collision.hpp"
@@ -40,6 +41,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <variant>
@@ -114,6 +116,29 @@ struct Drawn {
 
 constexpr std::uint32_t person_type = 16;  // Of a map's object that is a person.
 
+// A model drawn beside the one that draws an entity, as a flame on it or what sprays from its hand.
+struct Extra {
+    std::size_t instance = load::none;
+    std::uint64_t seen = 0;  // The last frame that showed it, 0 once it is hidden.
+};
+constexpr std::size_t spray_slot = 0, first_flame_slot = 1;
+
+// What the fire objects of a prototype show while they burn, by their index in game::Fire.
+struct Flames {
+    struct Point {
+        scene::Vec3 at{};  // In the model's space.
+        std::vector<content::FireEffect> effects;
+        bool grows = false;  // It has effects of both sizes.
+        bool own = false;    // The model draws this fire's flame itself.
+    };
+    std::vector<Point> points;
+    // The flames that are children of the prototype, by their parts of the model, with the fire
+    // objects each belongs to: mission 01's barrel has one.
+    std::vector<std::pair<std::size_t, std::vector<std::size_t>>> children;
+};
+
+std::string particles_prototype(const std::string& effect) { return "mod:Prototypes/Objects/Particles/" + effect + ".e4p"; }
+
 // The prototype of a stretcher team with a patient on its stretcher: Data and the mods give it the
 // team's name with "injured" after it. No unit or map uses one.
 std::string laden_twin(const std::string& prototype) { return prototype.substr(0, prototype.rfind('.')) + "injured.e4p"; }
@@ -124,6 +149,23 @@ scene::Mat4 turned(float radians) {
     turn.at(1, 0) = std::sin(radians);
     turn.at(0, 1) = -turn.at(1, 0);
     return turn;
+}
+
+scene::Mat4 moved(scene::Vec3 by) {
+    scene::Mat4 move;
+    for (int axis = 0; axis < 3; ++axis) move.at(axis, 3) = by[axis];
+    return move;
+}
+
+// At a point, with its x axis toward another.
+scene::Mat4 pointed(scene::Vec3 from, scene::Vec3 to) {
+    const float x = to[0] - from[0], y = to[1] - from[1], z = to[2] - from[2];
+    const float flat = std::hypot(x, y), length = std::max(std::hypot(flat, z), 1e-3f);
+    scene::Mat4 pitch;
+    pitch.at(0, 0) = pitch.at(2, 2) = flat / length;
+    pitch.at(2, 0) = z / length;
+    pitch.at(0, 2) = -pitch.at(2, 0);
+    return moved(from) * turned(std::atan2(y, x)) * pitch;
 }
 
 float heading_of(game::Facing facing) { return std::atan2(facing[1], facing[0]); }
@@ -221,6 +263,9 @@ struct Play {
     std::vector<std::uint64_t> bound_spawns;  // Of entities with an instance.
     std::vector<std::optional<Pose>> before, after;
     std::uint64_t frame_number = 0;
+    // By the entity's spawn number, the slot of it the model fills, and its prototype.
+    std::map<std::tuple<std::uint64_t, std::size_t, std::string>, Extra> extras;
+    std::map<std::string, Flames> flames;  // By prototype.
 
     // The view and input, in window units.
     scene::OrbitCamera camera;
@@ -488,6 +533,134 @@ struct Play {
         owner[instance] = spawn;
     }
 
+    // Shows a prototype for this frame in a slot of an entity, once its model has loaded.
+    void show(std::uint64_t spawn, std::size_t slot, const std::string& prototype, const scene::Mat4& placed) {
+        Extra& extra = extras[{spawn, slot, prototype}];
+        if (extra.instance == load::none) {
+            const std::string key = game::lower(prototype) + '|';
+            const auto model = models.find(key);
+            if (model == models.end()) {
+                if (asked.insert(key).second) wanted.push_back(prototype);
+                return;
+            }
+            extra.instance = view.apply(load::Place{.model = model->second, .world_from_model = {}, .ground = false, .object = load::none, .alone = false});
+            if (extra.instance == load::none) return;
+        }
+        extra.seen = frame_number;
+        view.pose(extra.instance, placed, true);
+    }
+
+    // What draws an entity this frame, or null if nothing does.
+    const Drawn* shown_as(Entity entity) {
+        const std::uint64_t spawn = world().registry.get<game::Identity>(entity).spawn;
+        const Drawn* entry = spawn < drawn.size() ? &drawn[spawn] : nullptr;
+        return entry && entry->seen == frame_number && entry->instance != load::none && entry->shown ? entry : nullptr;
+    }
+
+    const Flames& flames_of(const std::string& prototype, const load::Model& model) {
+        const auto [found, added] = flames.try_emplace(prototype);
+        Flames& read = found->second;
+        if (!added) return read;
+        try {
+            const content::E4pFile file = content::read_logical(options.roots, prototype, [](std::vector<std::byte> bytes) { return content::read_e4p(bytes); });
+            const std::vector<content::FireChild> fires = content::fire_children(file);
+            std::vector<std::vector<content::FireEffect>> effects = content::fire_effects(file);
+            for (std::size_t i = 0; i < fires.size(); ++i) {
+                const auto large = std::ranges::count_if(effects[i], &content::FireEffect::large);
+                const bool grows = large > 0 && large < std::ssize(effects[i]);
+                read.points.push_back({.at = fires[i].position, .effects = std::move(effects[i]), .grows = grows});
+            }
+        } catch (const content::Error&) {
+            return read;  // The session has traced that the prototype's fires cannot be read.
+        }
+        for (std::size_t part = 0; part < model.parts.size(); ++part) {
+            if (!model.parts[part].effect || !model.parts[part].child) continue;
+            const std::string reference = game::lower(model.parts[part].child->reference);
+            std::vector<std::size_t> belongs;
+            for (std::size_t i = 0; i < read.points.size(); ++i) {
+                if (!std::ranges::any_of(read.points[i].effects, [&](const content::FireEffect& effect) { return game::lower(particles_prototype(effect.effect)) == reference; })) continue;
+                read.points[i].own = true;
+                belongs.push_back(i);
+            }
+            if (!belongs.empty()) read.children.emplace_back(part, std::move(belongs));
+        }
+        return read;
+    }
+
+    // Draws the flames of what burns: a fire object's small effects until it is half as hot as it
+    // gets, then its large ones. The editor's manual gives the small ones to a fire's beginning and
+    // the large ones to its height; where one takes over is chosen without evidence.
+    void draw_flames() {
+        const game::World& state = world();
+        for (const auto [entity, fire] : state.registry.view<game::Fire>().each()) {
+            const Drawn* entry = shown_as(entity);
+            if (!entry) continue;
+            const game::Identity& identity = state.registry.get<game::Identity>(entity);
+            const Flames& known = flames_of(identity.prototype, view.model(entry->instance));
+            if (known.points.size() != fire.objects.size()) continue;
+            for (const auto& [part, belongs] : known.children) {
+                view.pose_part(entry->instance, part, {}, std::ranges::any_of(belongs, [&](std::size_t i) { return fire.objects[i].burning; }));
+            }
+            std::size_t slot = first_flame_slot;
+            for (std::size_t i = 0; i < fire.objects.size(); ++i) {
+                const Flames::Point& point = known.points[i];
+                const game::FireObject& object = fire.objects[i];
+                const std::size_t first = slot;
+                slot += point.effects.size();
+                if (!object.burning || object.material < 0 || point.own) continue;
+                const bool large = 2 * object.temperature >= state.materials[static_cast<std::size_t>(object.material)].max_temperature;
+                for (std::size_t e = 0; e < point.effects.size(); ++e) {
+                    const content::FireEffect& effect = point.effects[e];
+                    if (point.grows && effect.large != large) continue;
+                    show(identity.spawn, first + e, particles_prototype(effect.effect),
+                         entry->posed * moved(point.at) * moved(effect.position) * turned(effect.yaw * std::numbers::pi_v<float> / 180));
+                }
+            }
+        }
+    }
+
+    // Draws what is sprayed on fires: from a person's hand, or a vehicle's cannon, which turns to
+    // it, to the nearest point of the target that burns.
+    void draw_sprays() {
+        const game::World& state = world();
+        for (const auto [entity, actions] : state.registry.view<game::Actions>().each()) {
+            if (actions.queue.empty()) continue;
+            const game::Action& action = actions.queue.front();
+            if (!action.started || (action.type != game::Action::Type::extinguish && action.type != game::Action::Type::cool)) continue;
+            const Drawn* entry = shown_as(entity);
+            if (!entry || !game::alive(state, action.object)) continue;
+            std::optional<scene::Vec3> from;
+            std::optional<std::size_t> cannon;
+            const game::Traits* traits = state.registry.try_get<game::Traits>(entity);
+            if (traits) {
+                if (const std::optional<scene::Mat4> hand = view.bone(entry->instance, "hand_r")) from = (entry->posed * *hand).transform_point({0, 0, 0});
+            } else {
+                const load::Model& model = view.model(entry->instance);
+                for (std::size_t part = 0; !cannon && part < model.parts.size(); ++part) {
+                    if (model.parts[part].child && model.parts[part].child->name == "cannon") cannon = part;
+                }
+                if (cannon) from = (entry->posed * model.parts[*cannon].model_from_part).transform_point({0, 0, 0});
+            }
+            if (!from) continue;
+            scene::Vec3 to = state.registry.get<game::Position>(action.object).value;
+            std::pair<bool, float> best{false, std::numeric_limits<float>::infinity()};  // Whether it burns, and how far off it is.
+            const game::Fire* fire = state.registry.try_get<game::Fire>(action.object);
+            for (std::uint32_t i = 0; fire && i < fire->objects.size(); ++i) {
+                const scene::Vec3 at = game::fire_place(state, {action.object, i, false});
+                const std::pair<bool, float> found{fire->objects[i].burning, std::hypot(at[0] - (*from)[0], at[1] - (*from)[1], at[2] - (*from)[2])};
+                if (found.first < best.first || (found.first == best.first && found.second >= best.second)) continue;
+                best = found;
+                to = at;
+            }
+            if (cannon) {
+                const float heading = std::atan2(entry->posed.at(1, 0), entry->posed.at(0, 0));
+                view.pose_part(entry->instance, *cannon, turned(std::atan2(to[1] - (*from)[1], to[0] - (*from)[0]) - heading), true);
+            }
+            show(state.registry.get<game::Identity>(entity).spawn, spray_slot,
+                 particles_prototype(traits && traits->tool == game::Tool::extinguisher ? "useextinguish" : "waterjet01"), pointed(*from, to));
+        }
+    }
+
     // How fast an entity moved over the last tick, in map units a second. One a script set
     // elsewhere did not walk there.
     float pace(std::uint64_t spawn) {
@@ -549,6 +722,13 @@ struct Play {
             entry.posed = placed;
             entry.shown = shown;
             entry.posed_once = true;
+        }
+        draw_flames();
+        draw_sprays();
+        for (auto& [of, extra] : extras) {
+            if (extra.seen == 0 || extra.seen == frame_number) continue;
+            view.pose(extra.instance, {}, false);
+            extra.seen = 0;
         }
         std::erase_if(bound_spawns, [&](std::uint64_t spawn) {
             Drawn& entry = drawn[spawn];

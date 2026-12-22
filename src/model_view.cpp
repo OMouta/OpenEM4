@@ -352,7 +352,10 @@ void ModelView::upload_poses(SDL_GPUCommandBuffer* commands, float seconds) {
     });
     jobs::parallel_for(scheduler_, figures.size(), [&](std::size_t i) {
         Figure& figure = *figures[i];
-        if (figure.playing) scene::skin(figure.vertices, figure.rig->weights, figure.player.pose(figure.rig->assets->model));
+        if (figure.playing) {
+            figure.bones = figure.player.pose(figure.rig->assets->model);
+            scene::skin(figure.vertices, figure.rig->weights, figure.bones);
+        }
         figure.shape = {};
         for (const scene::Vertex& vertex : figure.vertices) figure.shape.add({vertex.position[0], vertex.position[1], vertex.position[2]});
         std::memcpy(memory + figure.offset, figure.vertices.data(), figure.vertices.size() * sizeof(scene::Vertex));
@@ -464,7 +467,7 @@ void ModelView::pose(std::size_t instance, const scene::Mat4& world_from_model, 
     const load::Model& model = models_[placed.model];
     for (std::size_t i = placed.parts.first; i < placed.parts.end; ++i) {
         PlacedPart& part = placed_parts_[i];
-        part.world_from_part = world_from_model * model.parts[part.part].model_from_part;
+        part.world_from_part = world_from_model * model.parts[part.part].model_from_part * part.turn;
         part.bounds = reach(part);
     }
     for (std::size_t i = placed.layers.first; i < placed.layers.end; ++i) {
@@ -482,6 +485,29 @@ void ModelView::pose(std::size_t instance, const scene::Mat4& world_from_model, 
         const PlacedPart& part = placed_parts_[surface.placed_part];
         surface.centre = part.world_from_part.transform_point(model.parts[part.part].groups[surface.group].centre);
     }
+}
+
+void ModelView::pose_part(std::size_t instance, std::size_t part, const scene::Mat4& turn, bool shown) {
+    const Instance& placed = instances_.at(instance);
+    PlacedPart& changed = placed_parts_.at(placed.parts.first + part);
+    if (changed.hidden == !shown && changed.turn.m == turn.m) return;
+    changed.hidden = !shown;
+    changed.turn = turn;
+    pose(instance, scene::Mat4(placed.world_from_model), !placed.hidden);
+}
+
+std::optional<scene::Mat4> ModelView::bone(std::size_t instance, std::string_view name) const {
+    const Instance& placed = instances_.at(instance);
+    for (std::size_t i = placed.parts.first; i < placed.parts.end; ++i) {
+        const PlacedPart& part = placed_parts_[i];
+        if (part.vertices < first_figure) continue;
+        const Figure& figure = figures_[part.vertices - first_figure];
+        const std::vector<content::V3oBone>& bones = figure.rig->assets->model.bones;
+        for (std::size_t b = 0; b < figure.bones.size(); ++b) {
+            if (bones[b].name == name) return models_[part.model].parts[part.part].model_from_part * figure.bones[b];
+        }
+    }
+    return std::nullopt;
 }
 
 scene::Box ModelView::shape(const PlacedPart& part) const {
@@ -541,7 +567,7 @@ scene::Box ModelView::model_bounds(std::size_t instance) const {
 std::vector<std::size_t> ModelView::pick(const scene::Ray& ray) const {
     std::vector<std::pair<float, std::size_t>> hits;  // Where the ray enters each part, and its instance.
     for (const PlacedPart& part : placed_parts_) {
-        if (part.instance == ground_ || instances_[part.instance].hidden) continue;
+        if (part.instance == ground_ || hidden(part)) continue;
         if (const std::optional<float> entered = scene::enters(ray, shape(part))) hits.emplace_back(*entered, part.instance);
     }
     std::ranges::sort(hits);
@@ -659,7 +685,7 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
     float farthest_squared = 0;  // From the eye to a corner of a part in view.
     for (std::size_t i = 0; i < placed_parts_.size(); ++i) {
         const PlacedPart& placed = placed_parts_[i];
-        if (placed.bounds.empty() || instances_[placed.instance].hidden) continue;
+        if (placed.bounds.empty() || hidden(placed)) continue;
         if (scene::outside(view, placed.bounds)) {
             ++drawn_.culled_parts;
             continue;
@@ -676,7 +702,7 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
     }
     std::size_t layer_count = 0;
     for (std::size_t i = 0; i < placed_layers_.size(); ++i) {
-        if (instances_[placed_parts_[placed_layers_[i].placed_part].instance].hidden) continue;
+        if (hidden(placed_parts_[placed_layers_[i].placed_part])) continue;
         if (scene::outside(view, placed_layers_[i].bounds)) {
             ++drawn_.culled_layers;
             continue;
@@ -688,7 +714,7 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
     light_visible_.assign(placed_lights_.size(), 0);
     for (std::size_t i = 0; i < placed_lights_.size(); ++i) {
         const PlacedPart& placed = placed_parts_[placed_lights_[i].placed_part];
-        if (instances_[placed.instance].hidden) continue;
+        if (hidden(placed)) continue;
         const scene::LightSwitches switches{.night = lights.night, .types = lights.types | instances_[placed.instance].switched};
         if (!scene::light_on(models_[placed.model].parts[placed.part].lights[placed_lights_[i].light].light, switches, seconds)) continue;
         if (scene::outside(view, placed_lights_[i].bounds)) {

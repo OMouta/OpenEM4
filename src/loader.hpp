@@ -89,6 +89,7 @@ struct Part {
     // A particle effect has no mesh. Its layers' textures are none where no file was found.
     std::optional<content::Effect> effect;
     std::vector<std::size_t> effect_textures;
+    std::optional<content::ChildPlacement> child;  // How its prototype attaches it, for a child's part.
 };
 
 struct Model {

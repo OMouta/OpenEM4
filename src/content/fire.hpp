@@ -40,7 +40,19 @@ struct FireChild {
 };
 
 // The FireChild elements under the prototype's Children element, in file order. Their
-// effects and burn marks are not read. Throws Error naming the fire child that lacks a value or
+// burn marks are not read. Throws Error naming the fire child that lacks a value or
 // whose radii are below 0 or the inner one beyond the outer.
 std::vector<FireChild> fire_children(const E4pFile& prototype);
+
+// A particle effect a fire object shows while it burns: one of its SmallFire elements, for a fire
+// that has just begun, or of its LargeFire ones, for one at its height.
+struct FireEffect {
+    std::string effect;               // A prototype's name in Prototypes/Objects/Particles.
+    std::array<float, 3> position{};  // From the fire object, model units.
+    float yaw = 0;                    // RotX: how far it turns counter-clockwise seen from above, in degrees.
+    bool large = false;
+};
+// The effects of each of the prototype's fire children, in the order fire_children gives those. A
+// number an element lacks is 0, and one without an effect's name is left out.
+std::vector<std::vector<FireEffect>> fire_effects(const E4pFile& prototype);
 }

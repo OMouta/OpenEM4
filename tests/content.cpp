@@ -1877,10 +1877,18 @@ std::vector<std::byte> fire_prototype(const std::vector<FireSpec>& fires, bool r
     open("Prototype", 1);
     open("Children", static_cast<std::uint32_t>(fires.size()));
     for (const FireSpec& fire : fires) {
-        open("FireChild", 1);
+        open("FireChild", 3);
         open("SmallFire", 0);
-        out.u32(1);
+        out.u32(3);
         string("Effect", "burningobject01a");
+        real("PosZ", 34);
+        real("RotX", -92);
+        open("LargeFire", 0);
+        out.u32(1);
+        string("Effect", "burningobject01b");
+        open("LargeFire", 0);
+        out.u32(1);
+        string("Effect", "");
         out.u32(10);
         string("Name", fire.name);
         real("PosX", fire.at[0]);
@@ -1983,6 +1991,19 @@ TEST_CASE("A prototype's fire children are read with their material, place and r
     REQUIRE(children[1].material == "none");
     REQUIRE_THROWS_WITH(content::fire_children(content::read_e4p(fire_prototype({{"Wide", 1, {0, 0, 0}, 400, 300, "Shrub"}}))),
                         ContainsSubstring("fire child 1 has radii 400.000000 and 300.000000"));
+}
+
+TEST_CASE("A fire child's effects are read with their place and size, but not one without a name") {
+    const std::vector<std::vector<content::FireEffect>> effects =
+        content::fire_effects(content::read_e4p(fire_prototype({{"FireObject", 3941, {1, -2, 48}, 20, 300, "Shrub"}, {"Roof", 7, {0, 0, 420}, 150, 600, "none"}})));
+    REQUIRE(effects.size() == 2);
+    REQUIRE(effects[1].size() == 2);
+    REQUIRE(effects[1][0].effect == "burningobject01a");
+    REQUIRE(effects[1][0].position == std::array{0.0f, 0.0f, 34.0f});
+    REQUIRE(effects[1][0].yaw == -92);
+    REQUIRE_FALSE(effects[1][0].large);
+    REQUIRE(effects[1][1].effect == "burningobject01b");
+    REQUIRE(effects[1][1].large);
 }
 
 // Needs a lawful installation. Set OPENEM4_GAME_DATA to its Data directory to run it.

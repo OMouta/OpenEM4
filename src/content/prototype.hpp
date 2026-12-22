@@ -91,6 +91,7 @@ PrototypeAssets load_prototype(Roots roots, std::string_view logical);
 // of its top-level elements.
 struct ChildPlacement {
     std::string group;      // Name of the element that lists it, e.g. "Wheels" or "Doors".
+    std::string name;       // Its Name, empty for most.
     std::string reference;  // Logical path of the child prototype.
     std::array<float, 3> position;
     std::array<float, 9> rotation;  // The nine values in file order.

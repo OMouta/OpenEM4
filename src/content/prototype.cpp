@@ -260,7 +260,8 @@ std::vector<ChildPlacement> child_placements(const E4pFile& prototype, std::stri
             if (!reference || reference->empty()) continue;
 
             const std::string context = std::string(logical) + ": " + group.name + " child " + *reference;
-            ChildPlacement child{.group = group.name, .reference = *reference, .position = {}, .rotation = {}};
+            ChildPlacement child{.group = group.name, .name = {}, .reference = *reference, .position = {}, .rotation = {}};
+            if (const E4pValue* name = entry.attribute("Name"); name && std::holds_alternative<std::string>(*name)) child.name = std::get<std::string>(*name);
             child.position = {number_attribute(entry, "PosX", context), number_attribute(entry, "PosY", context),
                               number_attribute(entry, "PosZ", context)};
 

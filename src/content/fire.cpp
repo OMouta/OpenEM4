@@ -129,4 +129,28 @@ std::vector<FireChild> fire_children(const E4pFile& prototype) {
     }
     return children;
 }
+
+std::vector<std::vector<FireEffect>> fire_effects(const E4pFile& prototype) {
+    std::vector<std::vector<FireEffect>> effects;
+    for (const E4pElement& group : prototype.root.children) {
+        if (group.name != "Children") continue;
+        for (const E4pElement& child : group.children) {
+            if (child.name != "FireChild") continue;
+            std::vector<FireEffect>& shown = effects.emplace_back();
+            for (const E4pElement& element : child.children) {
+                if (element.name != "SmallFire" && element.name != "LargeFire") continue;
+                const E4pValue* name = element.attribute("Effect");
+                const std::string* effect = name ? std::get_if<std::string>(name) : nullptr;
+                if (!effect || effect->empty()) continue;
+                const auto value = [&](std::string_view attribute) {
+                    const E4pValue* found = element.attribute(attribute);
+                    const float* real = found ? std::get_if<float>(found) : nullptr;
+                    return real && std::isfinite(*real) ? *real : 0.0f;
+                };
+                shown.push_back({.effect = *effect, .position = {value("PosX"), value("PosY"), value("PosZ")}, .yaw = value("RotX"), .large = element.name == "LargeFire"});
+            }
+        }
+    }
+    return effects;
+}
 }
