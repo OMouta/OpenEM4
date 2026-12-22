@@ -67,15 +67,25 @@ public:
     // The box around an instance's parts where it stands now, in the pose their meshes were built
     // in; empty for one without a mesh.
     scene::Box bounds(std::size_t instance) const;
+    // The same box in its model's own space, which does not turn with it.
+    scene::Box model_bounds(std::size_t instance) const;
     // The shown instances, other than the terrain, with a part whose box a ray enters, nearest
     // first by where it enters them. Parts are tested by their boxes in the pose they were built
     // in, not by their triangles: an animated person's box around every pose is several times
     // their size.
     std::vector<std::size_t> pick(const scene::Ray& ray) const;
+    // A texture mixed by its alpha over the scene's ground, as the ring under a selected unit:
+    // triangles in the world, hidden by what stands before them, and the point that orders them among
+    // the blended surfaces. The texture must last until the frame is submitted.
+    struct Decal {
+        SDL_GPUTexture* texture = nullptr;
+        std::vector<scene::SpriteVertex> vertices;
+        scene::Vec3 centre{};
+    };
     // Draws the scene with every animation and flashing light at the given time, the lights of
-    // the types switched on for all and those switched on for each instance.
+    // the types switched on for all and those switched on for each instance, and the decals.
     void draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32 width, Uint32 height, const scene::OrbitCamera& camera, float seconds,
-              const scene::LightSwitches& lights);
+              const scene::LightSwitches& lights, std::span<const Decal> decals = {});
 
     // What the scene has uploaded since it was last cleared, and what it holds now.
     struct UploadStats {

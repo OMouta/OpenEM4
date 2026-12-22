@@ -1409,33 +1409,56 @@ struct Play {
         }
         ImGui::End();
 
-        // The selection framed, and the frame being dragged.
+        // The frame being dragged.
         ImDrawList* marks = ImGui::GetForegroundDrawList();
-        for (const Entity entity : state.selection) {
-            const Drawn& entry = drawn[state.registry.get<game::Identity>(entity).spawn];
+        if (press && press->button == SDL_BUTTON_LEFT && press->dragged) marks->AddRect({press->x, press->y}, {mouse_x, mouse_y}, IM_COL32(255, 255, 255, 255));
+    }
+
+    // The ring under each unit selected, Textures/selector.dds, laid over the ground around the
+    // unit's model. No file gives its size: it clears a vehicle's corners, and goes round a person
+    // about as wide as one reaches out (chosen without evidence).
+    std::vector<ModelView::Decal> rings() {
+        std::vector<ModelView::Decal> out;
+        const UiPainter::Image* image = painter.image("mod:Textures/selector.dds");
+        if (!image) return out;
+        for (const Entity unit : selected()) {
+            const game::Identity& identity = world().registry.get<game::Identity>(unit);
+            const Drawn& entry = drawn[identity.spawn];
             if (entry.instance == load::none || !entry.shown) continue;
-            const scene::Box box = view.bounds(entry.instance);
-            float low[2]{1e30f, 1e30f}, high[2]{-1e30f, -1e30f};
-            bool behind = box.empty();
-            for (int corner = 0; corner < 8 && !behind; ++corner) {
-                const std::optional<std::array<float, 2>> at = scene::pixel_of(
-                    camera, width, height, {(corner & 1) ? box.high[0] : box.low[0], (corner & 2) ? box.high[1] : box.low[1], (corner & 4) ? box.high[2] : box.low[2]});
-                behind = !at;
-                for (int axis = 0; at && axis < 2; ++axis) {
-                    low[axis] = std::min(low[axis], (*at)[axis]);
-                    high[axis] = std::max(high[axis], (*at)[axis]);
+            scene::Vec3 centre{};
+            float half = 60;
+            if (identity.kind != game::Kind::person) {
+                const scene::Box box = view.model_bounds(entry.instance);
+                if (box.empty()) continue;
+                centre = {(box.low[0] + box.high[0]) / 2, (box.low[1] + box.high[1]) / 2, 0};
+                half = std::hypot(box.high[0] - box.low[0], box.high[1] - box.low[1]) * 0.65f;
+            }
+            centre = entry.posed.transform_point(centre);
+            // A little above the ground, which hides it otherwise, in squares that follow its slope.
+            // Over a bridge it lies as high above the ground as the unit stands.
+            constexpr int squares = 8;
+            constexpr float lift = 5;
+            const float base = centre[2] + lift - game::ground_height(heights, centre[0], centre[1]);
+            const auto corner = [&](int column, int row) {
+                const float u = static_cast<float>(column) / squares, v = static_cast<float>(row) / squares;
+                const float x = centre[0] + (2 * u - 1) * half, y = centre[1] + (2 * v - 1) * half;
+                return scene::SpriteVertex{.position = {x, y, base + game::ground_height(heights, x, y)}, .uv = {u, v}, .colour = {1, 1, 1, 1}};
+            };
+            ModelView::Decal& ring = out.emplace_back(ModelView::Decal{.texture = image->texture, .vertices = {}, .centre = centre});
+            for (int row = 0; row < squares; ++row) {
+                for (int column = 0; column < squares; ++column) {
+                    for (const auto& [right, up] : {std::pair{0, 0}, {1, 0}, {1, 1}, {0, 0}, {1, 1}, {0, 1}}) ring.vertices.push_back(corner(column + right, row + up));
                 }
             }
-            if (!behind) marks->AddRect({low[0], low[1]}, {high[0], high[1]}, IM_COL32(80, 255, 80, 255));
         }
-        if (press && press->button == SDL_BUTTON_LEFT && press->dragged) marks->AddRect({press->x, press->y}, {mouse_x, mouse_y}, IM_COL32(255, 255, 255, 255));
+        return out;
     }
 
     // Records one frame: loading, the world posed, the scene and the panel.
     void record(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32 pixels_wide, Uint32 pixels_high) {
         const game::World& state = world();
         const float seconds = static_cast<float>(static_cast<double>(state.now_ms) / 1000 + between() * static_cast<double>(state.step_ms) / 1000);
-        view.draw(commands, color, pixels_wide, pixels_high, camera, seconds, {});
+        view.draw(commands, color, pixels_wide, pixels_high, camera, seconds, {}, map_loaded ? rings() : std::vector<ModelView::Decal>());
         const LoadFigures figures{.loaded = map_loaded && !busy_loading(), .nanoseconds = 0, .uploads = view.upload_stats()};
         overlay.draw(commands, color, pixels_wide, pixels_high, figures, view.draw_stats(), view.frame_times(), [&] {
             if (map_loaded) panel();

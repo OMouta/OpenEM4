@@ -455,6 +455,12 @@ scene::Box ModelView::bounds(std::size_t instance) const {
     return box;
 }
 
+scene::Box ModelView::model_bounds(std::size_t instance) const {
+    scene::Box box;
+    for (const load::Part& part : models_[instances_.at(instance).model].parts) box.merge(scene::transformed(part.shape, part.model_from_part));
+    return box;
+}
+
 std::vector<std::size_t> ModelView::pick(const scene::Ray& ray) const {
     std::vector<std::pair<float, std::size_t>> hits;  // Where the ray enters each part, and its instance.
     for (const PlacedPart& part : placed_parts_) {
@@ -525,7 +531,7 @@ void ModelView::upload_sprites(SDL_GPUCommandBuffer* commands, std::span<const s
 }
 
 void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32 width, Uint32 height, const scene::OrbitCamera& camera, float seconds,
-                     const scene::LightSwitches& lights) {
+                     const scene::LightSwitches& lights, std::span<const Decal> decals) {
     times_ = {};
     Uint64 mark = SDL_GetTicksNS();
     // Adds the time since the last mark to a part.
@@ -720,6 +726,11 @@ void ModelView::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint
                             {sum[0] / count, sum[1] / count, sum[2] / count});
             ++drawn_.lit;
         }
+    }
+    for (const Decal& decal : decals) {
+        const std::size_t first = sprite_vertices.size();
+        sprite_vertices.insert(sprite_vertices.end(), decal.vertices.begin(), decal.vertices.end());
+        add_sprite_draw(layer_vertices + first, decal.vertices.size(), decal.texture, scene::Blend::alpha_blend, decal.centre);
     }
     lap(times_.list);
     // Instanced draws of opaque and cut-out surfaces: batches, unless a depth step spans their reach
