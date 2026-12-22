@@ -61,9 +61,11 @@ public:
     // replaces the element's own; a text that names a game string draws the string.
     void draw(ImDrawList& list, const content::UiPlaced& placed, const content::GameStrings& strings, std::string_view state = "normal",
               const std::string* text = nullptr);
-    // Text in a rectangle, laid out as the element's attributes say: font, charspaceh in tenths
-    // of a unit (chosen, probe 52), charspacev in tenths added to the line height, color or textcolor, texthalign,
-    // textvalign, singleline and textmarginleft, top, right and bottom.
+    // Text in a rectangle, laid out as the element's attributes say: font, textheight, which scales
+    // its glyphs and not the space between them, charspaceh in tenths of a unit, charspacev in tenths
+    // added to the line height, color or textcolor, texthalign, textvalign, singleline and
+    // textmarginleft, top, right and bottom. The buttons of the original's multiplayer menu, as its
+    // manual shows them, are as wide as this gives.
     void draw_text_in(ImDrawList& list, const content::UiElement& style, const content::UiPlaced& placed, std::string_view text);
 
     // Draws an image's texels from the top left, one texel a unit, across a rectangle; past the
@@ -73,11 +75,11 @@ public:
 
     // Text in UTF-8 as a language file holds it: "\n" as two characters breaks the line, and the
     // marks that start with U+00A7 are left out. A character the font lacks shows its glyph 0.
-    // Glyphs follow each other by their cell's width plus spacing, in units.
-    static float text_width(const Font& font, std::string_view text, float spacing);
+    // Glyphs follow each other by their cell's width times scale plus spacing, in units.
+    static float text_width(const Font& font, std::string_view text, float spacing, float scale = 1);
     // The lines text breaks into: at "\n", and, with a width, before a word that would pass it.
-    static std::vector<std::string> lines(const Font& font, std::string_view text, float spacing, float width = 0);
-    static void draw_text(ImDrawList& list, const Font& font, std::string_view line, ImVec2 at, ImU32 colour, float spacing);
+    static std::vector<std::string> lines(const Font& font, std::string_view text, float spacing, float width = 0, float scale = 1);
+    static void draw_text(ImDrawList& list, const Font& font, std::string_view line, ImVec2 at, ImU32 colour, float spacing, float scale = 1);
 
 private:
     const Image* load(const std::string& logical, const std::string& key);

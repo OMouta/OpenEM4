@@ -9,24 +9,19 @@
 #include <utility>
 
 namespace {
-// Where a screen of 1024 by 768 units goes in a window.
-struct Fit {
-    float scale, x, y;
-};
+// The files' screen, which fills the window.
+constexpr float screen_wide = 1024, screen_high = 768;
 
-Fit fit(ImVec2 window) {
-    const float scale = std::min(window.x / 1024, window.y / 768);
-    return {scale, (window.x - 1024 * scale) / 2, (window.y - 768 * scale) / 2};
-}
-
-// Moves what draw adds to the list, laid out in a screen's units, to where the screen goes.
+// Moves what draw adds to the list, laid out in the screen's units, to where it shows in a window.
 template <typename Draw>
-void draw_fitted(ImDrawList& list, const Fit& to, Draw&& draw) {
+void draw_screen(ImDrawList& list, UiPainter& painter, ImVec2 window, Draw&& draw) {
+    const float across = window.x / screen_wide, down = window.y / screen_high;
+    painter.stretch_text(down / across);
     const int first = list.VtxBuffer.Size;
     draw();
     for (int i = first; i < list.VtxBuffer.Size; ++i) {
         ImVec2& at = list.VtxBuffer[i].pos;
-        at = {to.x + at.x * to.scale, to.y + at.y * to.scale};
+        at = {at.x * across, at.y * down};
     }
 }
 
@@ -78,8 +73,7 @@ void Menu::open(std::optional<Video>& video, const std::string& logical, bool re
 const HudButton* Menu::under_mouse() const {
     int wide = 0, high = 0;
     SDL_GetWindowSize(gpu.window, &wide, &high);
-    const Fit at = fit({static_cast<float>(std::max(wide, 1)), static_cast<float>(std::max(high, 1))});
-    return button_at(buttons_, (mouse_.x - at.x) / at.scale, (mouse_.y - at.y) / at.scale);
+    return button_at(buttons_, mouse_.x * screen_wide / static_cast<float>(std::max(wide, 1)), mouse_.y * screen_high / static_cast<float>(std::max(high, 1)));
 }
 
 std::optional<std::string> Menu::clicked(const SDL_Event& event) {
@@ -113,12 +107,7 @@ bool Menu::film(const std::string& logical) {
         },
         [&](SDL_GPUCommandBuffer* commands, SDL_GPUTexture* surface, Uint32 wide, Uint32 high) {
             video->advance(commands);
-            draw(commands, surface, wide, high, [&](ImDrawList& list, ImVec2 size) {
-                const float across = static_cast<float>(video->width), down = static_cast<float>(video->height);
-                const float scale = std::min(size.x / across, size.y / down);
-                const ImVec2 low{(size.x - across * scale) / 2, (size.y - down * scale) / 2};
-                draw_video(list, *video, low, {low.x + across * scale, low.y + down * scale});
-            });
+            draw(commands, surface, wide, high, [&](ImDrawList& list, ImVec2 size) { draw_video(list, *video, {0, 0}, size); });
             return !video->ended();
         });
     if (sound_) sound_->play_video({}, false);
@@ -172,7 +161,7 @@ MenuChoice Menu::choose(bool in_game) {
         [&](SDL_GPUCommandBuffer* commands, SDL_GPUTexture* surface, Uint32 wide, Uint32 high) {
             if (video) video->advance(commands);
             draw(commands, surface, wide, high, [&](ImDrawList& list, ImVec2 size) {
-                draw_fitted(list, fit(size), [&] {
+                draw_screen(list, painter, size, [&] {
                     for (const content::UiPlaced& entry : background) {
                         if (entry.element->kind != "staticvideo") painter.draw(list, entry, strings_);
                         else if (video) draw_video(list, *video, {entry.x, entry.y}, {entry.x + entry.width, entry.y + entry.height});
@@ -225,7 +214,7 @@ void Menu::draw_loading(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* surface,
     buttons_.clear();
     if (const content::UiPlaced* button = progress >= 1 ? content::find(placed, "btnContinue") : nullptr) buttons_.push_back({"btnContinue", *button});
     draw(commands, surface, wide, high, [&](ImDrawList& list, ImVec2 size) {
-        draw_fitted(list, fit(size), [&] {
+        draw_screen(list, painter, size, [&] {
             // The rest of the page is for loading a saved game.
             for (const content::UiPlaced& entry : placed) {
                 const std::string id = id_of(entry);

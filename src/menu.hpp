@@ -25,9 +25,8 @@ enum class MenuChoice {
 };
 
 // The game's screens outside its missions, drawn from its own files in the window the missions
-// share: the videos, the main menu and the loading screens. The files lay a screen out at 1024 by
-// 768 units; it is scaled to fit the window, in its middle (chosen without evidence of what the
-// original does at other shapes).
+// share: the videos, the main menu and the loading screens. Each fills the window: the files lay a
+// screen out at 1024 by 768 units, which are stretched to it both ways, as the HUD's are.
 class Menu {
 public:
     explicit Menu(std::vector<std::filesystem::path> roots);

@@ -63,9 +63,9 @@ ImU32 colour_of(const std::string* text, ImU32 fallback = IM_COL32_WHITE) {
     return IM_COL32(r, g, b, a);
 }
 
-float advance(const UiPainter::Font& font, std::uint32_t code, float spacing) {
+float advance(const UiPainter::Font& font, std::uint32_t code, float spacing, float scale) {
     const content::Glyph* glyph = font.def.find(code);
-    return glyph ? (static_cast<float>(glyph->right - glyph->left) + spacing) * font.stretch : 0;
+    return glyph ? (static_cast<float>(glyph->right - glyph->left) * scale + spacing) * font.stretch : 0;
 }
 }
 
@@ -192,13 +192,13 @@ void UiPainter::draw_image(ImDrawList& list, const Image& image, ImVec2 low, ImV
     list.AddImage(ImTextureRef(static_cast<ImTextureID>(reinterpret_cast<intptr_t>(image.texture))), low, high, {0, 0}, uv1, colour);
 }
 
-float UiPainter::text_width(const Font& font, std::string_view text, float spacing) {
+float UiPainter::text_width(const Font& font, std::string_view text, float spacing, float scale) {
     float width = 0;
-    for (const std::uint32_t code : codes_of(text)) width += advance(font, code, spacing);
+    for (const std::uint32_t code : codes_of(text)) width += advance(font, code, spacing, scale);
     return width;
 }
 
-std::vector<std::string> UiPainter::lines(const Font& font, std::string_view text, float spacing, float width) {
+std::vector<std::string> UiPainter::lines(const Font& font, std::string_view text, float spacing, float width, float scale) {
     std::vector<std::string> out;
     for (std::size_t start = 0;;) {
         const std::size_t end = std::min(text.find("\\n", start), text.size());
@@ -208,7 +208,7 @@ std::vector<std::string> UiPainter::lines(const Font& font, std::string_view tex
             const std::size_t space = std::min(paragraph.find(' ', at), paragraph.size());
             const std::string_view word = paragraph.substr(at, space - at);
             const std::string joined = line.empty() ? std::string(word) : line + " " + std::string(word);
-            if (width > 0 && !line.empty() && text_width(font, joined, spacing) > width) {
+            if (width > 0 && !line.empty() && text_width(font, joined, spacing, scale) > width) {
                 out.push_back(std::move(line));
                 line = std::string(word);
             } else {
@@ -222,14 +222,14 @@ std::vector<std::string> UiPainter::lines(const Font& font, std::string_view tex
     }
 }
 
-void UiPainter::draw_text(ImDrawList& list, const Font& font, std::string_view line, ImVec2 at, ImU32 colour, float spacing) {
+void UiPainter::draw_text(ImDrawList& list, const Font& font, std::string_view line, ImVec2 at, ImU32 colour, float spacing, float scale) {
     const ImTextureRef texture(static_cast<ImTextureID>(reinterpret_cast<intptr_t>(font.atlas.texture)));
     float x = std::round(at.x);
     const float y = std::round(at.y);
     for (const std::uint32_t code : codes_of(line)) {
         const content::Glyph* glyph = font.def.find(code);
         if (!glyph) continue;
-        const float w = static_cast<float>(glyph->right - glyph->left), h = static_cast<float>(glyph->bottom - glyph->top);
+        const float w = static_cast<float>(glyph->right - glyph->left) * scale, h = static_cast<float>(glyph->bottom - glyph->top) * scale;
         list.AddImage(texture, {x, y}, {x + w * font.stretch, y + h}, {glyph->left / font.atlas.width, glyph->top / font.atlas.height},
                       {glyph->right / font.atlas.width, glyph->bottom / font.atlas.height}, colour);
         x += (w + spacing) * font.stretch;
@@ -340,25 +340,25 @@ void UiPainter::draw_text_in(ImDrawList& list, const content::UiElement& style, 
     const std::string* name = style.attribute("font");
     const Font* shown = name ? font(*name) : nullptr;
     if (!shown) return;
-    const float spacing = style.number("charspaceh") / 10;
+    const float spacing = style.number("charspaceh") / 10, scale = style.number("textheight", 1);
     const std::string* single = style.attribute("singleline");
     const bool one_line = single && (*single == "1" || lower(*single) == "true");
-    const std::vector<std::string> broken = lines(*shown, text, spacing, one_line ? 0 : rect.width);
+    const std::vector<std::string> broken = lines(*shown, text, spacing, one_line ? 0 : rect.width, scale);
     const std::string* colour = style.attribute("color");
     if (!colour) colour = style.attribute("textcolor");
     const std::string* across = style.attribute("texthalign");
     const std::string* down = style.attribute("textvalign");
-    const float line_height = shown->height + style.number("charspacev") / 10;
+    const float line_height = shown->height * scale + style.number("charspacev") / 10;
     const float total = line_height * static_cast<float>(broken.size());
     float y = rect.y;
     if (down && *down == "center") y += (rect.height - total) / 2;
     else if (down && *down == "bottom") y += rect.height - total;
     for (const std::string& line : broken) {
-        const float width = text_width(*shown, line, spacing);
+        const float width = text_width(*shown, line, spacing, scale);
         float x = rect.x;
         if (across && *across == "center") x += (rect.width - width) / 2;
         else if (across && *across == "right") x += rect.width - width;
-        draw_text(list, *shown, line, {x, y}, colour_of(colour), spacing);
+        draw_text(list, *shown, line, {x, y}, colour_of(colour), spacing, scale);
         y += line_height;
     }
 }
