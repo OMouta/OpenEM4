@@ -94,6 +94,7 @@ std::vector<CampaignMission> read_campaign(std::span<const std::byte> data) {
         const std::string* budget = mission.attribute("budget");
         CampaignMission read{static_cast<std::uint32_t>(whole(needed(mission, "index"), "index")), needed(mission, "map"), budget ? whole(*budget, "budget") : 0};
         if (const std::string* script = mission.attribute("script")) read.script = *script;
+        if (const std::string* video = mission.attribute("video")) read.video = *video;
         if (const std::string* order = mission.attribute("order")) read.order = whole(*order, "order");
         const auto flag = [&](std::string_view name) {
             const std::string* value = mission.attribute(name);
@@ -105,6 +106,16 @@ std::vector<CampaignMission> read_campaign(std::span<const std::byte> data) {
         missions.push_back(std::move(read));
     }
     return missions;
+}
+
+std::optional<CampaignMission> first_mission(Roots roots) {
+    const std::vector<CampaignMission> campaign = read_logical(roots, "mod:Specs/campaign.xml", [](std::span<const std::byte> data) { return read_campaign(data); });
+    const CampaignMission* first = nullptr;
+    for (const CampaignMission& mission : campaign) {
+        if (mission.tutorial || !mission.order) continue;
+        if (!first || *mission.order < *first->order) first = &mission;
+    }
+    return first ? std::optional(*first) : std::nullopt;
 }
 
 std::vector<std::pair<std::string, std::int32_t>> read_freeplay_base(std::span<const std::byte> data) {

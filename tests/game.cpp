@@ -8047,6 +8047,7 @@ TEST_CASE("A campaign mission that succeeds leads to the next by order, its scor
         "<mission index=\"4\" order=\"2\" hasCampaign=\"1\" budget=\"3000\" map=\"second\" script=\"mod:Scripts/Game/Mission/salvage.script\" />\n"
         "<mission index=\"21\" order=\"1\" tutorial=\"1\" budget=\"5000\" map=\"lesson\" script=\"mod:Scripts/Game/Mission/salvage.script\" />\n"
         "</campaign>");
+    CHECK(content::first_mission(std::vector{root.path})->index == 3);
     game::Session session({root.path}, salvage_yard(), "first");
     session.load_commands();
     session.load_mission("mod:Scripts/Game/Mission/salvage.script");

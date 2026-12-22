@@ -3076,7 +3076,7 @@ constexpr std::string_view hoseman_unit_text = R"(<unit id="HOSEMAN"><campaign><
 		<prototype name="mod:Prototypes/Persons/hoseman_up.e4p" level="1"/><prototype name="mod:Prototypes/Persons/hoseman.e4p" alternative="mod:Prototypes/Persons/hosewoman.e4p" level="0"/>
 	</prototypes><price value="40" /><space value="1" /></missions></campaign></unit>)";
 constexpr std::string_view campaign_text =
-    "<campaign><mission name=\"ONE\" index=\"1\" order=\"0\" budget=\"7500\" map=\"mod:Maps/one.e4m\" script=\"mod:Scripts/one.script\"/>"
+    "<campaign><mission name=\"ONE\" index=\"1\" order=\"0\" budget=\"7500\" map=\"mod:Maps/one.e4m\" script=\"mod:Scripts/one.script\" video=\"base:Video/one.mpg\"/>"
     "<mission index = \"23\" map=\"mod:Maps/two.e4m\" transevac=\"1\" final=\"1\" tutorial=\"1\" hasCampaign = \"1\"/></campaign>";
 constexpr std::string_view freeplay_base_text = "<freeplaybase><vehicle prototype=\"mod:a.e4p\" count=\"3\" /></freeplaybase>";
 constexpr std::string_view start_budget_text =
@@ -3113,6 +3113,7 @@ TEST_CASE("A unit file reads into the missions each block offers the unit in, it
     REQUIRE((campaign[0].index == 1 && campaign[0].map == "mod:Maps/one.e4m" && campaign[0].budget == 7500));
     REQUIRE((campaign[1].index == 23 && campaign[1].budget == 0));
     REQUIRE((campaign[0].script == "mod:Scripts/one.script" && campaign[0].order == 0 && !campaign[0].final && !campaign[0].tutorial && !campaign[0].has_campaign));
+    REQUIRE((campaign[0].video == "base:Video/one.mpg" && campaign[1].video.empty()));
     REQUIRE((campaign[1].script.empty() && !campaign[1].order && campaign[1].final && campaign[1].tutorial && campaign[1].has_campaign));
     REQUIRE(content::read_freeplay_base(bytes_of(freeplay_base_text)) ==
             std::vector<std::pair<std::string, std::int32_t>>{{"mod:a.e4p", 3}});
