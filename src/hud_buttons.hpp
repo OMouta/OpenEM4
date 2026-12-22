@@ -1,5 +1,6 @@
 #pragma once
 #include "content/dialog.hpp"
+#include <array>
 #include <cstddef>
 #include <span>
 #include <string>
@@ -20,14 +21,15 @@ struct HudButton {
 inline constexpr int hud_speeds[] = {1, 2, 4};
 
 // The navigator's four department buttons, each opening the vehicle browser on the units of a
-// folder of Units/Vehicles, and the action of Specs/keys.xml that does the same.
+// folder of Units/Vehicles, the action of Specs/keys.xml that does the same, and what radar.xml's
+// marks of its units start with, before "vehicle" and "person".
 struct Department {
-    std::string_view id, key, folder, action;
+    std::string_view id, key, folder, action, mark;
 };
-inline constexpr Department departments[]{{"btnFireDept", "fire department", "Fire Department", "SwitchBaseFireDept"},
-                                          {"btnPolice", "police", "Police", "SwitchBasePolice"},
-                                          {"btnAmbulance", "ambulance", "Ambulance", "SwitchBaseAmbulance"},
-                                          {"btnTHW", "tec", "TEC", "SwitchBaseTHW"}};
+inline constexpr Department departments[]{{"btnFireDept", "fire department", "Fire Department", "SwitchBaseFireDept", "firedept"},
+                                          {"btnPolice", "police", "Police", "SwitchBasePolice", "police"},
+                                          {"btnAmbulance", "ambulance", "Ambulance", "SwitchBaseAmbulance", "ambulance"},
+                                          {"btnTHW", "tec", "TEC", "SwitchBaseTHW", "civilprotection"}};
 
 // The navigator's buttons, placed: the departments', btnSpeed0 to btnSpeed3, and the command slots button0 to
 // button19 taking the commands in the order given, one each. With equipment to fetch, the first slot
@@ -52,12 +54,40 @@ inline constexpr std::size_t crew_places = 6;
 // for how many vehicles go, "send", "send to" and "crew close".
 std::vector<HudButton> crew_buttons(std::span<const content::UiPlaced> screen, std::span<const std::string> persons, std::size_t crew);
 
-// Where the objectives window, BaseWindow/basewindow.xml, has its top: at the window's top while
-// open; closed, as far above it as its btnOpen lies below the dialog's top, so that only the row
-// of that button shows (chosen without evidence, probe 52).
-float objectives_top(const content::UiElement& window, bool open);
+// Where the objectives window, BaseWindow/basewindow.xml, and the minimap have their tops: at the
+// window's top while open; closed, as far above it as btnOpen lies below the dialog's top, so that
+// only the row of that button shows (chosen without evidence, probe 52).
+float window_top(const content::UiElement& window, bool open);
 // The objectives window's btnClose while it is open, else its btnOpen, under the key "objectives".
 std::vector<HudButton> objectives_buttons(std::span<const content::UiPlaced> window, bool open);
+
+// The minimap's buttons that show and hide its marks: their IDs in radar.xml, their keys and what the
+// files of their pictures in UI/Game/Radar start with.
+struct MinimapFilter {
+    std::string_view id, key, image;
+};
+inline constexpr MinimapFilter minimap_filters[]{{"radar_fires", "show fires", "fire"},
+                                                 {"radar_injuries", "show casualties", "injuries"},
+                                                 {"radar_men", "show persons", "person"},
+                                                 {"radar_vehicles", "show vehicles", "vehicles"}};
+// The minimap's buttons, radar.xml's: "minimap", its btnOpen, which lies over its btnClose, and while it
+// is open "map", its picture, "view 1" to "view 3" and the filters'.
+std::vector<HudButton> minimap_buttons(std::span<const content::UiPlaced> minimap, bool open);
+
+// Where a map's ground shows on the minimap. The pictures beside the maps show the rectangle its terrain
+// tiles cover, as large as fits in the middle of the place radar.xml has for them: the streets of
+// Data's maps lie so on theirs, and so do the units in a picture of the original.
+struct MinimapPicture {
+    std::array<float, 4> ground;  // Minimum x, minimum y, maximum x, maximum y.
+    content::UiPlaced placed;
+
+    // Where a point of the map shows, in the HUD's units.
+    std::array<float, 2> at(float x, float y) const;
+    // The point of the map shown there, or the nearest on the ground's edge.
+    std::array<float, 2> ground_at(float x, float y) const;
+    float scale() const;  // HUD units a map unit.
+};
+
 // The result dialogs' btnNextMission, which continues the campaign, under the key "next", and, in a
 // game launched with the main menu, btnMainMenu, which goes back to it, under "main menu".
 std::vector<HudButton> result_buttons(std::span<const content::UiPlaced> result, bool from_menu);

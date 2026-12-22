@@ -50,7 +50,8 @@ What doesn't yet:
 
 - Only mission 1 has been played to its end. 15 missions stop in their first minute at an engine function OpenEM4 hasn't implemented.
 - In mission 1 the falling debris lands on the scaffolding. In the original it hits a barrel and starts a fire.
-- The HUD has no map or objectives window, and no keyboard shortcuts.
+- The HUD can't keep groups of units, and its bottom panels don't fold away.
+- Nobody is drawn holding their tools, and doors and gates don't move when a script opens them.
 - The main menu only starts a new campaign. Freeplay, options, saved games and the rest are greyed out.
 - No installer or packaged builds. You build from source.
 
@@ -124,7 +125,7 @@ openem4 --profile "Los Angeles Mod v2.1"
 
 Without `--profile` you always get the base game, so give each mod its own shortcut.
 
-Left click selects a person or vehicle, and a left drag selects several. Right click gives the selection the order that fits what you click: move to the ground, treat a casualty, get into a vehicle. To pick the order yourself, click its icon first. Some, like "All personnel out", need no target. To call a vehicle, open its department with the buttons at the bottom left or F1 to F4 and click it in the list. Click the portraits to choose its crew, then send it to the meeting point, or click "Send to" and right-click where it should go. Middle drag orbits, right drag slides the view, the wheel zooms and WASD moves.
+Left click selects a person or vehicle, and a left drag selects several. Right click gives the selection the order that fits what you click: move to the ground, treat a casualty, get into a vehicle. To pick the order yourself, click its icon first. Some, like "All personnel out", need no target. To call a vehicle, open its department with the buttons at the bottom left or F1 to F4 and click it in the list. Click the portraits to choose its crew, then send it to the meeting point, or click "Send to" and right-click where it should go. Click the minimap to look there. Its eye buttons keep a view: click one to save it, again to go back to it, and right-click to clear it. Middle drag orbits, right drag slides the view, the wheel zooms and WASD moves.
 
 ### Run the simulation
 

@@ -408,19 +408,48 @@ TEST_CASE("The objectives window opens down from above the view") {
             .root,
         {});
     // Closed, it is raised until only its open button's row shows at the top.
-    REQUIRE(objectives_top(window, true) == 0);
-    REQUIRE(objectives_top(window, false) == -499);
-    const std::vector<content::UiPlaced> closed = content::place(window, 0, objectives_top(window, false));
+    REQUIRE(window_top(window, true) == 0);
+    REQUIRE(window_top(window, false) == -499);
+    const std::vector<content::UiPlaced> closed = content::place(window, 0, window_top(window, false));
     const std::vector<HudButton> open_button = objectives_buttons(closed, false);
     REQUIRE(open_button.size() == 1);
     REQUIRE(*open_button[0].placed.element->attribute("id") == "btnOpen");
     REQUIRE(button_at(open_button, 164 + 255 + 1, 1)->key == "objectives");
     REQUIRE(button_at(open_button, 164 + 255 + 1, 14) == nullptr);
-    const std::vector<content::UiPlaced> open = content::place(window, 0, objectives_top(window, true));
+    const std::vector<content::UiPlaced> open = content::place(window, 0, window_top(window, true));
     const std::vector<HudButton> close_button = objectives_buttons(open, true);
     REQUIRE(*close_button[0].placed.element->attribute("id") == "btnClose");
     REQUIRE(button_at(close_button, 164 + 255 + 1, 499 + 1)->key == "objectives");
     REQUIRE(content::find(open, "ob_text0")->x == 164 + 33 + 20);
+}
+
+TEST_CASE("The minimap has a button for each view it keeps and each mark it shows, and closes to its tab") {
+    // Written for this test, as radar.xml lays these out.
+    const content::UiElement box = content::resolve(
+        content::read_ui(utf16(u"<dialog width=\"250\" height=\"205\">"
+                               u"<button id=\"radar_position1\" x=\"15\" y=\"160\" width=\"29\" height=\"21\"/><button id=\"radar_position3\" x=\"75\" y=\"160\" width=\"29\" height=\"21\"/>"
+                               u"<button id=\"radar_injuries\" x=\"143\" y=\"160\" width=\"29\" height=\"21\"/><button id=\"radar_vehicles\" x=\"203\" y=\"160\" width=\"29\" height=\"21\"/>"
+                               u"<button id=\"btnOpen\" x=\"84\" y=\"188\" width=\"95\" height=\"13\"/><button id=\"radar_map\" x=\"18\" y=\"4\" width=\"210\" height=\"150\"/></dialog>"))
+            .root,
+        {});
+    const std::vector<content::UiPlaced> open = content::place(box, 774, window_top(box, true)), closed = content::place(box, 774, window_top(box, false));
+    std::vector<std::string> keys;
+    for (const HudButton& button : minimap_buttons(open, true)) keys.push_back(button.key);
+    REQUIRE(keys == std::vector<std::string>{"minimap", "map", "view 1", "view 3", "show casualties", "show vehicles"});
+    const std::vector<HudButton> tab = minimap_buttons(closed, false);
+    REQUIRE(tab.size() == 1);
+    REQUIRE(button_at(tab, 774 + 84 + 1, 1)->key == "minimap");
+
+    // Mission 01's ground, 10,240 units a side, is as high as the picture and in its middle.
+    const MinimapPicture square{.ground = {-6144, -4096, 4096, 6144}, .placed = *content::find(open, "radar_map")};
+    REQUIRE(square.at(-1024, 1024) == std::array<float, 2>{774 + 18 + 105, 4 + 75});
+    REQUIRE(square.at(-6144, 6144) == std::array<float, 2>{774 + 18 + 30, 4});
+    REQUIRE(square.ground_at(774 + 18 + 180, 4 + 150) == std::array<float, 2>{4096, -4096});
+    // Beside the ground, a point gives the ground's edge.
+    REQUIRE(square.ground_at(774 + 18, 4 + 75) == std::array<float, 2>{-6144, 1024});
+    // One wider than the picture fills its width.
+    const MinimapPicture wide{.ground = {0, 0, 2100, 750}, .placed = square.placed};
+    REQUIRE(wide.at(0, 750) == std::array<float, 2>{774 + 18, 4 + 37.5f});
 }
 
 TEST_CASE("The success dialog's next mission button continues the campaign") {

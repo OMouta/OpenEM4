@@ -9709,6 +9709,18 @@ TEST_CASE("A person keeps the animation the map, a script or an action gives it 
     CHECK(shown() == "becomeunconsc2");
 }
 
+TEST_CASE("The minimap keeps the picture a script gives it, also in a save") {
+    const Root root("openem4-game-minimap");
+    prepare_rails(root);
+    root.write("Game/Command/minimap.script", R"(object Picture : CommandScript { Picture() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) { ScriptInterface::SetRadarTexture("mod:Maps/yard_b"); } };)");
+    game::Session session({root.path}, rail_yard(), "yard");
+    session.load_commands();
+    CHECK(session.world().level.minimap.empty());
+    issue_now(session, "Picture", "crew", 0.f, 0.f);
+    CHECK(session.world().level.minimap == "mod:Maps/yard_b");
+    check_resume(session, {root.path}, rail_yard(), "yard", 100);
+}
+
 TEST_CASE("What a person does, holds and carries chooses its animation, and its speed how fast it steps") {
     const Root root("openem4-game-animation");
     prepare_stretcher(root);

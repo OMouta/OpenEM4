@@ -2032,6 +2032,7 @@ TEST_CASE("A terrain file has its tile grid validated against its size and table
     const content::EftLayout mission{.columns = 5, .rows = 5};
     REQUIRE(mission.tile_bounds(3, 3) == std::array<float, 4>{0, -2048, 2048, 0});
     REQUIRE(mission.tile_bounds(0, 0) == std::array<float, 4>{-6144, 4096, -4096, 6144});
+    REQUIRE(mission.bounds() == std::array<float, 4>{-6144, -4096, 4096, 6144});
 
     REQUIRE_THROWS_WITH(content::read_eft_layout(header, good.size() - 1), ContainsSubstring("should be 787472 bytes"));
     REQUIRE_THROWS_AS(content::read_eft_layout(header.first(1039), good.size()), Error);

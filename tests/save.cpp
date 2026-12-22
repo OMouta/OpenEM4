@@ -243,8 +243,8 @@ TEST_CASE("A save names the map it was made on, its version and its digest") {
     CHECK_THROWS_WITH(game::Session::resume({root.path}, lot(), "other", save, "a"), "save a was made on lot, not other");
     CHECK_THROWS_WITH(game::Session::check_save("OPENEM4", "a"), "save a: not an OpenEM4 save");
     std::string later = save;
-    later[8] = 6;
-    CHECK_THROWS_WITH(game::Session::check_save(later, "a"), "save a: version 6, which this build does not read; it reads version 5");
+    later[8] = 7;
+    CHECK_THROWS_WITH(game::Session::check_save(later, "a"), "save a: version 7, which this build does not read; it reads version 6");
     std::string damaged = save;
     damaged[damaged.size() / 2] ^= 1;
     CHECK_THROWS_WITH(game::Session::check_save(damaged, "a"), "save a: its bytes do not match its digest: it is damaged");

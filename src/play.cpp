@@ -3,6 +3,7 @@
 #include "content/e4m.hpp"
 #include "content/files.hpp"
 #include "content/keys.hpp"
+#include "content/map.hpp"
 #include "game/collision.hpp"
 #include "game/navigation.hpp"
 #include "game/save.hpp"
@@ -198,6 +199,7 @@ struct Play {
     Overlay& overlay;
     UiPainter& painter;
     const game::Heights heights{map.height_columns, map.height_rows, map.heights};
+    const std::array<float, 4> ground_bounds = content::read_terrain_layout(options.roots, map).bounds();
 
     // Loading: the map, then the prototypes of objects the world makes, a load at a time.
     load::Queue queue{decoded_limit};
@@ -270,6 +272,10 @@ struct Play {
     std::size_t browser_first = 0;           // The first unit it shows.
     std::optional<Sending> crewing;          // What the crew screen shows, or none while it is closed.
     bool objectives_open = false;            // The objectives window.
+    bool minimap_open = true;
+    std::array<bool, std::size(minimap_filters)> minimap_shows{true, true, true, true};  // By filter.
+    std::optional<MinimapPicture> minimap_picture;  // As last drawn, none while it is closed.
+    std::array<std::optional<scene::OrbitCamera>, 3> kept_views;  // By eye button of the minimap. Not saved with the game.
     std::vector<content::UiPlaced> tooltips;  // The HUD's elements that have a tooltip, as last drawn.
     std::deque<content::UiElement> named;     // Those of them that no dialog holds.
     // The campaign mission the player continued into from the success dialog, which play() loads,
@@ -856,15 +862,26 @@ struct Play {
             if (!event.key.repeat) key_pressed(event.key.scancode);
             return;
         }
-        // A press on the HUD stays there: a left click on a button presses it when released on it.
+        // A press on the HUD stays there: a click on a button presses it when released on it, a left
+        // one or, on the minimap's eye buttons, a right one. On the minimap itself the view follows
+        // the mouse while it is held.
         if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && !press && !hud_down && over_hud(event.button.x, event.button.y)) {
             const HudButton* on = hud_button(event.button.x, event.button.y);
-            hud_down = event.button.button == SDL_BUTTON_LEFT && on ? on->key : std::string();
+            const bool takes = on && (event.button.button == SDL_BUTTON_LEFT || (event.button.button == SDL_BUTTON_RIGHT && on->key.starts_with("view ")));
+            hud_down = takes ? on->key : std::string();
+            if (hud_down == "map") look_from_map(event.button.x, event.button.y);
+            return;
+        }
+        if (event.type == SDL_EVENT_MOUSE_MOTION && hud_down == "map") {
+            look_from_map(event.motion.x, event.motion.y);
             return;
         }
         if (event.type == SDL_EVENT_MOUSE_BUTTON_UP && hud_down) {
             const HudButton* on = hud_button(event.button.x, event.button.y);
-            if (event.button.button == SDL_BUTTON_LEFT && on && on->key == *hud_down) press_button(on->key);
+            if (on && on->key == *hud_down) {
+                if (event.button.button == SDL_BUTTON_LEFT) press_button(on->key);
+                else if (event.button.button == SDL_BUTTON_RIGHT && on->key.starts_with("view ")) kept_view(on->key).reset();
+            }
             hud_down.reset();
             return;
         }
@@ -916,6 +933,16 @@ struct Play {
         return button_at(hud_buttons, at[0], at[1]);
     }
 
+    // Centres the view on the ground the minimap shows at a point of the window.
+    void look_from_map(float x, float y) {
+        if (!minimap_picture || camera_held() || !world().level.camera.moves) return;
+        const std::array<float, 2> at = in_hud(x, y), ground = minimap_picture->ground_at(at[0], at[1]);
+        camera.target = {ground[0], ground[1], game::ground_height(heights, ground[0], ground[1])};
+    }
+
+    // The view an eye button of the minimap keeps, by its key.
+    std::optional<scene::OrbitCamera>& kept_view(std::string_view key) { return kept_views.at(static_cast<std::size_t>(key.back() - '1')); }
+
     // What a HUD button does.
     void press_button(const std::string& key) {
         if (key == "pause") {
@@ -949,6 +976,17 @@ struct Play {
             ++browser_first;
         } else if (key == "objectives") {
             objectives_open = !objectives_open;
+        } else if (key == "minimap") {
+            minimap_open = !minimap_open;
+        } else if (const auto filter = std::ranges::find(minimap_filters, key, &MinimapFilter::key); filter != std::end(minimap_filters)) {
+            bool& shows = minimap_shows[static_cast<std::size_t>(filter - std::begin(minimap_filters))];
+            shows = !shows;
+        } else if (key.starts_with("view ")) {
+            // As its tooltips say, the first click keeps the view and the next goes back to it; a right
+            // click forgets it.
+            std::optional<scene::OrbitCamera>& kept = kept_view(key);
+            if (!kept) kept = camera;
+            else if (!camera_held() && world().level.camera.moves) camera = *kept;
         } else if (key == "next" && !next_up && !no_next) {
             next_up = session.next_mission();
             no_next = !next_up;
@@ -1414,6 +1452,129 @@ struct Play {
         show("infotext", &line);
     }
 
+    // The minimap at the top right: the picture beside the map, or the one a script gave, with the fires,
+    // the units the player commands, the casualties and the gangsters that flee marked on it, and the
+    // view's sign where it looks. btnOpen lies over btnClose, as on the original, which shows it on the
+    // open minimap. The teammates', missions' and pings' marks are left out. Which marks lie over which is
+    // chosen without evidence.
+    void minimap(ImDrawList& list) {
+        minimap_picture.reset();
+        const content::UiElement* dialog = painter.dialog("base:UI/Game/radar/radar.xml");
+        const content::UiElement* box = dialog ? dialog->child("box") : nullptr;
+        if (!box) return;
+        const std::vector<content::UiPlaced> placed = content::place(*box, hud_width - box->number("width"), window_top(*box, minimap_open));
+        const std::vector<HudButton> added = minimap_buttons(placed, minimap_open);
+        add_buttons(added);
+        if (minimap_open) hud_areas.push_back(placed.front());
+        else if (!added.empty()) hud_areas.push_back(added.front().placed);
+        // The pictures of a button's states that radar.xml does not name.
+        const auto picture_of = [](std::string_view name, std::string_view state) { return "base:UI/Game/Radar/" + std::string(name) + "_" + std::string(state) + ".dds"; };
+        for (const content::UiPlaced& entry : placed) {
+            const std::string* own = entry.element->attribute("id");
+            const std::string id = own ? *own : std::string();
+            if (id == "btnClose") continue;
+            if (id == "btnOpen") {
+                draw(list, entry, state_of("minimap", false));
+            } else if (id == "radar_map") {
+                minimap_picture = MinimapPicture{.ground = ground_bounds, .placed = entry};
+                const std::string& given = world().level.minimap;
+                const UiPainter::Image* image = painter.image((given.empty() ? options.map.substr(0, options.map.rfind('.')) : given) + ".dds");
+                if (image) put(list, &entry, image);
+                else draw(list, entry);
+                // The clip rectangle counts in the window's units, unlike what hud() scales to them.
+                const float across = width / hud_width, down = height / hud_height;
+                list.PushClipRect({entry.x * across, entry.y * down}, {(entry.x + entry.width) * across, (entry.y + entry.height) * down}, true);
+                minimap_marks(list, *dialog);
+                if (const content::UiPlaced* sign = content::find(placed, "radar_square")) view_sign(list, *sign);
+                list.PopClipRect();
+            } else if (id == "radar_square") {
+                continue;
+            } else if (const auto filter = std::ranges::find(minimap_filters, id, &MinimapFilter::id); filter != std::end(minimap_filters)) {
+                const std::string_view state = state_of(std::string(filter->key), false);
+                if (minimap_shows[static_cast<std::size_t>(filter - std::begin(minimap_filters))]) {
+                    put(list, &entry, painter.image(picture_of(filter->image, state == "highlighted" ? "cl_ov" : "cl")));
+                    tooltips.push_back(entry);
+                } else {
+                    draw(list, entry, state);
+                }
+            } else if (id.starts_with("radar_position")) {
+                const std::string number = id.substr(14), key = "view " + number;
+                const std::string_view state = state_of(key, false);
+                if (kept_view(key)) {
+                    put(list, &entry, painter.image(picture_of("cam" + number + "_set", state == "highlighted" ? "ov" : state == "pressed" ? "cl" : "on")));
+                    name(entry, "ID_TOOLTIP_RADAR_POSITION_SET");
+                } else {
+                    draw(list, entry, state);
+                    name(entry, "ID_TOOLTIP_RADAR_POSITION" + number);
+                }
+            } else {
+                draw(list, entry);
+            }
+        }
+    }
+
+    // The marks on the minimap, by the elements of radar.xml that give their pictures.
+    void minimap_marks(ImDrawList& list, const content::UiElement& dialog) {
+        const game::Registry& registry = world().registry;
+        const auto mark = [&](std::string_view kind, const scene::Vec3& point) {
+            const content::UiElement* look = dialog.child(kind);
+            if (!look) return;
+            const std::array<float, 2> at = minimap_picture->at(point[0], point[1]);
+            const float wide = look->number("width"), high = look->number("height");
+            painter.draw(list, {.element = look, .x = at[0] - wide / 2, .y = at[1] - high / 2, .width = wide, .height = high}, session.strings());
+        };
+        const auto [fires, casualties, persons, vehicles] = minimap_shows;
+        if (fires) {
+            for (const auto& [entity, fire] : registry.view<game::Fire>().each()) {
+                if (std::ranges::any_of(fire.objects, &game::FireObject::burning)) mark("fire", registry.get<game::Position>(entity).value);
+            }
+            for (const auto& [id, fire] : world().loose_fires) {
+                if (fire.burning) mark("fire", fire.offset);
+            }
+        }
+        std::vector<scene::Vec3> injured, fleeing;
+        for (const Entity entity : world().spawned) {
+            const game::Identity& identity = registry.get<game::Identity>(entity);
+            const bool person = identity.kind == game::Kind::person;
+            if ((!person && identity.kind != game::Kind::vehicle) || registry.any_of<game::Inside, game::Hidden>(entity)) continue;
+            const scene::Vec3& at = registry.get<game::Position>(entity).value;
+            if (person) {
+                const game::Traits& traits = registry.get<game::Traits>(entity);
+                if (traits.injured && !traits.dead) injured.push_back(at);
+                const game::EscapePath* escape = registry.try_get<game::EscapePath>(entity);
+                if (escape && escape->fleeing && registry.all_of<game::Armed>(entity)) fleeing.push_back(at);
+            }
+            if (!(person ? persons : vehicles) || !game::select_refusal(world(), entity).empty()) continue;
+            const content::Portrait* portrait = painter.portrait(identity.prototype);
+            const std::string folder = portrait ? painter.unit_folder(portrait->unit) : std::string();
+            for (const Department& of : departments) {
+                if (folder.find("/" + std::string(of.folder) + "/") != std::string::npos) mark(std::string(of.mark) + (person ? "person" : "vehicle"), at);
+            }
+        }
+        if (casualties) {
+            for (const scene::Vec3& at : injured) mark("injured", at);
+        }
+        if (persons) {
+            for (const scene::Vec3& at : fleeing) mark("gangster", at);
+        }
+    }
+
+    // The view's sign on the minimap, around the point looked at. Its picture points right, and is turned
+    // to where the camera faces once stretched with the rest of the HUD, as the original's is.
+    void view_sign(ImDrawList& list, const content::UiPlaced& sign) {
+        const std::string* file = sign.element->attribute("image");
+        const UiPainter::Image* image = file ? painter.image(*file) : nullptr;
+        if (!image) return;
+        const std::array<float, 2> at = minimap_picture->at(camera.target[0], camera.target[1]);
+        const scene::Vec3 ahead = camera.forward();
+        const float across = width / hud_width, down = height / hud_height;
+        const auto corner = [&](float u, float v) {
+            const float x = (u - 0.5f) * sign.width * across, y = (0.5f - v) * sign.height * down;
+            return ImVec2{at[0] + (x * ahead[0] - y * ahead[1]) / across, at[1] - (x * ahead[1] + y * ahead[0]) / down};
+        };
+        list.AddImageQuad(ImTextureRef(static_cast<ImTextureID>(reinterpret_cast<intptr_t>(image->texture))), corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1));
+    }
+
     // The vehicle browser at the top left, open on a department: the units of it the map offers, in
     // rows with their browser images and prices, the unaffordable ones in their disabled image
     // (chosen, probe 52).
@@ -1581,7 +1742,7 @@ struct Play {
         const content::UiElement* dialog = painter.dialog(name);
         const content::UiDefines* defines = painter.defines(name);
         if (!dialog || !defines) return;
-        const std::vector<content::UiPlaced> placed = content::place(*dialog, 0, objectives_top(*dialog, objectives_open));
+        const std::vector<content::UiPlaced> placed = content::place(*dialog, 0, window_top(*dialog, objectives_open));
         std::vector<HudButton> added = objectives_buttons(placed, objectives_open);
         if (objectives_open) hud_areas.push_back(placed.front());
         else if (!added.empty()) hud_areas.push_back(added.front().placed);
@@ -1766,6 +1927,7 @@ struct Play {
         black_bars(list);
         navigator(list);
         infobar(list);
+        minimap(list);
         vehicle_browser(list);
         crew_screen(list);
         help_text(list);
@@ -1915,8 +2077,12 @@ std::optional<float> number_in(const std::string& word) {
 //                                     equipment, fire department, police, ambulance, tec, unit <ID>,
 //                                     browser up, browser down, browser close, the crew screen's
 //                                     add <ID>, remove <seat>, more, fewer, send, send to and crew
-//                                     close, objectives, or next, which continues the campaign; the
-//                                     lines after it give times in the next mission
+//                                     close, the minimap's minimap, view <n>, show fires, show
+//                                     casualties, show persons and show vehicles, objectives, or
+//                                     next, which continues the campaign; the lines after it give
+//                                     times in the next mission
+//   <seconds> right button <key>      right click on a HUD button
+//   <seconds> map <x> <y>             left click on the minimap where it shows (x, y)
 //   <seconds> look <x> <y>            centres the camera on the ground at (x, y)
 //   <seconds> capture <file.png>      writes the frame to a PNG
 //   <seconds> size <width> <height> [<density>]
@@ -2000,6 +2166,8 @@ struct Script {
             }
             return values;
         };
+        // Where a HUD button's key starts, after "button" or "right button".
+        const std::size_t key_at = action == "button" ? 1 : action == "right" && words.size() > 2 && words[1] == "button" ? 2 : 0;
         settle = 2;
         if ((action == "click" || action == "right" || action == "double") && words.size() == 2) {
             const Entity entity = play.session.find_object(words[1]);
@@ -2009,7 +2177,7 @@ struct Script {
             if (!code) throw std::runtime_error(where(line) + "no key is named '" + words[1] + "'");
             if (action != "up") input.push_back(key_event(*code, true));
             if (action != "down") input.push_back(key_event(*code, false));
-        } else if (action == "click" || action == "right") {
+        } else if (action == "click" || (action == "right" && key_at == 0)) {
             const std::vector<float> at = coordinates(1, 2);
             centre(ground(at[0], at[1]));
             click(action == "click" ? SDL_BUTTON_LEFT : SDL_BUTTON_RIGHT, pixel(line, ground(at[0], at[1])));
@@ -2024,13 +2192,18 @@ struct Script {
                 input.push_back(mouse_motion(x, y, (to[0] - from[0]) / 4, (to[1] - from[1]) / 4, SDL_BUTTON_LMASK));
             }
             input.push_back(mouse_button(SDL_BUTTON_LEFT, false, to[0], to[1]));
-        } else if (action == "button" && words.size() >= 2) {
-            std::string key = words[1];
-            for (std::size_t i = 2; i < words.size(); ++i) key += " " + words[i];
+        } else if (action == "map") {
+            const std::vector<float> at = coordinates(1, 2);
+            if (!play.minimap_picture) throw std::runtime_error(where(line) + "the minimap is closed");
+            const std::array<float, 2> shown = play.minimap_picture->at(at[0], at[1]);
+            click(SDL_BUTTON_LEFT, {shown[0] * play.width / Play::hud_width, shown[1] * play.height / Play::hud_height});
+        } else if (key_at != 0 && words.size() > key_at) {
+            std::string key = words[key_at];
+            for (std::size_t i = key_at + 1; i < words.size(); ++i) key += " " + words[i];
             const auto found = std::ranges::find(play.hud_buttons, key, &HudButton::key);
             if (found == play.hud_buttons.end()) throw std::runtime_error(where(line) + "the HUD shows no button '" + key + "'");
             const content::UiPlaced& at = found->placed;
-            click(SDL_BUTTON_LEFT, {(at.x + at.width / 2) * play.width / Play::hud_width, (at.y + at.height / 2) * play.height / Play::hud_height});
+            click(key_at == 1 ? SDL_BUTTON_LEFT : SDL_BUTTON_RIGHT, {(at.x + at.width / 2) * play.width / Play::hud_width, (at.y + at.height / 2) * play.height / Play::hud_height});
         } else if (action == "look") {
             const std::vector<float> at = coordinates(1, 2);
             centre(ground(at[0], at[1]));

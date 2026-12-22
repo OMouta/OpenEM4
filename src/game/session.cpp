@@ -5662,13 +5662,19 @@ void Session::State::register_mission_host() {
                                   "void ScriptInterface::OpenNavigator()", "void ScriptInterface::LockObjectivesWindow()", "void ScriptInterface::UnlockObjectivesWindow()",
                                   "void ScriptInterface::OpenInfoBar()", "void ScriptInterface::ShowInfoBar()", "void ScriptInterface::SetBaseWindowKeepOpen(bool)",
                                   "void ScriptInterface::SetEnableActionButtonsBlinking(bool)", "void ScriptInterface::SetMessageTickerSpeed(float)",
-                                  "void ScriptInterface::SetRadarTexture(const char*)", "void ScriptInterface::SetShowVehiclePageAfterOrder(bool)",
-                                  "void ScriptInterface::SetVehicleBrowserAutohide(bool)", "void ScriptInterface::ShowNotice(const char*)", "void ScriptInterface::UnlockExit()"}) {
+                                  "void ScriptInterface::SetShowVehiclePageAfterOrder(bool)", "void ScriptInterface::SetVehicleBrowserAutohide(bool)",
+                                  "void ScriptInterface::ShowNotice(const char*)", "void ScriptInterface::UnlockExit()"}) {
         add(signature, [present = present(signature)](HostCall& call) -> Value {
             present(call);
             return {};
         });
     }
+    add("void ScriptInterface::SetRadarTexture(const char*)", [this, present = present("void ScriptInterface::SetRadarTexture(const char*)")](HostCall& call) -> Value {
+        present(call);
+        touch_level(world);
+        world.level.minimap = call.text(0);
+        return {};
+    });
     // Only persons keep it: other objects go on as their models were placed.
     add("void GameObject::SetAnimation(const char*)", [this, present = present("void GameObject::SetAnimation(const char*)")](HostCall& call) -> Value {
         present(call);
@@ -7333,6 +7339,7 @@ std::string Session::capture() const {
     for (std::size_t i = 0; i < level.weather.size(); ++i) {
         if (level.weather[i] != 0 || level.weather_hidden[i]) out += "weather " + std::to_string(i) + " " + bits(level.weather[i]) + (level.weather_hidden[i] ? " hidden\n" : " shown\n");
     }
+    if (!level.minimap.empty()) out += "minimap '" + level.minimap + "'\n";
     if (level.day_set_ms != 0 || level.time_speed != 0) out += "day clock " + bits(level.day_s) + " since " + std::to_string(level.day_set_ms) + " speed " + bits(level.time_speed) + "\n";
     for (const auto& [name, value] : level.counters) out += "counter '" + name + "' " + std::to_string(value) + "\n";
     if (level.countdown_end_ms >= 0) out += "countdown ends " + std::to_string(level.countdown_end_ms) + "\n";

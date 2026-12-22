@@ -30,6 +30,12 @@ struct EftLayout {
         const float top = (8 - static_cast<float>(row + (16 - rows) / 2)) * tile_units;
         return {left, top - tile_units, left + tile_units, top};
     }
+
+    // The rectangle of the map all the tiles cover together, as tile_bounds gives one's.
+    std::array<float, 4> bounds() const {
+        const std::array<float, 4> first = tile_bounds(0, 0), last = tile_bounds(columns - 1, rows - 1);
+        return {first[0], last[1], last[2], first[3]};
+    }
 };
 
 // Validates the first header_bytes of a file against its total size. Throws Error.

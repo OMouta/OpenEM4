@@ -1,5 +1,6 @@
 #include "hud_buttons.hpp"
 #include "content/error.hpp"
+#include <algorithm>
 
 std::vector<HudButton> navigator_buttons(std::span<const content::UiPlaced> navigator, std::span<const std::string> commands, std::span<const std::string> equipment,
                                          bool equipment_open) {
@@ -67,11 +68,35 @@ std::vector<HudButton> crew_buttons(std::span<const content::UiPlaced> screen, s
     return out;
 }
 
-float objectives_top(const content::UiElement& window, bool open) {
+float window_top(const content::UiElement& window, bool open) {
     if (open) return 0;
     const std::vector<content::UiPlaced> placed = content::place(window, 0, 0);
     const content::UiPlaced* button = content::find(placed, "btnOpen");
     return button ? -button->y : 0;
+}
+
+std::vector<HudButton> minimap_buttons(std::span<const content::UiPlaced> minimap, bool open) {
+    std::vector<HudButton> out;
+    const auto add = [&](std::string_view id, std::string key) {
+        if (const content::UiPlaced* button = content::find(minimap, id)) out.push_back({std::move(key), *button});
+    };
+    add("btnOpen", "minimap");
+    if (!open) return out;
+    add("radar_map", "map");
+    for (int i = 1; i <= 3; ++i) add("radar_position" + std::to_string(i), "view " + std::to_string(i));
+    for (const MinimapFilter& filter : minimap_filters) add(filter.id, std::string(filter.key));
+    return out;
+}
+
+float MinimapPicture::scale() const { return std::min(placed.width / (ground[2] - ground[0]), placed.height / (ground[3] - ground[1])); }
+
+std::array<float, 2> MinimapPicture::at(float x, float y) const {
+    return {placed.x + placed.width / 2 + (x - (ground[0] + ground[2]) / 2) * scale(), placed.y + placed.height / 2 - (y - (ground[1] + ground[3]) / 2) * scale()};
+}
+
+std::array<float, 2> MinimapPicture::ground_at(float x, float y) const {
+    return {std::clamp((ground[0] + ground[2]) / 2 + (x - placed.x - placed.width / 2) / scale(), ground[0], ground[2]),
+            std::clamp((ground[1] + ground[3]) / 2 - (y - placed.y - placed.height / 2) / scale(), ground[1], ground[3])};
 }
 
 std::vector<HudButton> objectives_buttons(std::span<const content::UiPlaced> window, bool open) {

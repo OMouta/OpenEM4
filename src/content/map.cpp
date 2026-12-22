@@ -1,18 +1,28 @@
 #include "content/map.hpp"
 
 namespace content {
+namespace {
+EftLayout layout_of(const std::filesystem::path& file, const std::string& logical, std::size_t root) {
+    return reading(logical + " in " + root_name(root), [&] {
+        std::error_code error;
+        const std::uintmax_t size = std::filesystem::file_size(file, error);
+        if (error) throw Error("cannot size the file");
+        return read_eft_layout(read_file_start(file, EftLayout::header_bytes), size);
+    });
+}
+}
+
+EftLayout read_terrain_layout(Roots roots, const E4mMap& map) {
+    std::size_t root = 0;
+    const std::filesystem::path file = find_logical(roots, map.terrain, &root);
+    return layout_of(file, map.terrain, root);
+}
+
 MapTerrain load_map_terrain(Roots roots, std::string_view logical_map) {
     MapTerrain result;
     result.map = read_logical(roots, logical_map, [](std::span<const std::byte> data) { return read_e4m(data); });
     result.terrain_file = reading(logical_map, [&] { return find_logical(roots, result.map.terrain, &result.terrain_root); });
-    result.terrain = reading(logical_map, [&] {
-        return reading(result.map.terrain + " in " + root_name(result.terrain_root), [&] {
-            std::error_code error;
-            const std::uintmax_t size = std::filesystem::file_size(result.terrain_file, error);
-            if (error) throw Error("cannot size the file");
-            return read_eft_layout(read_file_start(result.terrain_file, EftLayout::header_bytes), size);
-        });
-    });
+    result.terrain = reading(logical_map, [&] { return layout_of(result.terrain_file, result.map.terrain, result.terrain_root); });
     return result;
 }
 

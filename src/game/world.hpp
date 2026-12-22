@@ -721,6 +721,9 @@ struct Level {
     // Persons injured and dead since the map loaded, by the scripts' ROLE_ value, 0 for a person
     // with none: what the mission conditions' deaths and injuries counters count (count_harm).
     std::array<std::uint32_t, 6> injuries{}, deaths{};
+    // The minimap's picture a script gave, without the .dds (ScriptInterface::SetRadarTexture);
+    // empty for the one beside the map.
+    std::string minimap;
 };
 
 struct Timer {
