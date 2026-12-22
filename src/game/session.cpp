@@ -3595,7 +3595,11 @@ void Session::State::register_host() {
     };
     add("bool Person::IsInjured()", [traits_of_self](HostCall& call) -> Value { return traits_of_self(call).injured; });
     add("bool Person::IsDead()", [traits_of_self](HostCall& call) -> Value { return traits_of_self(call).dead; });
-    add("bool Person::IsClassified()", [traits_of_self](HostCall& call) -> Value { return traits_of_self(call).classified; });
+    // A squad's person (ROLE_SQUAD) is classified from the start, hurt or not, as on the original.
+    add("bool Person::IsClassified()", [traits_of_self](HostCall& call) -> Value {
+        const Traits& traits = traits_of_self(call);
+        return traits.classified || traits.role == 2;
+    });
     add("bool Person::IsDrowning()", [traits_of_self](HostCall& call) -> Value { return traits_of_self(call).role == 4; });
     add("float Person::GetLife()", [traits_of_self](HostCall& call) -> Value { return traits_of_self(call).life; });
     add("float Person::GetHealth()", [traits_of_self](HostCall& call) -> Value { return traits_of_self(call).health; });
@@ -3696,11 +3700,13 @@ void Session::State::register_host() {
         return {};
     });
     add("bool Person::IsArrested()", [traits_of_self](HostCall& call) -> Value { return traits_of_self(call).arrested; });
-    // PERSONSTATE_NORMAL for a person who is not injured, dead, arrested or held; 1, this host's
-    // own value, otherwise. Scripts name no other state (chosen without evidence, probe 34).
+    // PERSONSTATE_NORMAL for a person who is not injured, dead or carried; 1, the original's value of an
+    // injured person, otherwise. An arrested person is normal, as on the original. Scripts name no
+    // other state.
     add("int Person::GetState()", [this, traits_of_self](HostCall& call) -> Value {
         const Traits& traits = traits_of_self(call);
-        const bool normal = !traits.injured && !traits.dead && !traits.arrested && !world.registry.all_of<Held>(self(call));
+        const Held* held = world.registry.try_get<Held>(self(call));
+        const bool normal = !traits.injured && !traits.dead && !(held && !held->arrested);
         return std::int32_t{normal ? 0 : 1};
     });
     // An object's physics (rigid.hpp): on or off, standing still, its speed and its mass. A
@@ -3744,13 +3750,24 @@ void Session::State::register_host() {
         return false;
     });
     // Fire (World's fire_step).
-    add("bool GameObject::IsBurning()", [this](HostCall& call) -> Value { return burns(world, self(call)); });
+    // A smoking vehicle reads as burning, as in the third probe run.
+    add("bool GameObject::IsBurning()", [this](HostCall& call) -> Value {
+        const Entity entity = self(call);
+        const Cabin* cabin = world.registry.try_get<Cabin>(entity);
+        return burns(world, entity) || (cabin && cabin->smoking);
+    });
     // Sets every fire object of the object that can burn burning, at temperature 0, as missions
     // follow it with SetTemperature to the maximum (T08 item 4); an object with none that can is
-    // traced and left as it is.
+    // traced and left as it is. The mission's OnStartBurning runs inside the call, as in the third
+    // probe run.
     add("void GameObject::Burn()", [this](HostCall& call) -> Value {
         const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
-        if (!game::burn(world, entity, "Burn")) note(world, "Burn " + label(world, entity) + ": nothing of it can burn");
+        if (!game::burn(world, entity, "Burn")) {
+            note(world, "Burn " + label(world, entity) + ": nothing of it can burn");
+            return {};
+        }
+        Fire& fire = world.registry.get<Fire>(entity);
+        if (!std::exchange(fire.reported, true)) tell("OnStartBurning", entity);
         return {};
     });
     add("void GameObject::StopBurning()", [this](HostCall& call) -> Value {
@@ -3910,11 +3927,13 @@ void Session::State::register_host() {
         return std::ranges::any_of(world.loose_fires, [&](const auto& loose) { return loose.second.burning && in_area(loose.second.offset); });
     });
 
-    // Explosions, destruction and energy. Explode acts at once (explode); Destroy, Damage and
-    // SetEnergy are a vehicle's (set_energy): mission 8 damages a vehicle by a third of its maximum
-    // energy and then asks IsDestroyed, so a vehicle without energy is destroyed.
+    // Explosions, destruction and energy. Explode acts at once unless the mission refuses it
+    // (blow_up); Destroy and Damage are a vehicle's (set_energy): mission 8 damages a vehicle by a
+    // third of its maximum energy and then asks IsDestroyed, so one damaged until no energy is
+    // left is destroyed. SetEnergy destroys nothing, and takes more than the maximum, as in the
+    // third probe run.
     add("void GameObject::Explode()", [this](HostCall& call) -> Value {
-        explode(world, placed_at(std::get<script::Object>(call.self).handle, "the object"), "Explode");
+        blow_up(placed_at(std::get<script::Object>(call.self).handle, "the object"), "Explode");
         return {};
     });
     add("void Vehicle::Destroy()", [this](HostCall& call) -> Value {
@@ -3937,14 +3956,16 @@ void Session::State::register_host() {
     add("void Vehicle::SetEnergy(float)", [this](HostCall& call) -> Value {
         const Entity entity = vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle");
         const double energy = call.real(0);
-        const float maximum = world.registry.get<Cabin>(entity).max_energy;
-        if (!(energy >= 0) || energy > maximum) throw HostError("an energy of " + number(energy) + " for " + label(world, entity) + ", whose maximum is " + number(maximum));
-        set_energy(world, entity, static_cast<float>(energy), "SetEnergy");
+        if (!(energy >= 0) || energy > 1e9) throw HostError("an energy of " + number(energy) + " for " + label(world, entity));
+        touch(world, entity);
+        changed(world);
+        Cabin& cabin = world.registry.get<Cabin>(entity);
+        note(world, "energy of " + label(world, entity) + " " + number(cabin.energy) + " to " + number(energy) + " (SetEnergy)");
+        cabin.energy = static_cast<float>(energy);
         return {};
     });
-    // A new maximum, as d01 gives its convoy trucks 3,500 of the map's 5,000. An energy above it
-    // is lowered to it, as SetEnergy allows none above the maximum (chosen without evidence,
-    // probe 53).
+    // A new maximum, as d01 gives its convoy trucks 3,500 of the map's 5,000. The energy stays
+    // as it is, above the maximum too.
     add("void Vehicle::SetMaxEnergy(float)", [this](HostCall& call) -> Value {
         const Entity entity = vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle");
         const double maximum = call.real(0);
@@ -3954,14 +3975,13 @@ void Session::State::register_host() {
         Cabin& cabin = world.registry.get<Cabin>(entity);
         note(world, "max energy of " + label(world, entity) + " " + number(cabin.max_energy) + " to " + number(maximum));
         cabin.max_energy = static_cast<float>(maximum);
-        if (cabin.energy > cabin.max_energy) set_energy(world, entity, cabin.max_energy, "SetMaxEnergy");
         return {};
     });
 
     // Injury at run time (injure, hurt, kill). INJUREREASON_ values are this host's own, and only
     // name the reason in the trace. Injure's bool, which missions 1, 9 and 20 pass, is printed;
-    // its meaning is unknown. With an amount, as mission 17 passes 250 (its comment reads a
-    // quarter of the maximum life), what the amount does is not established, so it fails.
+    // its meaning is unknown. With an amount, as mission 17 passes 250, it injured as without in
+    // the third probe run: no health is left and the life stays whole.
     const auto reason_of = [](std::int32_t value) -> std::string {
         if (value < 0 || value >= static_cast<std::int32_t>(std::size(injure_reasons))) throw HostError("injury reason " + std::to_string(value) + " is not an INJUREREASON_* constant");
         return injure_reasons[value];
@@ -3982,9 +4002,10 @@ void Session::State::register_host() {
         tell_harmed();
         return {};
     });
-    add("void Person::Injure(int, float)", [reason_of](HostCall& call) -> Value {
-        reason_of(call.integer(0));
-        throw HostError("Injure with an amount, " + number(call.real(1)) + ", is not implemented: what the amount does is not established");
+    add("void Person::Injure(int, float)", [this, reason_of, person_of_self, injury_of](HostCall& call) -> Value {
+        injure(world, person_of_self(call), "Injure " + reason_of(call.integer(0)) + ", " + number(call.real(1)), injury_of(call.integer(0)));
+        tell_harmed();
+        return {};
     });
     // mission 8 hurts persons by a third of their maximum health and then asks IsInjured.
     add("void Person::Hurt(int, float)", [this, reason_of, person_of_self, injury_of](HostCall& call) -> Value {
@@ -4053,7 +4074,10 @@ void Session::State::register_host() {
         set_armed(call, "shooting at psychologists", call.boolean(0) ? 1 : 0, [&](Armed& armed) { armed.shoot_at_psychologist = call.boolean(0); });
         return {};
     });
+    // Mission 20's Start makes this call on persons it has not filled in, and goes on: nothing
+    // happens then.
     add("void Person::SetNeverResort(bool)", [set_armed](HostCall& call) -> Value {
+        if (std::get<script::Object>(call.self).handle.type == 0) return {};
         set_armed(call, "never resorting", call.boolean(0) ? 1 : 0, [&](Armed& armed) { armed.never_resort = call.boolean(0); });
         return {};
     });
@@ -5369,8 +5393,8 @@ void Session::State::register_mission_host() {
         return {};
     });
 
-    // Life and health as a script sets them. At none a person dies or is injured, as fire takes
-    // them (injure and kill); a dead person is left (chosen without evidence, probe 46).
+    // Life and health as a script sets them, which neither kills nor injures at none, as in the
+    // third probe run. A dead person is left (chosen without evidence, probe 46).
     for (const bool life : {true, false}) {
         add(life ? "void Person::SetLife(float)" : "void Person::SetHealth(float)", [this, life](HostCall& call) -> Value {
             const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the person");
@@ -5382,11 +5406,6 @@ void Session::State::register_mission_host() {
                 note(world, label(world, entity) + " is dead; " + (life ? "SetLife" : "SetHealth") + " leaves it");
                 return {};
             }
-            if (value <= 0) {
-                if (life) kill(world, entity, "SetLife");
-                else injure(world, entity, "SetHealth");
-                return {};
-            }
             touch(world, entity);
             (life ? traits->life : traits->health) = static_cast<float>(value);
             note(world, label(world, entity) + (life ? " life " : " health ") + number(value));
@@ -5395,11 +5414,38 @@ void Session::State::register_mission_host() {
     }
     add("bool Person::IsEngineer()", [this](HostCall& call) -> Value { return person_types[static_cast<std::size_t>(person_type(self(call)))].second == "PT_ENGINEER"; });
 
-    // A vehicle's smoke (Cabin::smoking).
+    // What an injured person loses a second and what treatment gives it.
+    const auto person = [this](const HostCall& call) {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the person");
+        if (!world.registry.all_of<Traits>(entity)) throw HostError(label(world, entity) + " is not a person");
+        return entity;
+    };
+    for (const bool drains : {true, false}) {
+        add(drains ? "float Person::GetInjuredLifeDrain()" : "float Person::GetMedicalLifeGain()", [this, person, drains](HostCall& call) -> Value {
+            const Traits& traits = world.registry.get<Traits>(person(call));
+            return drains ? traits.drain : traits.gain;
+        });
+        add(drains ? "void Person::SetInjuredLifeDrain(float)" : "void Person::SetMedicalLifeGain(float)", [this, person, drains](HostCall& call) -> Value {
+            const Entity entity = person(call);
+            const double value = call.real(0);
+            if (!std::isfinite(value)) throw HostError("a life " + std::string(drains ? "drain" : "gain") + " of " + number(value));
+            touch(world, entity);
+            changed(world);
+            Traits& traits = world.registry.get<Traits>(entity);
+            (drains ? traits.drain : traits.gain) = static_cast<float>(value);
+            note(world, label(world, entity) + (drains ? " loses " : " gains ") + number(value) + " a second" + (drains ? " injured" : " treated"));
+            return {};
+        });
+    }
+
+    // A vehicle's smoke (Cabin::smoking), rising from none each time it starts. A smoking vehicle
+    // reads as burning and without energy, as in the third probe run.
     add("void Vehicle::SetSmoking(bool)", [this](HostCall& call) -> Value {
         const Entity entity = vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle");
         touch(world, entity);
-        world.registry.get<Cabin>(entity).smoking = call.boolean(0);
+        Cabin& cabin = world.registry.get<Cabin>(entity);
+        if (call.boolean(0) && !cabin.smoking) cabin.energy = cabin.smoke_level = 0;
+        cabin.smoking = call.boolean(0);
         note(world, label(world, entity) + (call.boolean(0) ? " smoking" : " not smoking"));
         return {};
     });
@@ -5414,6 +5460,9 @@ void Session::State::register_mission_host() {
         world.registry.get<Cabin>(entity).smoke_level_s = static_cast<float>(value);
         note(world, label(world, entity) + " smoke level duration " + number(value));
         return {};
+    });
+    add("float Vehicle::GetSmokeLevelDuration()", [this](HostCall& call) -> Value {
+        return world.registry.get<Cabin>(vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle")).smoke_level_s;
     });
 
     // The countdown missions 3 and d01 lose by: OnCountDownEnded is called when it has run out
