@@ -1,0 +1,141 @@
+// OpenEM4 third probe run, mission U, on mission 10's map: open houses, their doors and who is
+// inside, and when a particle effect has ended. It runs by itself for about 45 seconds. Probes 50
+// and 53.
+
+const char PR_FF[]  = "mod:Prototypes/Persons/Fire Department/firefighternorm.e4p";
+const char PR_CIV[] = "mod:Prototypes/Persons/Civil/civilman01.e4p";
+const float GZ = -781.f;
+
+object PrbHouses : MissionScript
+{
+	OpenHouse mVilla;
+	GameObject mFirework;
+	bool mWatch;
+	int mEnded;
+
+	//@include probe3.inc
+
+	PrbHouses()
+	{
+		PbInit();
+		mWatch = false;
+		mEnded = -1;
+	}
+
+	~PrbHouses()
+	{
+	}
+
+	void PbFast()
+	{
+		if (!mWatch)
+			return;
+		int e = B(mFirework.HasParticleEffectEnded());
+		if (e != mEnded)
+		{
+			mEnded = e;
+			System::Log("PRB P50 firework ended %d at %d", e, mUpd);
+		}
+	}
+
+	void PbSlow()
+	{
+	}
+
+	void PbTimer(const char *Timer)
+	{
+		System::Log("PRB TIMER %d %s", mUpd, Timer);
+	}
+
+	void StepFind()
+	{
+		OpenHouseList l("villa");
+		System::Log("PRB P53 villas %d", l.GetNumOpenHouses());
+		mVilla = *l.GetOpenHouse(0);
+		Vector p = mVilla.GetPosition();
+		System::Log("PRB P53 villa id %d at %d %d %d", mVilla.GetID(), T(p.x), T(p.y), T(p.z));
+	}
+
+	void StepFirework()
+	{
+		GameObjectList l("firework");
+		System::Log("PRB P50 fireworks %d", l.GetNumObjects());
+		mFirework = *l.GetObject(0);
+		mWatch = true;
+	}
+
+	void StepChildren()
+	{
+		for (int i = 0; i < 16; i++)
+		{
+			int id = mVilla.GetChildID(i);
+			if (id < 0)
+				continue;
+			System::Log("PRB P50 villa child %d id %d door %d entrance %d", i, id, B(mVilla.IsDoor(id)), B(mVilla.IsEntranceDoor(id)));
+		}
+		System::Log("PRB P53 villa entrance %d", mVilla.GetEntranceDoorID());
+	}
+
+	void StepInside(const char *When)
+	{
+		System::Log("PRB P53 inside %s %d squad %d other %d", When, mUpd, mVilla.NumSquadPersonsInside(), mVilla.NumNonSquadPersonsInside());
+	}
+
+	void StepEnter()
+	{
+		Vector p = mVilla.GetPosition();
+		NewP(0, PR_FF, p.x + 900.f, p.y, GZ);
+		NewP(1, PR_CIV, p.x + 1000.f, p.y, GZ);
+		mP[0].PushActionEnterHouse(ACTION_NEWLIST, &mVilla);
+		mP[1].SetEnteredHouseID(mVilla.GetID());
+		System::Log("PRB P53 enter %d p1 house %d", mUpd, mP[1].GetEnteredHouseID());
+	}
+
+	void StepDoors(bool Open)
+	{
+		int id = mVilla.GetEntranceDoorID();
+		if (Open)
+			mVilla.OpenDoor(id);
+		else
+			mVilla.CloseDoor(id);
+		System::Log("PRB P50 door %d open %d at %d locked %d", id, B(Open), mUpd, B(mVilla.IsDoorLocked(id)));
+	}
+
+	void StepLeave()
+	{
+		if (!mP[0].IsValid())
+		{
+			System::Log("PRB P53 p0 is gone %d", mUpd);
+			return;
+		}
+		System::Log("PRB P53 p0 house %d", mP[0].GetEnteredHouseID());
+		mP[0].PushActionLeaveHouse(ACTION_NEWLIST, &mVilla);
+	}
+
+	void PbStep(int N)
+	{
+		switch(N)
+		{
+			case 1: Say("OpenEM4 probe U: runs by itself, about 45 seconds."); break;
+			case 2: StepFind(); break;
+			case 3: StepFirework(); break;
+			case 4: StepChildren(); break;
+			case 5: StepInside("at load"); break;
+			case 6: StepDoors(true); break;
+			case 10: StepDoors(false); break;
+			case 12: StepEnter(); break;
+			case 13: StepInside("one set"); break;
+			case 16: mFirework.StopParticleEffect(); System::Log("PRB P50 firework stopped %d", mUpd); break;
+			case 24: mFirework.StartParticleEffect(); System::Log("PRB P50 firework started %d", mUpd); break;
+			case 50: StepInside("one walked in"); break;
+			case 52: StepLeave(); break;
+			case 80: StepInside("one walked out"); break;
+			case 82: PbFinish(); break;
+		}
+	}
+
+	void Start()
+	{
+		PbStart();
+	}
+};

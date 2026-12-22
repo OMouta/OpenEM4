@@ -1,0 +1,150 @@
+// OpenEM4 third probe run, mission P, on mission 1's map. It is played three times, about ten
+// seconds each, as campaign missions 1, 3 and 6, which differ in their budget: 7,500, 7,501 and
+// 7,502. run.ps1 rewrites this file between plays, changing PRB_TEXT alone, so the START line
+// shows whether the game took the script or the .pscript it wrote for the last play (probe 1).
+// Each play ends with other injuries, deaths, wrecks and money, for the score (probe 54).
+
+const char PRB_TEXT[] = "one";
+// run.ps1 makes it 0 if the game did not survive the error in an earlier session.
+const int PRB_ERROR = 1;
+
+const char PR_CIV[] = "mod:Prototypes/Persons/Civil/civilman01.e4p";
+const char PR_CAR[] = "mod:Prototypes/Vehicles/Civil - Cars/civilcar01_silver.e4p";
+const float GZ = -781.f;
+
+int gPrbPlays = 0;
+
+object PrbShared : MissionScript
+{
+	int mSlot;
+
+	//@include probe3.inc
+
+	PrbShared()
+	{
+		PbInit();
+		mSlot = 0;
+	}
+
+	~PrbShared()
+	{
+	}
+
+	void PbFast()
+	{
+	}
+
+	void PbSlow()
+	{
+	}
+
+	void PbTimer(const char *Timer)
+	{
+		System::Log("PRB TIMER %d %s", mUpd, Timer);
+	}
+
+	// The run's one error dialog, at a time the player expects it. Later errors open none.
+	void StepError()
+	{
+		System::Log("PRB ERROR before");
+		PrbThisFunctionDoesNotExist();
+		System::Log("PRB ERROR after");
+	}
+
+	void StepCreate()
+	{
+		for (int i = 0; i < 6; i++)
+			NewP(i, PR_CIV, 6500.f + 100.f * i, 0.f, GZ);
+		for (int j = 0; j < 3; j++)
+			NewV(j, PR_CAR, 6500.f + 1500.f * j, 1500.f, GZ);
+	}
+
+	void StepHarm()
+	{
+		if (mSlot == 2)
+		{
+			mP[0].Injure(INJUREREASON_SHOT);
+			mP[1].Injure(INJUREREASON_FIRE);
+			mP[2].Kill();
+			mV[0].Explode();
+		}
+		if (mSlot == 3)
+		{
+			mP[0].Injure(INJUREREASON_SHOT);
+			mV[0].Explode();
+			mV[1].Explode();
+		}
+	}
+
+	void StepMoney()
+	{
+		if (mSlot == 2)
+			Mission::SetMoney(4000);
+		if (mSlot == 3)
+			Mission::SetMoney(6000);
+		System::Log("PRB P54 money %d", Mission::GetMoneyLeft());
+	}
+
+	void LogCounter(const char *Name)
+	{
+		System::Log("PRB P54 counter %s %d", Name, Mission::GetCounter(Name));
+	}
+
+	void StepCounters()
+	{
+		LogCounter("Person injuries");
+		LogCounter("Person deaths");
+		LogCounter("Injured Persons");
+		LogCounter("Dead Persons");
+		LogCounter("Burnt Vehicles");
+		LogCounter("Burnt Objects");
+		LogCounter("Burnt Houses");
+	}
+
+	void StepComments()
+	{
+		for (int i = 0; i <= 20; i++)
+			System::Log("PRB P54 comment %d %s", i * 5, Mission::GetDefaultCommentForEfficiency(0.05f * i));
+	}
+
+	void PbStep(int N)
+	{
+		switch(N)
+		{
+			case 1:
+				Say("OpenEM4 probe: short mission. If an error box opens, click Ignore.");
+				break;
+			case 3:
+				if (mSlot == 1 && PRB_ERROR == 1)
+					StepError();
+				break;
+			case 5: StepCreate(); break;
+			case 7: StepHarm(); break;
+			case 8: StepMoney(); break;
+			case 14: StepCounters(); break;
+			case 15:
+				if (mSlot == 2)
+					StepComments();
+				break;
+			case 18: PbFinish(); break;
+		}
+	}
+
+	float GetRating()
+	{
+		System::Log("PRB P54 GetRating %d", mUpd);
+		if (mSlot == 3)
+			return 0.5f;
+		return 1.f;
+	}
+
+	void Start()
+	{
+		mSlot = Mission::GetMoneyLeft() - 7499;
+		gPrbPlays = gPrbPlays + 1;
+		PbStart();
+		System::Log("PRB P1 play %d text %s", mSlot, PRB_TEXT);
+		System::Log("PRB P4 global counted %d", gPrbPlays);
+		System::Log("PRB P46 rand %d %d %d", Math::rand(), Math::rand(), Math::rand());
+	}
+};

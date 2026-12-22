@@ -1,0 +1,552 @@
+// OpenEM4 third probe run, mission E: units. Seats, getting in and out, treatment, carrying,
+// arrests, tools, towing and leaving for base, all given by the script on the empty flat ground
+// east of mission 1's town. It runs by itself for about three minutes. Box: T08's units. Probes
+// 29, 30, 32 to 34, 38 and 53.
+
+const char PR_FF[]   = "mod:Prototypes/Persons/Fire Department/firefighternorm.e4p";
+const char PR_CIV[]  = "mod:Prototypes/Persons/Civil/civilman01.e4p";
+const char PR_DOC[]  = "mod:Prototypes/Persons/Ambulance/doctor_m.e4p";
+const char PR_PARA[] = "mod:Prototypes/Persons/Ambulance/paramedic.e4p";
+const char PR_POL[]  = "mod:Prototypes/Persons/Police/policeman_m.e4p";
+const char PR_CAR[]  = "mod:Prototypes/Vehicles/Civil - Cars/civilcar01_silver.e4p";
+const char PR_RTW[]  = "mod:Prototypes/Vehicles/Ambulance/rtw.e4p";
+const char PR_ITW[]  = "mod:Prototypes/Vehicles/Ambulance/itw.e4p";
+const char PR_RW[]   = "mod:Prototypes/Vehicles/Fire Department/rw.e4p";
+const char PR_ASF[]  = "mod:Prototypes/Vehicles/TEC/asf.e4p";
+const char PR_DLK[]  = "mod:Prototypes/Vehicles/Fire Department/dlk.e4p";
+const char PR_STW[]  = "mod:Prototypes/Vehicles/Police/stw.e4p";
+const float GZ = -781.f;
+
+object PrbUnits : MissionScript
+{
+	//@include probe3.inc
+
+	PrbUnits()
+	{
+		PbInit();
+	}
+
+	~PrbUnits()
+	{
+	}
+
+	void PbFast()
+	{
+	}
+
+	void PbSlow()
+	{
+		System::Log("PRB MONEY %d %d injured not aboard %d", mUpd, Mission::GetMoneyLeft(), Game::GetNumInjuredPersonNotOnTransport(false));
+	}
+
+	void PbTimer(const char *Timer)
+	{
+		System::Log("PRB TIMER %d %s", mUpd, Timer);
+	}
+
+	// ---- what a vehicle's prototype holds (T05: doors and wheels) -------------------------------
+
+	void LogParts(int I)
+	{
+		Vector p = mV[I].GetPosition();
+		System::Log("PRB T05 v%d %s at %d %d %d radius %d xy %d", I, mV[I].GetPrototypeFileName(), T(p.x), T(p.y), T(p.z), T(mV[I].GetBoundingRadius()), T(mV[I].GetBoundingRadiusXY()));
+	}
+
+	void LogModel(int I)
+	{
+		float x;
+		float y;
+		float z;
+		mV[I].GetModelPosition(x, y, z);
+		System::Log("PRB T05 v%d model %d %d %d", I, T(x), T(y), T(z));
+	}
+
+	void LogOffset(int I)
+	{
+		Vector o = mV[I].GetPositionOffset();
+		System::Log("PRB T05 v%d offset %d %d %d", I, T(o.x), T(o.y), T(o.z));
+	}
+
+	void LogBox(int I)
+	{
+		float x;
+		float y;
+		float z;
+		for (int c = 0; c < 8; c++)
+		{
+			mV[I].GetOrientedBBoxPoint(c, x, y, z);
+			System::Log("PRB T05 v%d corner %d %d %d %d", I, c, T(x), T(y), T(z));
+		}
+	}
+
+	void LogChildren(int I)
+	{
+		for (int c = 0; c < 12; c++)
+		{
+			const char *name = mV[I].GetChildName(c);
+			if (!name)
+				return;
+			Vector q = mV[I].GetChildPosition(c);
+			System::Log("PRB T05 v%d child %d %s at %d %d %d", I, c, name, T(q.x), T(q.y), T(q.z));
+		}
+	}
+
+	// Up to TARGET_MEGAPHONE_DISTANCE. The next, TARGET_DLK_BASKET, closed the game for an ITW, which
+	// has no ladder, and the ones after it ask for houses, bridges and more parts it lacks.
+	void LogTargets(int I, int Who)
+	{
+		for (int t = 0; t < 13; t++)
+		{
+			Vector q = mV[I].GetTargetPoint(&mP[Who], t);
+			System::Log("PRB P30 v%d target %d %d %d %d", I, t, T(q.x), T(q.y), T(q.z));
+		}
+	}
+
+	void StepCreateVehicles()
+	{
+		NewV(0, PR_RTW, 7000.f, 0.f, GZ);
+		NewV(1, PR_ITW, 7000.f, 1500.f, GZ);
+		NewV(2, PR_RW, 7000.f, 3000.f, GZ);
+		NewV(3, PR_STW, 7000.f, 4500.f, GZ);
+		NewV(4, PR_CAR, 7000.f, 6000.f, GZ);
+		NewV(5, PR_DLK, 7000.f, 7500.f, GZ);
+	}
+
+	void StepSeats()
+	{
+		mV[0].SetMaxPassengers(2);
+		mV[0].SetMaxTransports(1);
+		mV[1].SetMaxPassengers(4);
+		mV[1].SetMaxTransports(4);
+		mV[2].SetMaxPassengers(3);
+		mV[3].SetMaxPassengers(2);
+		mV[3].SetMaxTransports(2);
+		for (int i = 0; i < 4; i++)
+			System::Log("PRB P30 v%d seats %d transports %d", i, mV[i].GetFreePassengers(), mV[i].GetFreeTransports());
+	}
+
+	// Whether person I is not there any more. Every step that needs one asks first.
+	bool Gone(int I)
+	{
+		if (mP[I].IsValid())
+			return false;
+		System::Log("PRB p%d is gone %d", I, mUpd);
+		return true;
+	}
+
+	// ---- getting in and out (probe 30) -----------------------------------------------------------
+
+	// Four persons for two seats, from the left, the right, the front and behind.
+	void StepCrew()
+	{
+		NewP(0, PR_DOC, 7000.f, -500.f, GZ);
+		NewP(1, PR_PARA, 7000.f, 500.f, GZ);
+		NewP(2, PR_PARA, 7600.f, 0.f, GZ);
+		NewP(3, PR_DOC, 6300.f, 0.f, GZ);
+		NewP(4, PR_FF, 7000.f, 2600.f, GZ);
+		NewP(5, PR_FF, 7300.f, 2600.f, GZ);
+	}
+
+	void EnterByCommand(int Who, int Car)
+	{
+		Game::ExecuteCommand("EnterCar", &mP[Who], &mV[Car]);
+		System::Log("PRB P30 p%d enters v%d %d n %d", Who, Car, mUpd, mP[Who].GetNumActions());
+	}
+
+	// As missions do, without the command.
+	void EnterDirect(int Who, int Car)
+	{
+		Vector t = mV[Car].GetTargetPoint(&mP[Who], TARGET_PASSENGERDOOR);
+		mP[Who].PushActionMove(ACTION_NEWLIST, t);
+		mP[Who].PushActionTurnTo(ACTION_APPEND, &mV[Car]);
+		mP[Who].PushActionEnterCar(ACTION_APPEND, &mV[Car]);
+		System::Log("PRB P30 p%d goes into v%d %d", Who, Car, mUpd);
+	}
+
+	void LogCrew(int I)
+	{
+		PersonList l = mV[I].GetPassengers();
+		System::Log("PRB P30 v%d passengers %d of list %d", I, mV[I].GetNumPassengers(), l.GetNumPersons());
+		for (int i = 0; i < l.GetNumPersons(); i++)
+			System::Log("PRB P30 v%d passenger %d id %d in %d", I, i, l.GetPerson(i)->GetID(), l.GetPerson(i)->GetEnteredCarID());
+	}
+
+	void StepAddPassenger()
+	{
+		if (Gone(2))
+			return;
+		if (mV[0].GetFreePassengers() < 1 || mP[2].GetEnteredCarID() != -1)
+		{
+			System::Log("PRB P30 v0 is full or has p2: %d free %d car %d", mV[0].GetNumPassengers(), mV[0].GetFreePassengers(), mP[2].GetEnteredCarID());
+			return;
+		}
+		mV[0].AddPassenger(&mP[2]);
+		System::Log("PRB P30 added p2 to v0: %d free %d car %d", mV[0].GetNumPassengers(), mV[0].GetFreePassengers(), mP[2].GetEnteredCarID());
+	}
+
+	void StepShrink()
+	{
+		mV[0].SetMaxPassengers(1);
+		System::Log("PRB P30 v0 one seat: %d free %d", mV[0].GetNumPassengers(), mV[0].GetFreePassengers());
+	}
+
+	void StepDrive()
+	{
+		mV[0].PushActionMove(ACTION_NEWLIST, Vector(8500.f, 0.f, GZ));
+		mV[0].PushActionMove(ACTION_APPEND, Vector(8500.f, 1200.f, GZ));
+		System::Log("PRB P29 v0 drives with crew %d", mUpd);
+	}
+
+	void StepEmpty()
+	{
+		Game::ExecuteCommand("EmptyCar", &mV[0], &mV[0]);
+		System::Log("PRB P30 v0 emptied %d", mUpd);
+	}
+
+	void StepAddCrew()
+	{
+		if (Gone(4) || Gone(5))
+			return;
+		mV[2].AddPassenger(&mP[4]);
+		mV[2].AddPassenger(&mP[5]);
+		System::Log("PRB P30 v2 has %d", mV[2].GetNumPassengers());
+	}
+
+	// ---- treatment, carrying, driving off (probes 33 and 34) ------------------------------------------
+
+	void StepPatients()
+	{
+		NewV(6, PR_RTW, 9500.f, -3000.f, GZ);
+		mV[6].SetMaxPassengers(2);
+		mV[6].SetMaxTransports(1);
+		NewP(10, PR_CIV, 9000.f, -4000.f, GZ);
+		NewP(11, PR_CIV, 8000.f, -4000.f, GZ);
+		NewP(12, PR_DOC, 8800.f, -3600.f, GZ);
+		NewP(13, PR_PARA, 9400.f, -3600.f, GZ);
+		mP[10].Injure(INJUREREASON_SHOT);
+		mP[11].Injure(INJUREREASON_FIRE);
+	}
+
+	void StepPatientRates()
+	{
+		if (Gone(10) || Gone(11))
+			return;
+		System::Log("PRB P33 drain %d %d gain %d %d max %d", T(mP[10].GetInjuredLifeDrain()), T(mP[11].GetInjuredLifeDrain()), T(mP[10].GetMedicalLifeGain()), T(mP[11].GetMedicalLifeGain()), T(mP[10].GetMaxLife()));
+	}
+
+	void StepPatientSet()
+	{
+		if (Gone(10))
+			return;
+		mP[10].SetInjuredLifeDrain(20.f);
+		mP[10].SetMedicalLifeGain(100.f);
+	}
+
+	void StepHeal()
+	{
+		if (Gone(10) || Gone(12))
+			return;
+		Game::ExecuteCommand("Heal", &mP[12], &mP[10]);
+		System::Log("PRB P33 heal %d", mUpd);
+	}
+
+	// The original closes when an order lacks what it needs, so each of the next ones looks first.
+	void StepLift()
+	{
+		if (Gone(10) || Gone(13))
+			return;
+		if (!mP[10].IsInjured() || mP[10].IsDead())
+		{
+			System::Log("PRB P34 nobody to lift %d life %d", mUpd, T(mP[10].GetLife()));
+			return;
+		}
+		Game::ExecuteCommand("Lift", &mP[13], &mP[10]);
+		System::Log("PRB P34 lift %d classified %d", mUpd, B(mP[10].IsClassified()));
+	}
+
+	void StepLoad()
+	{
+		if (Gone(13) || !mV[6].IsValid())
+			return;
+		System::Log("PRB P34 load %d carrying %d", mUpd, B(mP[13].IsCarryingPerson()));
+		if (!mP[13].IsCarryingPerson())
+			return;
+		Game::ExecuteCommand("PutInCar", &mP[13], &mV[6]);
+	}
+
+	void StepLoaded()
+	{
+		if (Gone(10) || Gone(13) || !mV[6].IsValid())
+			return;
+		System::Log("PRB P34 v6 transports %d free %d patient car %d team car %d", mV[6].GetNumTransported(), mV[6].GetFreeTransports(), mP[10].GetEnteredCarID(), mP[13].GetEnteredCarID());
+	}
+
+	void StepLeave()
+	{
+		if (!mV[6].IsValid())
+			return;
+		Game::ExecuteCommand("GoHome", &mV[6], &mV[6]);
+		System::Log("PRB P31 v6 home %d money %d", mUpd, Mission::GetMoneyLeft());
+	}
+
+	// ---- arrest and the police car --------------------------------------------------------------------
+
+	void StepSuspect()
+	{
+		NewP(14, PR_CIV, 7600.f, 5200.f, GZ);
+		NewP(15, PR_POL, 7000.f, 5200.f, GZ);
+		mP[14].SetRole(ROLE_GANGSTER);
+		Game::ExecuteCommand("Arrest", &mP[15], &mP[14]);
+		System::Log("PRB P34 arrest %d", mUpd);
+	}
+
+	void StepSuspectCar()
+	{
+		if (Gone(14) || Gone(15))
+			return;
+		System::Log("PRB P34 arrested %d by %d linked %d", B(mP[14].IsArrested()), mP[15].GetArrestedID(), B(mP[15].IsLinkedWithPerson()));
+		if (mP[15].IsLinkedWithPerson())
+			Game::ExecuteCommand("PutInCar", &mP[15], &mV[3]);
+	}
+
+	void StepSuspectIn()
+	{
+		if (Gone(14) || Gone(15))
+			return;
+		System::Log("PRB P34 v3 transports %d suspect car %d officer car %d", mV[3].GetNumTransported(), mP[14].GetEnteredCarID(), mP[15].GetEnteredCarID());
+	}
+
+	// ---- tools and a wreck (probe 32) -------------------------------------------------------------------
+
+	void StepWreck()
+	{
+		NewV(7, PR_RW, 8000.f, 9000.f, GZ);
+		NewV(8, PR_CAR, 9000.f, 9000.f, GZ);
+		NewP(16, PR_FF, 8000.f, 9500.f, GZ);
+		// By a name only this person has, as mission 13 does it.
+		mP[17] = Game::CreatePerson(PR_CIV, "prb_enclosed");
+		mP[17].SetPosition(Vector(9000.f, 9300.f, GZ));
+		mPId[17] = mP[17].GetID();
+		mPOn[17] = 1;
+		mPMax = 18;
+		if (Gone(17) || !mV[8].IsValid())
+			return;
+		mV[8].SetEnclosedPerson(mP[17].GetName());
+		System::Log("PRB P32 enclosed %d flag %d", B(mV[8].HasEnclosedPerson()), B(mV[8].IsFlagSet(OF_PERSON_ENCLOSED)));
+	}
+
+	void StepShears()
+	{
+		if (Gone(16) || !mV[7].IsValid())
+			return;
+		Game::ExecuteCommand("GetShears", &mP[16], &mV[7]);
+		System::Log("PRB P32 fetch %d", mUpd);
+	}
+
+	void StepCut()
+	{
+		if (Gone(16) || !mV[8].IsValid())
+			return;
+		System::Log("PRB P32 cut %d equipment %d", mUpd, mP[16].GetEquipment());
+		if (mP[16].GetEquipment() == EQUIP_SHEARS && mV[8].HasEnclosedPerson())
+			Game::ExecuteCommand("UseShears", &mP[16], &mV[8]);
+	}
+
+	void StepFreed()
+	{
+		if (Gone(17))
+			return;
+		Vector q = mP[17].GetPosition();
+		System::Log("PRB P32 freed %d enclosed %d at %d %d %d injured %d", mUpd, B(mV[8].HasEnclosedPerson()), T(q.x), T(q.y), T(q.z), B(mP[17].IsInjured()));
+	}
+
+	// ---- towing and the ladder (probe 29) -----------------------------------------------------------------
+
+	void StepTow()
+	{
+		NewV(9, PR_ASF, 10500.f, 6000.f, GZ);
+		NewV(10, PR_CAR, 10500.f, 7000.f, GZ);
+		mV[10].SetEnergy(0.f);
+		mV[10].SetFlag(OF_TRANSPORTABLE);
+		mV[10].SetFlag(OF_RECOVERABLE);
+		System::Log("PRB P29 tow truck type %d", mV[9].GetVehicleType());
+	}
+
+	void StepTowLoad()
+	{
+		if (!mV[9].IsValid() || !mV[10].IsValid())
+			return;
+		Game::ExecuteCommand("LoadUp", &mV[9], &mV[10]);
+		System::Log("PRB P29 load %d n %d", mUpd, mV[9].GetNumActions());
+	}
+
+	void StepTowDrive()
+	{
+		if (!mV[9].IsValid())
+			return;
+		mV[9].PushActionMove(ACTION_NEWLIST, Vector(12500.f, 6000.f, GZ));
+		mV[9].PushActionMove(ACTION_APPEND, Vector(12500.f, 8000.f, GZ));
+		System::Log("PRB P29 tow drives %d", mUpd);
+	}
+
+	void StepLadder()
+	{
+		mV[5].PushActionInstall(ACTION_NEWLIST, &mV[5]);
+		System::Log("PRB P29 ladder %d", mUpd);
+	}
+
+	void StepLadderUp()
+	{
+		System::Log("PRB P29 ladder installed %d %d", B(mV[5].IsInstalled()), mUpd);
+		if (mV[5].IsInstalled())
+			mV[5].PushActionBasketUp(ACTION_NEWLIST);
+	}
+
+	// ---- lights, energy, lists (probes 51 and 53) -------------------------------------------------------------
+
+	void StepLights(bool On)
+	{
+		mV[0].EnableBlueLights(On);
+		mV[3].EnableBlueLights(On);
+		mV[4].EnableBlueLights(On);
+		System::Log("PRB P51 blue %d %d: rtw %d stw %d civil %d", B(On), mUpd, B(mV[0].IsBlueLightEnabled()), B(mV[3].IsBlueLightEnabled()), B(mV[4].IsBlueLightEnabled()));
+	}
+
+	void StepMaxEnergy()
+	{
+		mV[4].SetMaxEnergy(3500.f);
+		System::Log("PRB P53 max 3500 energy %d max %d", T(mV[4].GetEnergy()), T(mV[4].GetMaxEnergy()));
+		mV[4].SetMaxEnergy(6000.f);
+		System::Log("PRB P53 max 6000 energy %d max %d", T(mV[4].GetEnergy()), T(mV[4].GetMaxEnergy()));
+	}
+
+	void StepLists()
+	{
+		PersonList s(ROLE_SQUAD);
+		System::Log("PRB P53 squad persons %d", s.GetNumPersons());
+		for (int i = 0; i < s.GetNumPersons(); i++)
+			System::Log("PRB P53 squad %d id %d car %d", i, s.GetPerson(i)->GetID(), s.GetPerson(i)->GetEnteredCarID());
+		System::Log("PRB P53 user data %d", mV[4].GetUserData());
+	}
+
+	void StepAnswers()
+	{
+		System::Log("PRB P30 civil car: civil %d rtw %d stw %d", B(mV[4].IsCivilCar()), B(mV[0].IsCivilCar()), B(mV[3].IsCivilCar()));
+		System::Log("PRB P30 compare %d %d %d", StrCompare("abc", "ABC"), StrCompare("abc", "abc"), StrCompare("abc", "abd"));
+		if (Gone(16))
+			return;
+		System::Log("PRB P30 walk anim %d enter possible %d", B(mP[16].HasAnimation("walk")), B(Commands::IsEnterCarPossible(&mP[16])));
+	}
+
+	// ---- terrain (probe 19) -----------------------------------------------------------------------
+
+	// What GetSpeedFactor answers in the middle of a street's area as the area's terrain changes.
+	void StepTerrain(const char *Terrain)
+	{
+		if (Gone(11) || Gone(16))
+			return;
+		ActorList l = Game::GetActors("traffic_2_3");
+		for (int i = 0; i < l.GetNumActors(); i++)
+			l.GetActor(i)->SetVirtualObjectTerrain(Terrain);
+		Vector at(1560.f, -405.f, GZ);
+		System::Log("PRB P19 factor on %s rtw %d car %d firefighter %d civil %d", Terrain, (int)(mV[0].GetSpeedFactor(at) * 1000.f), (int)(mV[4].GetSpeedFactor(at) * 1000.f), (int)(mP[16].GetSpeedFactor(at) * 1000.f), (int)(mP[11].GetSpeedFactor(at) * 1000.f));
+	}
+
+	// Every 500 units through the map's middle, with the terrains it has.
+	void StepTerrainLine(float Y)
+	{
+		if (Gone(16))
+			return;
+		for (int i = 0; i < 48; i++)
+		{
+			Vector at(-12000.f + 500.f * i, Y, GZ);
+			System::Log("PRB P19 factor at %d %d rtw %d car %d firefighter %d", (int)at.x, (int)Y, (int)(mV[0].GetSpeedFactor(at) * 1000.f), (int)(mV[4].GetSpeedFactor(at) * 1000.f), (int)(mP[16].GetSpeedFactor(at) * 1000.f));
+		}
+	}
+
+	void StepTerrainSpeed()
+	{
+		System::Log("PRB P19 terrain speed rtw %d", T(mV[0].GetTerrainSpeed(&mV[0])));
+		System::Log("PRB P19 terrain speed car %d", T(mV[4].GetTerrainSpeed(&mV[4])));
+	}
+
+	void PbStep(int N)
+	{
+		switch(N)
+		{
+			case 1: Say("OpenEM4 probe E: runs by itself, about 3 minutes. Please do not click."); break;
+			case 2: StepCreateVehicles(); break;
+			case 3: StepSeats(); break;
+			case 4: StepCrew(); break;
+			case 5: LogParts(0); break;
+			case 6: LogParts(1); break;
+			case 7: LogBox(1); break;
+			case 8: LogChildren(1); break;
+			case 9: LogChildren(0); break;
+			case 10: LogTargets(1, 0); break;
+			case 11: LogTargets(2, 4); break;
+			case 12: LogTargets(3, 4); break;
+
+			case 14: EnterByCommand(0, 0); break;
+			case 15: EnterDirect(1, 0); break;
+			case 16: EnterDirect(2, 0); break;
+			case 17: EnterByCommand(3, 0); break;
+			case 20: LogModel(0); break;
+			case 21: LogModel(1); break;
+			case 22: LogOffset(0); break;
+			case 23: LogOffset(1); break;
+			case 30: LogCrew(0); break;
+			case 31: StepAddPassenger(); break;
+			case 32: LogCrew(0); break;
+			case 33: StepDrive(); break;
+			case 34: EnterDirect(3, 0); break;
+			case 48: StepEmpty(); break;
+			case 56: StepShrink(); break;
+			case 58: StepAddCrew(); break;
+
+			case 62: StepPatients(); break;
+			case 63: StepPatientRates(); break;
+			case 65: StepPatientSet(); break;
+			case 66: StepHeal(); break;
+			case 82: StepLift(); break;
+			case 92: StepLoad(); break;
+			case 108: StepLoaded(); break;
+			case 110: StepLeave(); break;
+
+			case 64: StepSuspect(); break;
+			case 78: StepSuspectCar(); break;
+			case 94: StepSuspectIn(); break;
+
+			case 112: StepWreck(); break;
+			case 114: StepShears(); break;
+			case 132: StepCut(); break;
+			case 156: StepFreed(); break;
+
+			case 116: StepTow(); break;
+			case 117: StepTowLoad(); break;
+			case 150: StepTowDrive(); break;
+			case 118: StepLadder(); break;
+			case 146: StepLadderUp(); break;
+
+			case 120: StepLights(true); break;
+			case 124: StepLights(false); break;
+			case 126: StepMaxEnergy(); break;
+			case 128: StepLists(); break;
+			case 130: StepAnswers(); break;
+			case 190: LogCrew(0); break;
+			case 200: StepTerrain("Land"); break;
+			case 201: StepTerrain("Barricade"); break;
+			case 202: StepTerrain("TLRed"); break;
+			case 203: StepTerrain("Road"); break;
+			case 206: StepTerrainLine(-405.f); break;
+			case 208: StepTerrainLine(3000.f); break;
+			case 212: StepTerrainSpeed(); break;
+			case 260: PbFinish(); break;
+		}
+	}
+
+	void Start()
+	{
+		PbStart();
+	}
+};

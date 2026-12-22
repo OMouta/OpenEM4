@@ -1,0 +1,551 @@
+// OpenEM4 third probe run, mission C: falling and pushed objects, what movers do when they meet,
+// paths and terrain, and one scene played at game speeds 1, 1 and 2. It stands on the empty flat
+// ground east of mission 1's town and runs by itself for about three minutes. Boxes: T03's two
+// game speeds, T08's paths and physics. Probes 19, 21, 23, 25, 27, 28, 38 and 50.
+
+const char PR_FF[]     = "mod:Prototypes/Persons/Fire Department/firefighternorm.e4p";
+const char PR_CIV[]    = "mod:Prototypes/Persons/Civil/civilman01.e4p";
+const char PR_CAR[]    = "mod:Prototypes/Vehicles/Civil - Cars/civilcar01_silver.e4p";
+const char PR_RTW[]    = "mod:Prototypes/Vehicles/Ambulance/rtw.e4p";
+const char PR_BARREL[] = "mod:Prototypes/Objects/Construction/container02_m01.e4p";
+const char PR_PILE[]   = "mod:Prototypes/Objects/Construction/woodenslatpile01.e4p";
+const float GZ = -781.f;
+
+object PrbGround : MissionScript
+{
+	int mPathAnswer[8];
+
+	//@include probe3.inc
+
+	PrbGround()
+	{
+		PbInit();
+		for (int i = 0; i < 8; i++)
+			mPathAnswer[i] = 0;
+	}
+
+	~PrbGround()
+	{
+	}
+
+	void PbFast()
+	{
+	}
+
+	void PbSlow()
+	{
+	}
+
+	void PbTimer(const char *Timer)
+	{
+		System::Log("PRB TIMER %d %s", mUpd, Timer);
+	}
+
+	// ---- physics (probe 28) ---------------------------------------------------------------
+
+	// Barrels 0 to 9 stand 300 apart; the piles under 10 to 13 are 14 to 17.
+	void StepObjects()
+	{
+		for (int i = 0; i < 10; i++)
+			NewO(i, PR_BARREL, 6000.f + 400.f * i, -3000.f, GZ);
+		for (int j = 0; j < 4; j++)
+		{
+			NewO(14 + j, PR_PILE, 6000.f + 600.f * j, -4000.f, GZ);
+			NewO(10 + j, PR_BARREL, 6000.f + 600.f * j, -4400.f, GZ);
+		}
+	}
+
+	void StepPhysicsState(const char *When)
+	{
+		for (int i = 0; i < 18; i++)
+			System::Log("PRB P28 state %s o%d enabled %d frozen %d mass %d", When, i, B(mO[i].IsPhysicsSimulationEnabled()), B(mO[i].IsPhysicsFreezed()), (int)(mO[i].GetPhysicsMass() * 1000.f));
+	}
+
+	void StepRaise(int I, float X, float Y, float Up)
+	{
+		Vector v(X, Y, GZ + Up);
+		mO[I].SetPosition(v);
+		mO[I].SetPhysicsPosition(v);
+		Vector q = mO[I].GetPosition();
+		System::Log("PRB P28 raised o%d %d to %d %d %d", I, mUpd, T(q.x), T(q.y), T(q.z));
+	}
+
+	void StepRaiseAll()
+	{
+		StepRaise(0, 6000.f, -3000.f, 500.f);
+		StepRaise(3, 7200.f, -3000.f, 500.f);
+		for (int j = 0; j < 4; j++)
+			StepRaise(10 + j, 6000.f + 600.f * j + 15.f, -4000.f, 500.f);
+	}
+
+	// 0 falls. 1 is pushed frozen. 2 is pushed awake. 3 is pushed while falling. 4 to 6 are pushed
+	// with frictions 30, 100 and 9,000,000. 7 is given a velocity. 8 gets ApplyForce's float form.
+	void StepDrop()
+	{
+		mO[0].EnablePhysicsSimulation();
+		System::Log("PRB P28 drop o0 %d", mUpd);
+	}
+
+	void Push(int I)
+	{
+		mO[I].ApplyForce(0, mO[I].GetPosition(), Vector(-400.0f, 0, 0));
+		System::Log("PRB P28 push o%d %d", I, mUpd);
+	}
+
+	void StepPushes()
+	{
+		Push(1);
+		mO[2].EnablePhysicsSimulation();
+		Push(2);
+		mO[3].EnablePhysicsSimulation();
+		Push(3);
+	}
+
+	void StepFrictions()
+	{
+		mO[4].SetPhysicsFriction(30.f);
+		mO[5].SetPhysicsFriction(100.f);
+		mO[6].SetPhysicsFriction(9000000.0f);
+		for (int i = 4; i < 7; i++)
+		{
+			mO[i].EnablePhysicsSimulation();
+			Push(i);
+		}
+	}
+
+	void StepVelocity()
+	{
+		mO[7].EnablePhysicsSimulation();
+		mO[7].SetPhysicsVelocity(200.0f, 0.0f, 0.0f);
+		Vector v;
+		mO[7].GetPhysicsLinearVelocity(0, v);
+		System::Log("PRB P28 velocity o7 %d reads %d %d %d", mUpd, T(v.x), T(v.y), T(v.z));
+	}
+
+	void StepForceFloat()
+	{
+		mO[8].EnablePhysicsSimulation();
+		mO[8].ApplyForce(400.f);
+		System::Log("PRB P28 float push o8 %d", mUpd);
+	}
+
+	// Barrels onto piles: plain, a response of 5, a response of 50, and no external bodies.
+	void StepOntoPiles()
+	{
+		mO[15].SetCollisionResponseByForces(5.0f);
+		mO[16].SetCollisionResponseByForces(50.0f);
+		mO[13].SetCollisionMode(PHYSIC_COLLISION_NOEXTERNALBODIES);
+		for (int j = 0; j < 4; j++)
+			mO[10 + j].EnablePhysicsSimulation();
+		System::Log("PRB P28 onto piles %d", mUpd);
+	}
+
+	void StepModes(int Round)
+	{
+		StepRaise(0, 6000.f, -3000.f, 300.f);
+		if (Round == 0)
+			mO[0].SetCollisionMode(PHYSIC_COLLISION_NOWORLD);
+		if (Round == 1)
+			mO[0].SetCollisionMode(PHYSIC_COLLISION_NORESPONSE);
+		if (Round == 2)
+			mO[0].SetCollisionMode(PHYSIC_COLLISION_ALL);
+		mO[0].EnablePhysicsSimulation();
+		System::Log("PRB P28 mode round %d %d", Round, mUpd);
+	}
+
+	void StepPhysicsEvent()
+	{
+		mO[9].StartPhysicsEvent(20);
+		System::Log("PRB P28 physics event asked %d", mUpd);
+	}
+
+	// A car driven through a waking and a sleeping barrel, one with a response through a person.
+	void StepRamCreate()
+	{
+		for (int i = 0; i < 9; i++)
+			DelO(i);
+		NewV(0, PR_CAR, 6000.f, -3000.f, GZ);
+		NewV(1, PR_CAR, 6000.f, -2200.f, GZ);
+		NewO(20, PR_BARREL, 7200.f, -3000.f, GZ);
+		NewO(21, PR_BARREL, 7200.f, -2200.f, GZ);
+		NewO(22, PR_PILE, 9000.f, -2200.f, GZ);
+		NewP(0, PR_CIV, 8000.f, -2200.f, GZ);
+	}
+
+	void StepRam()
+	{
+		mO[20].EnablePhysicsSimulation();
+		mV[1].SetCollisionResponseByForces(50.0f);
+		mV[0].PushActionMove(ACTION_NEWLIST, Vector(9000.f, -3000.f, GZ), true);
+		mV[1].PushActionMoveToPoint(ACTION_NEWLIST, &mO[22], 4.f);
+		System::Log("PRB P28 ram %d", mUpd);
+	}
+
+	// ---- movers that meet (probe 27) --------------------------------------------------------
+
+	// Lane n has a mover whose answer is MCC_* n. Persons 1 to 6 walk at 11 to 16, cars 2 to 7
+	// drive at 8 to 13, straight, without a route.
+	void StepMeetPersons()
+	{
+		for (int i = 0; i < 6; i++)
+		{
+			NewP(1 + i, PR_CIV, 6000.f, 0.f + 300.f * i, GZ);
+			NewP(11 + i, PR_CIV, 6400.f, 0.f + 300.f * i, GZ);
+			mPMcc[1 + i] = 1 + i;
+		}
+		// Head-on, and crossing at right angles.
+		NewP(21, PR_CIV, 6000.f, 2000.f, GZ);
+		NewP(22, PR_CIV, 6800.f, 2000.f, GZ);
+		NewP(23, PR_CIV, 6000.f, 2600.f, GZ);
+		NewP(24, PR_CIV, 6400.f, 2200.f, GZ);
+	}
+
+	void StepMeetCars()
+	{
+		for (int i = 0; i < 6; i++)
+		{
+			NewV(2 + i, PR_CAR, 8000.f, 0.f + 500.f * i, GZ);
+			NewV(8 + i, PR_CAR, 9500.f, 0.f + 500.f * i, GZ);
+			mVMcc[2 + i] = 1 + i;
+		}
+		NewV(14, PR_CAR, 8000.f, 3600.f, GZ);
+		NewV(15, PR_CAR, 10500.f, 3600.f, GZ);
+		NewV(16, PR_CAR, 8000.f, 4400.f, GZ);
+		NewP(25, PR_CIV, 9500.f, 4400.f, GZ);
+	}
+
+	void StepMeetGo(bool Direct)
+	{
+		for (int i = 0; i < 6; i++)
+		{
+			mP[1 + i].PushActionMove(ACTION_NEWLIST, Vector(6800.f, 0.f + 300.f * i, GZ), Direct);
+			mP[1 + i].PushActionWait(ACTION_APPEND, 1.0f);
+			mV[2 + i].PushActionMove(ACTION_NEWLIST, Vector(11000.f, 0.f + 500.f * i, GZ), Direct);
+			mV[2 + i].PushActionWait(ACTION_APPEND, 1.0f);
+		}
+		mP[21].PushActionMove(ACTION_NEWLIST, Vector(6800.f, 2000.f, GZ), Direct);
+		mP[22].PushActionMove(ACTION_NEWLIST, Vector(6000.f, 2000.f, GZ), Direct);
+		mP[23].PushActionMove(ACTION_NEWLIST, Vector(6800.f, 2600.f, GZ), Direct);
+		mP[24].PushActionMove(ACTION_NEWLIST, Vector(6400.f, 3000.f, GZ), Direct);
+		mV[14].PushActionMove(ACTION_NEWLIST, Vector(10500.f, 3600.f, GZ), Direct);
+		mV[15].PushActionMove(ACTION_NEWLIST, Vector(8000.f, 3600.f, GZ), Direct);
+		mV[16].PushActionMove(ACTION_NEWLIST, Vector(11000.f, 4400.f, GZ), Direct);
+		System::Log("PRB P27 go direct %d %d", B(Direct), mUpd);
+	}
+
+	void StepMeetBack()
+	{
+		for (int i = 0; i < 6; i++)
+		{
+			mP[1 + i].SetPosition(Vector(6000.f, 0.f + 300.f * i, GZ));
+			mV[2 + i].SetPosition(Vector(8000.f, 0.f + 500.f * i, GZ));
+		}
+		mP[21].SetPosition(Vector(6000.f, 2000.f, GZ));
+		mP[22].SetPosition(Vector(6800.f, 2000.f, GZ));
+		mP[23].SetPosition(Vector(6000.f, 2600.f, GZ));
+		mP[24].SetPosition(Vector(6400.f, 2200.f, GZ));
+		mV[14].SetPosition(Vector(8000.f, 3600.f, GZ));
+		mV[15].SetPosition(Vector(10500.f, 3600.f, GZ));
+		mV[16].SetPosition(Vector(8000.f, 4400.f, GZ));
+		System::Log("PRB P27 set back %d", mUpd);
+	}
+
+	void StepMeetEnd()
+	{
+		for (int i = 0; i < 26; i++)
+			DelP(i);
+		for (int j = 0; j < 17; j++)
+			DelV(j);
+		for (int k = 9; k < 23; k++)
+			DelO(k);
+	}
+
+	// ---- paths (probe 21) --------------------------------------------------------------------
+
+	// Persons 1 to 5 on run_worker02 by an action at speeds 0, 3 and 12, by SetObjectPath with
+	// the path's own speed, and backwards. 6 to 9 end run_worker01 with each PathFinishedAction.
+	void StepPathPersons()
+	{
+		for (int i = 1; i < 6; i++)
+			NewP(i, PR_CIV, -1500.f - 60.f * i, 1500.f, GZ);
+		for (int j = 6; j < 10; j++)
+			NewP(j, PR_CIV, -1500.9f, 1259.8f + 60.f * (j - 6), GZ);
+		mP[1].PushActionUsePath(ACTION_NEWLIST, "run_worker02", 0.f);
+		mP[2].PushActionUsePath(ACTION_NEWLIST, "run_worker02", 3.f);
+		mP[3].PushActionUsePath(ACTION_NEWLIST, "run_worker02", 12.f);
+		mP[4].SetObjectPath("run_worker02");
+		mP[5].SetObjectPath("run_worker02", 6.f, false);
+		for (int k = 6; k < 10; k++)
+		{
+			mPathAnswer[k - 6] = mPId[k];
+			mP[k].SetObjectPath("run_worker01", 6.f);
+		}
+		System::Log("PRB P21 persons on paths %d", mUpd);
+	}
+
+	// Cars 0 to 2 on Cars2 at its own speed, 3 and 12, one of them ordered off it half-way, and
+	// one with a car parked on its way.
+	void StepPathCars()
+	{
+		for (int i = 0; i < 3; i++)
+			NewV(i, PR_CAR, 5040.f + 500.f * i, -3440.f, GZ);
+		mV[0].SetObjectPath("Cars2");
+		mV[1].SetObjectPath("Cars2", 3.f);
+		mV[2].SetObjectPath("Cars2", 12.f);
+		System::Log("PRB P21 cars on paths %d speeds %d %d %d", mUpd, T(mV[0].GetCurrentPathSpeed()), T(mV[1].GetCurrentPathSpeed()), T(mV[2].GetCurrentPathSpeed()));
+	}
+
+	void StepPathOrder()
+	{
+		Vector p = mV[1].GetPosition();
+		mV[1].PushActionMove(ACTION_NEWLIST, Vector(p.x + 400.f, p.y + 400.f, GZ));
+		System::Log("PRB P21 v1 ordered off its path %d has path %d", mUpd, B(mV[1].HasObjectPath("Cars2")));
+	}
+
+	void StepPathSpeed()
+	{
+		mV[0].SetCurrentPathSpeed(2.f, 1.f);
+		System::Log("PRB P21 v0 slowed %d reads %d", mUpd, T(mV[0].GetCurrentPathSpeed()));
+	}
+
+	PathFinishedAction OnPathFinished(const char *PathName, GameObject *Obj)
+	{
+		int id = Obj->GetID();
+		System::Log("PRB P50 path finished %d %s id %d n %d", mUpd, PathName, id, Obj->GetNumActions());
+		if (id == mPathAnswer[1])
+			return PATH_DELETE;
+		if (id == mPathAnswer[2])
+			return PATH_RESTART;
+		if (id == mPathAnswer[3])
+			return PATH_STOP;
+		return PATH_DEFAULT;
+	}
+
+	// ---- streets and terrain (probes 19 and 23) -----------------------------------------------
+
+	void StepStreetCreate()
+	{
+		for (int i = 0; i < 3; i++)
+			DelV(i);
+		NewV(3, PR_RTW, 300.f, -405.f, GZ);
+		NewV(4, PR_CAR, -200.f, -405.f, GZ);
+	}
+
+	void StepStreetGo()
+	{
+		mV[3].PushActionMove(ACTION_NEWLIST, Vector(2356.f, 1500.f, GZ));
+		System::Log("PRB P19 v3 round the corner %d", mUpd);
+	}
+
+	// The area over the east lane becomes closed ahead of a car that is already on its way, then
+	// opens at half speed.
+	void SetArea(const char *Name, const char *Terrain)
+	{
+		ActorList l = Game::GetActors(Name);
+		System::Log("PRB P19 %s %d becomes %s of %d", Name, mUpd, Terrain, l.GetNumActors());
+		for (int i = 0; i < l.GetNumActors(); i++)
+			l.GetActor(i)->SetVirtualObjectTerrain(Terrain);
+	}
+
+	void StepBlockedGo()
+	{
+		mV[4].PushActionMove(ACTION_NEWLIST, Vector(2150.f, -405.f, GZ));
+		System::Log("PRB P23 v4 sets off %d", mUpd);
+	}
+
+	void StepClosedStart()
+	{
+		NewV(5, PR_CAR, 600.f, -405.f, GZ);
+		mV[5].PushActionMove(ACTION_NEWLIST, Vector(2150.f, -405.f, GZ));
+		NewV(6, PR_CAR, 1560.f, -405.f, GZ);
+		mV[6].PushActionMove(ACTION_NEWLIST, Vector(2150.f, -405.f, GZ));
+		System::Log("PRB P23 v5 before and v6 inside a closed area %d", mUpd);
+	}
+
+	void StepHalfSpeed()
+	{
+		NewV(7, PR_CAR, 900.f, -405.f, GZ);
+		mV[7].PushActionMove(ACTION_NEWLIST, Vector(2150.f, -405.f, GZ));
+		System::Log("PRB P19 v7 across Land %d factor %d", mUpd, (int)(mV[7].GetSpeedFactor() * 1000.f));
+	}
+
+	void StepTerrainSpeeds()
+	{
+		for (int i = 3; i < 8; i++)
+			System::Log("PRB P19 v%d %d speed %d terrain %d factor %d", i, mUpd, T(mV[i].GetSpeed()), T(mV[i].GetTerrainSpeed()), (int)(mV[i].GetSpeedFactor() * 1000.f));
+	}
+
+	// ---- one scene three times (T03) ----------------------------------------------------------
+
+	// A firefighter walks 1,200 units, an RTW drives 3,000, a barrel falls 500. The same numbers
+	// each time but the place in the log: persons 30 to 32, vehicles 20 to 22, objects 30 to 32.
+	void StepSceneCreate(int R)
+	{
+		NewP(30 + R, PR_FF, 6000.f, 6000.f, GZ);
+		NewV(20 + R, PR_RTW, 6000.f, 6500.f, GZ);
+		NewO(30 + R, PR_BARREL, 6000.f, 7500.f, GZ);
+	}
+
+	void StepSceneGo(int R)
+	{
+		StepRaise(30 + R, 6000.f, 7500.f, 500.f);
+		mO[30 + R].EnablePhysicsSimulation();
+		mP[30 + R].PushActionMove(ACTION_NEWLIST, Vector(7200.f, 6000.f, GZ));
+		mP[30 + R].PushActionMove(ACTION_APPEND, Vector(7200.f, 6300.f, GZ));
+		mV[20 + R].PushActionMove(ACTION_NEWLIST, Vector(9000.f, 6500.f, GZ));
+		mV[20 + R].PushActionMove(ACTION_APPEND, Vector(9000.f, 8000.f, GZ));
+		System::Log("PRB T03 scene %d at %d ms %d tick %d real %d speed %d", R, mUpd, Ms(), Game::GetTick(), (int)(Game::GetRealTime()), T(Game::GetGameSpeed()));
+	}
+
+	void StepSceneEnd(int R)
+	{
+		System::Log("PRB T03 scene %d over %d ms %d", R, mUpd, Ms());
+		DelP(30 + R);
+		DelV(20 + R);
+		DelO(30 + R);
+	}
+
+	// ---- placing and turning (probes 38 and 50) -------------------------------------------------
+
+	void StepPlaceCreate()
+	{
+		NewP(33, PR_FF, 6000.f, 9000.f, GZ);
+		NewV(23, PR_CAR, 7000.f, 9000.f, GZ);
+		NewO(35, PR_BARREL, 8000.f, 9000.f, GZ);
+		NewO(36, PR_BARREL, 8500.f, 9000.f, GZ);
+	}
+
+	void StepFree(float Radius)
+	{
+		Vector a(7000.f, 9000.f, GZ);
+		bool ok = Game::FindFreePosition(&mP[33], a, Radius);
+		Vector b(7000.f, 9000.f, GZ);
+		bool ok2 = Game::FindAvailablePosition(&mP[33], b, Radius);
+		System::Log("PRB P38 free radius %d ok %d %d %d available %d %d %d", (int)Radius, B(ok), T(a.x), T(a.y), B(ok2), T(b.x), T(b.y));
+	}
+
+	void StepTurn()
+	{
+		mP[33].PushActionTurnTo(ACTION_NEWLIST, Vector(5000.f, 9000.f, GZ), 0.5f);
+		mP[33].PushActionTurnTo(ACTION_APPEND, Vector(7000.f, 9000.f, GZ), 2.f);
+		mP[33].PushActionSwitchAnim(ACTION_APPEND, "cough");
+		mP[33].PushActionWait(ACTION_APPEND, 1.f);
+		System::Log("PRB P50 turns %d", mUpd);
+	}
+
+	void StepAppear()
+	{
+		mO[35].SetPlacementNone();
+		mO[35].SetPosition(Vector(8000.f, 9000.f, GZ - 250.f));
+		mO[35].PushActionAppear(ACTION_NEWLIST, 25.f);
+		System::Log("PRB P53 appear %d", mUpd);
+	}
+
+	void StepToPoint()
+	{
+		mO[36].PushActionMoveToPoint(ACTION_NEWLIST, &mP[33], 2.f, 5.f);
+		System::Log("PRB P50 to point %d", mUpd);
+	}
+
+	void StepHeights()
+	{
+		for (int y = 0; y < 9; y++)
+		{
+			int h[9];
+			for (int x = 0; x < 9; x++)
+				h[x] = T(Game::GetGroundHeight(-16000.f + 4000.f * x, -16000.f + 4000.f * y));
+			System::Log("PRB T04 ground y %d: %d %d %d %d %d %d %d %d %d", -16000 + 4000 * y, h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], h[8]);
+		}
+	}
+
+	void PbStep(int N)
+	{
+		switch(N)
+		{
+			case 1: Say("OpenEM4 probe C: runs by itself, about 3 minutes. Please do not click."); break;
+			case 2: StepObjects(); break;
+			case 3: FixObjects(1); break;
+			case 4: FixObjects(2); break;
+			case 5: FixObjects(3); break;
+			case 6: FixObjects(4); break;
+			case 7: StepPhysicsState("made"); break;
+			case 8: StepRaiseAll(); break;
+			case 9: StepDrop(); break;
+			case 10: StepPushes(); break;
+			case 11: StepFrictions(); break;
+			case 12: StepVelocity(); break;
+			case 13: StepForceFloat(); break;
+			case 14: StepOntoPiles(); break;
+			case 15: StepPhysicsEvent(); break;
+			case 24: StepPhysicsState("after"); break;
+			case 25: StepModes(0); break;
+			case 31: StepModes(1); break;
+			case 37: StepModes(2); break;
+			case 43: StepRamCreate(); break;
+			case 44: FixObjects(1); break;
+			case 45: FixObjects(2); break;
+			case 46: FixObjects(3); break;
+			case 47: StepRam(); break;
+
+			case 60: DelV(0); DelV(1); DelP(0); break;
+			case 61: StepMeetPersons(); break;
+			case 62: StepMeetCars(); break;
+			case 64: StepMeetGo(true); break;
+			case 92: StepMeetBack(); break;
+			case 93: StepMeetGo(false); break;
+			case 120: StepMeetEnd(); break;
+
+			case 122: StepPathPersons(); break;
+			case 124: StepPathCars(); break;
+			case 130: StepPathSpeed(); break;
+			case 134: StepPathOrder(); break;
+			case 146: StepStreetCreate(); break;
+			case 147: StepStreetGo(); break;
+			case 148: StepBlockedGo(); break;
+			case 149: SetArea("traffic_2_3", "Barricade"); break;
+			case 151: StepTerrainSpeeds(); break;
+			case 156: StepClosedStart(); break;
+			case 166: DelV(4); DelV(5); DelV(6); break;
+			case 167: SetArea("traffic_2_3", "Land"); break;
+			case 168: StepHalfSpeed(); break;
+			case 170: StepTerrainSpeeds(); break;
+			case 171: StepTerrainSpeeds(); break;
+			case 172: StepTerrainSpeeds(); break;
+			case 178: SetArea("traffic_2_3", "Road"); break;
+
+			case 180: StepPlaceCreate(); break;
+			case 181: FixObjects(1); break;
+			case 182: FixObjects(2); break;
+			case 183: StepFree(10.f); break;
+			case 184: StepFree(100.f); break;
+			case 185: StepFree(1000.f); break;
+			case 186: StepTurn(); break;
+			case 187: StepAppear(); break;
+			case 188: StepToPoint(); break;
+			case 190: StepHeights(); break;
+
+			case 210: StepSceneCreate(0); break;
+			case 211: FixObjects(1); break;
+			case 212: FixObjects(2); break;
+			case 214: StepSceneGo(0); break;
+			case 234: StepSceneEnd(0); break;
+			case 235: StepSceneCreate(1); break;
+			case 236: FixObjects(1); break;
+			case 237: FixObjects(2); break;
+			case 239: StepSceneGo(1); break;
+			case 259: StepSceneEnd(1); break;
+			case 260: StepSceneCreate(2); break;
+			case 261: FixObjects(1); break;
+			case 262: FixObjects(2); break;
+			case 263: Game::SetGameSpeed(2.0f); break;
+			case 264: StepSceneGo(2); break;
+			case 284: StepSceneEnd(2); Game::SetGameSpeed(1.0f); break;
+			case 290: PbFinish(); break;
+		}
+	}
+
+	void Start()
+	{
+		PbStart();
+	}
+};

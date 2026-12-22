@@ -1,0 +1,190 @@
+// OpenEM4 third probe run, mission F: armed persons. Sixteen lanes on the empty flat ground east
+// of mission 1's town, each with a gangster and a policeman who walks at him. It runs by itself
+// for about a minute and a half. Box: T08's units. Probe 49.
+
+const char PR_FF[]  = "mod:Prototypes/Persons/Fire Department/firefighternorm.e4p";
+const char PR_CIV[] = "mod:Prototypes/Persons/Civil/civilman01.e4p";
+const char PR_GANG[] = "mod:Prototypes/Persons/Civil/gangster02.e4p";
+const char PR_POL[] = "mod:Prototypes/Persons/Police/policeman_m.e4p";
+const char PR_PSY[] = "mod:Prototypes/Persons/Police/profiler.e4p";
+const char PR_CAR[] = "mod:Prototypes/Vehicles/Civil - Cars/civilcar01_silver.e4p";
+const char PR_STW[] = "mod:Prototypes/Vehicles/Police/stw.e4p";
+const float GZ = -781.f;
+
+object PrbCombat : MissionScript
+{
+	int mAim[40];
+
+	//@include probe3.inc
+
+	PrbCombat()
+	{
+		PbInit();
+		for (int i = 0; i < 40; i++)
+			mAim[i] = -7;
+	}
+
+	~PrbCombat()
+	{
+	}
+
+	// What each person aims at and does, when it changes.
+	void PbFast()
+	{
+		for (int i = 0; i < mPMax; i++)
+		{
+			if (mPOn[i] == 0 || !mP[i].IsValid())
+				continue;
+			int shoot = B(mP[i].IsCurrentAction("EActionShoot"));
+			int aim = B(mP[i].IsAiming());
+			int target = mP[i].GetAimTargetID();
+			int resort = B(mP[i].IsResorting());
+			int s = shoot + 2 * aim + 4 * resort + 8 * target;
+			if (s != mAim[i])
+			{
+				mAim[i] = s;
+				System::Log("PRB P49 S p%d %d shoot %d aim %d target %d resort %d health %d", i, mUpd, shoot, aim, target, resort, T(mP[i].GetHealth()));
+			}
+		}
+	}
+
+	void PbSlow()
+	{
+	}
+
+	void PbTimer(const char *Timer)
+	{
+		System::Log("PRB TIMER %d %s", mUpd, Timer);
+	}
+
+	float LaneY(int L)
+	{
+		return -13500.f + 1800.f * L;
+	}
+
+	// Gangster 2n at the west end, policeman 2n + 1 2,000 units east of him.
+	void NewLane(int L)
+	{
+		NewP(2 * L, PR_GANG, 6000.f, LaneY(L), GZ);
+		mP[2 * L].SetRole(ROLE_GANGSTER);
+		mP[2 * L].SetEquipment(EQUIP_PISTOL);
+		NewP(2 * L + 1, PR_POL, 8000.f, LaneY(L), GZ);
+	}
+
+	void StepLanes()
+	{
+		for (int i = 0; i < 8; i++)
+			NewLane(i);
+	}
+
+	void StepLanes2()
+	{
+		for (int i = 8; i < 16; i++)
+			NewLane(i);
+	}
+
+	// Lanes 0 to 9 take BEHAVIOUR_GANGSTER_* 0 to 9.
+	void StepBehaviours()
+	{
+		System::Log("PRB P49 behaviour before %d", mP[0].GetBehaviour());
+		for (int i = 0; i < 10; i++)
+		{
+			PersonBehaviour b = i;
+			mP[2 * i].SetBehaviour(b);
+			System::Log("PRB P49 behaviour %d reads %d", i, mP[2 * i].GetBehaviour());
+		}
+	}
+
+	// Lanes 10 to 15 attack squads: a range of 6, a power of 400, a frequency of 3, a rifle, from
+	// behind, and against one who never resorts and has a resistance to shots.
+	void StepVariants()
+	{
+		for (int i = 10; i < 16; i++)
+			mP[2 * i].SetBehaviour(BEHAVIOUR_GANGSTER_ATTACKSQUAD);
+		mP[20].SetShootRange(6.f);
+		mP[22].SetShootPower(400.f);
+		mP[24].SetShootFrequency(3.f);
+		mP[26].SetEquipment(EQUIP_RIFLE);
+		mP[29].SetPosition(Vector(4900.f, LaneY(14), GZ));
+		mP[31].SetNeverResort(true);
+		mP[31].SetResistance(INJUREREASON_SHOT, 40.f);
+		System::Log("PRB P49 variants %d", mUpd);
+	}
+
+	// Civilians beside lane 1's gangster, a psychologist walking at lane 6's, a parked police car.
+	void StepOthers()
+	{
+		NewP(32, PR_CIV, 6000.f, LaneY(1) + 100.f, GZ);
+		NewP(33, PR_CIV, 6000.f, LaneY(1) + 300.f, GZ);
+		NewP(34, PR_CIV, 6000.f, LaneY(1) + 800.f, GZ);
+		NewP(35, PR_PSY, 7000.f, LaneY(8) + 300.f, GZ);
+		NewV(0, PR_CAR, 6500.f, LaneY(3) + 600.f, GZ);
+		NewV(1, PR_STW, 6300.f, LaneY(11) + 700.f, GZ);
+	}
+
+	void StepWalk()
+	{
+		for (int i = 0; i < 16; i++)
+		{
+			if (i == 14)
+				mP[29].PushActionMove(ACTION_NEWLIST, Vector(5800.f, LaneY(14), GZ));
+			else
+				mP[2 * i + 1].PushActionMove(ACTION_NEWLIST, Vector(6200.f, LaneY(i), GZ));
+		}
+		mP[35].PushActionMove(ACTION_NEWLIST, Vector(6200.f, LaneY(8) + 100.f, GZ));
+		System::Log("PRB P49 walk %d", mUpd);
+	}
+
+	void StepRange()
+	{
+		System::Log("PRB P49 range %d squad %d police %d car %d", mUpd, B(mP[10].IsSquadInRange(1000.f)), B(mP[10].IsPoliceSquadInRange(1000.f)), B(mP[22].IsSquadCarInRange(1000.f)));
+	}
+
+	// Shots a script orders: an armed policeman at a gangster and at a car. PrbLast has
+	// an unarmed one.
+	void StepScriptShots()
+	{
+		System::Log("PRB P49 script shots %d", mUpd);
+		if (mP[7].IsValid() && mV[0].IsValid())
+		{
+			mP[7].SetEquipment(EQUIP_PISTOL);
+			mP[7].PushActionShoot(ACTION_NEWLIST, &mV[0]);
+		}
+		if (mP[11].IsValid() && mP[10].IsValid())
+		{
+			mP[11].SetEquipment(EQUIP_PISTOL);
+			mP[11].PushActionShoot(ACTION_NEWLIST, &mP[10]);
+		}
+	}
+
+	void StepRole()
+	{
+		mV[0].SetVehicleRole(VT_GANGSTER_GETAWAY);
+		System::Log("PRB P49 getaway %d", mV[0].GetVehicleType());
+	}
+
+	void PbStep(int N)
+	{
+		switch(N)
+		{
+			case 1: Say("OpenEM4 probe F: runs by itself, about 1 minute. Please do not click."); break;
+			case 2: StepLanes(); break;
+			case 3: StepLanes2(); break;
+			case 4: StepBehaviours(); break;
+			case 5: StepVariants(); break;
+			case 6: StepOthers(); break;
+			case 8: StepWalk(); break;
+			case 12: StepRange(); break;
+			case 20: StepRange(); break;
+			case 28: StepRange(); break;
+			case 60: StepScriptShots(); break;
+			case 68: StepRole(); break;
+			case 130: PbFinish(); break;
+		}
+	}
+
+	void Start()
+	{
+		PbStart();
+	}
+};

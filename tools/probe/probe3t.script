@@ -1,0 +1,99 @@
+// OpenEM4 third probe run, mission T, on mission 5's map: a train and its waggon. It runs by
+// itself for about 40 seconds. Probe 50.
+
+const char PR_CIV[] = "mod:Prototypes/Persons/Civil/civilman01.e4p";
+const float GZ = -781.f;
+
+object PrbTrain : MissionScript
+{
+	//@include probe3.inc
+
+	PrbTrain()
+	{
+		PbInit();
+	}
+
+	~PrbTrain()
+	{
+	}
+
+	void PbFast()
+	{
+	}
+
+	void PbSlow()
+	{
+	}
+
+	void PbTimer(const char *Timer)
+	{
+		System::Log("PRB TIMER %d %s", mUpd, Timer);
+	}
+
+	void StepFind()
+	{
+		VehicleList t("train");
+		VehicleList w("waggon");
+		System::Log("PRB P50 trains %d waggons %d", t.GetNumVehicles(), w.GetNumVehicles());
+		mV[0] = *t.GetVehicle(0);
+		mV[1] = *w.GetVehicle(0);
+		for (int i = 0; i < 2; i++)
+		{
+			mVOn[i] = 1;
+			mVId[i] = mV[i].GetID();
+			mVMax = i + 1;
+			System::Log("PRB P50 v%d id %d type %d", i, mVId[i], mV[i].GetVehicleType());
+		}
+	}
+
+	void StepJoin()
+	{
+		mV[0].AddTrainWaggon(&mV[1]);
+		System::Log("PRB P50 joined %d", mUpd);
+		System::Log("PRB P50 waggons %d", mV[0].GetNumTrainWaggons());
+	}
+
+	void StepRide(float Speed)
+	{
+		mV[0].PushActionUsePath(ACTION_APPEND, "trainpath1", Speed);
+		System::Log("PRB P50 train speed %d at %d n %d", (int)Speed, mUpd, mV[0].GetNumActions());
+	}
+
+	void StepStop()
+	{
+		mV[0].PushActionWait(ACTION_NEWLIST, 1.f);
+		System::Log("PRB P50 train stopped %d", mUpd);
+	}
+
+	void StepDelete()
+	{
+		Game::RemoveGameObject(&mV[0]);
+		System::Log("PRB P50 train deleted %d waggon valid %d", mUpd, B(mV[1].IsValid()));
+	}
+
+	PathFinishedAction OnPathFinished(const char *PathName, GameObject *Obj)
+	{
+		System::Log("PRB P50 path finished %d %s id %d", mUpd, PathName, Obj->GetID());
+		return PATH_DEFAULT;
+	}
+
+	void PbStep(int N)
+	{
+		switch(N)
+		{
+			case 1: Say("OpenEM4 probe T: runs by itself, about 40 seconds."); break;
+			case 2: StepFind(); break;
+			case 4: StepJoin(); break;
+			case 6: StepRide(12.f); break;
+			case 40: StepStop(); break;
+			case 44: StepRide(0.f); break;
+			case 64: StepDelete(); break;
+			case 70: PbFinish(); break;
+		}
+	}
+
+	void Start()
+	{
+		PbStart();
+	}
+};

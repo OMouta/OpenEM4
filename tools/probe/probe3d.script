@@ -1,0 +1,331 @@
+// OpenEM4 third probe run, mission D: fire. It stands on the empty flat ground east of mission
+// 1's town and runs by itself for about three minutes, the second half at game speed 2. Its wood
+// piles, Prototypes/Objects/prb, are Data's woodenslatpile01 with the materials prb_* that
+// install3.ps1 adds to the mod's Specs/materials.xml.
+// Every fire object's energy is read twice a second, which gives the law of distance, of
+// resistance and of cooling without waiting for anything to catch. Box: T08's fire. Probes 35 to 37.
+
+const char PR_FF[]   = "mod:Prototypes/Persons/Fire Department/firefighternorm.e4p";
+const char PR_CIV[]  = "mod:Prototypes/Persons/Civil/civilman01.e4p";
+const char PR_CAR[]  = "mod:Prototypes/Vehicles/Civil - Cars/civilcar01_silver.e4p";
+const char PR_TLF[]  = "mod:Prototypes/Vehicles/Fire Department/tlf.e4p";
+// One fire object, "FireObject", at (-8, -4, 28), hot within 154 units and felt to 286.
+const char PR_PILE[] = "mod:Prototypes/Objects/Construction/woodenslatpile01.e4p";
+const float GZ = -781.f;
+
+object PrbFire : MissionScript
+{
+	bool mFires;
+
+	//@include probe3.inc
+
+	PrbFire()
+	{
+		PbInit();
+		mFires = false;
+	}
+
+	~PrbFire()
+	{
+	}
+
+	void PbFast()
+	{
+		for (int i = 30; i < 34; i++)
+		{
+			if (i < mPMax && mPOn[i] == 1 && mP[i].IsValid())
+				System::Log("PRB P35 S p%d %d life %d health %d inj %d", i, mUpd, T(mP[i].GetLife()), T(mP[i].GetHealth()), B(mP[i].IsInjured()));
+		}
+	}
+
+	void PbSlow()
+	{
+		if (!mFires)
+			return;
+		for (int i = 0; i < mOMax; i++)
+		{
+			if (mOOn[i] == 0 || !mO[i].IsValid())
+				continue;
+			System::Log("PRB F o%d %d energy %d burn %d status %d active %d", i, mUpd, T(mO[i].GetFireChild(0).GetEnergy()), B(mO[i].IsBurning()), mO[i].GetBurningStatus(), mO[i].GetNumActiveFireChilds());
+		}
+	}
+
+	void PbTimer(const char *Timer)
+	{
+		System::Log("PRB TIMER %d %s", mUpd, Timer);
+	}
+
+	void NewPile(int I, const char *Proto, float X, float Y)
+	{
+		NewO(I, Proto, X, Y, GZ);
+	}
+
+	// What SetMaterial changes on Data's own pile.
+	void StepMaterial()
+	{
+		NewPile(29, PR_PILE, 10500.f, 8000.f);
+		System::Log("PRB P37 material wood max %d", T(mO[29].GetFireChild(0).GetMaxMaterialTemperature()));
+		mO[29].GetFireChild(0).SetMaterial("prb_source");
+		System::Log("PRB P37 material source max %d", T(mO[29].GetFireChild(0).GetMaxMaterialTemperature()));
+	}
+
+	// ---- the law of distance -------------------------------------------------------------------
+
+	// Source 0 with receivers 1 to 9 that never catch, on spokes round it at distances 60, 120,
+	// 154, 170, 190, 210, 230, 260 and 290. 10 and 11 at 150: resistance 40 and 150.
+	void StepLaw()
+	{
+		NewPile(0, "mod:Prototypes/Objects/prb/source.e4p", 7000.f, 0.f);
+		NewPile(1, "mod:Prototypes/Objects/prb/gauge.e4p", 7060.f, 0.f);
+		NewPile(2, "mod:Prototypes/Objects/prb/gauge.e4p", 7000.f, 120.f);
+		NewPile(3, "mod:Prototypes/Objects/prb/gauge.e4p", 6846.f, 0.f);
+		NewPile(4, "mod:Prototypes/Objects/prb/gauge.e4p", 7000.f, -170.f);
+		NewPile(5, "mod:Prototypes/Objects/prb/gauge.e4p", 7134.4f, 134.4f);
+		NewPile(6, "mod:Prototypes/Objects/prb/gauge.e4p", 6851.5f, 148.5f);
+		NewPile(7, "mod:Prototypes/Objects/prb/gauge.e4p", 6837.4f, -162.6f);
+		NewPile(8, "mod:Prototypes/Objects/prb/gauge.e4p", 7183.8f, -183.8f);
+		NewPile(9, "mod:Prototypes/Objects/prb/gauge.e4p", 7290.f, 0.f);
+		NewPile(10, "mod:Prototypes/Objects/prb/gauge40.e4p", 7150.f, 0.f);
+		NewPile(11, "mod:Prototypes/Objects/prb/gauge150.e4p", 7000.f, 150.f);
+	}
+
+	// 13 and 14 at 100 from their own source 12: one level, one 200 higher. 15 to 17: two sources
+	// round one gauge of resistance 150, which decides whether fires are judged one by one.
+	void StepLaw2()
+	{
+		NewPile(12, "mod:Prototypes/Objects/prb/source.e4p", 7000.f, 2000.f);
+		NewPile(13, "mod:Prototypes/Objects/prb/gauge.e4p", 7100.f, 2000.f);
+		NewPile(14, "mod:Prototypes/Objects/prb/gauge.e4p", 7000.f, 2100.f);
+		NewPile(15, "mod:Prototypes/Objects/prb/source.e4p", 7000.f, 4000.f);
+		NewPile(16, "mod:Prototypes/Objects/prb/source.e4p", 7200.f, 4000.f);
+		NewPile(17, "mod:Prototypes/Objects/prb/gauge150.e4p", 7100.f, 4000.f);
+		mO[14].SetPlacementNone();
+		mO[14].SetPosition(Vector(7000.f, 2100.f, GZ + 200.f));
+	}
+
+	// Cooling: a gauge that loses 100 a second and one that loses nothing, heated and left.
+	void StepCooling()
+	{
+		NewPile(18, "mod:Prototypes/Objects/prb/source.e4p", 7000.f, 6000.f);
+		NewPile(19, "mod:Prototypes/Objects/prb/gauge.e4p", 7100.f, 6000.f);
+		NewPile(20, "mod:Prototypes/Objects/prb/gaugecool.e4p", 6900.f, 6000.f);
+	}
+
+	// Burn times 5, 10 and 20, and one that charges for 10 s, each with a gauge beside it.
+	void StepBurnTimes()
+	{
+		NewPile(21, "mod:Prototypes/Objects/prb/burn5.e4p", 7000.f, 8000.f);
+		NewPile(22, "mod:Prototypes/Objects/prb/burn10.e4p", 7600.f, 8000.f);
+		NewPile(23, "mod:Prototypes/Objects/prb/burn20.e4p", 8200.f, 8000.f);
+		NewPile(24, "mod:Prototypes/Objects/prb/charge10.e4p", 8800.f, 8000.f);
+		NewPile(25, "mod:Prototypes/Objects/prb/gauge.e4p", 7100.f, 8000.f);
+		NewPile(26, "mod:Prototypes/Objects/prb/gauge.e4p", 8900.f, 8000.f);
+	}
+
+	// Persons and cars beside fires: at 100 and 220 from sources 27 and 28.
+	void StepHarmCreate()
+	{
+		NewPile(27, "mod:Prototypes/Objects/prb/source.e4p", 7000.f, -3000.f);
+		NewPile(28, "mod:Prototypes/Objects/prb/hot.e4p", 7000.f, -5000.f);
+		NewP(30, PR_CIV, 7100.f, -3000.f, GZ);
+		NewP(31, PR_FF, 6900.f, -3000.f, GZ);
+		NewP(32, PR_CIV, 7100.f, -5000.f, GZ);
+		NewP(33, PR_FF, 6900.f, -5000.f, GZ);
+		NewV(0, PR_CAR, 7000.f, -4800.f, GZ);
+		NewV(1, PR_CAR, 7000.f, -2800.f, GZ);
+		mP[30].PushIgnoreEnergy();
+		mP[30].PopIgnoreEnergy();
+	}
+
+	void StepWhat()
+	{
+		for (int i = 0; i < mOMax; i++)
+		{
+			Vector p = mO[i].GetPosition();
+			System::Log("PRB P35 pile o%d at %d %d %d childs %d max %d", i, T(p.x), T(p.y), T(p.z), mO[i].GetNumFireChilds(), T(mO[i].GetFireChild(0).GetMaxMaterialTemperature()));
+		}
+		mFires = true;
+	}
+
+	void Light(int I)
+	{
+		mO[I].Burn();
+		System::Log("PRB P35 lit o%d %d burning %d", I, mUpd, B(mO[I].IsBurning()));
+	}
+
+	void StepLight()
+	{
+		Light(0);
+		Light(12);
+		Light(15);
+		Light(16);
+		Light(18);
+	}
+
+	void StepLight2()
+	{
+		Light(21);
+		Light(22);
+		Light(23);
+		Light(24);
+		Light(27);
+		Light(28);
+	}
+
+	// The fire object's own calls, on 25.
+	void StepCalls()
+	{
+		FireObject f = mO[25].GetFireChild(0);
+		System::Log("PRB P37 child valid %d burning %d burned %d energy %d", B(f.IsValid()), B(f.IsBurning()), B(f.IsBurned()), T(f.GetEnergy()));
+		FireObject g = mO[25].GetFireChild("FIREOBJECT");
+		System::Log("PRB P37 name in another case valid %d", B(g.IsValid()));
+		FireObject h = mO[25].GetFireChild("none");
+		System::Log("PRB P37 unknown name valid %d", B(h.IsValid()));
+		FireObject k = mO[25].GetFireChild(5);
+		System::Log("PRB P37 unknown number valid %d", B(k.IsValid()));
+	}
+
+	void StepSetEnergy()
+	{
+		mO[25].GetFireChild(0).SetEnergy(5000.f);
+		System::Log("PRB P37 energy set %d reads %d", mUpd, T(mO[25].GetFireChild(0).GetEnergy()));
+		mO[26].GetFireChild(0).SetTemperature(100.f);
+		System::Log("PRB P37 temperature set %d burning %d", mUpd, B(mO[26].IsBurning()));
+	}
+
+	void StepSwitch(bool On)
+	{
+		mO[12].GetFireChild(0).SetActive(On);
+		System::Log("PRB P37 o12 active %d at %d burning %d active %d", B(On), mUpd, B(mO[12].IsBurning()), mO[12].GetNumActiveFireChilds());
+	}
+
+	void StepClear()
+	{
+		mFires = false;
+		for (int i = 0; i < mOMax; i++)
+			DelO(i);
+		for (int j = 0; j < mPMax; j++)
+			DelP(j);
+		for (int k = 0; k < mVMax; k++)
+			DelV(k);
+		System::Log("PRB P35 cleared %d", mUpd);
+	}
+
+	// ---- heating in bursts, and water (probe 36) --------------------------------------------------
+
+	// Brazier 0 with damp and dry wood at 150 heated for 20 s; brazier 3 with the same four times
+	// 5 s with pauses of 5; brazier 6 with the same while a firefighter cools the damp one.
+	void StepWood()
+	{
+		for (int i = 0; i < 3; i++)
+		{
+			NewPile(3 * i, "mod:Prototypes/Objects/prb/brazier.e4p", 7000.f, 3000.f * i);
+			NewPile(3 * i + 1, "mod:Prototypes/Objects/prb/damp.e4p", 7150.f, 3000.f * i);
+			NewPile(3 * i + 2, "mod:Prototypes/Objects/prb/dry.e4p", 6850.f, 3000.f * i);
+		}
+		// Fires for an extinguisher (9), a TLF (10) and one left alone (11).
+		NewPile(9, "mod:Prototypes/Objects/prb/wood.e4p", 7000.f, -3000.f);
+		NewPile(10, "mod:Prototypes/Objects/prb/wood.e4p", 7000.f, -5000.f);
+		NewPile(11, "mod:Prototypes/Objects/prb/wood.e4p", 7000.f, -7000.f);
+		NewP(1, PR_FF, 7450.f, 6000.f, GZ);
+		NewP(2, PR_FF, 7500.f, -3000.f, GZ);
+		NewV(2, PR_TLF, 7900.f, -5000.f, GZ);
+		mP[1].SetEquipment(EQUIP_FIRE_EXTINGUISHER);
+		mP[2].SetEquipment(EQUIP_FIRE_EXTINGUISHER);
+		mFires = true;
+	}
+
+	void StepWoodLight()
+	{
+		Light(0);
+		Light(3);
+		Light(6);
+		Light(9);
+		Light(10);
+		Light(11);
+	}
+
+	void StepWater()
+	{
+		Game::ExecuteCommand("Cool", &mP[1], &mO[7]);
+		System::Log("PRB P36 cool sent %d n %d", mUpd, mP[1].GetNumActions());
+	}
+
+	void StepExtinguish()
+	{
+		Game::ExecuteCommand("Extinguish", &mP[2], &mO[9]);
+		System::Log("PRB P35 extinguish sent %d n %d", mUpd, mP[2].GetNumActions());
+	}
+
+	void StepTlf()
+	{
+		GameObject o = mO[10];
+		System::Log("PRB P35 tlf reach %d", B(mV[2].CheckExtinguishDistance(o)));
+		Game::ExecuteCommand("Extinguish", &mV[2], &mO[10]);
+		System::Log("PRB P35 tlf sent %d n %d", mUpd, mV[2].GetNumActions());
+	}
+
+	void StepBurst(bool On)
+	{
+		if (On)
+			Light(3);
+		else
+		{
+			mO[3].StopBurning();
+			System::Log("PRB P36 brazier 3 out %d", mUpd);
+		}
+	}
+
+	void PbStep(int N)
+	{
+		switch(N)
+		{
+			case 1: Say("OpenEM4 probe D: runs by itself, about 3 minutes. Please do not click."); break;
+			case 2: StepLaw(); break;
+			case 3: StepLaw2(); break;
+			case 4: StepCooling(); break;
+			case 5: StepBurnTimes(); break;
+			case 6: StepHarmCreate(); break;
+			case 7: FixObjects(1); break;
+			case 8: FixObjects(2); break;
+			case 9: FixObjects(3); break;
+			case 10: FixObjects(4); break;
+			case 11: StepWhat(); break;
+			case 12: StepCalls(); break;
+			case 13: StepMaterial(); break;
+			case 14: StepLight(); break;
+			case 16: StepLight2(); break;
+			case 40: StepSetEnergy(); break;
+			case 44: StepSwitch(false); break;
+			case 54: mO[18].StopBurning(); System::Log("PRB P35 o18 out %d", mUpd); break;
+			case 56: StepSwitch(true); break;
+			case 90: mO[21].GetFireChild(0).Restart(); System::Log("PRB P37 restart %d", mUpd); break;
+			case 91: Light(21); break;
+			case 110: StepClear(); break;
+
+			case 112: StepWood(); break;
+			case 113: FixObjects(1); break;
+			case 114: FixObjects(2); break;
+			case 115: FixObjects(3); break;
+			case 116: Game::SetGameSpeed(2.0f); break;
+			case 118: StepWoodLight(); break;
+			case 119: StepWater(); break;
+			case 128: StepBurst(false); break;
+			case 138: StepBurst(true); break;
+			case 148: StepBurst(false); break;
+			case 150: StepExtinguish(); break;
+			case 151: StepTlf(); break;
+			case 158: StepBurst(true); mO[0].StopBurning(); mO[6].StopBurning(); break;
+			case 168: StepBurst(false); break;
+			case 178: StepBurst(true); break;
+			case 188: StepBurst(false); break;
+			case 330: Game::SetGameSpeed(1.0f); break;
+			case 332: PbFinish(); break;
+		}
+	}
+
+	void Start()
+	{
+		PbStart();
+	}
+};
