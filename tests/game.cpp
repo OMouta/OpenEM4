@@ -137,6 +137,98 @@ std::vector<std::string> queue(game::Session& session, std::string_view name) {
 game::Vec3 position(game::Session& session, std::string_view name) { return session.world().registry.get<game::Position>(session.find_object(name)).value; }
 }
 
+// Commands as Data's are set up: a move, one that runs on its own unit, a pair that share a place in
+// the bar by whether the unit has a number, one kept as a mark, one for tools and one that lies about
+// everything it can reach.
+constexpr std::string_view bar_orders = R"(
+int asked = 0;
+object Go : CommandScript
+{
+	Go() { SetValidTargets(ACTOR_FLOOR | ACTOR_OBJECT); SetDeselectCaller(false); }
+	bool CheckTarget(GameObject *Caller, Actor *Target, int childID) { return true; }
+};
+object Empty : CommandScript
+{
+	Empty() { SetValidTargets(ACTOR_VEHICLE | ACTOR_PERSON); SetRestrictions(RESTRICT_SELFEXECUTE); SetPriority(100); }
+	bool CheckTarget(GameObject *Caller, Actor *Target, int childID) { return Caller->GetID() == Target->GetID(); }
+};
+object Home : CommandScript
+{
+	Home() { SetValidTargets(ACTOR_VEHICLE | ACTOR_PERSON); SetRestrictions(RESTRICT_SELFEXECUTE); }
+	bool CheckTarget(GameObject *Caller, Actor *Target, int childID) { SetPriority(Caller->GetUserData() == 7 ? 105 : 0); return true; }
+};
+object LampOn : CommandScript
+{
+	LampOn() { SetGroupID(CGROUP_LIGHT); SetGroupLeader(true); SetValidTargets(ACTOR_VEHICLE); }
+	bool CheckGroupVisibility(GameObject *Caller) { return Caller->GetUserData() == 0; }
+};
+object LampOff : CommandScript
+{
+	LampOff() { SetGroupID(CGROUP_LIGHT); SetValidTargets(ACTOR_VEHICLE); }
+	bool CheckGroupVisibility(GameObject *Caller) { return Caller->GetUserData() != 0; }
+};
+object Mark : CommandScript { Mark() { SetGroupID(29); } };
+object GetAxe : CommandScript { GetAxe() { SetGroupID(CGROUP_GETEQUIPMENT); SetNeedsCarWithFlagSet(OF_HAS_FIREAXE); } };
+object Take : CommandScript
+{
+	Take() { SetValidTargets(ACTOR_OBJECT); SetPriority(50); }
+	bool CheckPossible(GameObject *Caller)
+	{
+		asked = asked + 1;
+		Caller->SetUserData(asked);
+		Game::CreateObject("mod:Prototypes/box.e4p", "made");
+		Game::ExecuteCommand("Go", Caller, Caller);
+		Mission::SetCounter("asked", asked);
+		return asked == 1;
+	}
+	bool CheckTarget(GameObject *Caller, Actor *Target, int childID) { return Target->GetType() == ACTOR_OBJECT; }
+};
+)";
+
+TEST_CASE("The command bar shows what a unit can do, and asking changes nothing") {
+    const Root root("openem4-game-bar");
+    root.write("Game/Command/bar.script", bar_orders);
+    content::E4mMap map = yard();
+    map.objects[1].commands = {"Go", "Empty", "Home", "LampOn", "LampOff", "Mark", "GetAxe", "Take"};
+    game::Session session({root.path}, map, "yard");
+    session.load_commands();
+    const game::Entity van = session.find_object("van"), crate = session.find_object("crate");
+    const auto shown = [&] {
+        std::string out;
+        for (const game::Offer& offer : session.offered(van)) {
+            out += (out.empty() ? "" : " ") + session.commands()[offer.command].name + (offer.possible ? "" : "-") + (offer.equipment ? "*" : "");
+        }
+        return out;
+    };
+    const auto fit = [&](const std::variant<game::Entity, game::Vec3>& target) {
+        const std::optional<std::size_t> found = session.fitting(van, target);
+        return found ? session.commands()[*found].name : std::string();
+    };
+    const std::string before = session.capture();
+    const std::vector<std::string> trace = session.world().trace;
+    const auto executed = session.executed();
+    // One lamp command shows, the mark none, and no object holds an axe.
+    CHECK(shown() == "Go Empty Home LampOn GetAxe-* Take");
+    CHECK(shown() == "Go Empty Home LampOn GetAxe-* Take");
+    CHECK(fit(game::Vec3{100, 100, -782}) == "Go");
+    CHECK(fit(crate) == "Take");
+    CHECK(fit(van) == "Empty");
+    CHECK(session.takes(0, van, crate));
+    CHECK_FALSE(session.takes(0, van, van));
+    CHECK(session.commands()[0].self_executes() == false);
+    CHECK(session.commands()[1].self_executes());
+    CHECK(session.capture() == before);
+    CHECK(session.world().trace == trace);
+    CHECK(session.executed() == executed);
+    CHECK_FALSE(session.failed());
+    CHECK(session.commands()[2].priority == 0);
+
+    // Its CheckTarget raises Home above Empty, and the other lamp command shows.
+    session.world().registry.emplace<game::UserData>(van, 7);
+    CHECK(shown() == "Go Empty Home LampOff GetAxe-* Take");
+    CHECK(fit(van) == "Home");
+}
+
 TEST_CASE("A command's callbacks run in order and its move reaches the clicked point") {
     const Root root("openem4-game-walk");
     root.write("Game/Command/orders.script", orders);
@@ -145,7 +237,8 @@ TEST_CASE("A command's callbacks run in order and its move reaches the clicked p
     REQUIRE(session.loads().size() == 1);
     REQUIRE(session.commands().size() == 8);
     REQUIRE(session.commands()[0].valid_targets == 3);  // ACTOR_FLOOR | ACTOR_OBJECT
-    REQUIRE(session.commands()[0].settings == std::vector<std::string>{"SetIcon(walk)", "SetPriority(10)"});
+    REQUIRE(session.commands()[0].icon == "walk");
+    REQUIRE(session.commands()[0].priority == 10);
 
     const std::size_t start = session.world().trace.size();
     issue_now(session, "walk", "Walker", 300, 400);
@@ -920,8 +1013,8 @@ object Keep : CommandScript { Keep() { SetValidTargets(ACTOR_FLOOR); } void Push
     CHECK(lines[11] == "timer 2 'Early' due 1010 period 1010 single");
     CHECK(lines[12] == "selection");
     CHECK(lines[13] == "pending 1500 'Walk' caller 1 at 00000000 00000000 c4438000");
-    CHECK(lines[14] == "command 0 'Keep' load 1 targets 1");
-    CHECK(lines[15] == "command 1 'Walk' load 2 targets 3 SetIcon(walk) SetPriority(10)");
+    CHECK(lines[14] == "command 0 'Keep' load 1 targets 1 priority 0");
+    CHECK(lines[15] == "command 1 'Walk' load 2 targets 3 priority 10");
     CHECK(std::ranges::count(lines, "  gKept = GameObject spawn 2") == 1);
     CHECK(std::ranges::count(lines, "  static sTimes 3:150 = int 1") == 1);
     CHECK(std::ranges::count(lines, "  Keep = {; base command 0}") == 1);

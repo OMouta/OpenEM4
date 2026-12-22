@@ -26,7 +26,7 @@
 // holds). Original saves (.e4s) are not read; T09 in plan/TASKS.md records what one holds.
 namespace game {
 // The only version this build writes and reads.
-inline constexpr std::uint32_t save_version = 2;
+inline constexpr std::uint32_t save_version = 3;
 
 // Reads or writes values in one order, so that one function describes both ways. A number is its
 // little-endian bytes, a float or double its bits, a string or container its count and then its

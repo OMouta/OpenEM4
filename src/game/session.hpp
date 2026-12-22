@@ -29,12 +29,37 @@ struct Load {
     std::unique_ptr<script::Module> module;
 };
 
-// A CommandScript object as its constructor set it up.
+// A CommandScript object as its set-up calls left it, which a constructor makes, and a CheckTarget
+// for its priority.
 struct Command {
     std::string name;
     std::size_t load = 0;  // Index into Session::loads().
-    std::int32_t valid_targets = 0;
-    std::vector<std::string> settings;  // The other set-up calls, such as "SetIcon(move)".
+    // The ACTOR_ kinds it takes a click on. A command that names none, as Data's FlyTo, takes any
+    // its CheckTarget passes (chosen without evidence).
+    std::int32_t valid_targets = -1;
+    std::string icon, cursor;  // Its image files' names, empty for the command's own.
+    // Commands of one CGROUP_ share a place in the command bar (offered); 0 for none.
+    std::int32_t group = 0;
+    bool group_leader = false;
+    std::int32_t priority = 0;  // Which of those that take a right click it falls to: the highest.
+    std::int32_t restrictions = 0, restrictions2 = 0;  // The RESTRICT_ and RESTRICT2_ bits.
+    std::int32_t possible_callers = 0;                  // ACTOR_ bits, 0 for any.
+    std::optional<std::int32_t> possible_equipment;     // EQUIP_ bits a person must hold one of, EQUIP_NONE for empty hands.
+    std::int32_t possible_exists = 0;                   // CPE_ bits, of which the map must hold one.
+    std::int32_t hose = 0;                              // CFN_NEEDED or CFN_FAIL: with or without a connected hose.
+    std::int32_t giver = 0;                             // The OF_ bit an object must have for it, as a car that holds axes.
+    bool stays_current = false;                         // Its icon stays chosen once it is given, as Data's Extinguish.
+    bool double_clickable = false;                      // A double click on its unit gives it.
+
+    // Whether a click on its icon alone gives it, the unit being its target (RESTRICT_SELFEXECUTE).
+    bool self_executes() const { return restrictions < 0; }
+};
+
+// A command as the command bar shows it for a unit.
+struct Offer {
+    std::size_t command = 0;  // Index into Session::commands().
+    bool possible = false;    // Else its icon is disabled.
+    bool equipment = false;   // It is in the equipment menu (CGROUP_GETEQUIPMENT).
 };
 
 // A presentation call a script made, which a world without a window traces and otherwise ignores:
@@ -190,6 +215,16 @@ public:
     World& world();
     const std::vector<Load>& loads() const;
     const std::vector<Command>& commands() const;
+    // The commands the bar shows for a unit, in the order it holds them (session.cpp states the
+    // rule). It asks the commands' scripts, whose every effect is undone: asking changes nothing
+    // that the simulation, its trace or a capture tells. So for the two below.
+    std::vector<Offer> offered(Entity unit);
+    // Whether a command takes a click on the target, or on the floor at a point, for the unit.
+    bool takes(std::size_t command, Entity unit, const std::variant<Entity, Vec3>& target);
+    // The command a right click on the target gives the unit with no icon chosen: of those offered
+    // as possible that take it, the one of the highest priority, the first held among equals. A
+    // self-executing one takes a click on its unit alone.
+    std::optional<std::size_t> fitting(Entity unit, const std::variant<Entity, Vec3>& target);
     // The IDs and prices of the vehicle units the vehicle browser offers on this map, in the order
     // the unit files are read; call takes the ID.
     std::vector<std::pair<std::string, std::int32_t>> offers() const;

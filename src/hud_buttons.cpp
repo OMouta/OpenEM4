@@ -1,7 +1,8 @@
 #include "hud_buttons.hpp"
 #include "content/error.hpp"
 
-std::vector<HudButton> navigator_buttons(std::span<const content::UiPlaced> navigator, std::span<const std::string> commands) {
+std::vector<HudButton> navigator_buttons(std::span<const content::UiPlaced> navigator, std::span<const std::string> commands, std::span<const std::string> equipment,
+                                         bool equipment_open) {
     std::vector<HudButton> out;
     if (const content::UiPlaced* pause = content::find(navigator, "btnSpeed0")) out.push_back({"pause", *pause});
     for (std::size_t i = 0; i < std::size(hud_speeds); ++i) {
@@ -9,11 +10,17 @@ std::vector<HudButton> navigator_buttons(std::span<const content::UiPlaced> navi
             out.push_back({"speed " + std::to_string(hud_speeds[i]), *speed});
         }
     }
-    for (std::size_t i = 0; i < commands.size(); ++i) {
-        const content::UiPlaced* slot = content::find(navigator, "button" + std::to_string(i));
-        if (!slot) break;
-        out.push_back({"command " + commands[i], *slot});
-    }
+    const auto fill = [&](const std::string& slots, std::size_t first, std::span<const std::string> names) {
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            const content::UiPlaced* slot = content::find(navigator, slots + std::to_string(first + i));
+            if (!slot) break;
+            out.push_back({"command " + names[i], *slot});
+        }
+    };
+    const content::UiPlaced* menu = equipment.empty() ? nullptr : content::find(navigator, "button0");
+    if (menu) out.push_back({"equipment", *menu});
+    if (menu && equipment_open) fill("buttonEqu", 0, equipment);
+    else fill("button", menu ? 1 : 0, commands);
     return out;
 }
 

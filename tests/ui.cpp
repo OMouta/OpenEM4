@@ -230,6 +230,7 @@ constexpr std::u16string_view dialog_text =
     u"\t<box id=\"box\" x=\"10\" y=\"20\" Y=\"99\" width=\"245\" height=\"135\">\r\n"
     u"\t\t<togglebutton id=\"button0\" x=\"0\" y=\"0\" width=\"45\" height=\"30\"/>\r\n"
     u"\t\t<togglebutton id=\"button1\" x=\"50\" y=\"0\" width=\"45\" height=\"30\"/>\r\n"
+    u"\t\t<button id=\"buttonEqu0\" x=\"50\" y=\"0\" width=\"45\" height=\"30\"/>\r\n"
     u"\t\t<statictext id=\"label\" x=\"1\" y=\"2\" call=\"defB; defX\" texthalign=\"center\"/>\r\n"
     u"\t\t<togglebutton id = \"btnSpeed0\" x=\"155\" y=\"84\" width=\"32\" height=\"20\">\r\n"
     u"\t\t\t<normal image=\"base:UI/speed0_on.dds\" call=\"defA\"/>\r\n"
@@ -269,7 +270,7 @@ TEST_CASE("A UI dialog reads with its stylesheets and defines, its calls resolve
     for (const content::UiPlaced& entry : placed) ids.push_back(*entry.element->attribute("id"));
     // Later siblings first, so the background is drawn under the rest; a list's element and a
     // button's states are not placed.
-    REQUIRE(ids == std::vector<std::string>{"hud", "bg", "listMissions", "listVehicles", "btnUp", "box", "btnSpeed0", "label", "button1", "button0"});
+    REQUIRE(ids == std::vector<std::string>{"hud", "bg", "listMissions", "listVehicles", "btnUp", "box", "btnSpeed0", "label", "buttonEqu0", "button1", "button0"});
 
     // The first of a repeated attribute counts, whatever its case.
     const content::UiPlaced* box = content::find(placed, "box");
@@ -313,9 +314,9 @@ TEST_CASE("A click on a HUD button gives the key of the panel button that gave t
     const content::UiElement root = resolved_dialog();
     const std::vector<content::UiPlaced> placed = content::place(root, 0, 500);
 
-    // The command slots take the selected object's commands in order, as the panel listed them.
+    // The command slots take the commands in order.
     const std::vector<std::string> commands{"MoveTo", "Heal"};
-    const std::vector<HudButton> navigator = navigator_buttons(placed, commands);
+    const std::vector<HudButton> navigator = navigator_buttons(placed, commands, {}, false);
     std::vector<std::string> keys;
     for (const HudButton& button : navigator) keys.push_back(button.key);
     REQUIRE(keys == std::vector<std::string>{"pause", "command MoveTo", "command Heal"});
@@ -326,6 +327,16 @@ TEST_CASE("A click on a HUD button gives the key of the panel button that gave t
     // Between the slots, and in the third slot, which no command fills.
     REQUIRE(button_at(navigator, 10 + 47, 500 + 20 + 15) == nullptr);
     REQUIRE(button_at(navigator, 10 + 100 + 22, 500 + 20 + 15) == nullptr);
+
+    // With equipment to fetch, its menu's button comes first, and the open menu takes the commands' place.
+    const std::vector<std::string> equipment{"GetAxe"};
+    const auto keys_with = [&](bool open) {
+        std::vector<std::string> out;
+        for (const HudButton& button : navigator_buttons(placed, commands, equipment, open)) out.push_back(button.key);
+        return out;
+    };
+    REQUIRE(keys_with(false) == std::vector<std::string>{"pause", "equipment", "command MoveTo"});
+    REQUIRE(keys_with(true) == std::vector<std::string>{"pause", "equipment", "command GetAxe"});
 
     // The browser's rows from the second unit on: two rows, 61 apart under a top edge of 14.
     const std::vector<std::string> units{"RW", "RTW", "NEF", "LF"};

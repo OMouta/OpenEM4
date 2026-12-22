@@ -71,7 +71,9 @@ Without a window:
 
 Controls:
   Left click or drag       Select
-  Right click              Move the selection
+  Double click             Empty the vehicle clicked
+  Right click              Order the selection to what is clicked, with the
+                           command whose icon was clicked or else the fitting one
   Ctrl + right click       Add to the selection
   Middle drag              Orbit
   Right drag               Slide the view

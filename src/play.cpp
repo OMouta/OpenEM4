@@ -129,12 +129,12 @@ SDL_Event mouse_motion(float x, float y, float xrel, float yrel, SDL_MouseButton
     return event;
 }
 
-SDL_Event mouse_button(Uint8 button, bool down, float x, float y) {
+SDL_Event mouse_button(Uint8 button, bool down, float x, float y, Uint8 clicks = 1) {
     SDL_Event event{};
     event.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
     event.button.button = button;
     event.button.down = down;
-    event.button.clicks = 1;
+    event.button.clicks = clicks;
     event.button.x = x;
     event.button.y = y;
     return event;
@@ -229,9 +229,18 @@ struct Play {
     std::optional<Press> press;
     float mouse_x = 0, mouse_y = 0;
     scene::ScrollSource scroll;
-    // A command or unit chosen in the panel, waiting for the left click that gives its target.
-    std::string aim_command, aim_unit;
-    bool selecting = false;  // A selection is ordered for the next tick boundary.
+    // A command chosen in the bar, by its index in Session::commands(), or a unit chosen in the
+    // browser, waiting for the right click that gives its target.
+    std::optional<std::size_t> aim_command;
+    std::string aim_unit;
+    // A selection ordered for the next tick boundary, and what it will hold: paused, that is far off.
+    bool selecting = false;
+    std::vector<Entity> chosen;
+    // The command bar, and the units and the tick it was last asked for.
+    std::vector<game::Offer> bar;
+    std::vector<Entity> bar_units;
+    std::int64_t bar_ms = -1;
+    bool equipment_open = false;  // It shows the equipment menu.
     std::string message;
     std::string replay;  // The `openem4 run` options of every order given.
     // The buttons of the HUD and the panel as last drawn, by key, and the panel's own rectangle.
@@ -243,7 +252,6 @@ struct Play {
     std::vector<content::UiPlaced> hud_areas;
     std::optional<std::string> hud_down;
     std::size_t browser_first = 0;  // The first unit the vehicle browser shows.
-    std::vector<std::string> more_commands;  // The selected object's commands past the navigator's slots.
     bool objectives_open = false;            // The objectives window.
     std::vector<content::UiPlaced> tooltips;  // The HUD's elements that have a tooltip, as last drawn.
     // The campaign mission the player continued into from the success dialog, which play() loads,
@@ -523,68 +531,175 @@ struct Play {
         SDL_Log("Order %s", text.c_str());
     }
 
-    void select(const std::vector<std::string>& names) {
+    void select(const std::vector<Entity>& units) {
+        std::vector<std::string> names;
         std::string list;
-        for (const std::string& name : names) list += (list.empty() ? "" : ",") + name;
+        for (const Entity unit : units) {
+            names.push_back(name_of(unit));
+            list += (list.empty() ? "" : ",") + names.back();
+        }
         order("--select " + in_quotes(names.empty() ? "none" : list), [&](std::int64_t due) { session.select(names, due); });
         selecting = true;
+        chosen = units;
+        aim_command.reset();
+        aim_unit.clear();
+        equipment_open = false;
     }
 
-    // A left click: the target of the command or call chosen in the panel, or else a selection.
-    // A click on what cannot be selected, or on the ground, empties the selection (chosen without
-    // evidence; the manual says how to select, not what an empty click does).
-    void left_click(float x, float y) {
+    // The units selected, as the clicks so far leave them.
+    std::vector<Entity> selected() {
+        std::vector<Entity> units = selecting ? chosen : world().selection;
+        std::erase_if(units, [&](Entity unit) { return !game::alive(world(), unit); });
+        return units;
+    }
+
+    // Asks for the command bar again once a tick or a click has passed: for several units, every
+    // command one of them is offered, possible if it is for any of them (chosen without evidence).
+    void refresh_bar() {
+        const std::vector<Entity> units = selected();
+        if (units == bar_units && world().now_ms == bar_ms) return;
+        bar.clear();
+        for (const Entity unit : units) {
+            for (const game::Offer& offer : session.offered(unit)) {
+                const auto shown = std::ranges::find(bar, offer.command, &game::Offer::command);
+                if (shown == bar.end()) bar.push_back(offer);
+                else shown->possible = shown->possible || offer.possible;
+            }
+        }
+        bar_units = units;
+        bar_ms = world().now_ms;
+        if (aim_command && !offered(*aim_command)) aim_command.reset();
+    }
+
+    // Whether the bar shows a command as possible.
+    bool offered(std::size_t command) const {
+        return std::ranges::any_of(bar, [&](const game::Offer& offer) { return offer.command == command && offer.possible; });
+    }
+
+    using Target = std::variant<Entity, scene::Vec3>;
+
+    // Gives a command to units: one order for the whole selection, else one for each unit.
+    void issue(std::size_t command, const std::vector<Entity>& units, const Target& target) {
+        const std::string name = session.commands()[command].name;
+        std::vector<std::string> callers;
+        for (const Entity unit : units) callers.push_back(name_of(unit));
+        if (units == selected()) callers = {"selection"};
+        for (const std::string& caller : callers) {
+            const std::string option = "--issue " + in_quotes(name) + " " + in_quotes(caller) + " ";
+            if (const scene::Vec3* point = std::get_if<scene::Vec3>(&target)) {
+                order(option + float_text((*point)[0]) + " " + float_text((*point)[1]), [&](std::int64_t due) { session.issue(name, caller, (*point)[0], (*point)[1], due); });
+            } else {
+                const std::string on = name_of(std::get<Entity>(target));
+                order(option + in_quotes(on), [&](std::int64_t due) { session.issue(name, caller, on, due); });
+            }
+        }
+    }
+
+    // A command's icon clicked. One that executes itself, as EmptyCar, is given at once, each unit
+    // its own target. Another waits for the right click on its target; a second click on its icon
+    // takes it back. A piece of equipment is fetched from the nearest vehicle that has it, as the
+    // game's help says (POI_RW_01, M02_HELP_GTF_GETOUT), and waits too, for a right click on another
+    // vehicle: mission 1's hints have the player click the truck (M01_STATE_5A).
+    void choose(std::size_t command) {
+        if (!offered(command)) return;
+        const std::vector<Entity> units = selected();
+        if (session.commands()[command].self_executes()) {
+            for (const Entity unit : units) {
+                const std::vector<game::Offer> offers = session.offered(unit);
+                if (std::ranges::any_of(offers, [&](const game::Offer& offer) { return offer.command == command && offer.possible; })) issue(command, {unit}, unit);
+            }
+            return;
+        }
+        aim_unit.clear();
+        aim_command = aim_command == command ? std::nullopt : std::optional(command);
+        if (!aim_command || !fetches(command)) return;
+        for (const Entity unit : units) {
+            const game::Registry& registry = world().registry;
+            const scene::Vec3 from = registry.get<game::Position>(unit).value;
+            std::optional<std::pair<float, Entity>> nearest;
+            for (const Entity entity : world().spawned) {
+                if (registry.get<game::Identity>(entity).kind != game::Kind::vehicle || !session.takes(command, unit, entity)) continue;
+                const scene::Vec3 at = registry.get<game::Position>(entity).value;
+                const float distance = std::hypot(at[0] - from[0], at[1] - from[1]);
+                if (!nearest || distance < nearest->first) nearest = {distance, entity};
+            }
+            if (nearest) issue(command, {unit}, nearest->second);
+        }
+        equipment_open = false;
+    }
+
+    // Whether a command is one of the equipment menu's.
+    bool fetches(std::size_t command) const {
+        return std::ranges::any_of(bar, [&](const game::Offer& offer) { return offer.command == command && offer.equipment; });
+    }
+
+    // A left click selects what is under it, and on what cannot be selected, or on the ground, empties
+    // the selection, as the tutorial has the player do (TUT43). A second click at once on a unit gives
+    // it the command its own right click would, if that takes a double click (SetDoubleClickable).
+    void left_click(float x, float y, int clicks) {
         const std::optional<Entity> picked = entity_at(x, y);
-        if (!aim_command.empty()) {
-            const std::string command = std::exchange(aim_command, {});
-            if (picked) {
-                const std::string target = name_of(*picked);
-                order("--issue " + in_quotes(command) + " 'selection' " + in_quotes(target),
-                      [&](std::int64_t due) { session.issue(command, "selection", target, due); });
-            } else if (const std::optional<scene::Vec3> ground = ground_at(x, y)) {
-                order("--issue " + in_quotes(command) + " 'selection' " + float_text((*ground)[0]) + " " + float_text((*ground)[1]),
-                      [&](std::int64_t due) { session.issue(command, "selection", (*ground)[0], (*ground)[1], due); });
-            }
+        if (clicks == 2 && picked && std::ranges::contains(selected(), *picked)) {
+            const std::optional<std::size_t> command = session.fitting(*picked, *picked);
+            if (command && session.commands()[*command].double_clickable) issue(*command, {*picked}, *picked);
             return;
         }
-        if (!aim_unit.empty()) {
-            const std::string unit = std::exchange(aim_unit, {});
-            if (const std::optional<scene::Vec3> ground = ground_at(x, y)) {
-                order("--call " + in_quotes(unit) + " " + float_text((*ground)[0]) + " " + float_text((*ground)[1]),
-                      [&](std::int64_t due) { session.call(unit, (*ground)[0], (*ground)[1], due); });
-            }
-            return;
-        }
-        if (picked && game::select_refusal(world(), *picked).empty()) select({name_of(*picked)});
-        else if (!world().selection.empty() || selecting) select({});
+        if (picked && game::select_refusal(world(), *picked).empty()) select({*picked});
+        else if (!selected().empty()) select({});
     }
 
-    // A right click: cancels a choice in the panel, or orders the selection to the ground point
-    // with the installed MoveTo, whatever stands there (chosen without evidence: the original's
-    // right click on an object may give another command).
+    // A right click gives an order. The unit chosen in the browser is called to the ground there. The
+    // command chosen in the bar goes to the units that can give it to what was clicked, and stays
+    // chosen if none can. With none chosen, each unit gets the command that fits what was clicked.
+    // On anything but a person or vehicle that no command takes, the click counts for the ground
+    // behind it (chosen without evidence).
     void right_click(float x, float y) {
-        if (!aim_command.empty() || !aim_unit.empty()) {
-            aim_command.clear();
-            aim_unit.clear();
-            return;
-        }
+        const std::optional<Entity> picked = entity_at(x, y);
         // With Ctrl held, the person or vehicle clicked joins the selection: the tutorial's TUT41
         // has the player "hold the Ctrl key on your keyboard and right-click on the sniper" to
         // select it beside the marksman.
         if (keys_held.contains(SDL_SCANCODE_LCTRL) || keys_held.contains(SDL_SCANCODE_RCTRL)) {
-            const std::optional<Entity> picked = entity_at(x, y);
             if (!picked || !game::select_refusal(world(), *picked).empty()) return;
-            std::vector<std::string> names;
-            for (const Entity entity : world().selection) names.push_back(name_of(entity));
-            if (const std::string name = name_of(*picked); std::ranges::find(names, name) == names.end()) names.push_back(name);
-            select(names);
+            std::vector<Entity> units = selected();
+            if (!std::ranges::contains(units, *picked)) units.push_back(*picked);
+            select(units);
             return;
         }
-        if (world().selection.empty() && !selecting) return;
-        if (const std::optional<scene::Vec3> ground = ground_at(x, y)) {
-            order("--issue 'MoveTo' 'selection' " + float_text((*ground)[0]) + " " + float_text((*ground)[1]),
-                  [&](std::int64_t due) { session.issue("MoveTo", "selection", (*ground)[0], (*ground)[1], due); });
+        const std::optional<scene::Vec3> ground = ground_at(x, y);
+        if (!aim_unit.empty()) {
+            if (!ground) return;
+            const std::string unit = std::exchange(aim_unit, {});
+            order("--call " + in_quotes(unit) + " " + float_text((*ground)[0]) + " " + float_text((*ground)[1]),
+                  [&](std::int64_t due) { session.call(unit, (*ground)[0], (*ground)[1], due); });
+            return;
         }
+        std::vector<Target> targets;
+        if (picked) targets.emplace_back(*picked);
+        const auto stands = [&](Entity entity) {
+            const game::Kind kind = world().registry.get<game::Identity>(entity).kind;
+            return kind == game::Kind::person || kind == game::Kind::vehicle;
+        };
+        if (ground && !(picked && stands(*picked))) targets.emplace_back(*ground);
+        const std::vector<Entity> units = selected();
+        // The first target a command takes, given to every unit that has one for it.
+        const auto give = [&](auto&& command_for) {
+            for (const Target& target : targets) {
+                std::map<std::size_t, std::vector<Entity>> orders;
+                for (const Entity unit : units) {
+                    if (const std::optional<std::size_t> command = command_for(unit, target)) orders[*command].push_back(unit);
+                }
+                for (const auto& [command, callers] : orders) issue(command, callers, target);
+                if (!orders.empty()) return true;
+            }
+            return false;
+        };
+        if (aim_command) {
+            const std::size_t command = *aim_command;
+            const bool given = give([&](Entity unit, const Target& target) { return session.takes(command, unit, target) ? std::optional(command) : std::nullopt; });
+            if (given && !session.commands()[command].stays_current) aim_command.reset();
+            if (given || !fetches(command)) return;
+            aim_command.reset();  // The equipment is on its way already.
+        }
+        give([&](Entity unit, const Target& target) { return session.fitting(unit, target); });
     }
 
     // Where an entity's origin shows, as drawn.
@@ -597,16 +712,16 @@ struct Play {
     // A left drag selects the persons and vehicles that may be selected whose origins show inside
     // its frame, in spawn order (chosen without evidence of what the original's frame takes in).
     void frame_select(float x0, float y0, float x1, float y1) {
-        std::vector<std::string> names;
+        std::vector<Entity> units;
         for (const Entity entity : world().spawned) {
             const game::Kind kind = world().registry.get<game::Identity>(entity).kind;
             if ((kind != game::Kind::person && kind != game::Kind::vehicle) || !game::select_refusal(world(), entity).empty()) continue;
             const std::optional<std::array<float, 2>> at = shown_at(entity);
             if (at && (*at)[0] >= std::min(x0, x1) && (*at)[0] <= std::max(x0, x1) && (*at)[1] >= std::min(y0, y1) && (*at)[1] <= std::max(y0, y1)) {
-                names.push_back(name_of(entity));
+                units.push_back(entity);
             }
         }
-        if (!names.empty() || !world().selection.empty() || selecting) select(names);
+        if (!units.empty() || !selected().empty()) select(units);
     }
 
     void handle(const SDL_Event& event) {
@@ -652,7 +767,7 @@ struct Play {
             const Press released = *press;
             press.reset();
             if (released.button == SDL_BUTTON_LEFT && released.dragged) frame_select(released.x, released.y, event.button.x, event.button.y);
-            else if (released.button == SDL_BUTTON_LEFT) left_click(event.button.x, event.button.y);
+            else if (released.button == SDL_BUTTON_LEFT) left_click(event.button.x, event.button.y, event.button.clicks);
             else if (released.button == SDL_BUTTON_RIGHT && !released.dragged) right_click(event.button.x, event.button.y);
         } else if (event.type == SDL_EVENT_MOUSE_WHEEL && scroll.from_trackpad(event.wheel.x, event.wheel.y, event.wheel.timestamp)) {
             // As the viewer: the ground follows two fingers, and with Alt held the view orbits.
@@ -675,18 +790,21 @@ struct Play {
         return std::ranges::any_of(hud_areas, [&](const content::UiPlaced& area) { return area.contains(x, y); });
     }
 
-    // What a HUD button does: the same as the panel's button under that key did.
+    // What a HUD button does.
     void press_button(const std::string& key) {
         if (key == "pause") {
             session.set_paused(!session.paused());
         } else if (key.starts_with("speed ")) {
             session.set_speed(std::atoi(key.c_str() + 6));
         } else if (key.starts_with("command ")) {
-            aim_command = key.substr(8);
-            aim_unit.clear();
+            for (const game::Offer& offer : bar) {
+                if (session.commands()[offer.command].name == std::string_view(key).substr(8)) return choose(offer.command);
+            }
+        } else if (key == "equipment") {
+            equipment_open = !equipment_open;
         } else if (key.starts_with("unit ")) {
             aim_unit = key.substr(5);
-            aim_command.clear();
+            aim_command.reset();
         } else if (key == "browser up") {
             browser_first -= std::min<std::size_t>(browser_first, 1);
         } else if (key == "browser down") {
@@ -747,9 +865,9 @@ struct Play {
             press_button("pause");
         } else if (const auto speed = std::ranges::find(speeds, action); speed != std::end(speeds)) {
             press_button("speed " + std::to_string(hud_speeds[speed - std::begin(speeds)]));
-        } else if (action == "SendHome" && (!world().selection.empty() || selecting)) {
+        } else if (action == "SendHome" && !selected().empty()) {
             order("--home 'selection'", [&](std::int64_t due) { session.send_home("selection", due); });
-        } else if (action == "ToggleBL" && (!world().selection.empty() || selecting)) {
+        } else if (action == "ToggleBL" && !selected().empty()) {
             order("--blue-lights 'selection'", [&](std::int64_t due) { session.toggle_blue_lights("selection", due); });
         } else if ((action == "JumpToSquad" || action == "JumpToIdleSquad") && world().level.camera.moves) {
             jump_to_squad(action == "JumpToIdleSquad");
@@ -894,15 +1012,19 @@ struct Play {
         }
     }
 
-    // The icon a command's script sets with SetIcon, else its name.
-    std::string icon_of(const std::string& command) const {
-        for (const game::Command& loaded : session.commands()) {
-            if (loaded.name != command) continue;
-            for (const std::string& setting : loaded.settings) {
-                if (setting.starts_with("SetIcon(") && setting.ends_with(")")) return setting.substr(8, setting.size() - 9);
-            }
-        }
-        return command;
+    // A command's icon in a state: the image its script names with SetIcon, else the one of its name,
+    // else missing.dds, which Em4.exe names. The equipment menu's own is get.
+    const UiPainter::Image* icon(const std::string& name, std::string_view state) {
+        const std::string suffix = state == "normal" ? "_normal" : state == "highlighted" ? "_over" : state == "disabled" ? "_disable" : "_mousedown";
+        const UiPainter::Image* image = painter.image("mod:UI/Game/Icons/Commands/" + name + suffix + ".dds");
+        return image ? image : painter.image("mod:UI/Game/Icons/Commands/missing.dds");
+    }
+
+    // The bar's command under a button's key.
+    const game::Offer* offer_of(std::string_view key) const {
+        if (!key.starts_with("command ")) return nullptr;
+        const auto found = std::ranges::find_if(bar, [&](const game::Offer& offer) { return session.commands()[offer.command].name == key.substr(8); });
+        return found == bar.end() ? nullptr : &*found;
     }
 
     static std::string clock_text(std::int64_t ms) {
@@ -927,24 +1049,25 @@ struct Play {
 
     // The navigator at the bottom left: its top 170 rows, where its background's opaque part ends,
     // inside the window (chosen without evidence of how the original places it, probe 52). The
-    // selected object's commands fill the command slots in order with their icons, and those past
-    // the 20 slots go to the panel: the original shows only those whose CheckPossible passes, and
-    // the HUD runs no script (chosen, probe 52). The speeds, the money, the time of day and a
-    // countdown show.
+    // selected units' commands fill the command slots, those not possible now with their disabled
+    // icon; if they are more than the 20 slots, those are left out first (chosen without evidence).
+    // MoveTo's icon is lit while no other command is chosen, as in the original. The speeds, the
+    // money, the time of day and a countdown show.
     void navigator(ImDrawList& list) {
         const content::UiElement* dialog = painter.dialog("base:UI/Game/Navigator/navigator.xml");
         if (!dialog) return;
         const game::World& state = world();
         const std::vector<content::UiPlaced> placed = content::place(*dialog, 0, height - 170);
         hud_areas.push_back({.element = dialog, .x = 0, .y = height - 170, .width = placed.front().width, .height = 170});
-        std::vector<std::string> commands;
-        if (!state.selection.empty()) {
-            if (const game::Commands* held = state.registry.try_get<game::Commands>(state.selection.front())) commands = held->names;
+        refresh_bar();
+        std::vector<std::string> commands, equipment;
+        const bool crowded = std::ranges::count(bar, false, &game::Offer::equipment) > 20;
+        for (const game::Offer& offer : bar) {
+            if (!offer.equipment && crowded && !offer.possible) continue;
+            (offer.equipment ? equipment : commands).push_back(session.commands()[offer.command].name);
         }
-        std::vector<HudButton> added = navigator_buttons(placed, commands);
-        const auto slots = static_cast<std::size_t>(std::ranges::count_if(added, [](const HudButton& button) { return button.key.starts_with("command "); }));
-        more_commands.assign(commands.begin() + static_cast<std::ptrdiff_t>(slots), commands.end());
-        add_buttons(std::move(added));
+        const std::vector<HudButton> added = navigator_buttons(placed, commands, equipment, equipment_open);
+        add_buttons(added);
         const content::GameStrings& strings = session.strings();
         // The time of day as hours and minutes.
         const game::Level& level = state.level;
@@ -958,24 +1081,8 @@ struct Play {
         for (const content::UiPlaced& entry : placed) {
             const std::string* own = entry.element->attribute("id");
             const std::string id = own ? *own : std::string();
-            // The equipment slots and the button that opens a closed navigator are not built.
-            if (id.starts_with("buttonEqu") || id == "btnOpen") continue;
-            if (id.starts_with("button") && id.size() > 6 && std::isdigit(static_cast<unsigned char>(id[6]))) {
-                const std::size_t slot = static_cast<std::size_t>(std::atoi(id.c_str() + 6));
-                if (slot >= commands.size()) continue;
-                const std::string& name = commands[slot];
-                const std::string_view shown = state_of("command " + name, aim_command == name);
-                const std::string suffix = shown == "normal" ? "_normal" : shown == "highlighted" ? "_over" : "_mousedown";
-                if (const UiPainter::Image* icon = painter.image("mod:UI/Game/Icons/Commands/" + icon_of(name) + suffix + ".dds")) {
-                    UiPainter::draw_image(list, *icon, {entry.x, entry.y}, {entry.x + entry.width, entry.y + entry.height});
-                } else if (label_font) {
-                    // No icon: the command's name in its slot.
-                    const std::string* text = strings.find(name);
-                    content::UiElement style{.kind = "statictext", .attributes = {{"font", "base:Fonts/arial_8_bold"}, {"charspaceh", "-60"}, {"texthalign", "center"}, {"textvalign", "center"}}, .children = {}};
-                    painter.draw_text_in(list, style, entry, text ? *text : name);
-                }
-                continue;
-            }
+            // The command slots are drawn below; the button that opens a closed navigator is not built.
+            if (id.starts_with("button") || id == "btnOpen") continue;
             if (id == "btnSpeed0") {
                 draw(list, entry, state_of("pause", session.paused()));
             } else if (id.starts_with("btnSpeed") && id.size() == 9 && id[8] >= '1' && id[8] <= '3') {
@@ -991,10 +1098,25 @@ struct Play {
                 draw(list, entry);
             }
         }
+        for (const HudButton& button : added) {
+            const game::Offer* offer = offer_of(button.key);
+            if (!offer && button.key != "equipment") continue;
+            std::string name = "get";
+            std::string_view shown = state_of(button.key, equipment_open);
+            if (offer) {
+                const game::Command& command = session.commands()[offer->command];
+                name = command.icon.empty() ? command.name : command.icon;
+                shown = offer->possible ? state_of(button.key, aim_command ? *aim_command == offer->command : command.name == "MoveTo") : "disabled";
+            }
+            if (const UiPainter::Image* image = icon(name, shown)) {
+                const content::UiPlaced& at = button.placed;
+                UiPainter::draw_image(list, *image, {at.x, at.y}, {at.x + at.width, at.y + at.height});
+            }
+        }
         // The name of the command under the mouse, above it.
         const HudButton* under = button_at(hud_buttons, mouse_x, mouse_y);
-        if (under && under->key.starts_with("command ") && label_font) {
-            const std::string name = under->key.substr(8);
+        if (under && (under->key == "equipment" || under->key.starts_with("command ")) && label_font) {
+            const std::string name = under->key == "equipment" ? "GetEquipment" : under->key.substr(8);
             const std::string* text = strings.find(name);
             UiPainter::draw_text(list, *label_font, text ? *text : name, {under->placed.x, under->placed.y - label_font->height}, IM_COL32_WHITE, -6);
         }
@@ -1263,8 +1385,8 @@ struct Play {
         tooltip(list);
     }
 
-    // What the HUD does not show: the selection, the commands past the navigator's slots, what a
-    // click is waiting for, and why an order was refused. Drawn every frame inside the overlay's
+    // What the HUD does not show: the selection, what a click is waiting for, and why an order was
+    // refused. Drawn every frame inside the overlay's
     // Dear ImGui frame.
     void panel() {
         game::World& state = world();
@@ -1279,19 +1401,8 @@ struct Play {
             if (state.selection.empty()) ImGui::TextUnformatted("Nothing selected");
             for (std::size_t i = 0; i < state.selection.size() && i < 6; ++i) ImGui::TextUnformatted(game::label(state, state.selection[i]).c_str());
             if (state.selection.size() > 6) ImGui::Text("and %zu more", state.selection.size() - 6);
-            for (std::size_t i = 0; i < more_commands.size(); ++i) {
-                const std::string& name = more_commands[i];
-                const std::string key = "command " + name;
-                // Laid after the last on its row if it fits within the panel.
-                const ImGuiStyle& style = ImGui::GetStyle();
-                const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
-                if (i > 0 && ImGui::GetItemRectMax().x + style.ItemSpacing.x + ImGui::CalcTextSize(name.c_str()).x + 2 * style.FramePadding.x <= right) ImGui::SameLine();
-                if (ImGui::Button((name + "##" + key).c_str())) press_button(key);
-                const ImVec2 low = ImGui::GetItemRectMin(), high = ImGui::GetItemRectMax();
-                buttons[key] = {low.x, low.y, high.x, high.y};
-            }
-            if (!aim_command.empty()) ImGui::Text("Click the target of %s", aim_command.c_str());
-            if (!aim_unit.empty()) ImGui::Text("Click where %s goes", aim_unit.c_str());
+            if (aim_command) ImGui::Text("Right-click the target of %s", session.commands()[*aim_command].name.c_str());
+            if (!aim_unit.empty()) ImGui::Text("Right-click where %s goes", aim_unit.c_str());
             if (!message.empty()) ImGui::TextWrapped("%s", message.c_str());
             const ImVec2 at = ImGui::GetWindowPos(), size = ImGui::GetWindowSize();
             panel_rect = {at.x, at.y, at.x + size.x, at.y + size.y};
@@ -1402,6 +1513,7 @@ std::optional<float> number_in(const std::string& word) {
 // it; while the scripts hold the camera or forbid moving it, the camera stays. Lines:
 //   <seconds> click <object>          left click on the object, named as `openem4 run` names objects
 //   <seconds> click <x> <y>           left click on the ground at (x, y)
+//   <seconds> double <object>         left double click on the object
 //   <seconds> right <object>          right click on the object
 //   <seconds> right <x> <y>           right click on the ground at (x, y)
 //   <seconds> key <name>              presses and releases a key, named as Specs/keys.xml names
@@ -1412,9 +1524,9 @@ std::optional<float> number_in(const std::string& word) {
 //   <seconds> up <name>               releases a key
 //   <seconds> drag <x> <y> <x> <y>    left drag from one ground point to another
 //   <seconds> button <key>            left click on a HUD button: pause, speed <n>, command <name>,
-//                                     unit <ID>, browser up, browser down, objectives, or next,
-//                                     which continues the campaign; the lines after it give times
-//                                     in the next mission
+//                                     equipment, unit <ID>, browser up, browser down, objectives,
+//                                     or next, which continues the campaign; the lines after it
+//                                     give times in the next mission
 //   <seconds> look <x> <y>            centres the camera on the ground at (x, y)
 //   <seconds> capture <file.png>      writes the frame to a PNG
 //   <seconds> size <width> <height> [<density>]
@@ -1450,10 +1562,12 @@ struct Script {
         return *at;
     }
 
-    void click(Uint8 button, std::array<float, 2> at) {
+    void click(Uint8 button, std::array<float, 2> at, Uint8 clicks = 1) {
         input.push_back(mouse_motion(at[0], at[1], 0, 0, 0));
-        input.push_back(mouse_button(button, true, at[0], at[1]));
-        input.push_back(mouse_button(button, false, at[0], at[1]));
+        for (Uint8 count = 1; count <= clicks; ++count) {
+            input.push_back(mouse_button(button, true, at[0], at[1], count));
+            input.push_back(mouse_button(button, false, at[0], at[1], count));
+        }
     }
 
     bool over_panel(std::array<float, 2> at) const {
@@ -1502,9 +1616,9 @@ struct Script {
             return values;
         };
         settle = 2;
-        if ((action == "click" || action == "right") && words.size() == 2) {
+        if ((action == "click" || action == "right" || action == "double") && words.size() == 2) {
             const Entity entity = play.session.find_object(words[1]);
-            click(action == "click" ? SDL_BUTTON_LEFT : SDL_BUTTON_RIGHT, point_on(line, entity));
+            click(action == "right" ? SDL_BUTTON_RIGHT : SDL_BUTTON_LEFT, point_on(line, entity), action == "double" ? 2 : 1);
         } else if ((action == "key" || action == "down" || action == "up") && words.size() == 2) {
             const std::optional<SDL_Scancode> code = scancode_of(words[1]);
             if (!code) throw std::runtime_error(where(line) + "no key is named '" + words[1] + "'");

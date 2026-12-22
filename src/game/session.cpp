@@ -38,8 +38,10 @@ struct EnumLast<Outcome> {
 };
 
 void io(Archive& a, Command& command) {
-    auto& [name, load, valid_targets, settings] = command;
-    fields(a, name, load, valid_targets, settings);
+    auto& [name, load, valid_targets, icon, cursor, group, group_leader, priority, restrictions, restrictions2, possible_callers, possible_equipment, possible_exists, hose, giver,
+           stays_current, double_clickable] = command;
+    fields(a, name, load, valid_targets, icon, cursor, group, group_leader, priority, restrictions, restrictions2, possible_callers, possible_equipment, possible_exists, hose, giver,
+           stays_current, double_clickable);
 }
 
 namespace {
@@ -51,15 +53,7 @@ using script::Value;
 
 // Engine constants. The values are this host's own: the scripts use these names only as named
 // constants, never as numbers (inventory section 4 and Appendix B), so any distinct values
-// serve. Constants that scripts combine with | get one bit each.
-void flags(script::Host& host, std::initializer_list<std::string_view> names) {
-    std::int32_t bit = 1;
-    for (const std::string_view name : names) {
-        host.add_constant(name, bit);
-        bit <<= 1;
-    }
-}
-
+// serve.
 void enumeration(script::Host& host, std::initializer_list<std::string_view> names, std::int32_t first) {
     for (const std::string_view name : names) host.add_constant(name, first++);
 }
@@ -309,6 +303,109 @@ constexpr std::pair<std::string_view, std::uint32_t> object_flags[]{
     {"OF_USABLE", 0x4},
     {"OF_USABLE_WITH_MEGAPHONE", 0x400},
 };
+
+// What a command's set-up asks of its target and of the map, with the values Em4.exe holds beside
+// the names. The RESTRICT_ values that ask a flag of the target, each with its OF_ bit.
+constexpr std::pair<std::string_view, std::pair<std::int32_t, std::uint32_t>> flag_restrictions[]{
+    {"RESTRICT_LOCKED", {0x1, 0x2}},
+    {"RESTRICT_USABLE", {0x2, 0x4}},
+    {"RESTRICT_BULLDOZABLE", {0x4, 0x8}},
+    {"RESTRICT_TRANSPORTABLE", {0x8, 0x10}},
+    {"RESTRICT_ACCESSIBLE", {0x10, 0x40}},
+    {"RESTRICT_COOLABLE", {0x20, 0x80}},
+    {"RESTRICT_SHOOTABLE", {0x40, 0x100}},
+    {"RESTRICT_CUTABLE", {0x80, 0x200}},
+    {"RESTRICT_MEGAPHONE", {0x100, 0x400}},
+    {"RESTRICT_RECOVERABLE", {0x200, 0x800}},
+    {"RESTRICT_FLOTSAM", {0x400, 0x1000}},
+    {"RESTRICT_CARRYABLE_BD", {0x1000, 0x8000}},
+    {"RESTRICT_HASFIREEXT", {0x2000, holds(Tool::extinguisher)}},
+    {"RESTRICT_HASSHEARS", {0x4000, holds(Tool::shears)}},
+    {"RESTRICT_HASCHAINSAW", {0x8000, holds(Tool::chainsaw)}},
+    {"RESTRICT_HASJUMPPAD", {0x10000, holds(Tool::jump_pad)}},
+    {"RESTRICT_HASROADBLOCK", {0x20000, holds(Tool::road_block)}},
+    {"RESTRICT_HASFLASHGRENADE", {0x40000, holds(Tool::flash_grenade)}},
+    {"RESTRICT_HASFIREAXE", {0x80000, holds(Tool::axe)}},
+    {"RESTRICT_HASFIREHOSE", {0x100000, holds(Tool::hose)}},
+    {"RESTRICT_PULLABLE", {0x200000, 0x20}},
+};
+// Those that ask its state.
+enum Restrict : std::int32_t {
+    restrict_notdestroyed = 0x800,
+    restrict_burning = 0x400000,
+    restrict_notburning = 0x800000,
+    restrict_linked = 0x1000000,
+    restrict_notlinked = 0x2000000,
+    restrict_injured = 0x4000000,
+    restrict_notinjured = 0x8000000,
+    restrict_arrested = 0x10000000,
+    restrict_notarrested = 0x20000000,
+    restrict_idle = 0x40000000,
+};
+constexpr std::pair<std::string_view, std::int32_t> state_restrictions[]{
+    {"RESTRICT_NONE", 0},
+    {"RESTRICT_NOTDESTROYED", restrict_notdestroyed},
+    {"RESTRICT_BURNING", restrict_burning},
+    {"RESTRICT_NOTBURNING", restrict_notburning},
+    {"RESTRICT_LINKED", restrict_linked},
+    {"RESTRICT_NOTLINKED", restrict_notlinked},
+    {"RESTRICT_INJURED", restrict_injured},
+    {"RESTRICT_NOTINJURED", restrict_notinjured},
+    {"RESTRICT_ARRESTED", restrict_arrested},
+    {"RESTRICT_NOTARRESTED", restrict_notarrested},
+    {"RESTRICT_IDLE", restrict_idle},
+    {"RESTRICT_SELFEXECUTE", std::numeric_limits<std::int32_t>::min()},
+    {"RESTRICT2_NONE", 0},
+    {"RESTRICT2_ISHYDRANT", 1},
+    {"RESTRICT2_ISHYDRANTORSELF", 2},
+    {"RESTRICT2_CANBEPICKEDUP", 4},
+};
+enum Exists : std::int32_t {
+    exists_cutable = 0x1,
+    exists_locked_house = 0x2,
+    exists_jump_house = 0x4,
+    exists_enclosed = 0x8,
+    exists_connection = 0x10,
+    exists_coolable = 0x20,
+    exists_healthy = 0x40,
+    exists_free_dlk = 0x80,
+    exists_open_house = 0x100,
+    exists_burning = 0x400,
+    exists_pullable = 0x800,
+    exists_repairable = 0x1000,
+    exists_askable = 0x2000,
+    exists_injured = 0x4000,
+    exists_wounded_squad = 0x8000,
+    exists_megaphone = 0x10000,
+    exists_drowning = 0x20000,
+};
+constexpr std::pair<std::string_view, std::int32_t> existences[]{
+    {"CPE_ALWAYS", -1},
+    {"CPE_CUTABLE_OBJECTS", exists_cutable},
+    {"CPE_LOCKED_HOUSE", exists_locked_house},
+    {"CPE_HOUSE_FOR_JUMPPAD", exists_jump_house},
+    {"CPE_CAR_W_ENCLOSED_PERSON", exists_enclosed},
+    {"CPE_FREE_HOSE_CONNECTION", exists_connection},
+    {"CPE_COOLABLE_OBJECTS", exists_coolable},
+    {"CPE_NONIJURED_PERSON", exists_healthy},
+    {"CPE_FREE_DLK", exists_free_dlk},
+    {"CPE_ACCESSIBLE_HOUSE", exists_open_house},
+    {"CPE_EXTINGUISHABLE_OBJECTS", exists_burning},
+    {"CPE_OBJECTS_PULLABLE", exists_pullable},
+    {"CPE_REPAIRABLE_CAR", exists_repairable},
+    {"CPE_ASKABLE_PERSON", exists_askable},
+    {"CPE_INJURED_PERSON", exists_injured},
+    {"CPE_WOUNDED_SQUAD", exists_wounded_squad},
+    {"CPE_USABLE_WM_OBJECTS", exists_megaphone},
+    {"CPE_DROWNING_PERSONS", exists_drowning},
+};
+constexpr std::int32_t equipment_group = 100;
+constexpr std::pair<std::string_view, std::int32_t> command_groups[]{
+    {"CGROUP_DEFAULT", 0},     {"CGROUP_ARREST", 1},       {"CGROUP_FIREHOSE", 2},    {"CGROUP_CARRY_PERSON", 3}, {"CGROUP_PULLING", 4},        {"CGROUP_DLK_BASKET", 5},
+    {"CGROUP_LIGHT", 6},       {"CGROUP_CANNON_WAW", 7},   {"CGROUP_DRAW_WEAPON", 8}, {"CGROUP_INSTALL", 9},      {"CGROUP_SEARCHLIGHT", 10},   {"CGROUP_SHIPDROP", 11},
+    {"CGROUP_UNLOADVEHICLE", 12}, {"CGROUP_BUCKET", 13},   {"CGROUP_DOG", 14},        {"CGROUP_PICKUP", 15},      {"CGROUP_CRANE", 16},         {"CGROUP_GETEQUIPMENT", equipment_group},
+};
+enum HoseRule : std::int32_t { hose_needed = 1, hose_fails = 2 };
 
 // The flag an OF_ value names. Throws HostError for a value no OF_ constant has.
 const std::pair<std::string_view, std::uint32_t>& flag_of(std::int32_t value) {
@@ -613,6 +710,7 @@ struct Session::State {
     // waits for the script running to return.
     int running = 0;
     bool unload_asked = false;
+    bool asking = false;  // While answer runs a script.
     std::function<void(std::string_view, const HostCall&)> on_call;
 
     TypeId actor = 0, game_object = 0, person = 0, vehicle = 0, command_script = 0, mission_script = 0, vector = 0, move_result = 0;
@@ -668,6 +766,7 @@ struct Session::State {
 
     void add(const std::string& signature, std::function<Value(HostCall&)> function) {
         host.add(signature, [this, signature, function = std::move(function)](HostCall& call) {
+            if (asking) return function(call);
             ++executed[signature];
             if (on_call) on_call(signature, call);
             return function(call);
@@ -1142,6 +1241,204 @@ struct Session::State {
         }
         checkpoint();
         return result;
+    }
+
+    // Asks a command's CheckPossible, CheckGroupVisibility or CheckTarget between ticks, for the
+    // HUD: the command's priority after a yes, or none for a no or a script error. What it does is
+    // undone, the script's variables and the numbers it gave out with the rest, and none of it is
+    // traced or counted, so a run whose HUD asks is the same run.
+    std::optional<std::int32_t> answer(std::size_t index, const char* method, const std::vector<Value>& arguments) {
+        const Command kept = commands[index];
+        script::Module* const module = loads[kept.load].module.get();
+        const script::Module* const read = module;
+        const script::Image variables = runtime->image({&read, 1});
+        const std::uint64_t first_order = next_order;
+        const auto counts = std::tuple(counted_ms, issued, created);
+        const auto numbers = std::tuple(world.next_spawn, world.next_id, world.next_action, world.next_timer);
+        const std::size_t lines = world.trace.size(), calls_made = presented.size(), harmed = world.harmed.size();
+        const std::array<std::size_t, 6> lists{actor_lists.size(), person_lists.size(), object_lists.size(), path_lists.size(), fire_lists.size(), fire_refs.size()};
+        const std::int32_t sound = sounds;
+        const bool had_failed = failed;
+        ++running;
+        asking = true;
+        begin(world);
+        std::optional<std::int32_t> priority;
+        try {
+            const Value result = runtime->call(*module, kept.name, method, arguments);
+            const auto* yes = std::get_if<bool>(&result);
+            const auto* whole = std::get_if<std::int32_t>(&result);
+            if (yes ? *yes : whole && *whole != 0) priority = commands[index].priority;
+        } catch (const script::RuntimeError&) {
+        }
+        undo(first_order, counts);
+        asking = false;
+        --running;
+        next_order = first_order;
+        std::tie(world.next_spawn, world.next_id, world.next_action, world.next_timer) = numbers;
+        world.trace.resize(lines);
+        presented.resize(calls_made);
+        world.harmed.resize(harmed);
+        actor_lists.resize(lists[0]);
+        person_lists.resize(lists[1]);
+        object_lists.resize(lists[2]);
+        path_lists.resize(lists[3]);
+        fire_lists.resize(lists[4]);
+        std::erase_if(fire_ref_index, [&](const auto& known) { return known.second >= lists[5]; });
+        fire_refs.resize(lists[5]);
+        sounds = sound;
+        failed = had_failed;
+        commands[index] = kept;
+        runtime->restore({&module, 1}, variables);
+        return priority;
+    }
+
+    // What the map holds of the CPE_ bits. Which house has a locked door or a place for a jump pad,
+    // and who can be asked, is not kept, so those always count.
+    std::int32_t existing() {
+        std::int32_t found = exists_locked_house | exists_jump_house | exists_askable;
+        const auto add_if = [&](bool is, std::int32_t bit) {
+            if (is) found |= bit;
+        };
+        for (const Entity entity : world.spawned) {
+            if (entity == floor || world.registry.all_of<Inside>(entity)) continue;
+            const Kind of = kind(entity);
+            const Flags* flags = world.registry.try_get<Flags>(entity);
+            const std::uint32_t bits = flags ? flags->bits : 0;
+            add_if(bits & 0x200, exists_cutable);
+            add_if(bits & 0x80, exists_coolable);
+            add_if(bits & 0x20, exists_pullable);
+            add_if(bits & 0x400, exists_megaphone);
+            add_if(of == Kind::open_house && bits & 0x40, exists_open_house);
+            add_if(encloses(world, entity), exists_enclosed);
+            add_if(burning(entity), exists_burning);
+            add_if(hydrant(world, entity) && !world.registry.all_of<Hose>(entity), exists_connection);
+            if (const Cabin* cabin = world.registry.try_get<Cabin>(entity); cabin && !cabin->destroyed) {
+                add_if(connector_free(world, entity), exists_connection);
+                add_if(cabin->energy < cabin->max_energy, exists_repairable);
+                add_if((cabin->role ? *cabin->role : cabin->type) == 6, exists_free_dlk);
+            }
+            if (const Traits* traits = world.registry.try_get<Traits>(entity); traits && of == Kind::person && !traits->dead) {
+                add_if(traits->injured, exists_injured);
+                add_if(!traits->injured && traits->role != 2 && traits->role != 5, exists_healthy);
+                add_if(traits->role == 2 && !traits->injured && traits->health < world.max_life, exists_wounded_squad);
+                add_if(traits->role == 4, exists_drowning);
+            }
+        }
+        return found;
+    }
+    // As the scripts' IsBurning answers.
+    bool burning(Entity entity) const {
+        const Cabin* cabin = world.registry.try_get<Cabin>(entity);
+        return burns(world, entity) || (cabin && cabin->smoking);
+    }
+
+    // Whether a unit could take a command at all: what its set-up asks of the unit and the map, then
+    // its CheckPossible. exist is what existing found. The rules for equipment and hoses are those
+    // of the CheckPossible bodies Data's scripts keep commented out beside the set-up calls.
+    bool possible(std::size_t index, Entity unit, std::int32_t exist) {
+        const Command& command = commands[index];
+        if (command.possible_callers != 0 && !(command.possible_callers & actor_flag(kind(unit)))) return false;
+        if (command.possible_exists != 0 && !(command.possible_exists & exist)) return false;
+        if (const Traits* traits = world.registry.try_get<Traits>(unit); traits && kind(unit) == Kind::person) {
+            const bool joined = world.registry.all_of<Hose>(unit);
+            const std::int32_t held = equip_value(traits->tool);
+            if (command.possible_equipment && (*command.possible_equipment == 0 ? held != 0 : !(*command.possible_equipment & held))) return false;
+            if (command.hose == hose_fails && joined) return false;
+            if (command.hose == hose_needed && traits->tool == Tool::hose && !joined) return false;
+            if (command.giver != 0) {
+                if (holds(traits->tool) == static_cast<std::uint32_t>(command.giver) || joined || world.registry.any_of<Holding, Pulling>(unit)) return false;
+            }
+        }
+        if (command.giver != 0 && std::ranges::none_of(world.spawned, [&](Entity entity) {
+                const Flags* flags = world.registry.try_get<Flags>(entity);
+                const Cabin* cabin = world.registry.try_get<Cabin>(entity);
+                return flags && (flags->bits & static_cast<std::uint32_t>(command.giver)) && !(cabin && cabin->destroyed);
+            })) {
+            return false;
+        }
+        if (!loads[command.load].module->defines(command.name, "CheckPossible")) return true;
+        return answer(index, "CheckPossible", {handle_of(unit)}).has_value();
+    }
+
+    // Whether a target is as a command's restrictions ask. The flags are asked of objects, houses
+    // and vehicles alone: Data's Shoot restricts its target to shootable ones and is given persons,
+    // who have no such flag.
+    bool unrestricted(const Command& command, Entity unit, Entity target) {
+        const auto asks = [&](std::int32_t bit) { return (command.restrictions & bit) != 0; };
+        if (kind(target) != Kind::person && target != floor) {
+            const Flags* flags = world.registry.try_get<Flags>(target);
+            for (const auto& [name, restriction] : flag_restrictions) {
+                if (asks(restriction.first) && !(flags && (flags->bits & restriction.second))) return false;
+            }
+        }
+        const Cabin* cabin = world.registry.try_get<Cabin>(target);
+        if (asks(restrict_notdestroyed) && cabin && cabin->destroyed) return false;
+        if (asks(restrict_burning) && !burning(target)) return false;
+        if (asks(restrict_notburning) && burning(target)) return false;
+        if (asks(restrict_idle) && world.registry.all_of<Actions>(target)) return false;
+        if (const Traits* traits = world.registry.try_get<Traits>(target); traits && kind(target) == Kind::person) {
+            const bool harmed = traits->injured || traits->dead, linked = world.registry.any_of<Holding, Held>(target);
+            if (asks(restrict_injured) && !harmed) return false;
+            if (asks(restrict_notinjured) && harmed) return false;
+            if (asks(restrict_arrested) && !traits->arrested) return false;
+            if (asks(restrict_notarrested) && traits->arrested) return false;
+            if (asks(restrict_linked) && !linked) return false;
+            if (asks(restrict_notlinked) && linked) return false;
+        }
+        if (command.restrictions2 & 1 && kind(target) == Kind::object && !hydrant(world, target)) return false;
+        if (command.restrictions2 & 2 && kind(target) == Kind::object && !hydrant(world, target)) return false;
+        return command.restrictions2 & 2 && kind(target) == Kind::person ? target == unit : true;
+    }
+
+    // A command's priority if it takes a click on the target, or on the floor at a point, for the
+    // unit; none if not.
+    std::optional<std::int32_t> taken(std::size_t index, Entity unit, const std::variant<Entity, Vec3>& target) {
+        const Command& command = commands[index];
+        const Entity entity = std::holds_alternative<Entity>(target) ? std::get<Entity>(target) : floor;
+        if (!(command.valid_targets & actor_flag(kind(entity))) || !unrestricted(command, unit, entity)) return std::nullopt;
+        if (!loads[command.load].module->defines(command.name, "CheckTarget")) return command.priority;
+        if (const Vec3* point = std::get_if<Vec3>(&target)) click = *point;
+        const std::optional<std::int32_t> priority = answer(index, "CheckTarget", {handle_of(unit), handle_of(entity), std::int32_t{0}});
+        click.reset();
+        return priority;
+    }
+
+    // The commands the bar shows: each the unit holds and no script disabled, but those of one
+    // group share a place, where the first shows whose CheckGroupVisibility answers yes. Without one
+    // the group's leader shows if it defines none itself, as LA's VcmdBuyFBI, and else nothing: LA
+    // hides what it keeps on units as marks, its Dummy commands, by a group and no answer. Those of
+    // CGROUP_GETEQUIPMENT are the equipment menu's. One not possible now shows disabled: every
+    // command of Data and LA has an icon for it, and Em4.exe names Stop's (chosen otherwise).
+    std::vector<Offer> offered(Entity unit) {
+        std::vector<Offer> out;
+        const auto* held = alive(world, unit) ? world.registry.try_get<Commands>(unit) : nullptr;
+        if (!held) return out;
+        std::vector<std::size_t> holds_now;
+        for (const std::string& name : held->names) {
+            const auto found = by_name.find(lower(name));
+            if (found != by_name.end() && !std::ranges::contains(held->disabled, lower(name)) && !std::ranges::contains(holds_now, found->second)) holds_now.push_back(found->second);
+        }
+        const std::int32_t exist = existing();
+        std::vector<std::int32_t> placed;
+        for (const std::size_t held_command : holds_now) {
+            const std::int32_t group = commands[held_command].group;
+            std::size_t shown = held_command;
+            if (group != 0 && group != equipment_group) {
+                if (std::ranges::contains(placed, group)) continue;
+                placed.push_back(group);
+                const auto visible = std::ranges::find_if(holds_now, [&](std::size_t index) {
+                    return commands[index].group == group && loads[commands[index].load].module->defines(commands[index].name, "CheckGroupVisibility") &&
+                           answer(index, "CheckGroupVisibility", {handle_of(unit)});
+                });
+                const auto leader = visible != holds_now.end() ? visible : std::ranges::find_if(holds_now, [&](std::size_t index) {
+                    return commands[index].group == group && commands[index].group_leader && !loads[commands[index].load].module->defines(commands[index].name, "CheckGroupVisibility");
+                });
+                if (leader == holds_now.end()) continue;
+                shown = *leader;
+            }
+            out.push_back({.command = shown, .possible = possible(shown, unit, exist), .equipment = group == equipment_group});
+        }
+        return out;
     }
 
     // Asks the mission something while a script may be running: inside a callback the call is part
@@ -2455,7 +2752,7 @@ struct Session::State {
     // serial, roots, strings, heights, host, units, kinds, freeplay, mission_index, spec_seats,
     // animation_files, scoring and the type identifiers, which the content and the host give
     // again; map_name and loads, which name what resuming loads again; runtime and loading, which
-    // loading makes; click, running and unload_asked, which hold nothing where a save is made
+    // loading makes; click, running, unload_asked and asking, which hold nothing where a save is made
     // (save_refusal); presented, the sound player's, which starts empty as the trace does;
     // on_call, the harness's; fire_ref_index, made again from fire_refs; prototypes, read again,
     // keeping what they told and their shapes (Marks).
@@ -2463,7 +2760,7 @@ struct Session::State {
         [[maybe_unused]] auto& [serial, roots, map_name, strings, world, floor, heights, host, runtime, loads, loading, commands, by_name, missions, mission, mission_object, click,
                                 executed, presented, sounds, heard, sirens, failed, prototypes, animation_files, spec_seats, actor_lists, person_lists, object_lists, pending,
                                 units, kinds, freeplay, mission_index, base, generator, calls, next_order, counted_ms, issued, created, paused, speed, script_speed, owed, running,
-                                unload_asked, on_call, actor, game_object, person, vehicle, command_script, mission_script, vector, move_result, virtual_object, actor_list,
+                                unload_asked, asking, on_call, actor, game_object, person, vehicle, command_script, mission_script, vector, move_result, virtual_object, actor_list,
                                 person_list, object_list, trigger_actor, path_actor, fire_object, fire_object_list, fire_refs, fire_ref_index, fire_lists, path_class,
                                 path_list, vehicle_list, open_house, open_house_list, path_lists, action_callback, outcome, updates, scoring, start_money, score, progress,
                                 mission_scoring, person_shape, vehicle_shape, trigger_calls, mission_calls] = *this;
@@ -2889,26 +3186,14 @@ void Session::State::register_host() {
     for (const auto& [name, value] : actor_types) host.add_constant(name, value);
     enumeration(host, {"MOVE_ABORT", "MOVE_HOUSE_TO_HOUSE", "MOVE_HOUSE_TO_POSITION", "MOVE_INTO_HOUSE", "MOVE_TO_POSITION"}, 0);
     // The families command constructors pass to their set-up calls.
-    flags(host, {"RESTRICT_BULLDOZABLE", "RESTRICT_BURNING", "RESTRICT_COOLABLE", "RESTRICT_CUTABLE", "RESTRICT_FLOTSAM", "RESTRICT_HASCHAINSAW",
-                 "RESTRICT_HASFIREAXE", "RESTRICT_HASFIREEXT", "RESTRICT_HASFIREHOSE", "RESTRICT_HASFLASHGRENADE", "RESTRICT_HASJUMPPAD",
-                 "RESTRICT_HASROADBLOCK", "RESTRICT_HASSHEARS", "RESTRICT_IDLE", "RESTRICT_NOTARRESTED", "RESTRICT_NOTBURNING", "RESTRICT_NOTDESTROYED",
-                 "RESTRICT_NOTINJURED", "RESTRICT_NOTLINKED", "RESTRICT_PULLABLE", "RESTRICT_RECOVERABLE", "RESTRICT_SELFEXECUTE", "RESTRICT_SHOOTABLE",
-                 "RESTRICT_TRANSPORTABLE", "RESTRICT_USABLE"});
-    flags(host, {"RESTRICT2_CANBEPICKEDUP", "RESTRICT2_ISHYDRANT", "RESTRICT2_ISHYDRANTORSELF"});
-    flags(host, {"CPE_ACCESSIBLE_HOUSE", "CPE_ASKABLE_PERSON", "CPE_CAR_W_ENCLOSED_PERSON", "CPE_COOLABLE_OBJECTS", "CPE_CUTABLE_OBJECTS",
-                 "CPE_DROWNING_PERSONS", "CPE_EXTINGUISHABLE_OBJECTS", "CPE_FREE_DLK", "CPE_FREE_HOSE_CONNECTION", "CPE_HOUSE_FOR_JUMPPAD",
-                 "CPE_INJURED_PERSON", "CPE_LOCKED_HOUSE", "CPE_NONIJURED_PERSON", "CPE_OBJECTS_PULLABLE", "CPE_REPAIRABLE_CAR",
-                 "CPE_USABLE_WM_OBJECTS", "CPE_WOUNDED_SQUAD"});
+    for (const auto& [name, restriction] : flag_restrictions) host.add_constant(name, restriction.first);
+    for (const auto& [name, value] : state_restrictions) host.add_constant(name, value);
+    for (const auto& [name, value] : existences) host.add_constant(name, value);
+    for (const auto& [name, value] : command_groups) host.add_constant(name, value);
+    for (const auto& [name, value] : {std::pair{"CFN_IGNORE", 0}, std::pair{"CFN_NEEDED", +hose_needed}, std::pair{"CFN_FAIL", +hose_fails}}) host.add_constant(name, value);
     for (const auto& [name, bit] : object_flags) host.add_constant(name, static_cast<std::int32_t>(bit));
     host.add_constant("EQUIP_NONE", 0);
     for (const Equipment& known : equipment) host.add_constant(known.name, known.value);
-    // Literal group IDs in the scripts run from 19 to 98, which suggests the engine's own groups
-    // lie below 19.
-    enumeration(host, {"CGROUP_ARREST", "CGROUP_CANNON_WAW", "CGROUP_CARRY_PERSON", "CGROUP_CRANE", "CGROUP_DLK_BASKET", "CGROUP_DOG",
-                       "CGROUP_DRAW_WEAPON", "CGROUP_FIREHOSE", "CGROUP_GETEQUIPMENT", "CGROUP_INSTALL", "CGROUP_LIGHT", "CGROUP_PICKUP",
-                       "CGROUP_PULLING", "CGROUP_SEARCHLIGHT", "CGROUP_SHIPDROP", "CGROUP_UNLOADVEHICLE"},
-                1);
-    enumeration(host, {"CFN_FAIL", "CFN_NEEDED"}, 1);
     // The classes SetTerrain gives, as their numbers in Specs/terrain.xml's order. Scripts never
     // use the numbers. TERRAIN_TRACKVEHICLE is taken for the track class, which Data gives trains
     // (chosen without evidence). TERRAIN_RAISE and TERRAIN_SOFTEN are the editor's brush modes.
@@ -2978,34 +3263,49 @@ void Session::State::register_host() {
         const std::string name(call.text(1));
         note(world, "enter " + name + "::" + name + "() [load " + std::to_string(loading + 1) + "]");
         const auto index = static_cast<std::uint32_t>(commands.size());
-        commands.push_back({name, loading, 0, {}});
+        commands.push_back({.name = name, .load = loading, .icon = {}, .cursor = {}, .possible_equipment = {}});
         return script::Object{command_script, Handle{command_script, index, part_generation()}};
     });
     add("void CommandScript::SetValidTargets(int)", [this](HostCall& call) -> Value {
         command(call).valid_targets = call.integer(0);
         return {};
     });
-    // The other set-up calls of command constructors. They configure the command bar, cursor and
-    // which units offer the command, none of which a headless world has, so they are kept on the
-    // command as called.
-    struct Setter {
-        const char* name;
-        const char* parameter;
-    };
-    constexpr Setter setters[]{
-        {"SetGroupID", "int"}, {"SetCursor", "const char*"}, {"SetIcon", "const char*"}, {"SetRestrictions", "int"}, {"SetPossibleCallers", "int"},
-        {"SetPriority", "int"}, {"SetGroupLeader", "bool"}, {"SetDeselectCaller", "bool"}, {"SetSelfClickActivation", "bool"},
-        {"SetHighlightingEnabled", "bool"}, {"SetNeedsCarWithFlagSet", "int"}, {"SetDoubleClickable", "bool"}, {"SetPossibleExists", "int"},
-        {"SetPossibleEquipment", "int"}, {"SetKeepAsCurrentCommand", "bool"}, {"SetNeedsConnectedHose", "int"}, {"SetRestrictions2", "int"},
-        {"SetActivationByLeftClick", "bool"},
-    };
-    for (const Setter& setter : setters) {
-        add(std::string("void CommandScript::") + setter.name + "(" + setter.parameter + ")", [this, setter](HostCall& call) -> Value {
-            const std::string_view parameter = setter.parameter;
-            const std::string value = parameter == "int" ? std::to_string(call.integer(0)) : parameter == "bool" ? (call.boolean(0) ? "true" : "false") : std::string(call.text(0));
-            command(call).settings.push_back(std::string(setter.name) + "(" + value + ")");
+    // The other set-up calls of command constructors, which configure the command bar, the cursor
+    // and which units and targets the command is offered for (offered, fitting).
+    for (const auto& [signature, member] : {std::pair{"void CommandScript::SetIcon(const char*)", &Command::icon}, std::pair{"void CommandScript::SetCursor(const char*)", &Command::cursor}}) {
+        add(signature, [this, member = member](HostCall& call) -> Value {
+            command(call).*member = call.text(0);
             return {};
         });
+    }
+    for (const auto& [signature, member] :
+         {std::pair{"void CommandScript::SetGroupID(int)", &Command::group}, std::pair{"void CommandScript::SetPriority(int)", &Command::priority},
+          std::pair{"void CommandScript::SetRestrictions(int)", &Command::restrictions}, std::pair{"void CommandScript::SetRestrictions2(int)", &Command::restrictions2},
+          std::pair{"void CommandScript::SetPossibleCallers(int)", &Command::possible_callers}, std::pair{"void CommandScript::SetPossibleExists(int)", &Command::possible_exists},
+          std::pair{"void CommandScript::SetNeedsConnectedHose(int)", &Command::hose}, std::pair{"void CommandScript::SetNeedsCarWithFlagSet(int)", &Command::giver}}) {
+        add(signature, [this, member = member](HostCall& call) -> Value {
+            command(call).*member = call.integer(0);
+            return {};
+        });
+    }
+    add("void CommandScript::SetPossibleEquipment(int)", [this](HostCall& call) -> Value {
+        command(call).possible_equipment = call.integer(0);
+        return {};
+    });
+    for (const auto& [signature, member] : {std::pair{"void CommandScript::SetGroupLeader(bool)", &Command::group_leader}, std::pair{"void CommandScript::SetKeepAsCurrentCommand(bool)", &Command::stays_current},
+                                            std::pair{"void CommandScript::SetDoubleClickable(bool)", &Command::double_clickable}}) {
+        add(signature, [this, member = member](HostCall& call) -> Value {
+            command(call).*member = call.boolean(0);
+            return {};
+        });
+    }
+    // What the first two do is not known. The third gives the objects a chosen command takes an
+    // outline, which is not drawn. The fourth is not followed: units stay selected whatever they are
+    // ordered, as the tutorial has the firefighter take one order after another, of which the first
+    // four do not call it, without selecting them again.
+    for (const char* signature : {"void CommandScript::SetSelfClickActivation(bool)", "void CommandScript::SetActivationByLeftClick(bool)",
+                                  "void CommandScript::SetHighlightingEnabled(bool)", "void CommandScript::SetDeselectCaller(bool)"}) {
+        add(signature, [](HostCall&) -> Value { return {}; });
     }
 
     add("MissionScript(const char*, const char*)", [this](HostCall& call) -> Value {
@@ -3704,6 +4004,11 @@ void Session::State::register_host() {
         const Held* held = world.registry.try_get<Held>(self(call));
         return held && !held->arrested;
     });
+    // Lift asks these for its place in the command bar: whether the map holds such a person, as for
+    // the CPE_ bits.
+    for (const auto& [signature, bit] : {std::pair{"bool Game::ExistsInjuredPerson()", exists_injured}, std::pair{"bool Game::ExistsDrowningPerson()", exists_drowning}}) {
+        add(signature, [this, bit = bit](HostCall&) -> Value { return (existing() & bit) != 0; });
+    }
     // Data's EnterCar asks it for a doctor getting into an RTW or RHC: whether a selected
     // paramedic team carries an injured person. The caller is not looked at (chosen, probe 34).
     add("bool Game::IsParamedicWithInjuredInSelection(GameObject*)", [this](HostCall& call) -> Value {
@@ -3811,9 +4116,7 @@ void Session::State::register_host() {
     // Fire (World's fire_step).
     // A smoking vehicle reads as burning, as in the third probe run.
     add("bool GameObject::IsBurning()", [this](HostCall& call) -> Value {
-        const Entity entity = self(call);
-        const Cabin* cabin = world.registry.try_get<Cabin>(entity);
-        return burns(world, entity) || (cabin && cabin->smoking);
+        return burning(self(call));
     });
     // Sets every fire object of the object that can burn burning, at temperature 0, as missions
     // follow it with SetTemperature to the maximum (T08 item 4); an object with none that can is
@@ -6663,6 +6966,17 @@ Entity Session::find_object(std::string_view name) const {
 World& Session::world() { return state_->world; }
 const std::vector<Load>& Session::loads() const { return state_->loads; }
 const std::vector<Command>& Session::commands() const { return state_->commands; }
+std::vector<Offer> Session::offered(Entity unit) { return state_->offered(unit); }
+bool Session::takes(std::size_t command, Entity unit, const std::variant<Entity, Vec3>& target) { return state_->taken(command, unit, target).has_value(); }
+std::optional<std::size_t> Session::fitting(Entity unit, const std::variant<Entity, Vec3>& target) {
+    State& state = *state_;
+    std::optional<std::pair<std::int32_t, std::size_t>> best;
+    for (const Offer& offer : state.offered(unit)) {
+        if (!offer.possible || offer.equipment || (state.commands[offer.command].self_executes() && !(std::holds_alternative<Entity>(target) && std::get<Entity>(target) == unit))) continue;
+        if (const std::optional<std::int32_t> priority = state.taken(offer.command, unit, target); priority && (!best || *priority > best->first)) best = {*priority, offer.command};
+    }
+    return best ? std::optional(best->second) : std::nullopt;
+}
 std::vector<std::pair<std::string, std::int32_t>> Session::offers() const {
     std::vector<std::pair<std::string, std::int32_t>> offered;
     for (const State::UnitFile& file : state_->units) {
@@ -7012,9 +7326,8 @@ std::string Session::capture() const {
     if (state.generator) out += capture_freeplay(world, *state.generator);
     for (std::size_t i = 0; i < state.commands.size(); ++i) {
         const Command& command = state.commands[i];
-        out += "command " + std::to_string(i) + " '" + command.name + "' load " + std::to_string(command.load + 1) + " targets " + std::to_string(command.valid_targets);
-        for (const std::string& setting : command.settings) out += " " + setting;
-        out += "\n";
+        out += "command " + std::to_string(i) + " '" + command.name + "' load " + std::to_string(command.load + 1) + " targets " + std::to_string(command.valid_targets) +
+               " priority " + std::to_string(command.priority) + "\n";
     }
     if (state.mission) {
         constexpr const char* outcomes[]{"", " succeeded", " failed"};

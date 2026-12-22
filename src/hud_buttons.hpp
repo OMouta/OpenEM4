@@ -6,8 +6,8 @@
 #include <vector>
 
 // A button of the HUD under the key the stopgap panel gave the same order, which play scripts
-// name: "pause", "speed <n>", "command <name>" and "unit <ID>", and the vehicle browser's
-// "browser up" and "browser down".
+// name: "pause", "speed <n>", "command <name>" and "unit <ID>", the equipment menu's "equipment",
+// and the vehicle browser's "browser up" and "browser down".
 struct HudButton {
     std::string key;
     content::UiPlaced placed;
@@ -18,8 +18,11 @@ struct HudButton {
 inline constexpr int hud_speeds[] = {1, 2, 4};
 
 // The navigator's buttons, placed: btnSpeed0 to btnSpeed3, and the command slots button0 to
-// button19 taking the commands in the order given, one each.
-std::vector<HudButton> navigator_buttons(std::span<const content::UiPlaced> navigator, std::span<const std::string> commands);
+// button19 taking the commands in the order given, one each. With equipment to fetch, the first slot
+// holds the button of its menu, "equipment", and while that is open the pieces fill buttonEqu0 to
+// buttonEqu9, which lie where the other commands do, in their place.
+std::vector<HudButton> navigator_buttons(std::span<const content::UiPlaced> navigator, std::span<const std::string> commands, std::span<const std::string> equipment,
+                                         bool equipment_open);
 
 // Where row of the vehicle browser's list shows its element: the element under the list's
 // contentTopEdge, elementHeight a row.
