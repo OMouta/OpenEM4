@@ -5,6 +5,7 @@
 #include "content/files.hpp"
 #include "game/session.hpp"
 #include "heap.hpp"
+#include "mission01.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <algorithm>
 #include <cmath>
@@ -251,6 +252,29 @@ void prepare_sounds(const Root& root) {
     root.write("Audio/Soundtracks/low.wav", wav(rate, 2 * rate, 0.3f));
     root.write("Lang/en/Supervisor/HELLO.mpg", comment_stream(10));
     root.write("Lang/en/Supervisor/AGAIN.mpg", comment_stream(4));
+}
+
+// A prototype file of nothing but its TaskType, an ambulance's: only squad vehicles have blue
+// lights to switch.
+std::vector<std::byte> ambulance() {
+    std::string out;
+    const auto u32 = [&](std::uint32_t value) {
+        for (int i = 0; i < 4; ++i) out.push_back(static_cast<char>(value >> (8 * i)));
+    };
+    const auto text = [&](std::string_view value) {
+        u32(static_cast<std::uint32_t>(value.size()));
+        for (const char c : value) out += {c, '\0'};
+    };
+    text("mod:Prototypes/van.e4p");
+    u32(1);
+    u32(1);
+    text("Prototype");
+    u32(0);
+    u32(1);
+    text("TaskType");
+    u32(1);
+    u32(24);
+    return bytes_of(out);
 }
 
 game::Presented called(std::string call, std::vector<std::variant<std::monostate, bool, std::int32_t, float, std::string, game::Vec3>> arguments,
@@ -621,6 +645,7 @@ TEST_CASE("A vehicle's siren loops at it from the tick its blue lights go on, fo
     const Root root("openem4-audio-siren");
     prepare_sounds(root);
     root.write("Audio/FX/sirens/Emsiren01.wav", wav(rate, rate / 10, 0.5f));
+    root.write("Prototypes/van.e4p", ambulance());
     root.write("Scripts/Game/Mission/lights.script", bytes_of(R"(
 object Lights : MissionScript
 {
@@ -929,42 +954,32 @@ struct Mission01 {
 };
 }
 
-// Needs a lawful installation. The orders of T09's mission 01 success run. The pieces the levels
-// choose start on the frame of their calls' ticks; action_04 follows action_short_08 as its next.
-// The Collapse timer plays the collapse's sample.
+// Needs a lawful installation. The orders of mission01.hpp. The pieces the levels
+// choose start on the frame of their calls' ticks; action_04_low, at the level set once the fire is
+// out, follows action_short_08 as its next. The Collapse timer and the debris on the barrel play the
+// collapse's samples.
 TEST_CASE("Installed mission 01 plays its soundtrack and levels at the times its calls were made") {
     const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
     if (!data_directory) SKIP("OPENEM4_GAME_DATA is not set");
     Mission01 run(data_directory);
     game::Session& session = run.session;
-    session.call("RW", -780, 1080, 0);
-    session.call("RTW", -560, 1260, 0);
-    session.call("RTW", -720, 1040, 0);
-    for (const char* vehicle : {"#96308", "#96310", "#96313"}) session.issue("EmptyCar", vehicle, vehicle, 38000);
-    session.issue("Pull", "#96309", "Plank", 40000);
-    session.issue("Heal", "#96311", "Injured2", 40000);
-    session.issue("Heal", "#96314", "Injured", 51000);
-    session.issue("Lift", "#96312", "Injured2", 67000);
-    session.issue("Lift", "#96315", "Injured", 80000);
-    session.issue("EnterCar", "#96312", "#96310", 100000);
-    session.issue("EnterCar", "#96315", "#96313", 105000);
-    session.issue("EnterCar", "#96311", "#96310", 115000);
-    session.issue("EnterCar", "#96314", "#96313", 120000);
-    session.issue("GoHome", "#96310", "#96310", 130000);
-    session.issue("GoHome", "#96313", "#96313", 135000);
-    run.run_until(153000);
+    order_mission_01(session);
+    run.run_until(121000);
     REQUIRE(session.outcome() == game::Outcome::succeeded);
     INFO("diagnostics: " << Catch::Detail::stringify(run.player.diagnostics()));
-    CHECK(run.calls() == std::vector<std::string>{"0 Audio::PlaySoundtrack 1", "70250 Audio::SetMusicLevel 0.1",
-                                                  "71250 Audio::PlaySample mod:Audio/FX/destruction/csmission01_a.wav", "152200 Audio::SetMusicLevel 0.7"});
-    CHECK(run.sounds() == std::vector<std::string>{"0 mod:Audio/Soundtracks/background_05.ogg", "70250 mod:Audio/Soundtracks/action_short_08.ogg",
-                                                   "71250 mod:Audio/FX/destruction/csmission01_a.wav", "99250 mod:Audio/Soundtracks/action_04.ogg",
-                                                   "152200 mod:Audio/Soundtracks/mission_won.ogg"});
+    CHECK(run.calls() == std::vector<std::string>{"0 Audio::PlaySoundtrack 1", "54350 Audio::SetMusicLevel 0.1",
+                                                  "55350 Audio::PlaySample mod:Audio/FX/destruction/csmission01_a.wav",
+                                                  "58100 Audio::PlaySample mod:Audio/FX/destruction/csmission01_b.wav", "58150 Mission::PlayComment SUPERV_M01_OBJ04",
+                                                  "76050 Audio::SetMusicLevel 0.5", "120600 Audio::SetMusicLevel 0.7"});
+    CHECK(run.sounds() == std::vector<std::string>{"0 mod:Audio/Soundtracks/background_05.ogg", "54350 mod:Audio/Soundtracks/action_short_08.ogg",
+                                                   "55350 mod:Audio/FX/destruction/csmission01_a.wav", "58100 mod:Audio/FX/destruction/csmission01_b.wav",
+                                                   "58150 mod:Lang/en/Supervisor/SUPERV_M01_OBJ04.mpg", "83350 mod:Audio/Soundtracks/action_04_low.ogg",
+                                                   "120600 mod:Audio/Soundtracks/mission_won.ogg"});
     CHECK(run.player.diagnostics().empty());
     // The won piece sounds in the last tick mixed.
     CHECK(rms(run.block, 0, frames_per_tick) > 0);
     // The engine's voices: the briefing as the mission starts, each called unit's crew as it is
-    // sent and as it arrives 5 s later, and the units answering the orders that start before the
+    // sent and as it arrives 4 s later, and the units answering the orders that start before the
     // patients are treated, in the voices of their prototypes and of each vehicle's first
     // passenger. Then the patients scream as they are treated and carried, and a worker as it
     // flees the collapse, at times the actions decide.
@@ -976,25 +991,25 @@ TEST_CASE("Installed mission 01 plays its soundtrack and levels at the times its
                                                                  "0 " + lang + "man/2/command_05.wav",
                                                                  "0 " + lang + "man/0/command_06.wav",
                                                                  "0 " + lang + "man/0/command_05.wav",
-                                                                 "5000 " + lang + "man/2/command_15.wav",
-                                                                 "5000 " + lang + "man/0/command_15.wav",
-                                                                 "5000 " + lang + "man/0/command_15.wav",
-                                                                 "38000 " + lang + "man/0/command_29.wav",
-                                                                 "38000 " + lang + "woman/0/command_11.wav",
-                                                                 "38000 " + lang + "woman/0/command_17.wav",
-                                                                 "40000 " + lang + "man/2/command_07.wav",
-                                                                 "40000 " + lang + "man/0/command_04.wav",
+                                                                 "0 " + lang + "man/0/command_06.wav",
+                                                                 "4000 " + lang + "man/2/command_15.wav",
+                                                                 "4000 " + lang + "man/0/command_15.wav",
+                                                                 "4000 " + lang + "man/0/command_15.wav",
+                                                                 "4000 " + lang + "man/0/command_15.wav",
+                                                                 "30000 " + lang + "man/2/command_29.wav",
+                                                                 "30000 " + lang + "man/0/command_11.wav",
+                                                                 "30000 " + lang + "man/0/command_17.wav",
                                                              });
     const auto count = [&](std::string_view file) { return std::ranges::count_if(voices, [&](const std::string& voice) { return voice.contains(file); }); };
-    CHECK(count("/command_") == 20);
-    CHECK(count("/Treated0") == 2);
-    CHECK(count("/Carried0") == 2);
+    CHECK(count("/command_") == 31);
+    CHECK(count("/Treated0") == 3);
+    CHECK(count("/Carried0") == 3);
     CHECK(count("/Flee0") == 1);
 }
 
-// Needs a lawful installation. In the original the collapse sets the heap burning, and the
-// mission's GetMissionState then adds the fire objective and plays its comment; here the heap is
-// set burning by the session. The comment is the English supervisor's, and it is heard.
+// Needs a lawful installation. The collapse sets the heap burning in mission 01, and the mission's
+// GetMissionState then adds the fire objective and plays its comment; here the session sets it
+// burning, without the collapse. The comment is the English supervisor's, and it is heard.
 TEST_CASE("Installed mission 01 speaks its fire comment from Lang/en when the heap burns") {
     const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
     if (!data_directory) SKIP("OPENEM4_GAME_DATA is not set");
@@ -1002,13 +1017,13 @@ TEST_CASE("Installed mission 01 speaks its fire comment from Lang/en when the he
     run.player.set_volume(audio::Bus::music, 0);
     run.player.set_volume(audio::Bus::spatial, 0);
     run.session.burn("Heap", 20000);
-    run.run_until(19950);
-    const std::size_t before = run.sounds().size();
     run.run_until(20000);
+    const std::size_t before = run.sounds().size();
+    run.run_until(20050);
     INFO("diagnostics: " << Catch::Detail::stringify(run.player.diagnostics()));
-    REQUIRE(run.calls().back() == "20000 Mission::PlayComment SUPERV_M01_OBJ04");
+    REQUIRE(run.calls().back() == "20050 Mission::PlayComment SUPERV_M01_OBJ04");
     REQUIRE(run.sounds().size() == before + 1);
-    CHECK(run.sounds().back() == "20000 mod:Lang/en/Supervisor/SUPERV_M01_OBJ04.mpg");
+    CHECK(run.sounds().back() == "20050 mod:Lang/en/Supervisor/SUPERV_M01_OBJ04.mpg");
     run.run_until(21000);
     CHECK(rms(run.block, 0, frames_per_tick) > 0.01f);
     CHECK(run.player.diagnostics().empty());
@@ -1105,16 +1120,16 @@ object Station : MissionScript
     const auto has = [&](std::string_view line) { return std::ranges::find(world.trace, line) != world.trace.end(); };
     const auto count = [&](std::string_view part) { return std::ranges::count_if(world.trace, [&](const std::string& line) { return line.contains(part); }); };
 
-    // VcmdSiren switches the wreck's blue lights on and attaches its sound to a hidden dummy, but
-    // the wreck's prototype is on none of its lists of sirens, so the sound is 0, none. The dummy's
-    // DummyUpdatePos pushes itself again as a new list each time it runs, which this world starts
-    // in the same tick, until the bound on commands fails it.
-    CHECK(has("1.000 blue lights of #252475 'ccar_2' switched on by a script"));
+    // VcmdSiren asks for the wreck's blue lights, which only a squad vehicle has, and attaches its
+    // sound to a hidden dummy, but the wreck's prototype is on none of its lists of sirens, so the
+    // sound is 0, none. The dummy's DummyUpdatePos sets it on the car and pushes itself again as a
+    // new list each time it runs, so once a tick.
+    CHECK(has("1.000 blue lights of #252475 'ccar_2' not switched: it is no squad vehicle"));
     CHECK(has("1.000 user data of #252475 'ccar_2' set to 0"));
     CHECK(has("1.000 present #454875 'HelpingObjekt_Hoppah' GameObject::AttachSound(0)"));
-    CHECK(count("1.000 enter DummyUpdatePos::PushActions") == 1023);
-    CHECK(has("1.000 error #454875 'HelpingObjekt_Hoppah' action 1025: more than 1024 commands issued by scripts at one tick boundary"));
-    CHECK(session.failed());
+    CHECK(count("1.050 place #454875 'HelpingObjekt_Hoppah' at (12206.20, 4606.28, -782.00)") == 1);
+    CHECK(count("place #454875 'HelpingObjekt_Hoppah'") == world.now_ms / 50 - 20);
+    CHECK(count(" error ") == count("'Vehicle::IsCollidingWithVirtualObject(char[11])' is not registered") * 3);
     // VcmdAlarm lights the first station and attaches its alarm; VcmdStart the second, the first
     // being lit. Each sends the stations' vehicles DummyCallCrew, which stops at
     // IsCollidingWithVirtualObject.
@@ -1128,11 +1143,11 @@ object Station : MissionScript
 
     std::vector<std::string> sounds;
     for (const audio::Started& started : player.started()) sounds.push_back(std::to_string(started.frame * 1000 / rate) + " " + started.file);
-    // MoveTo's answer and the wreck's siren, LA's silent Emsiren01, at 1 s; the alarms; and the
-    // gates VcmdStart opens, its new list on the first panel having replaced VcmdAlarm's.
-    CHECK(sounds == std::vector<std::string>{"1000 mod:Audio/Fx/voices/man/0/ACTION05.wav", "1000 mod:Audio/FX/sirens/Emsiren01.wav",
-                                             "5000 mod:Audio/FX/Misc/fire_alarm.wav", "6000 mod:Audio/FX/Misc/fire_alarm.wav",
-                                             "7500 mod:Audio/FX/Misc/fire_gate.wav", "7500 mod:Audio/FX/Misc/fire_gate.wav"});
+    // MoveTo's answer at 1 s; the alarms; and the gates VcmdStart opens, its new list on the first
+    // panel having replaced VcmdAlarm's.
+    CHECK(sounds == std::vector<std::string>{"1000 mod:Audio/Fx/voices/man/0/ACTION05.wav", "5000 mod:Audio/FX/Misc/fire_alarm.wav",
+                                             "6000 mod:Audio/FX/Misc/fire_alarm.wav", "7600 mod:Audio/FX/Misc/fire_gate.wav",
+                                             "7600 mod:Audio/FX/Misc/fire_gate.wav"});
     // At the first station nothing is heard after the answer until its alarm at 5 s.
     INFO("diagnostics: " << Catch::Detail::stringify(player.diagnostics()));
     CHECK(player.diagnostics().empty());

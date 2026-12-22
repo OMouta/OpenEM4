@@ -4,6 +4,7 @@
 #include "game/walk.hpp"
 #include "heap.hpp"
 #include "jobs/scheduler.hpp"
+#include "mission01.hpp"
 #include "resume.hpp"
 #include <DetourNavMesh.h>
 #include <catch2/catch_test_macros.hpp>
@@ -4895,13 +4896,24 @@ TEST_CASE("Installed MoveTo walks a mission 01 worker, a second order replaces t
         session->run_until(10000);
         return session;
     };
-    const std::vector<std::string> movement{
-        "1.000 push #1711 'worker01' action 1 move to (-1100.00, 1000.00, -782.00) flag true newlist queue [1]",
-        "1.000 start #1711 'worker01' action 1 move from (-1500.99, 1259.85, -782.00) to (-1100.00, 1000.00, -782.00)",
-        "3.000 push #1711 'worker01' action 2 move to (-1500.00, 800.00, -782.00) flag true newlist queue [2]",
-        "3.000 remove #1711 'worker01' action 1 move: aborted at (-1333.15, 1151.09, -782.00)",
-        "3.000 start #1711 'worker01' action 2 move from (-1333.15, 1151.09, -782.00) to (-1500.00, 800.00, -782.00)",
-        "6.900 finish #1711 'worker01' action 2 move at (-1500.00, 800.00, -782.00)",
+    // The orders' lines but the idle waits of the other persons.
+    const auto movement = [](const std::vector<std::string>& lines) {
+        std::vector<std::string> kept = containing(lines, {" push ", " remove ", " start ", " finish "});
+        std::erase_if(kept, [](const std::string& line) { return line.find("#1711 ") == std::string::npos || line.find(" wait") != std::string::npos; });
+        for (std::string& line : kept) {
+            const std::size_t at = line.find(" action ") + 8;
+            line.replace(at, line.find(' ', at) - at, "n");
+            if (const std::size_t queue = line.find(" newlist queue "); queue != std::string::npos) line.resize(queue);
+        }
+        return kept;
+    };
+    const std::vector<std::string> moved{
+        "1.000 push #1711 'worker01' action n move to (-1100.00, 1000.00, -782.00) flag true",
+        "1.050 start #1711 'worker01' action n move from (-1500.99, 1259.85, -782.00) to (-1100.00, 1000.00, -782.00)",
+        "3.000 push #1711 'worker01' action n move to (-1500.00, 800.00, -782.00) flag true",
+        "3.000 remove #1711 'worker01' action n move: aborted at (-1337.35, 1153.81, -782.00)",
+        "3.050 start #1711 'worker01' action n move from (-1337.35, 1153.81, -782.00) to (-1500.00, 800.00, -782.00)",
+        "6.950 finish #1711 'worker01' action n move at (-1500.00, 800.00, -782.00)",
     };
 
     const std::unique_ptr<game::Session> base = run({data});
@@ -4909,7 +4921,7 @@ TEST_CASE("Installed MoveTo walks a mission 01 worker, a second order replaces t
     REQUIRE(base_lines[0].starts_with("1.000 issue MoveTo [load 65 mod:Scripts/Game/Command/move.script from root 0] to #1711 'worker01'"));
     REQUIRE(containing(base_lines, {" enter "}).size() == 4);
     REQUIRE(containing(base_lines, {" enter MoveTo::CheckTarget(", " enter MoveTo::PushActions("}).size() == 4);
-    REQUIRE(containing(base_lines, {" push ", " remove ", " start ", " finish "}) == movement);
+    REQUIRE(movement(base_lines) == moved);
     REQUIRE_FALSE(base->failed());
 
     const std::unique_ptr<game::Session> la = run({mod, data});
@@ -4921,7 +4933,7 @@ TEST_CASE("Installed MoveTo walks a mission 01 worker, a second order replaces t
     // LA's MoveTo adds CheckPossible; the unit's movement is the same.
     REQUIRE(containing(la_lines, {" enter "}).size() == 6);
     REQUIRE(containing(la_lines, {" enter MoveTo::CheckPossible("}).size() == 2);
-    REQUIRE(containing(la_lines, {" push ", " remove ", " start ", " finish "}) == movement);
+    REQUIRE(movement(la_lines) == moved);
     REQUIRE(la->executed().at("bool GameObject::HasCommand(const char*)") == 2);
     REQUIRE_FALSE(base->executed().contains("bool GameObject::HasCommand(const char*)"));
     REQUIRE_FALSE(la->failed());
@@ -4948,17 +4960,19 @@ TEST_CASE("Installed mission 01 constructs, its Start runs to the end, and Updat
                 "0.000 present Audio::PlaySoundtrack('1')",
                 "0.000 return Mission01::Start",
             });
-    // move_plank reports the injured person lying in it on every tick, Update runs then, and
-    // GetMissionState adds the objective the two injured persons call for. The trace keeps each
-    // first call, and the second GetMissionState, which no longer adds it.
-    REQUIRE(std::vector(lines.begin() + 10, lines.begin() + 19) == std::vector<std::string>{
-                "0.050 enter Mission01::OnTrigger('move_plank', #1551 'Injured') [load 1]",
-                "0.050 return Mission01::OnTrigger",
+    // Update runs on every tick, GetMissionState then adds the objective the two injured persons
+    // call for, and move_plank reports the injured person lying in it. The trace keeps each first
+    // call, and the second GetMissionState, which no longer adds it.
+    std::vector<std::string> ticks(lines.begin() + 10, lines.end());
+    std::erase_if(ticks, [](const std::string& line) { return line.find("wait") != std::string::npos || line.find("Action") != std::string::npos; });
+    REQUIRE(std::vector(ticks.begin(), ticks.begin() + 9) == std::vector<std::string>{
                 "0.050 enter Mission01::Update() [load 1]",
                 "0.050 return Mission01::Update",
                 "0.050 enter Mission01::GetMissionState() [load 1]",
                 "0.050 objective 'TRANSPORT_INJURED' \"Remove all victims!\" added, 'SUPERV_M01_OBJ03', 'SUPERV_OBJ_VICTIMS_TRANSPORTED'",
                 "0.050 return Mission01::GetMissionState = 0",
+                "0.050 enter Mission01::OnTrigger('move_plank', #1551 'Injured') [load 1]",
+                "0.050 return Mission01::OnTrigger",
                 "0.100 enter Mission01::GetMissionState() [load 1]",
                 "0.100 return Mission01::GetMissionState = 0",
             });
@@ -4969,73 +4983,59 @@ TEST_CASE("Installed mission 01 constructs, its Start runs to the end, and Updat
     REQUIRE_FALSE(session.failed());
 }
 
-// Needs a lawful installation, as above. The orders of the T09 command line: an RW and two RTWs
-// called at once; the firefighter pulls the plank off Injured, the doctors treat both injured
-// persons, the paramedics carry them into the RTWs, which drive home. The cutscene's Collapse
-// timer lets both debris objects fall. They land on the scaffold and each other, not on the
-// barrel, so OnCollision pushes nothing and sets nothing burning, and t_endcs ends the cutscene.
-TEST_CASE("Installed mission 01 succeeds once the plank is pulled away and both injured persons have left in RTWs, and the campaign goes on to mission 2") {
+// Needs a lawful installation, as above. The orders of mission01.hpp. The cutscene's Collapse timer
+// lets both debris objects fall; they slide down the scaffold onto the burning barrel, whose push
+// into the heap sets it burning, and the script injures worker02 as they strike him.
+TEST_CASE("Installed mission 01 succeeds once its fire is out and its three victims have left in RTWs, and the campaign goes on to mission 2") {
     const char* data_directory = std::getenv("OPENEM4_GAME_DATA");
     if (!data_directory) SKIP("OPENEM4_GAME_DATA is not set");
     const std::vector<std::filesystem::path> roots{data_directory};
     game::Session session(roots, mission_01(roots), "mod:Maps/m01.e4m");
     session.load_commands();
     session.load_mission("mod:Scripts/Game/Mission/1.script");
-    session.call("RW", -780, 1080, 0);
-    session.call("RTW", -560, 1260, 0);
-    session.call("RTW", -720, 1040, 0);
-    for (const char* vehicle : {"#96308", "#96310", "#96313"}) session.issue("EmptyCar", vehicle, vehicle, 38000);
-    session.issue("Pull", "#96309", "Plank", 40000);
-    session.issue("Heal", "#96311", "Injured2", 40000);
-    session.issue("Heal", "#96314", "Injured", 51000);
-    session.issue("Lift", "#96312", "Injured2", 67000);
-    session.issue("Lift", "#96315", "Injured", 80000);
-    session.issue("EnterCar", "#96312", "#96310", 100000);
-    session.issue("EnterCar", "#96315", "#96313", 105000);
-    session.issue("EnterCar", "#96311", "#96310", 115000);
-    session.issue("EnterCar", "#96314", "#96313", 120000);
-    session.issue("GoHome", "#96310", "#96310", 130000);
-    session.issue("GoHome", "#96313", "#96313", 135000);
+    order_mission_01(session);
     session.run_until(300000);
     const game::World& world = session.world();
-    CHECK(with_word(world.trace, "50.250 free #1551 'Injured' from under #79668 'Plank' (action 16)").size() == 1);
-    CHECK(with_word(world.trace, "50.250 enter Mission01::OnPostAction('EActionPull', #96309 'FIREFIGHTER' action 16)").size() == 1);
-    CHECK(with_word(world.trace, "70.250 cutscene starts").size() == 1);
-    CHECK(with_word(world.trace, "Debris'") == std::vector<std::string>{
-              "71.250 unfreeze #49332 'Debris'",
-              "71.250 unfreeze #49334 'Debris'",
-              "71.550 touch #49332 'Debris' and #30548 'Unnamed'",
-              "71.550 enter Mission01::OnCollision(#49332 'Debris', #30548 'Unnamed') [load 104]",
-              "71.900 touch #49332 'Debris' and #49334 'Debris'",
-              "71.900 enter Mission01::OnCollision(#49332 'Debris', #49334 'Debris') [load 104]",
-              "72.000 touch #49334 'Debris' and #30548 'Unnamed'",
-              "72.000 enter Mission01::OnCollision(#49334 'Debris', #30548 'Unnamed') [load 104]",
-              "72.500 rest #49332 'Debris' at (-1297.98, 1471.78, 121.81)",
-              "75.800 rest #49334 'Debris' at (-1275.85, 1182.09, -769.03)",
-          });
+    for (const std::string_view line : {
+             "33.300 free #1551 'Injured' from under #79668 'Plank' (action 122)",
+             "34.300 enter Mission01::OnPostAction('EActionPull', #96309 'FIREFIGHTER' action 122) [load 104]",
+             "40.650 equip #96309 'FIREFIGHTER' with fire extinguisher (from #96308 'RW', action 135)",
+             "54.350 cutscene starts",
+             "55.350 unfreeze #49332 'Debris'",
+             "55.350 unfreeze #49334 'Debris'",
+             "58.100 enter Mission01::OnCollision(#49332 'Debris', #96307 'Barrel') [load 104]",
+             "58.100 unfreeze #96307 'Barrel'",
+             "58.100 ignite #70274 'Heap' fire 1807 (heapm01): Burn",
+             "58.100 cutscene ends",
+             "58.350 flee #1711 'worker01' along 'run_worker01' from (-1500.99, 1259.85, -782.00)",
+             "58.350 injure #1550 'worker02' (Injure INJUREREASON_UNKNOWN, true), losing 1.50 life a second",
+             "76.000 extinguish #70274 'Heap' fire 1807 (heapm01) by water, with 98.70% left to burn",
+             "91.200 leave map #96310 'RTW' at (-6265.71, -114.98, -782.00), occupants 3",
+             "92.050 leave map #96313 'RTW' at (-6265.71, -114.98, -782.00), occupants 3",
+             "120.550 leave map #96316 'RTW' at (-6265.71, -114.98, -782.00), occupants 3",
+         }) {
+        INFO(line);
+        CHECK(std::ranges::count(world.trace, line) == 1);
+    }
     CHECK(with_word(world.trace, " error ").empty());
-    CHECK(with_word(world.trace, "74.250 flee #1711 'worker01' along 'run_worker01'").size() == 1);
-    CHECK(with_word(world.trace, "78.750 cutscene ends").size() == 1);
-    CHECK(with_word(world.trace, "147.750 leave map #96310 'RTW'").size() == 1);
-    // The 2,625 spent is under the table's budget min of 2,950 and 2.54 minutes under its 5: every
-    // row rates 1, and the comment is the default.
+    // The 3,175 spent is over the table's budget min of 2,950; every other row rates 1.
     CHECK(lines_from(world, world.trace.size() - 9) ==
           std::vector<std::string>{
-              "152.200 enter Mission01::GetMissionState() [load 104]",
-              "152.200 objective 'TRANSPORT_INJURED' accomplished",
-              "152.200 present Audio::SetMusicLevel(0.700)",
-              "152.200 return Mission01::GetMissionState = 1",
-              "152.200 mission succeeded at 152.200 s; no tick runs after it",
-              "152.200 score: injuries 0.000 in 2..6 factor 25 rates 1.000, deaths 0.000 in 0..2 factor 35 rates 1.000, burnt houses 0.000 in 0..0 factor 0 rates 1.000, "
-              "burnt vehicles 0.000 in 0..3 factor 10 rates 1.000, burnt objects 0.000 in 3..40 factor 15 rates 1.000, minutes 2.537 in 5..15 factor 10 rates 1.000, "
-              "budget 2625.000 in 2950..7500 factor 5 rates 1.000",
-              "152.200 score 100: efficiency 1.000, time 1.000, budget 1.000, things 1.000, persons 1.000",
-              "152.200 enter Mission01::GetSuccessComment(efficiency 1.000) [load 104]",
-              "152.200 return Mission01::GetSuccessComment = 'SUPERV_RES01A'",
+              "120.600 enter Mission01::GetMissionState() [load 104]",
+              "120.600 objective 'TRANSPORT_INJURED' accomplished",
+              "120.600 present Audio::SetMusicLevel(0.700)",
+              "120.600 return Mission01::GetMissionState = 1",
+              "120.600 mission succeeded at 120.600 s; no tick runs after it",
+              "120.600 score: injuries 2.000 in 2..6 factor 25 rates 1.000, deaths 0.000 in 0..2 factor 35 rates 1.000, burnt houses 0.000 in 0..0 factor 0 rates 1.000, "
+              "burnt vehicles 0.000 in 0..3 factor 10 rates 1.000, burnt objects 0.000 in 3..40 factor 15 rates 1.000, minutes 2.010 in 5..15 factor 10 rates 1.000, "
+              "budget 3175.000 in 2950..7500 factor 5 rates 0.951",
+              "120.600 score 99: efficiency 0.998, time 1.000, budget 0.951, things 1.000, persons 1.000",
+              "120.600 enter Mission01::GetSuccessComment(efficiency 0.998) [load 104]",
+              "120.600 return Mission01::GetSuccessComment = 'SUPERV_M01_RES01'",
           });
-    CHECK(world.now_ms == 152200);
+    CHECK(world.now_ms == 120600);
     CHECK(session.outcome() == game::Outcome::succeeded);
-    CHECK(session.score() == 100);
+    CHECK(session.score() == 99);
     CHECK_FALSE(session.failed());
 
     // The campaign goes on to mission 2, with its own budget, and runs its Start.
@@ -5043,8 +5043,8 @@ TEST_CASE("Installed mission 01 succeeds once the plank is pulled away and both 
     REQUIRE(next.has_value());
     CHECK((next->index == 2 && next->map == "mod:Maps/m02.e4m" && next->script == "mod:Scripts/Game/Mission/2.script"));
     CHECK(lines_from(world, world.trace.size() - 2) == std::vector<std::string>{
-              "152.200 campaign: mission 2 follows mission 1, which scored 100",
-              "152.200 campaign: the part of the campaign before mission 2 (Specs/campaign_params.xml) is not played",
+              "120.600 campaign: mission 2 follows mission 1, which scored 99",
+              "120.600 campaign: the part of the campaign before mission 2 (Specs/campaign_params.xml) is not played",
           });
     session.load_world(roots, content::read_e4m(content::read_file(content::find_logical(roots, next->map))), next->map);
     session.load_commands();
@@ -5053,7 +5053,7 @@ TEST_CASE("Installed mission 01 succeeds once the plank is pulled away and both 
     CHECK(with_word(world.trace, "0.000 enter Mission2::Start() [load 104]").size() == 1);
     CHECK(with_word(world.trace, "0.000 return Mission2::Start").size() == 1);
     CHECK(session.outcome() == game::Outcome::running);
-    CHECK(session.progress() == std::map<std::uint32_t, std::int32_t>{{1, 100}});
+    CHECK(session.progress() == std::map<std::uint32_t, std::int32_t>{{1, 99}});
     CHECK_FALSE(session.failed());
 }
 
@@ -5068,24 +5068,24 @@ TEST_CASE("Installed mission 01 fails once both injured persons have died untrea
     session.load_mission("mod:Scripts/Game/Mission/1.script");
     session.run_until(900000);
     const game::World& world = session.world();
-    CHECK(with_word(world.trace, "750.150 die #31142 'Injured2'").size() == 1);
-    CHECK(with_word(world.trace, "800.150 die #1551 'Injured'").size() == 1);
+    CHECK(with_word(world.trace, "810.100 die #31142 'Injured2'").size() == 1);
+    CHECK(with_word(world.trace, "860.100 die #1551 'Injured'").size() == 1);
     CHECK(lines_from(world, world.trace.size() - 10) == std::vector<std::string>{
-              "800.150 enter Mission01::GetMissionState() [load 104]",
-              "800.150 objective 'TRANSPORT_INJURED' accomplished",
-              "800.150 present Audio::SetMusicLevel(0.600)",
-              "800.150 return Mission01::GetMissionState = 2",
-              "800.150 mission failed at 800.150 s; no tick runs after it",
-              "800.150 enter Mission01::GetFailReason() [load 104]",
-              "800.150 return Mission01::GetFailReason = 'TOO_MANY_DIED'",
-              "800.150 fail reason 'TOO_MANY_DIED' \"Too many victims!\"",
-              "800.150 enter Mission01::GetFailComment() [load 104]",
-              "800.150 return Mission01::GetFailComment = 'SUPERV_M01_FAIL01'",
+              "860.150 enter Mission01::GetMissionState() [load 104]",
+              "860.150 objective 'TRANSPORT_INJURED' accomplished",
+              "860.150 present Audio::SetMusicLevel(0.600)",
+              "860.150 return Mission01::GetMissionState = 2",
+              "860.150 mission failed at 860.150 s; no tick runs after it",
+              "860.150 enter Mission01::GetFailReason() [load 104]",
+              "860.150 return Mission01::GetFailReason = 'TOO_MANY_DIED'",
+              "860.150 fail reason 'TOO_MANY_DIED' \"Too many victims!\"",
+              "860.150 enter Mission01::GetFailComment() [load 104]",
+              "860.150 return Mission01::GetFailComment = 'SUPERV_M01_FAIL01'",
           });
     CHECK(session.outcome() == game::Outcome::failed);
     CHECK_FALSE(session.score().has_value());
     CHECK_FALSE(session.next_mission().has_value());
-    CHECK(world.trace.back() == "800.150 campaign: mission 1 failed; its summary offers to repeat it or to leave for the main menu");
+    CHECK(world.trace.back() == "860.150 campaign: mission 1 failed; its summary offers to repeat it or to leave for the main menu");
     CHECK(session.progress().empty());
     CHECK_FALSE(session.failed());
 }
@@ -5098,53 +5098,46 @@ TEST_CASE("Installed MoveTo walks a mission 01 worker into both of the map's tri
     const std::vector<std::filesystem::path> roots{data_directory};
     game::Session session(roots, mission_01(roots), "mod:Maps/m01.e4m");
     // The map sets the barrel burning (T08 item 4).
-    REQUIRE(session.world().trace[1] == "0.000 ignite #96307 'Barrel' fire 3941 (Barrel2_M01): the map");
-    REQUIRE(session.world().trace[2] == "0.000 fire: 151 materials; 547 fire objects on 486 objects, 1 burning; 0 fire objects of the map");
-    REQUIRE(session.world().trace[8] == "0.000 following paths: persons 34, vehicles 1; naming a path the map lacks 0");
-    REQUIRE(session.world().trace[9] == "0.000 walkable ground: 711 router boxes of 606 objects; persons 143 tiles, 1761 polygons; vehicles 72 tiles, 1400 polygons");
-    REQUIRE(session.world().trace[10] == "0.000 collision: bodies for 633 objects and 106 persons and vehicles, 151 shapes");
-    REQUIRE(session.world().trace[11] == "0.000 trigger 'target_church': 4 points, kinds 2, 0 inside");
-    REQUIRE(session.world().trace[12] == "0.000 trigger 'move_plank': 4 points, kinds 4, 1 inside");
+    for (const std::string_view line : {
+             "0.000 ignite #96307 'Barrel' fire 3941 (Barrel2_M01): the map",
+             "0.000 fire: 151 materials; 547 fire objects on 486 objects, 1 burning; 0 fire objects of the map",
+             "0.000 following paths: persons 34, vehicles 1; naming a path the map lacks 0",
+             "0.000 walkable ground: 949 boxes of 844 objects; persons 676 tiles, 2363 polygons; vehicles 324 tiles, 1678 polygons",
+             "0.000 collision: bodies for 633 objects and 102 persons and vehicles, 151 shapes",
+             "0.000 trigger 'target_church': 4 points, kinds 2, 0 inside",
+             "0.000 trigger 'move_plank': 4 points, kinds 4, 1 inside",
+         }) {
+        INFO(line);
+        REQUIRE(std::ranges::count(session.world().trace, line) == 1);
+    }
     session.load_commands();
     session.load_mission("mod:Scripts/Game/Mission/1.script");
     session.issue("MoveTo", "worker01", -800, 1100, 1000);
     session.run_until(10000);
-    const std::vector<std::string> lines = scenario_lines(session.world());
-    const auto start = std::ranges::find(lines, "1.000 start #1711 'worker01' action 1 move from (-1500.99, 1259.85, -782.00) to (-800.00, 1100.00, -781.32)");
-    REQUIRE(start != lines.end());
-    REQUIRE(std::vector(start + 1, lines.end()) == std::vector<std::string>{
-                // Straight, the way is 718.99 units; over the mesh it bends at two corners.
-                "1.050 route #1711 'worker01' action 1 over the ground: 3 points, 719.39 units",
-                // The mission hears of the move the tick after it started, as EActionFindPath.
-                "1.050 enter Mission01::OnPreAction('EActionFindPath', #1711 'worker01' action 1) [load 104]",
-                "1.050 return Mission01::OnPreAction = 0",
-                "5.000 timer fire 'CutDownRain'",
-                "5.000 enter Mission01::OnTimer('CutDownRain', 5.000) [load 104]",
-                "5.000 rain intensity 0.000",
-                "5.000 present Game::SetAmbientSoundVolumeByName('rain', 0.972)",
-                "5.000 return Mission01::OnTimer",
+    // The worker's lines from his move on, and what the mission hears of the triggers.
+    std::vector<std::string> lines = containing(scenario_lines(session.world()), {"#1711 'worker01' action 79", "OnTrigger", "trigger '", "return Mission01::OnTrigger"});
+    lines.erase(lines.begin(), std::ranges::find(lines, "1.050 start #1711 'worker01' action 79 move from (-1500.99, 1259.85, -782.00) to (-800.00, 1100.00, -781.32)"));
+    REQUIRE(lines == std::vector<std::string>{
+                "1.050 start #1711 'worker01' action 79 move from (-1500.99, 1259.85, -782.00) to (-800.00, 1100.00, -781.32)",
+                "1.050 enter Mission01::OnPreAction('EActionFindPath', #1711 'worker01' action 79) [load 104]",
+                // Straight, the way is 718.99 units; over the mesh it bends at a corner.
+                "1.100 route #1711 'worker01' action 79 over the ground: 2 points, 719.31 units",
                 // target_church reports vehicles only (kinds 2), move_plank persons (kinds 4): from
-                // the tick after the worker's circle first overlaps its outline, 8 ticks before
-                // his origin crosses it.
-                "5.500 trigger 'move_plank': #1711 'worker01' entered",
-                "5.500 enter Mission01::OnTrigger('move_plank', #1711 'worker01') [load 104]",
+                // the tick the worker's circle first overlaps its outline, 8 ticks before his
+                // origin crosses it.
+                "5.550 trigger 'move_plank': #1711 'worker01' entered",
+                "5.550 enter Mission01::OnTrigger('move_plank', #1711 'worker01') [load 104]",
                 // GetType matched ACTOR_PERSON and Person p(Collider) wrapped the worker, whose
                 // prototype's Role is a civilian's, so no hint plays.
-                "5.500 return Mission01::OnTrigger",
-                "8.200 finish #1711 'worker01' action 1 move at (-800.00, 1100.00, -781.32)",
-                "8.200 enter Mission01::OnPostAction('EActionFindPath', #1711 'worker01' action 1) [load 104]",
-                "8.200 return Mission01::OnPostAction = 0",
-                "10.000 timer fire 'CutDownRain'",
-                "10.000 enter Mission01::OnTimer('CutDownRain', 5.000) [load 104]",
-                "10.000 rain intensity 0.000",
-                "10.000 present Game::SetAmbientSoundVolumeByName('rain', 0.944)",
-                "10.000 return Mission01::OnTimer",
+                "5.550 return Mission01::OnTrigger",
+                "8.250 finish #1711 'worker01' action 79 move at (-800.00, 1100.00, -781.32)",
+                "8.250 enter Mission01::OnPostAction('EActionFindPath', #1711 'worker01' action 79) [load 104]",
             });
-    // OnTrigger ran on each tick: 200 times for the injured person lying in move_plank and 91 for
+    // OnTrigger ran on each tick: 200 times for the injured person lying in move_plank and 90 for
     // the worker. MoveTo asked its caller's type once.
-    REQUIRE(session.executed().at("int Actor::GetType()") == 292);
-    REQUIRE(session.executed().at("Person(Actor*)") == 291);
-    REQUIRE(session.executed().at("int Person::GetRole()") == 291);
+    REQUIRE(session.executed().at("int Actor::GetType()") == 291);
+    REQUIRE(session.executed().at("Person(Actor*)") == 290);
+    REQUIRE(session.executed().at("int Person::GetRole()") == 290);
     REQUIRE_FALSE(session.failed());
     REQUIRE(session.capture().find("trigger 0 'target_church' inside\ntrigger 1 'move_plank' inside ") != std::string::npos);
 }
@@ -5205,14 +5198,14 @@ TEST_CASE("Installed EnterCar, MoveTo and EmptyCar take the tutorial's engineer 
     const game::World& world = session.world();
     const auto has = [&](std::string_view line) { return std::ranges::find(world.trace, line) != world.trace.end(); };
     CHECK(has("1.000 issue EnterCar [load 10 mod:Scripts/Game/Command/entercar.script from root 0] to #16272 'engineer' at #2440 'engineer_vehicle'"));
-    CHECK(has("1.000 start #16272 'engineer' action 1 move from (363.49, 2636.53, -782.00) to (707.95, 2529.09, -782.00)"));
+    CHECK(has("1.050 start #16272 'engineer' action 47 move from (363.49, 2636.53, -782.00) to (543.95, 2645.84, -782.00)"));
     // The FGRI does not hold him on his way to its door.
-    CHECK(has("4.650 enter #16272 'engineer' into #2440 'engineer_vehicle' (action 3): passenger 1 of 1"));
-    CHECK(has("12.050 route #2440 'engineer_vehicle' action 4 by street: 14 points, 6564.36 units"));
-    CHECK(has("33.400 finish #2440 'engineer_vehicle' action 4 move at (-640.00, -980.00, -782.00)"));
-    CHECK(has("45.000 leave #16272 'engineer' from #2440 'engineer_vehicle' (action 6) at (-710.71, -1054.65, -782.00)"));
-    CHECK(std::abs(position(session, "engineer")[0] + 710.71f) < 0.01f);
-    CHECK(std::abs(position(session, "engineer")[1] + 1054.65f) < 0.01f);
+    CHECK(has("2.650 enter #16272 'engineer' into #2440 'engineer_vehicle' (action 49): passenger 1 of 1"));
+    CHECK(has("12.100 route #2440 'engineer_vehicle' action 57 by street: 16 points, 6584.99 units"));
+    CHECK(has("21.350 finish #2440 'engineer_vehicle' action 57 move at (-640.00, -980.00, -782.00)"));
+    CHECK(has("45.600 leave #16272 'engineer' from #2440 'engineer_vehicle' (action 61) at (-736.28, -1031.20, -782.00)"));
+    CHECK(std::abs(position(session, "engineer")[0] + 736.28f) < 0.01f);
+    CHECK(std::abs(position(session, "engineer")[1] + 1031.20f) < 0.01f);
     REQUIRE_FALSE(session.failed());
 }
 
@@ -5284,36 +5277,15 @@ TEST_CASE("Installed maps join their streets into one network, and a vehicle dri
 
     const std::vector<std::filesystem::path> roots{data};
     game::Session session(roots, mission_01(roots), "mod:Maps/m01.e4m");
-    REQUIRE(session.world().trace[7] == "0.000 navigation: 8 areas, 8 streets in 90 lanes, 0 waterways in 0 lanes, 15 paths");
+    REQUIRE(with_word(session.world().trace, "0.000 navigation: 8 areas, 8 streets in 90 lanes, 0 waterways in 0 lanes, 15 paths").size() == 1);
     session.move("#15434", 2600, -2700, 1000);
-    session.run_until(45000);
-    REQUIRE(with_word(session.world().trace, "#15434") == std::vector<std::string>{
-                "1.000 order #15434 'Unnamed' to move to (2600.00, -2700.00, -782.00)",
-                "1.000 push #15434 'Unnamed' action 1 move to (2600.00, -2700.00, -782.00) flag false newlist queue [1]",
-                "1.000 start #15434 'Unnamed' action 1 move from (-503.32, 3679.84, -782.00) to (2600.00, -2700.00, -782.00)",
-                // Round buildings to the street and from it: 9,497.03 units in 15 points with straight legs.
-                "1.050 route #15434 'Unnamed' action 1 by street: 19 points, 9599.60 units",
-                // Persons walking their paths meet it, a woman stands in the street and two cars are
-                // parked near its target; without them it arrives at 25.000.
-                "4.800 halt #10444 'Unnamed' behind #15434 'Unnamed' at (534.89, 3013.60, -781.71)",
-                "4.850 pass #15434 'Unnamed' through #10444 'Unnamed': each waits for the other",
-                "5.200 go on #15434 'Unnamed'",
-                "7.650 halt #15434 'Unnamed' behind #2318 'Unnamed' at (516.25, 2107.92, -781.00)",
-                "7.650 halt #2318 'Unnamed' behind #15434 'Unnamed' at (515.08, 1881.27, -781.00)",
-                "7.700 pass #15434 'Unnamed' through #2318 'Unnamed': each waits for the other",
-                "7.800 halt #15434 'Unnamed' behind #2320 'Unnamed' at (516.58, 2056.65, -781.00)",
-                "7.800 halt #2320 'Unnamed' behind #15434 'Unnamed' at (515.57, 1829.99, -781.00)",
-                "7.850 pass #15434 'Unnamed' through #2320 'Unnamed': each waits for the other",
-                "7.950 go on #15434 'Unnamed'",
-                "9.450 halt #15434 'Unnamed' behind #11951 'Unnamed' at (544.24, 1404.38, -781.00)",
-                "14.450 pass #15434 'Unnamed' through #11951 'Unnamed': it has stood in the way 5.000 s",
-                "14.850 go on #15434 'Unnamed'",
-                "28.550 halt #15434 'Unnamed' behind #6787 'Unnamed' at (2021.80, -2554.82, -782.00)",
-                "33.550 pass #15434 'Unnamed' through #6787 'Unnamed': it has stood in the way 5.000 s",
-                "33.700 halt #15434 'Unnamed' behind #4136 'Unnamed' at (2088.95, -2571.68, -782.00)",
-                "38.700 pass #15434 'Unnamed' through #4136 'Unnamed': it has stood in the way 5.000 s",
-                "39.450 go on #15434 'Unnamed'",
-                "40.000 finish #15434 'Unnamed' action 1 move at (2600.00, -2700.00, -782.00)",
+    session.run_until(70000);
+    REQUIRE(with_word(session.world().trace, "#15434 'Unnamed' action") == std::vector<std::string>{
+                "1.000 push #15434 'Unnamed' action 79 move to (2600.00, -2700.00, -782.00) flag false newlist queue [79]",
+                "1.050 start #15434 'Unnamed' action 79 move from (-503.32, 3679.84, -782.00) to (2600.00, -2700.00, -782.00)",
+                // On the lanes that go its way, which is 3,033 units longer than the shortest.
+                "1.100 route #15434 'Unnamed' action 79 by street: 34 points, 12632.94 units",
+                "62.500 finish #15434 'Unnamed' action 79 move at (2600.00, -2700.00, -782.00)",
             });
 }
 

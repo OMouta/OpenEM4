@@ -5,6 +5,7 @@
 #include "game/session.hpp"
 #include "heap.hpp"
 #include "jobs/scheduler.hpp"
+#include "mission01.hpp"
 #include "resume.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
@@ -370,24 +371,10 @@ TEST_CASE("Installed mission 01's success run resumes from saves mid-action to t
     game::Session session(roots, map, "mod:Maps/m01.e4m", &scheduler);
     session.load_commands();
     session.load_mission("mod:Scripts/Game/Mission/1.script");
-    session.call("RW", -780, 1080, 0);
-    session.call("RTW", -560, 1260, 0);
-    session.call("RTW", -720, 1040, 0);
-    for (const char* vehicle : {"#96308", "#96310", "#96313"}) session.issue("EmptyCar", vehicle, vehicle, 38000);
-    session.issue("Pull", "#96309", "Plank", 40000);
-    session.issue("Heal", "#96311", "Injured2", 40000);
-    session.issue("Heal", "#96314", "Injured", 51000);
-    session.issue("Lift", "#96312", "Injured2", 67000);
-    session.issue("Lift", "#96315", "Injured", 80000);
-    session.issue("EnterCar", "#96312", "#96310", 100000);
-    session.issue("EnterCar", "#96315", "#96313", 105000);
-    session.issue("EnterCar", "#96311", "#96310", 115000);
-    session.issue("EnterCar", "#96314", "#96313", 120000);
-    session.issue("GoHome", "#96310", "#96310", 130000);
-    session.issue("GoHome", "#96313", "#96313", 135000);
-    check_saves(session, roots, map, "mod:Maps/m01.e4m", {37000, 55000, 70500, 71200, 71400, 140000}, 300000, &scheduler);
+    order_mission_01(session);
+    check_saves(session, roots, map, "mod:Maps/m01.e4m", {38500, 53000, 55000, 57000, 58600, 73000, 100000}, 300000, &scheduler);
     CHECK(session.outcome() == game::Outcome::succeeded);
-    CHECK(session.world().now_ms == 152200);
+    CHECK(session.world().now_ms == 120600);
 }
 
 // Needs a lawful installation, as above. Freeplay's seed 1 sets two houses burning by 54 s and an
