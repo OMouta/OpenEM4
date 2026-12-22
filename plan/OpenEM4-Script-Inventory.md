@@ -480,7 +480,7 @@ No pointer arithmetic occurs. No script depends on the size or layout of an engi
 
 ## 8. Open questions for T06 item 2
 
-Each probe is a small authored script in a test mod, run on the hashed executable with EngineProbe tracing and `System::Log` output. Nothing here can be settled from files.
+Each probe is a small authored script in a test mod, run on the hashed executable with EngineProbe tracing and `System::Log` output. Nothing here can be settled from files. The three runs at the end of this section answer many of them, in part or whole; the [results of the third](#results-of-the-third-run-against-openem4) say what was found and what is still open.
 
 1. **Which of a pair runs.** Start LA mission 1 with tracing on; then an authored mission whose `.script` and packed `.pscript` log different lines. Decides SCRIPT against PSCRIPT, and whether the leading 4-byte value or a stale PSCRIPT matters.
 2. **Command names.** An authored command `ProbeCase`; another command calls `HasCommand`, `AssignCommand` and `PushActionExecuteCommand` with `probecase`. Decides case-insensitive lookup, which 39 referenced names depend on.
@@ -681,7 +681,7 @@ Run once in full. An earlier run gave the same lines for its first 9 s and then 
 
 ### Second probe run
 
-Authored 4 December 2026, not yet run. `tools/probe/install.ps1` (run 2, its default) writes the mod `OpenEM4 Probe` as Data's campaign with two missions replaced:
+Authored 4 December 2026 and played on 21 December 2026 as missions A and B of the third run below, whose results cover it. `tools/probe/install.ps1` (run 2, its default) writes the mod `OpenEM4 Probe` as Data's campaign with two missions replaced:
 
 - `MISSION01` (order 0) runs `probe2a.script` on m01. It drives itself for 135 s and ends in success.
 - `MISSION02` (order 1) runs `probe2b.script` on m07, mission 7's map. It drives itself for 10 s and fails on purpose.
@@ -725,9 +725,124 @@ Authored 4 December 2026, not yet run. `tools/probe/install.ps1` (run 2, its def
 | 42 to 45 | Not scripted. | Authored soundtracks and sounds recorded by loopback. |
 | 46 | A and B, `P46`: `GetTime` both ways every 0.5 s through `SetTimeSpeed(0)`, `(60)` and `(1)`; `Math::rand` at two loads; counters a script sets; countdowns of 5, again half-way, and 0; `System::Error` (B); `GetGameString`; `SetLife` and `SetHealth`; `SetEnteredHouseID(7)`; `SetCommandable(false)`; smoke at durations 1 and 100 until the mission ends, about 2 minutes; the collect calls; `GetNumInjuredPersonNotOnTransport()`. | A restart (the player's); the `(true)` and `(false)` forms, which no installed script uses; injured persons carried and in an RTW. |
 
-**What the predictions already show.** OpenEM4 fails these calls, so the original's lines at the same places decide them: `IsPhysicsFreezed`, `Vehicle::GetRotation`, `GetNumInjuredPersonNotOnTransport()` without its bool, `Injure` with an amount, `SetEnergy` above the maximum, `IsFlagSet(OF_PULLABLE)`, `PushActionPull` on a person or vehicle, `ExistsFreeVehicle` with other values than 0, 0, `GetCounter` on an unknown name, a second `AddObjective` of one name, `GetID` and `GetPosition` of virtual and path actors, and anything on a null fire child. `tanker1` and `tanker3` have no fire children in OpenEM4. One prediction contradicts the first run: OpenEM4 gives `GetType` 64 for the path actors and 256 for the virtual ones, where the first run logged 256 for `run_worker01` and 64 for `traffic_1_1`.
+**What the predictions showed before the run.** OpenEM4 failed these calls, so the original's lines at the same places decide them: `IsPhysicsFreezed`, `Vehicle::GetRotation`, `GetNumInjuredPersonNotOnTransport()` without its bool, `Injure` with an amount, `SetEnergy` above the maximum, `IsFlagSet(OF_PULLABLE)`, `PushActionPull` on a person or vehicle, `ExistsFreeVehicle` with other values than 0, 0, `GetCounter` on an unknown name, a second `AddObjective` of one name, `GetID` and `GetPosition` of virtual and path actors, and anything on a null fire child. `tanker1` and `tanker3` have no fire children in OpenEM4. One prediction contradicts the first run: OpenEM4 gives `GetType` 64 for the path actors and 256 for the virtual ones, where the first run logged 256 for `run_worker01` and 64 for `traffic_1_1`.
 
 **Risks.** A script error may open a dialog or, as once in the first run, close the game. The steps that can fail in the original are those above, kept in steps of their own. Mission B calls `System::Error` at 8 s and the null fire child at 9 s, last, so a closed game loses only its end lines. Whether `MISSION02` loads m07 from Data through `mod:` and plays after mission A's success is not established.
+
+### Third probe run
+
+Authored 21 December 2026. It plays the second run's two missions and ten new scripts in one campaign, then ten minutes of freeplay. `pwsh tools/probe/run.ps1` installs the mod, prints the player's steps, waits for the game and records it until it exits. After a crash the same command plays what is left, without the step the game crashed in. Three beeps mean that a mission did not start or does not end. The whole run takes about 45 minutes, of which mission H needs six at the keyboard.
+
+`tools/probe/missions.ps1` holds the order. `install3.ps1` writes the mod: Data's campaign with its first 14 missions replaced, plus materials, wood piles, tones, a soundtrack, a language file and two person prototypes, all made from the installation's Data.
+
+| Mission | Map | Probes | Task boxes |
+|---|---|---|---|
+| P, played three times | m01 | 1: `run.ps1` changes the script between plays, once with a newer and once with an older file time. 46: `Math::rand` at three loads. 54: three scores from other injuries, wrecks, money and ratings. | T06 `SCRIPT` or `PSCRIPT`, T09 scoring |
+| A | m01 | Second run | As the second run |
+| C | m01 | 19, 21, 23, 25, 27, 28, 38, 50: falls, forces, friction, ramming, each `MCC_*` answer, paths, terrain. One scene at game speeds 1, 1 and 2. | T03 two speeds, T08 streets and physics |
+| D | m01 | 35 to 37: a fire object's energy twice a second at nine distances, resistance, cooling, burn and charge times, heat in bursts, water. | T08 fire |
+| E | m01 | 29, 30, 32 to 34, 38, 53: seats, entry and exit, treatment, carrying, arrest, shears, towing, base. | T05 parts, T08 units |
+| F | m01 | 49: 16 gangsters against policemen. | T08 units |
+| G | m01 | 2 to 4, 7, 11, 32, 38, 47, 52, 53, 56: file choice by prefix and case, handles, the faults shipped scripts hold, every map object's flags and equipment, camera, pictures of the HUD. | T04, T05, T06, T09 HUD |
+| S | m01 | 42 to 45, 51: tones at known distances and a soundtrack of four levels, recorded from the game's process alone. | T09 audio |
+| T | m05 | 50: train and waggon. | T08 |
+| U | m10 | 50, 53: open houses, a particle effect's end. | T08 |
+| H | m01 | 8, 9, 13, 31, 39, 52, 57: clicks, orders, a called ambulance, pause, F5 and F9. | T06, T08 dispatch, T09 |
+| B | m07 | Second run | As the second run |
+| Freeplay | freeplay | 55: injuries, fires and money every half second for ten minutes of play at five times the event frequency. After that, calls that may close the game: handles that are not valid (7), missing prototypes, an unarmed shot (49). | T09 freeplay |
+
+Results go to `build/probe/run3-<time>`: `logfile.txt`, `gamelog.tsv` with times, `frames.csv`, `memory.csv`, `run.txt` with the machine, `sound.wav`, `shots`, the installed `scripts`, and `written` with every file the game wrote. `prb.ps1 -Log <logfile.txt>` splits the log by mission. `prb.ps1 -Predict -Run 3 -Out <folder> -Exe <openem4> -Data <Data>` writes OpenEM4's lines for the same missions.
+
+**First session, 21 December 2026** (`build/probe/run3-20261221-222420`). The first play of P ended in success, with its one error dialog ignored. A stopped at its step 140, `StartCutScene`: `Update` and actions went on, but the three interval timers already running did not fire again in the 174 s that followed, so the timer step that ended the cutscene never came (probe 39). `Update` now ends it and logs whether timers begun during a cutscene fire and whether the old ones go on after it. The other missions take their steps from `Update` when their timers stop.
+
+**Second session, 21 December 2026** (`build/probe/run3-20261221-224155`). P, C and D ended, all three plays of P included. The game then closed in E with an access violation, inside `GetTargetPoint(&person, 13)` (`TARGET_DLK_BASKET`) on an ITW, which has no ladder. Targets 0 to 12 had answered. E now stops at 12. The original also rejected four calls and printed their signatures: `GetTerrainSpeed(GameObject*)`, `GetSpeedFactor(const Vector&) const`, `GetModelPosition(float&, float&, float&)` and `ApplyForce(int, const Vector&, const Vector&)`, which has no form with one float. C's terrain speeds are therefore missing. E now reads the speed factors.
+
+**Third session, 21 December 2026** (`build/probe/run3-20261221-230333`). P and F ended. The game then loaded G and ran the map without a mission, with no message. Its rewrite of G, `probe3g.pscript`, has the renamed class and constructor but lacks the instance `CLASS_PrbEngine PrbEngine;` after the class (section 3), which the rewrites of A, C, D, E, F and P have. G alone had a string with backslashes, and so has none of the 741 scripts of Data and the installed mods. *Inferred:* a backslash in a string keeps the original from finding the object's end, so a mission script cannot name a path with one. G no longer does.
+
+The pictures of the first three sessions are black or one frozen frame: the game presents by legacy flip, past the desktop image they were copied from. `deskshot.cpp` replaces that copy with desktop duplication.
+
+**Fourth session, 21 December 2026** (`build/probe/run3-20261221-232352`). P, G, S, T and U ended, S with its sound. The game then closed in A with an access violation at step 162, as `EActionStopPulling` began for a firefighter who pulled nothing. A's steps before it are recorded. Its cutscene ran: interval and single timers begun during it fired, and the interval timers that had stopped at `StartCutScene` fired again after `EndCutScene`. A no longer gives that order or pulls a person, and E gives no order whose person, load or tool is missing. H no longer calls `ScheduleMissionStart`. Of the session's 128 pictures 52 are the desktop's old frame; the tool now drops the first ones it gets.
+
+**Fifth session, 21 December 2026** (`build/probe/run3-20261221-234809`). P, A, E, H and B ended, A with all 270 of its steps and E with all 264. 122 of its 129 pictures differ. In H both firefighters, a called ambulance, the treatment, the pause, the save and two loads are recorded. The ambulance left with its crew and the patient at stage 7, before the save, instead of at stage 9. The call took 550 credits, and neither the patient nor the return changed the money. A load ran the constructor and then `SerializeFrom`: the member that `SerializeTo` writes came back, the one it leaves out had the constructor's value, and the single timer begun four ticks before the save fired 20 s after its start. The value H had given with `System::SetEnv` read 0 after each load, so H asked for another load each time; it now goes by `SerializeFrom`. The original has no `VehicleList` constructor with one vehicle type, so H's half-second lines stop after three. The player quit after B, before freeplay.
+
+**Sixth session, 22 December 2026** (`build/probe/run3-20261222-022742`). Endless freeplay for 830 s at normal speed with no units sent. The logging command ran once, from `OnLoad`, and never again, with no message; why is not known. It ran on a container created without a position, and `OnLoad` did not end with `Process::Kill()` as the installed mods' do. The new version uses `empty.e4p` as they do, starts a second loop on an object of the map, and `run.ps1` sounds an alarm within 30 s when the log does not begin or stops. What was recorded comes from the pictures, one every five seconds (seconds from 07:30 on the clock):
+
+- The clock went from 07:30 to 13:00 at 24 times real time, an hour in 150 s.
+- The money stayed at 75,000 until 11:59 and was 105,000 at 12:01: `Earnings`, 30,000, paid at noon. No other change.
+- "Traffic Accident!" was announced at about 5 s, with 2 injured. No other event was announced until "Mission failed: Traffic Accident!" at about 586 s, followed at once by "Technical Failure of Level-Crossing Barriers!".
+- The log has `EFPDemonstration triggered` at 622 s, and "Rioter!" was announced at about 652 s, with the level crossing still open. The injured rose to 3 between 675 and 680 s and to 4 between 705 and 710 s.
+- The field under the clock read 100 throughout, the failed event included.
+- At `OnLoad` 27 civilians were already injured, named `ccarp_` and `ccard_` 1 to 12 and placed at (-65500, 65500), outside the map. `GetNumInjuredPersonNotOnTransport(false)` counts them; the HUD does not. *Inferred:* they are the casualties of the car accidents to come.
+
+**Checked.** Every script parses and every mission reaches its end under `openem4 --run`, with stand-ins for the host functions OpenEM4 lacks. `Em4.exe` holds the name of every host function they call. `run.ps1` recorded, resumed and restored `em4.cfg` against a stand-in for the game. Every mission has run to its end in the original; freeplay's log has not. `run.ps1` sounded its alarm against the stand-in for a log that never began and for one that stopped.
+
+**Not covered.** Editor comparisons, authored maps, junctions, closed areas and gates (18, 20, 22, 24, 26), LA Mod, and an unmodified original mission for T03's frame times.
+
+### Results of the third run against OpenEM4
+
+Every line the twelve missions logged was compared with OpenEM4's for the same scripts, and `src/` changed to follow the original except where the list at the end says it does not. The comments in `src/game` give each rule with its numbers, and say "chosen" where the run did not settle one. T03 in [the task list](TASKS.md) lists the earlier choices the run contradicted.
+
+**Scripts (probes 1 to 4, 7, 11, 47, 57).**
+
+- The original ran the text of the `.script`, whether it was newer or older than its `.pscript` (three plays, three texts).
+- A command in the mod replaced Data's of the same path. Names compare without case. `Game::CreatePerson` takes a prototype by `mod:` only; `base:` and no prefix give an invalid person.
+- Globals start again at each mission load. A load of a save runs the constructor, then `SerializeFrom`.
+- A callback that fails ends there, with all its callers, and keeps what it did. OpenEM4 undid it.
+- `v.!IsCivilCar()` looks for a member of that name and fails when reached: `Can't call Vehicle::!IsCivilCar() in current scope`. A `char` initialized from a string holds its first character.
+- `Math::rand` gives 0 to 32,767 and other numbers at each load. OpenEM4 keeps its own fixed start, so that runs repeat.
+- Unknown names: `GetEnvInt` 0, `GetCounter` 0, `GetFireChild` an invalid object, `GetGameString` the name. `e4_detaillevel` read 2 and `e4_difficulty` 1.
+
+**Ticks, timers and actions (8, 9, 14, 39).**
+
+- A tick calls `Update`, `GetMissionState`, `OnTrigger`, the action callbacks and then the timers.
+- An action pushed in tick n has its `OnPreAction` in n+1 and moves from n+2. After one ends, the next starts a tick later. `OnAbortAction` runs inside the push that aborts.
+- Lengths in ticks: `EnterCar` 19, `LeaveCar` 19, `GetEquipment` 29, `LiftPerson` 43, `Pull` 21 or 22, arrest 3, `UseShears` 120, `LoadUp` 40, a ladder's `Install` 58, `BasketUp` 59.
+- `StartCutScene` holds the timers that run, and `EndCutScene` lets them run on. Timers begun during it run. `StartCountDown(0)` never ends.
+- `ACTION_SKIP` from `OnPreAction` drops the action. From `OnAbortAction` it did nothing visible.
+
+**Movement (19, 21, 23, 25, 27, 50).**
+
+- Units a tick: 10 for a firefighter or policeman, 5 for civilians and medics and for anyone with an extinguisher or an arrested person, 3.73 with the shears, 15 fleeing.
+- A vehicle reaches its best speed in 20 ticks and does not brake. It backs up at half speed to a target up to 1,000 units behind it. A called RTW drives 33.33 units a tick.
+- A route goes round the movers that stand when it is planned. A mover that stops in the way later held an ordered one for about 0.8 s, then it planned again.
+- Only movers on paths ask `OnCheckMoveCollision`, every 48 to 65 ticks while held.
+- Areas closed or slowed by `SetVirtualObjectTerrain` do not change the way of an ordered vehicle. Persons go round them.
+- Waiting points: persons stop at type 0 by its probability, turn to its direction and stay for its duration plus up to its variance. Type 5 is the gangsters'.
+- `GetGameObjects` and the person lists are in ascending ID order, and take `TYPE_` constants, not `ACTOR_`.
+
+**Physics (28).** Steps of 0.03 s, 517 in 300 ticks, gravity 490.5 units a second squared. A push gives 1.5 times its force over the mass. `Pitch` turns the other way round from what OpenEM4 had, so mission 01's debris slides off the crane's plate onto the barrel. `OnCollision` comes for both orders of a pair and with a null object for the ground.
+
+**Life and work (30, 32 to 34, 40, 41, 46).**
+
+- Treatment starts to help from its 71st tick. The drain goes on meanwhile and after it. Below 0 life the drain halves, and the person dies at -30, or below 0 if carried.
+- A doctor with nothing to do treats an injured person nearby after 10 to 13 s.
+- `SetLife(0)` and `SetHealth(0)` neither injure nor kill. `SetEnergy(0)` does not destroy, and more than the maximum is taken.
+- A person at a vehicle's door stands 60 units out from the middle of the leaf. A vehicle a script creates has no seat beyond those its prototype gives.
+- Pulled objects trail at the distance of the first grip. A person set fleeing runs to the path's end even after `SetFleeing(false)`.
+- A smoking vehicle goes through ten smoke levels, each lasting the set duration, and then explodes. `OnExplode` returning false stops the explosion.
+
+**Fire (35 to 37).** Heat falls with the square of 1 - gap / outer radius, where the gap is the distance in three dimensions less the receiver's inner radius. Cooling goes on while an object is heated. With these rules OpenEM4 lights 18 of the 19 objects that caught fire on mission 10's map, within 7% of the original's times, and no others. `FireObject::GetEnergy` is the fuel left, 1 to 0. Heat did nothing to persons. An extinguisher and a TLF did not put out a pile whose material resists 99,999, so what water does to an ordinary fire is still not known.
+
+**Gangsters (49).** They decide every 5 ticks. The map's ranges count 50 units each. Behaviours 0 to 3 and 8 shoot, 6 throws a stone every 210 ticks for 10 health, 7 fights with fists for about 2 health a tick on both sides, and 4, 5 and 9 did nothing. `SetShootPower` starts at 200.
+
+**Presentation (31, 38, 42 to 45, 51 to 53, 56).** A camera transition eases each half by itself. The player's camera stays 1,400 to 3,500 units above the ground. At most 46 voices sounded at once. `IsCommentPlaying` stays true for 70 ticks. The language files are those `Specs/metastrings.xml` lists, and a mod without its own list has none of its texts read.
+
+**Campaign and freeplay (39, 54, 55).** The scoring formula gave the original's numbers for all three endings of P. An RTW's call cost 550 and its return refunded nothing. The freeplay clock runs at 24 times real time from 07:30, the money starts at 75,000 and `Earnings` is paid at noon. The first event came at about 5 s.
+
+**Two speeds (T03).** C played one scene at speeds 1, 1 and 2. Persons and vehicles stood at the same place, 0.0 units apart, on all 152 and 143 sampled ticks. A falling barrel differed by up to 39 units, so physics is not repeatable to the unit in the original.
+
+**Costs.** Per session at 1920x1080 and 144 Hz: frame intervals of 5.2 to 7.3 ms at the median, 7.6 to 10.9 ms at p95 and 10 to 19 ms at p99, a working set peaking at 375 to 501 MB and private memory at 414 to 529 MB, over 448 to 1,228 s.
+
+**Known differences that stay.**
+
+- Not simulated: traffic from the maps' spawn points, curved steering, blast damage, idle animations and their `EActionNOP`, the callbacks for each leg of a followed path, trains whose waggons follow, area lights as objects.
+- The original's gangster shots ordered by a script were all aborted before they hit; OpenEM4's hit. Outcomes of shots were therefore not recorded.
+- Two vehicles changed their way half-way for no reason the log shows (C's third at tick 1505, E's sixth at 1450).
+- A body given 200 by `SetPhysicsVelocity` slides in the original and is thrown here. Bodies come to rest later, and a plank shifts by a few units.
+- A fire's last tick is 0 to 4 ticks off. After smoke the original called `OnExplode` twice.
+- Not registered, and used by installed scripts: `Person::SetStandardPath`, `IsInsideMap`, contamination, `StartPhysicsEvent`, `IsDoorLocked`, `IsLocked`, entering houses, ladders, and LA Mod's `Vehicle::IsCollidingWithVirtualObject(const char*)`. Mission 6 stops at 14.8 s for the first, and missions 15 and 17 stop for the next two. The other missions of Data and the tutorial's maps start and run 60 s without a script error, but for d01's own draw past its list.
+- Not registered, and in no installed script: `GetSpeedFactor`, `GetTerrainSpeed`, `GetBoundingRadius`, `GetOrientedBBoxPoint`, `GetChildName`, `GetModelPosition`, `GetMissionTime`, `GetTick`, `Camera::LookAt` and the like.
+- `SerializeTo` and `SerializeFrom` are not called; OpenEM4's saves hold every script variable.
 
 ## 9. Headless scenarios and host coverage
 
