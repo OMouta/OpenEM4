@@ -134,14 +134,15 @@ void touch_level(World& world) {
     ++world.journal->changes;
 }
 
-// The eye moves in a straight line and the angles evenly, the yaw the shorter way round. A smooth
-// start sets off slowly and a smooth stop slows to a halt, both together as smoothstep (chosen
-// without evidence, probe 56).
+// The eye moves in a straight line and the angles evenly, the yaw the shorter way round. How far
+// along it is at each tick is the third probe run's: each half of the way is eased by itself, so
+// that with a smooth start and stop it leaps from a quarter to three quarters half way.
 View camera_at(const SceneCamera& camera, double ms) {
     if (camera.end_ms < 0) return camera.view;
     const double length = static_cast<double>(camera.end_ms - camera.start_ms);
     const float t = length <= 0 ? 1 : static_cast<float>(std::clamp((ms - static_cast<double>(camera.start_ms)) / length, 0.0, 1.0));
-    const float eased = camera.start_smooth && camera.stop_smooth ? t * t * (3 - 2 * t) : camera.stop_smooth ? t * (2 - t) : camera.start_smooth ? t * t : t;
+    const float eased = t < 0.5f ? (camera.start_smooth ? t * t : camera.stop_smooth ? 1.5f * t : t)
+                                 : (camera.stop_smooth ? t * (2 - t) : camera.start_smooth ? 0.25f + 1.5f * (t - 0.5f) : t);
     const View& from = camera.from;
     const View& to = camera.to;
     View now = to;

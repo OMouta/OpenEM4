@@ -1592,8 +1592,8 @@ struct Session::State {
         if (mission && loads[*mission].module->defines(mission_object, "OnCountDownEnded")) callback(*mission, mission_object, "OnCountDownEnded", {}, "");
     }
 
-    // A camera transition that has reached its end ends there, and the mission is told, after the
-    // tick's timers and countdown (chosen without evidence, probe 56).
+    // A camera transition that reached its end in the tick before ends there, and the mission is
+    // told, after the tick's timers and countdown.
     void finish_transition() {
         SceneCamera& camera = world.level.camera;
         camera.view = camera.to;
@@ -6023,7 +6023,7 @@ void Session::State::tick() {
         tell(callbacks[static_cast<int>(event.what)], event.entity);
     }
     if (world.level.countdown_end_ms >= 0 && world.now_ms >= world.level.countdown_end_ms) count_down();
-    if (world.level.camera.end_ms >= 0 && world.now_ms >= world.level.camera.end_ms) finish_transition();
+    if (world.level.camera.end_ms >= 0 && world.now_ms > world.level.camera.end_ms) finish_transition();
     run_commands();
     if (generator) freeplay_step(world, *generator, events);
     listen();
