@@ -93,7 +93,7 @@ The executable is `build/native/bin/openem4`.
 openem4 view mod:Maps/m01.e4m --root "<game>/Data"
 ```
 
-Left drag orbits, right drag slides the view, the wheel zooms and WASD moves. F1 shows frame times and draw counts.
+Left drag orbits, right drag slides the view, the wheel zooms and WASD moves. F11 shows frame times and draw counts.
 
 To load a mod, give its folder first and the game's `Data` after it:
 

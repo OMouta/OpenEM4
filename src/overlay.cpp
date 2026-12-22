@@ -26,7 +26,7 @@ Overlay::~Overlay() {
 }
 
 bool Overlay::take(const SDL_Event& event) {
-    if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_F1) {
+    if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_F11) {
         if (!event.key.repeat) {
             visible_ = !visible_;
             last_frame_ = 0;  // Frame times start again when it shows.

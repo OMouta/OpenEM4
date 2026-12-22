@@ -2578,7 +2578,7 @@ int play(const PlayOptions& options) {
     Started started(options);
     Gpu gpu(scripted);
     if (!scripted && !options.vsync) gpu.present_without_vsync();
-    // Its figures show on F1. Without a window it takes the script's input itself.
+    // Its figures show on F11. Without a window it takes the script's input itself.
     Overlay overlay(gpu, scripted ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM : SDL_GetGPUSwapchainTextureFormat(gpu.device, gpu.window), scripted ? nullptr : gpu.window);
     overlay.set_visible(false);
     UiPainter painter(gpu.device, options.roots);

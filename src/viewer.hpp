@@ -63,7 +63,7 @@ bool move_with_keys(scene::OrbitCamera& camera, float seconds);
 // Shows a prototype or a map, loading it while frames are drawn: objects appear as their
 // resources arrive. A capture waits for the whole scene. In a window: drag with the left button
 // to orbit, drag with the right or middle button to slide the view over the ground, scroll to
-// zoom, and move with WASD or the arrow keys. Shift moves faster. F1 shows or hides the debug overlay.
+// zoom, and move with WASD or the arrow keys. Shift moves faster. F11 shows or hides the debug overlay.
 void view_scene(const ViewerOptions& options);
 
 // The memory the process holds now and the most it has held, in MiB: committed private memory on

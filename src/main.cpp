@@ -78,7 +78,7 @@ Controls:
   Middle drag              Orbit
   Right drag               Slide the view
   Wheel                    Zoom
-  F1                       Debug overlay
+  F11                      Debug overlay
   The other keys are the game's, from Specs/keys.xml.
 
 On exit it prints your orders as options for openem4 run.
@@ -115,7 +115,7 @@ Controls:
   Right or middle drag     Slide the view
   Wheel                    Zoom
   WASD or arrows           Move, faster with Shift
-  F1                       Debug overlay
+  F11                      Debug overlay
 
 --game, --profile and --root are in openem4 --help.
 )";
