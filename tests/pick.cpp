@@ -70,7 +70,8 @@ TEST_CASE("A point of the window picks what the scene draws there at any size an
     }
 }
 
-TEST_CASE("A ray picks the smallest box it enters") {
+TEST_CASE("A ray picks the boxes it enters, the smallest first") {
+    using Picked = std::vector<std::size_t>;
     // A yard: a crane's boom whose box spans it, a vehicle under the boom, a person at the
     // vehicle's end partly inside its box, and a part without a mesh, whose box is empty.
     const std::vector<scene::Box> boxes{box({-1000, -1000, 0}, {1000, 1000, 1000}), box({0, 200, 0}, {400, 300, 250}), box({380, 230, 0}, {420, 270, 180}),
@@ -81,12 +82,12 @@ TEST_CASE("A ray picks the smallest box it enters") {
     REQUIRE(*scene::enters(ray, boxes[2]) == Approx(1880));
     // Along y = 250 the ray passes through the boom's box, the vehicle's and the person's: the
     // person's is the smallest, though the farthest.
-    REQUIRE(scene::smallest_box(ray, boxes) == 2);
+    REQUIRE(scene::smallest_first(ray, boxes) == Picked{2, 1, 0});
     // From above the vehicle's middle, only the boom's box and the vehicle's are in the way.
-    REQUIRE(scene::smallest_box({.origin = {200, 250, 2000}, .direction = {0, 0, -1}}, boxes) == 1);
+    REQUIRE(scene::smallest_first({.origin = {200, 250, 2000}, .direction = {0, 0, -1}}, boxes) == Picked{1, 0});
     // Out in the yard only the boom's, and past the side of everything nothing.
-    REQUIRE(scene::smallest_box({.origin = {-500, -500, 2000}, .direction = {0, 0, -1}}, boxes) == 0);
-    REQUIRE_FALSE(scene::smallest_box({.origin = {-1500, 1500, 100}, .direction = {1, 0, 0}}, boxes));
+    REQUIRE(scene::smallest_first({.origin = {-500, -500, 2000}, .direction = {0, 0, -1}}, boxes) == Picked{0});
+    REQUIRE(scene::smallest_first({.origin = {-1500, 1500, 100}, .direction = {1, 0, 0}}, boxes).empty());
     // A ray that starts inside a box enters it at once; one that points away misses it.
     REQUIRE(*scene::enters({.origin = {20, 250, 90}, .direction = {0, 1, 0}}, boxes[1]) == 0);
     REQUIRE_FALSE(scene::enters({.origin = {-500, 250, 90}, .direction = {-1, 0, 0}}, boxes[1]));
@@ -94,7 +95,7 @@ TEST_CASE("A ray picks the smallest box it enters") {
     const scene::OrbitCamera camera{.target = {400, 250, 90}, .distance = 2000, .yaw_degrees = 180, .pitch_degrees = 40};
     const auto shown = scene::pixel_of(camera, 1280, 800, {400, 250, 90});
     REQUIRE(shown);
-    REQUIRE(scene::smallest_box(scene::pixel_ray(camera, 1280, 800, (*shown)[0], (*shown)[1]), boxes) == 2);
+    REQUIRE(scene::smallest_first(scene::pixel_ray(camera, 1280, 800, (*shown)[0], (*shown)[1]), boxes).front() == 2);
 }
 
 TEST_CASE("A point of the picture finds the ground under it, flat or sloped") {

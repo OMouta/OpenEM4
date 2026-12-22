@@ -6,6 +6,7 @@
 #include <functional>
 #include <optional>
 #include <span>
+#include <vector>
 
 // What lies under a point of the picture: rays from the eye as ModelView::draw projects the
 // camera, the boxes they enter and the ground they meet.
@@ -23,11 +24,11 @@ std::optional<std::array<float, 2>> pixel_of(const OrbitCamera& camera, float wi
 
 // How far along a ray it enters a box, 0 if it starts inside, or nothing if it misses.
 std::optional<float> enters(const Ray& ray, const Box& box);
-// Of the boxes a ray enters, the smallest by volume, by its index, or nothing. Empty boxes are
-// passed over; of boxes the same size, the first. Picking takes the smallest rather than the
-// nearest because boxes are loose: a vehicle's covers the persons beside it, and mission 01's
-// crane's spans the yard with its vehicles and the plank. How the original picks is not known.
-std::optional<std::size_t> smallest_box(const Ray& ray, std::span<const Box> boxes);
+// The boxes a ray enters, by their index, the smallest by volume first. Empty boxes are passed
+// over; boxes the same size keep their order. Picking goes by size rather than by distance
+// because boxes are loose: a vehicle's covers the persons beside it, and mission 01's crane's
+// spans the yard with its vehicles and the plank. How the original picks is not known.
+std::vector<std::size_t> smallest_first(const Ray& ray, std::span<const Box> boxes);
 
 // The first point within reach of a ray's origin where it meets the ground, whose height at (x, y)
 // is height(x, y), or nothing. The ray is followed in steps of step units, and the step that goes

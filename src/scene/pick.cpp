@@ -60,18 +60,16 @@ std::optional<float> enters(const Ray& ray, const Box& box) {
     return near;
 }
 
-std::optional<std::size_t> smallest_box(const Ray& ray, std::span<const Box> boxes) {
-    std::optional<std::size_t> smallest;
-    float least = std::numeric_limits<float>::infinity();
+std::vector<std::size_t> smallest_first(const Ray& ray, std::span<const Box> boxes) {
+    std::vector<std::size_t> entered;
     for (std::size_t i = 0; i < boxes.size(); ++i) {
-        const Box& box = boxes[i];
-        if (box.empty() || !enters(ray, box)) continue;
-        const float volume = (box.high[0] - box.low[0]) * (box.high[1] - box.low[1]) * (box.high[2] - box.low[2]);
-        if (volume >= least) continue;
-        least = volume;
-        smallest = i;
+        if (!boxes[i].empty() && enters(ray, boxes[i])) entered.push_back(i);
     }
-    return smallest;
+    std::ranges::stable_sort(entered, {}, [&](std::size_t i) {
+        const Box& box = boxes[i];
+        return (box.high[0] - box.low[0]) * (box.high[1] - box.low[1]) * (box.high[2] - box.low[2]);
+    });
+    return entered;
 }
 
 std::optional<Vec3> ground_hit(const Ray& ray, const std::function<float(float x, float y)>& height, float reach, float step) {

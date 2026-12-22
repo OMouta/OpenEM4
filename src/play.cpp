@@ -877,11 +877,10 @@ struct Play {
         }
     }
 
-    // The object under a point of the view: of those with a part the point's ray enters, the
-    // smallest, as scene::smallest_box chooses. A person carried counts for the one who carries it:
-    // it covers half of it, and no command of Data takes a person carried but UnloadPerson, which
-    // takes either.
-    std::optional<Entity> entity_at(float x, float y) {
+    // The objects under a point of the view, those with a part the point's ray enters, the smallest
+    // first. A person carried counts for the one who carries it: it covers half of it, and no
+    // command of Data takes a person carried but UnloadPerson, which takes either.
+    std::vector<Entity> entities_at(float x, float y) {
         const scene::Ray ray = scene::pixel_ray(camera, width, height, x, y);
         std::vector<Entity> entities;
         std::vector<scene::Box> boxes;
@@ -893,9 +892,21 @@ struct Play {
             entities.push_back(held && !held->arrested ? held->by : entity);
             boxes.push_back(view.bounds(instance));
         }
-        const std::optional<std::size_t> smallest = scene::smallest_box(ray, boxes);
-        if (!smallest) return std::nullopt;
-        return entities[*smallest];
+        std::vector<Entity> found;
+        for (const std::size_t i : scene::smallest_first(ray, boxes)) {
+            if (!std::ranges::contains(found, entities[i])) found.push_back(entities[i]);
+        }
+        return found;
+    }
+
+    // What a left click there selects: of the units under it a person before a vehicle, whatever
+    // else is in the way.
+    std::optional<Entity> unit_at(float x, float y) {
+        std::vector<Entity> units = entities_at(x, y);
+        std::erase_if(units, [&](Entity entity) { return !game::select_refusal(world(), entity).empty(); });
+        const auto person = std::ranges::find(units, game::Kind::person, [&](Entity entity) { return world().registry.get<game::Identity>(entity).kind; });
+        if (person != units.end()) return *person;
+        return units.empty() ? std::nullopt : std::optional(units.front());
     }
 
     std::optional<scene::Vec3> ground_at(float x, float y) {
@@ -1035,13 +1046,13 @@ struct Play {
     // it the command its own right click would, if that takes a double click (SetDoubleClickable).
     void left_click(float x, float y, int clicks) {
         aim_sending.reset();
-        const std::optional<Entity> picked = entity_at(x, y);
+        const std::optional<Entity> picked = unit_at(x, y);
         if (clicks == 2 && picked && std::ranges::contains(selected(), *picked)) {
             const std::optional<std::size_t> command = command_for(std::nullopt, *picked, *picked);
             if (command && session.commands()[*command].double_clickable) issue(*command, {*picked}, *picked);
             return;
         }
-        if (picked && game::select_refusal(world(), *picked).empty()) select({*picked});
+        if (picked) select({*picked});
         else if (!selected().empty()) select({});
     }
 
@@ -1085,15 +1096,15 @@ struct Play {
         }
     }
 
-    // What a right click at a point of the window may be for: what is picked there, then the ground
-    // behind it, unless a person or vehicle is.
+    // What a right click at a point of the window may be for: each object there, the smallest first,
+    // then the ground behind them, unless a person or vehicle is there.
     std::vector<Target> targets_at(float x, float y) {
         std::vector<Target> targets;
         bool stands = false;
-        if (const std::optional<Entity> picked = entity_at(x, y)) {
-            const game::Kind kind = world().registry.get<game::Identity>(*picked).kind;
-            stands = kind == game::Kind::person || kind == game::Kind::vehicle;
-            targets.emplace_back(*picked);
+        for (const Entity picked : entities_at(x, y)) {
+            const game::Kind kind = world().registry.get<game::Identity>(picked).kind;
+            stands = stands || kind == game::Kind::person || kind == game::Kind::vehicle;
+            targets.emplace_back(picked);
         }
         if (const std::optional<scene::Vec3> ground = stands ? std::nullopt : ground_at(x, y)) targets.emplace_back(*ground);
         return targets;
@@ -1117,8 +1128,8 @@ struct Play {
         // has the player "hold the Ctrl key on your keyboard and right-click on the sniper" to
         // select it beside the marksman.
         if (keys_held.contains(SDL_SCANCODE_LCTRL) || keys_held.contains(SDL_SCANCODE_RCTRL)) {
-            const std::optional<Entity> picked = entity_at(x, y);
-            if (!picked || !game::select_refusal(world(), *picked).empty()) return;
+            const std::optional<Entity> picked = unit_at(x, y);
+            if (!picked) return;
             std::vector<Entity> units = selected();
             if (!std::ranges::contains(units, *picked)) units.push_back(*picked);
             select(units);
@@ -2507,7 +2518,7 @@ struct Script {
 
     // A point of the view that picks the entity: its box's centre, else a point of a grid over
     // where its box shows.
-    std::array<float, 2> point_on(const Line& line, Entity entity) {
+    std::array<float, 2> point_on(const Line& line, Entity entity, Uint8 button) {
         const Drawn& entry = play.drawn[play.world().registry.get<game::Identity>(entity).spawn];
         if (entry.instance == load::none || !entry.shown) throw std::runtime_error(where(line) + "'" + line.words[1] + "' is not drawn");
         const scene::Box box = play.view.bounds(entry.instance);
@@ -2526,7 +2537,10 @@ struct Script {
             for (int column = 1; column < 8; ++column) candidates.push_back({low[0] + (high[0] - low[0]) * column / 8, low[1] + (high[1] - low[1]) * row / 8});
         }
         for (const std::array<float, 2>& at : candidates) {
-            if (!play.over_hud(at[0], at[1]) && play.entity_at(at[0], at[1]) == entity) return at;
+            if (play.over_hud(at[0], at[1])) continue;
+            if (button == SDL_BUTTON_LEFT && play.unit_at(at[0], at[1]) == entity) return at;
+            const std::vector<Entity> under = play.entities_at(at[0], at[1]);
+            if (button == SDL_BUTTON_RIGHT && !under.empty() && under.front() == entity) return at;
         }
         throw std::runtime_error(where(line) + "no point of the view picks '" + line.words[1] + "'");
     }
@@ -2550,7 +2564,8 @@ struct Script {
         settle = 2;
         if ((action == "click" || action == "right" || action == "double") && words.size() == 2) {
             const Entity entity = play.session.find_object(words[1]);
-            click(action == "right" ? SDL_BUTTON_RIGHT : SDL_BUTTON_LEFT, point_on(line, entity), action == "double" ? 2 : 1);
+            const Uint8 button = action == "right" ? SDL_BUTTON_RIGHT : SDL_BUTTON_LEFT;
+            click(button, point_on(line, entity, button), action == "double" ? 2 : 1);
         } else if ((action == "key" || action == "down" || action == "up") && words.size() == 2) {
             const std::optional<SDL_Scancode> code = scancode_of(words[1]);
             if (!code) throw std::runtime_error(where(line) + "no key is named '" + words[1] + "'");
