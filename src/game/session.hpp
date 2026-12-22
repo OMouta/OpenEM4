@@ -250,7 +250,8 @@ public:
     // many there are with those at the base, if freeplaybase.xml counts them.
     std::int32_t deployed(std::string_view unit) const;
     std::optional<std::int32_t> based(std::string_view unit) const;
-    // What a person's model shows as it moves at a speed, in map units a second (animation_of).
+    // What a person's model shows as it moves at a speed, in map units a second (animation_of). A
+    // doctor carries an emergency case.
     Animation animation(Entity person, float speed) const;
     // The game strings of the world's roots, which GetGameString and the HUD read.
     const content::GameStrings& strings() const;

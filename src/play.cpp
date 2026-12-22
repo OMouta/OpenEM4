@@ -5,6 +5,7 @@
 #include "content/fire.hpp"
 #include "content/keys.hpp"
 #include "content/map.hpp"
+#include "game/animate.hpp"
 #include "game/collision.hpp"
 #include "game/navigation.hpp"
 #include "game/save.hpp"
@@ -106,6 +107,7 @@ struct Drawn {
     scene::Mat4 placement;     // Its rotation as the map placed it.
     float placed_heading = 0;  // The heading that rotation gives.
     std::uint64_t seen = 0;    // The last frame it was alive.
+    game::InHand hand;         // Of a person.
     scene::Mat4 posed;         // As last drawn.
     bool shown = false, posed_once = false;
     // Whether a stretcher team is drawn with its patient on the stretcher, and what draws it the
@@ -116,12 +118,12 @@ struct Drawn {
 
 constexpr std::uint32_t person_type = 16;  // Of a map's object that is a person.
 
-// A model drawn beside the one that draws an entity, as a flame on it or what sprays from its hand.
+// A model drawn beside the one that draws an entity, as a flame on it or a tool in its hand.
 struct Extra {
     std::size_t instance = load::none;
     std::uint64_t seen = 0;  // The last frame that showed it, 0 once it is hidden.
 };
-constexpr std::size_t spray_slot = 0, first_flame_slot = 1;
+constexpr std::size_t hand_slot = 0, spray_slot = 1, first_flame_slot = 2;
 
 // What the fire objects of a prototype show while they burn, by their index in game::Fire.
 struct Flames {
@@ -619,6 +621,25 @@ struct Play {
         }
     }
 
+    // Draws what persons have in the hand, where it was as last drawn: a frame behind the body.
+    void draw_hands() {
+        for (const std::uint64_t spawn : bound_spawns) {
+            const Drawn& entry = drawn[spawn];
+            const game::InHand& hand = entry.hand;
+            if (hand.equipment.empty() || entry.seen != frame_number || !entry.shown) continue;
+            scene::Mat4 lies;
+            if (hand.lie != game::InHand::Lie::ground) {
+                const std::optional<scene::Mat4> bone = view.bone(entry.instance, "hand_r");
+                if (!bone) continue;
+                if (hand.lie == game::InHand::Lie::turned) lies = turned(std::numbers::pi_v<float>);
+                // The fingers of a hand that hangs down point along the bone's x axis, and its z axis forward.
+                if (hand.lie == game::InHand::Lie::hanging) lies.m = {0, 0, 1, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 0, 1};
+                lies = *bone * lies;
+            }
+            show(spawn, hand_slot, "mod:Prototypes/Objects/Equipment/" + std::string(hand.equipment) + ".e4p", entry.posed * lies * moved(hand.by));
+        }
+    }
+
     // Draws what is sprayed on fires: from a person's hand, or a vehicle's cannon, which turns to
     // it, to the nearest point of the target that burns.
     void draw_sprays() {
@@ -699,6 +720,7 @@ struct Play {
                 load_stretcher(entry, identity);
                 const game::Animation animation = session.animation(entity, pace(by_spawn));
                 view.play(entry.instance, animation.names, animation.speed, animation.take, !bound);
+                entry.hand = animation.hand;
             }
             std::uint32_t lights = 0;
             if (const auto* on = state.registry.try_get<game::Lights>(entity)) {
@@ -724,6 +746,7 @@ struct Play {
             entry.posed_once = true;
         }
         draw_flames();
+        draw_hands();
         draw_sprays();
         for (auto& [of, extra] : extras) {
             if (extra.seen == 0 || extra.seen == frame_number) continue;

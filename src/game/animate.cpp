@@ -12,8 +12,8 @@ enum class Grip : std::uint8_t { none, side, one_hand, both_hands, pistol, rifle
 Grip grip(Tool tool) {
     switch (tool) {
     case Tool::none: return Grip::none;
-    case Tool::extinguisher: return Grip::side;
-    case Tool::hose:
+    case Tool::extinguisher:
+    case Tool::hose: return Grip::side;
     case Tool::axe:
     case Tool::flash_grenade: return Grip::one_hand;
     case Tool::shears:
@@ -70,9 +70,42 @@ std::vector<std::string_view> action_names(const Action& action, Tool tool, std:
     default: return {};
     }
 }
+
+InHand in_hand(const World& world, Entity person, std::string_view bag) {
+    using Lie = InHand::Lie;
+    const Registry& registry = world.registry;
+    const Traits& traits = registry.get<Traits>(person);
+    if (traits.dead || traits.injured || registry.all_of<Held>(person)) return {};
+    const Actions* actions = registry.try_get<Actions>(person);
+    const Action* action = actions && actions->queue.front().started ? &actions->queue.front() : nullptr;
+    const bool sprays = action && (action->type == Action::Type::extinguish || action->type == Action::Type::cool);
+    switch (traits.tool) {
+    case Tool::none:
+        // Both hands are on the patient. The case is 23 high below its handle.
+        if (bag.empty() || !action || action->type != Action::Type::heal) return {.equipment = bag, .lie = Lie::hanging};
+        return {.equipment = bag, .lie = Lie::ground, .by = {0, -35, 23}};
+    case Tool::extinguisher:
+        // The model's origin is the end of its hose, which the hand holds only to spray.
+        if (sprays) return {.equipment = "fireextinguisher"};
+        return {.equipment = "fireextinguisher", .lie = Lie::hanging, .by = {-25, 0, 0}};
+    case Tool::shears: return {.equipment = "jawsoflife", .lie = Lie::turned};
+    case Tool::chainsaw: return {.equipment = "chainsaw", .lie = Lie::turned};
+    case Tool::hose:
+        // Rolled up until it is joined to a hydrant, then its nozzle.
+        if (sprays || registry.all_of<Hose>(person)) return {.equipment = "firehose02", .lie = Lie::hanging};
+        return {.equipment = "firehose01", .lie = Lie::hanging};
+    case Tool::jump_pad: return {.equipment = "jumppad01"};
+    case Tool::road_block: return {.equipment = "roadblock"};
+    case Tool::flash_grenade: return {.equipment = "flashgrenade"};
+    case Tool::axe: return {.equipment = "fireaxe", .lie = Lie::turned};
+    case Tool::pistol: return {.equipment = "gun"};
+    case Tool::rifle: return {.equipment = "rifle"};
+    case Tool::dummy_rifle: return {.equipment = "dummyrifle"};
+    }
+    return {};
 }
 
-Animation animation_of(const World& world, Entity person, std::int32_t gender, float speed) {
+Animation clip_of(const World& world, Entity person, std::int32_t gender, float speed, bool bag) {
     const Registry& registry = world.registry;
     const bool moves = speed > 0;
     const auto stepping = [&](std::vector<std::string_view> names, float stride) {
@@ -86,7 +119,7 @@ Animation animation_of(const World& world, Entity person, std::int32_t gender, f
     const Traits& traits = registry.get<Traits>(person);
     const Holding* holding = registry.try_get<Holding>(person);
     const bool carries = holding && !holding->arrested;
-    const Clips usual = clips(grip(traits.tool), gender == 1);
+    const Clips usual = clips(bag && traits.tool == Tool::none ? Grip::side : grip(traits.tool), gender == 1);
     if (moves) {
         const bool runs = speed > runs_from;
         if (carries) return stepping(runs ? std::vector<std::string_view>{"paramedicrun2", "walkinjured", "walk"} : std::vector<std::string_view>{"walkinjured", "walk"}, walk_stride);
@@ -106,5 +139,12 @@ Animation animation_of(const World& world, Entity person, std::int32_t gender, f
     if (traits.role == 4) return {.names = {"drown1", "swimming", "idle"}};
     if (const Armed* armed = registry.try_get<Armed>(person); armed && armed->aiming) return {.names = {"targetrifle", usual.idle, "idle"}};
     return {.names = {usual.idle, "idle", "wait1"}};
+}
+}
+
+Animation animation_of(const World& world, Entity person, std::int32_t gender, float speed, std::string_view bag) {
+    Animation animation = clip_of(world, person, gender, speed, !bag.empty());
+    animation.hand = in_hand(world, person, bag);
+    return animation;
 }
 }

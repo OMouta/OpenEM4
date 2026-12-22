@@ -9754,3 +9754,19 @@ TEST_CASE("What a person does, holds and carries chooses its animation, and its 
     CHECK(name("helper") == "idleequipped");
     CHECK(name("helper", 200) == "runequipped");
 }
+
+TEST_CASE("A person has its tool in the hand, or without one the bag it is given, until it is hurt") {
+    const Root root("openem4-game-in-hand");
+    prepare_stretcher(root);
+    game::Session session({root.path}, stretcher_yard(), "yard");
+    game::World& world = session.world();
+    const game::Entity helper = session.find_object("helper");
+    const auto held = [&] { return std::string(game::animation_of(world, helper, 0, 0, "emcase").hand.equipment); };
+    CHECK(session.animation(helper, 0).hand.equipment.empty());
+    CHECK(held() == "emcase");
+    CHECK(game::animation_of(world, helper, 0, 100, "emcase").names.front() == "walkequipped");
+    world.registry.get<game::Traits>(helper).tool = game::Tool::chainsaw;
+    CHECK(held() == "chainsaw");
+    world.registry.get<game::Traits>(helper).injured = true;
+    CHECK(held().empty());
+}

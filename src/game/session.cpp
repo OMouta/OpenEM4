@@ -7052,7 +7052,8 @@ std::optional<std::int32_t> Session::based(std::string_view unit) const {
     return held == state_->base.end() ? std::nullopt : std::optional(held->second);
 }
 Animation Session::animation(Entity person, float speed) const {
-    return animation_of(state_->world, person, state_->prototype_of(state_->world.registry.get<Identity>(person).prototype).gender, speed);
+    const bool doctor = person_types[static_cast<std::size_t>(state_->person_type(person))].second == "PT_DOCTOR";
+    return animation_of(state_->world, person, state_->prototype_of(state_->world.registry.get<Identity>(person).prototype).gender, speed, doctor ? "emcase" : "");
 }
 const content::GameStrings& Session::strings() const { return state_->strings; }
 const std::map<std::string, std::size_t>& Session::executed() const { return state_->executed; }
