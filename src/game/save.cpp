@@ -214,8 +214,8 @@ void io(Archive& a, EscapePath& escape) {
 }
 
 void io(Archive& a, FireObject& fire) {
-    auto& [id, material, offset, inner, outer, energy, temperature, burnt_ms, burning, out, active, inhouse] = fire;
-    fields(a, id, material, offset, inner, outer, energy, temperature, burnt_ms, burning, out, active, inhouse);
+    auto& [id, material, offset, inner, outer, energy, temperature, fuel, burning, out, active, resumes, inhouse] = fire;
+    fields(a, id, material, offset, inner, outer, energy, temperature, fuel, burning, out, active, resumes, inhouse);
 }
 
 void io(Archive& a, Fire& fire) {
@@ -519,7 +519,7 @@ void io_world(Archive& a, World& world) {
     [[maybe_unused]] auto& [registry, generation, spawned, names, next_spawn, next_id, triggers, contacts, hits, selection, objects_selectable, money, gates, start_view,
                             camera_locations, placed_facings, leaving, campaign_travel_ms, now_ms, step_ms, person_speed, vehicle_speed, path_speed_unit, navigation,
                             terrains, collision, contact_gap, stand_ms, door_clearance, enter_reach, max_life, arrest_ms, trigger_shapes, materials, material_names,
-                            loose_fires, fire_idle, next_hose, extinguisher_reach, hose_reach, cannon_reach, fire_drain, routes, ticks, fires, timers, next_action,
+                            loose_fires, fire_idle, next_hose, extinguisher_reach, hose_reach, cannon_reach, injury_drain, routes, ticks, fires, timers, next_action,
                             next_timer, level, tell_actions, action_events, path_events, journal, trace, jobs, topology, router, execute] = world;
     const std::size_t entities_before = a.entities.size();
     if (!a.reading()) {
@@ -561,7 +561,7 @@ void io_world(Archive& a, World& world) {
     }
     fields(a, generation, next_spawn, next_id, triggers, contacts, hits, selection, objects_selectable, money, leaving, campaign_travel_ms, now_ms, step_ms, person_speed,
            vehicle_speed, path_speed_unit, terrains, contact_gap, stand_ms, door_clearance, enter_reach, max_life, arrest_ms, trigger_shapes, loose_fires, fire_idle,
-           next_hose, extinguisher_reach, hose_reach, cannon_reach, fire_drain, timers, next_action, next_timer, level, tell_actions, action_events, path_events,
+           next_hose, extinguisher_reach, hose_reach, cannon_reach, injury_drain, timers, next_action, next_timer, level, tell_actions, action_events, path_events,
            topology);
     if (!a.reading()) return;
 

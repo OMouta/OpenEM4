@@ -15,7 +15,7 @@ namespace {
 // A burning fire object as it stood before the step.
 struct Source {
     Vec3 at{};
-    double temperature = 0, inner = 0, outer = 0;
+    double temperature = 0, outer = 0;
     const FireObject* self = nullptr;  // So that a fire object does not feel itself.
 };
 
@@ -25,11 +25,7 @@ std::string amount(double value) {
     return text;
 }
 
-std::string seconds_of(std::int64_t ms) {
-    char text[32];
-    std::snprintf(text, sizeof text, "%lld.%03lld", static_cast<long long>(ms / 1000), static_cast<long long>(ms % 1000));
-    return text;
-}
+std::string share(double fuel) { return amount(fuel * 100) + "%"; }
 
 // Where a fire object of an entity stands: the entity's position and the offset turned at load,
 // turned again about z by as much as the entity has turned since, if it has a facing that differs
@@ -71,17 +67,20 @@ double distance2(Vec3 a, Vec3 b) {
     return xx + yy;
 }
 
-// The heat a source gives at a point a second.
-double heat_at(const Source& source, Vec3 point) {
-    const double d2 = distance2(source.at, point);
-    const double outer2 = source.outer * source.outer;
-    if (d2 >= outer2) return 0;
+// The heat a source gives a second to something at a point that reaches inner round it.
+double heat_at(const Source& source, Vec3 point, double inner) {
+    const double flat2 = distance2(source.at, point);
+    const double dz = static_cast<double>(source.at[2]) - point[2];
+    const double zz = dz * dz;
+    const double d2 = flat2 + zz;
     const double d = std::sqrt(d2);
-    if (d <= source.inner) return source.temperature;
-    const double left = source.outer - d;
-    const double span = source.outer - source.inner;
-    const double share = left / span;
-    return source.temperature * share;
+    const double gap = d - inner;
+    if (gap <= 0) return source.temperature;
+    if (gap >= source.outer) return 0;
+    const double left = source.outer - gap;
+    const double share = left / source.outer;
+    const double fall = share * share;
+    return source.temperature * fall;
 }
 
 // The burning fire objects of a step and the box in x and y outside which none gives heat, so that
@@ -100,20 +99,19 @@ struct Field {
     }
 };
 
-// What something at a point feels from the sources, each counted where it reaches resistance:
-// the sum, and the sum of each beyond resistance.
-std::pair<double, double> feel(const Field& field, Vec3 point, double resistance, const FireObject* self) {
-    double sum = 0, beyond = 0;
-    if (point[0] < field.low_x || point[0] > field.high_x || point[1] < field.low_y || point[1] > field.high_y) return {sum, beyond};
+// What something at a point that reaches inner round it feels from the sources, each counted where
+// it reaches resistance.
+double feel(const Field& field, Vec3 point, double inner, double resistance, const FireObject* self) {
+    double sum = 0;
+    const double west = point[0] + inner, east = point[0] - inner, south = point[1] + inner, north = point[1] - inner;
+    if (west < field.low_x || east > field.high_x || south < field.low_y || north > field.high_y) return sum;
     for (const Source& source : field.sources) {
         if (source.self == self) continue;
-        const double heat = heat_at(source, point);
+        const double heat = heat_at(source, point, inner);
         if (heat <= 0 || heat < resistance) continue;
         sum += heat;
-        const double over = heat - resistance;
-        beyond += over;
     }
-    return {sum, beyond};
+    return sum;
 }
 
 // The reach of a person's water, or 0 for a person holding no extinguisher and no hose joined to
@@ -156,12 +154,10 @@ void warm(World& world, FireObject& fire, double received, double water, double 
         const double cooling = static_cast<double>(material.cooling) + water;
         const double lost = cooling * dt;
         energy -= lost;
-    } else if (received > 0) {
-        const double gained = received * dt;
-        energy += gained;
     } else {
-        const double lost = static_cast<double>(material.cooling) * dt;
-        energy -= lost;
+        const double net = received - static_cast<double>(material.cooling);
+        const double gained = net * dt;
+        energy += gained;
     }
     fire.energy = energy > 0 ? static_cast<float>(energy) : 0.0f;
     if (fire.energy < material.combustion) return;
@@ -173,45 +169,52 @@ void warm(World& world, FireObject& fire, double received, double water, double 
         return;
     }
     fire.burning = true;
-    fire.temperature = 0;
+    const double start = material.burn_time > 0 ? static_cast<double>(material.combustion) / material.burn_time : 0;
+    fire.temperature = start < material.max_temperature ? static_cast<float>(start) : material.max_temperature;
     note(world, "ignite " + who(fire) + ": heat");
 }
 
 // A tick of a burning fire object: water or charging, then the time it burns.
-void blaze(World& world, FireObject& fire, double water, std::int64_t step_ms, const Who& who) {
-    const double dt = static_cast<double>(step_ms) / 1000;
+void blaze(World& world, FireObject& fire, double water, double dt, const Who& who) {
     const content::Material& material = world.materials[static_cast<std::size_t>(fire.material)];
     double temperature = fire.temperature;
-    if (water > 0) {
+    if (material.charge_time <= 0) {
+        temperature = material.max_temperature;
+    } else if (water > 0) {
         const double lost = water * dt;
         temperature -= lost;
         if (temperature <= 0) {
             fire.burning = false;
             fire.temperature = 0;
             fire.energy = 0;
-            note(world, "extinguish " + who(fire) + " by water, after " + seconds_of(fire.burnt_ms) + " s burning");
+            note(world, "extinguish " + who(fire) + " by water, with " + share(fire.fuel) + " left to burn");
             return;
         }
-    } else if (material.charge_time > 0) {
+    } else {
         const double rate = static_cast<double>(material.max_temperature) / static_cast<double>(material.charge_time);
         const double gained = rate * dt;
         temperature += gained;
-    } else {
-        temperature = material.max_temperature;
     }
     fire.temperature = temperature < material.max_temperature ? static_cast<float>(temperature) : material.max_temperature;
-    fire.burnt_ms += step_ms;
-    if (static_cast<double>(fire.burnt_ms) < static_cast<double>(material.burn_time) * 1000) return;
+    const double whole = static_cast<double>(material.max_temperature) * material.burn_time;
+    if (whole > 0) {
+        const double burnt = fire.temperature * dt;
+        fire.fuel -= burnt / whole;
+        // A material's burn time is a whole number of ticks, which the sum of the steps may miss
+        // by its rounding.
+        if (fire.fuel > 1e-9) return;
+    }
+    fire.fuel = 0;
     fire.burning = false;
     fire.out = true;
     fire.temperature = 0;
     fire.energy = 0;
-    note(world, "burn out " + who(fire) + " after " + seconds_of(fire.burnt_ms) + " s");
+    note(world, "burn out " + who(fire));
 }
 
 bool can_burn(const FireObject& fire) { return fire.material >= 0 && !fire.out && fire.active; }
 
-// A fire object a script changes, kept for the undo of its callback first.
+// A fire object a script changes, first kept for the undo of a load that fails.
 FireObject& editable(World& world, const FireRef& ref) {
     changed(world);
     world.fire_idle = false;
@@ -239,6 +242,11 @@ void put_out(World& world, FireObject& fire) {
     fire.burning = false;
     fire.temperature = 0;
     fire.energy = 0;
+}
+
+// A script put out a fire of an object, which the mission does not hear of as a stop.
+void hear_no_stop(World& world, Entity entity) {
+    if (Fire* fire = world.registry.try_get<Fire>(entity); fire && std::ranges::none_of(fire->objects, &FireObject::burning)) fire->reported = false;
 }
 }
 
@@ -308,6 +316,7 @@ void stop_burning(World& world, Entity entity, std::string_view how) {
         object.energy = 0;
         note(world, "extinguish " + Who{world, entity, nullptr}(object) + ": " + std::string(how));
     }
+    hear_no_stop(world, entity);
 }
 
 bool burns(const World& world, Entity entity) {
@@ -317,18 +326,16 @@ bool burns(const World& world, Entity entity) {
 
 std::int32_t burnt_state(const World& world, Entity entity) {
     const Fire* fire = world.registry.try_get<Fire>(entity);
-    if (!fire) return 0;
+    if (!fire) return unburned;
     bool any = false, all = true, half = false;
     for (const FireObject& object : fire->objects) {
         if (object.material < 0) continue;
         any = true;
         all = all && object.out;
-        const double twice = static_cast<double>(object.burnt_ms) * 2;
-        const double whole = static_cast<double>(world.materials[static_cast<std::size_t>(object.material)].burn_time) * 1000;
-        half = half || object.out || twice >= whole;
+        half = half || object.out || object.fuel < 0.5;
     }
-    if (any && all) return 2;
-    return half ? 1 : 0;
+    if (any && all) return full_burned;
+    return half ? half_burned : unburned;
 }
 
 std::size_t active_fires(const World& world, Entity entity) {
@@ -389,12 +396,16 @@ void set_fire_active(World& world, const FireRef& ref, bool active) {
     }
     fire.active = active;
     if (active) {
-        note(world, "switch " + name + " on");
+        fire.burning = std::exchange(fire.resumes, false);
+        // The mission is not told of a fire that burns again, as on the original.
+        if (fire.burning && !ref.loose) world.registry.get<Fire>(ref.entity).reported = true;
+        note(world, "switch " + name + " on" + (fire.burning ? ", which burns again" : ""));
         return;
     }
-    const bool was_burning = fire.burning;
+    fire.resumes = fire.burning;
     put_out(world, fire);
-    note(world, "switch " + name + " off" + (was_burning ? ", which puts it out after " + seconds_of(fire.burnt_ms) + " s burning" : ""));
+    if (!ref.loose) hear_no_stop(world, ref.entity);
+    note(world, "switch " + name + " off" + (fire.resumes ? ", which puts it out" : ""));
 }
 
 void set_fire_temperature(World& world, const FireRef& ref, float temperature) {
@@ -409,11 +420,23 @@ void set_fire_temperature(World& world, const FireRef& ref, float temperature) {
     note(world, "temperature of " + who_of(world, ref)(set) + " set to " + amount(set.temperature) + (temperature > maximum ? ", its material's maximum" : ""));
 }
 
+void set_fire_fuel(World& world, const FireRef& ref, double fuel) {
+    editable(world, ref).fuel = fuel > 0 ? fuel : 0;
+    note(world, named(world, ref) + " has " + share(fire_at(world, ref).fuel) + " left to burn");
+}
+
+void set_fire_material(World& world, const FireRef& ref, std::int32_t material) {
+    const std::string name = named(world, ref);
+    editable(world, ref).material = material;
+    note(world, name + " is now of " + world.materials[static_cast<std::size_t>(material)].name);
+}
+
 void restart_fire(World& world, const FireRef& ref) {
     FireObject& fire = editable(world, ref);
     put_out(world, fire);
     fire.out = false;
-    fire.burnt_ms = 0;
+    fire.fuel = 1;
+    fire.resumes = false;
     note(world, "restart " + named(world, ref));
 }
 
@@ -476,7 +499,7 @@ void injure(World& world, Entity person, std::string_view why, Injury injury) {
     hurt_now.injured = true;
     hurt_now.injury = injury;
     hurt_now.health = 0;
-    if (hurt_now.drain <= 0) hurt_now.drain = world.fire_drain;
+    if (hurt_now.drain <= 0) hurt_now.drain = world.injury_drain;
     count_harm(world, person, false);
     note(world, "injure " + label(world, person) + " (" + std::string(why) + "), losing " + amount(hurt_now.drain) + " life a second");
 }
@@ -687,6 +710,30 @@ bool spray_done(World& world, Entity person, const Action& action) {
     return true;
 }
 
+void idle_cannons(World& world) {
+    if (world.fire_idle) return;
+    std::vector<Entity> burning;
+    bool looked = false;
+    for (const auto [vehicle, cabin, commands] : world.registry.view<Cabin, Commands>().each()) {
+        if (cabin.destroyed || world.registry.any_of<Removed, Actions, PathFollow>(vehicle)) continue;
+        if (!std::ranges::any_of(commands.names, [](const std::string& name) { return lower(name) == "extinguish"; })) continue;
+        if (!looked) std::ranges::copy_if(world.spawned, std::back_inserter(burning), [&](Entity entity) { return burns(world, entity); });
+        looked = true;
+        const Vec3 at = world.registry.get<Position>(vehicle).value;
+        std::optional<Entity> nearest;
+        double best = static_cast<double>(world.cannon_reach) * world.cannon_reach;
+        for (const Entity entity : burning) {
+            for (const FireObject& object : world.registry.get<Fire>(entity).objects) {
+                const double d2 = distance2(place_of(world, entity, object), at);
+                if (!object.burning || d2 > best || (nearest && d2 == best)) continue;
+                nearest = entity;
+                best = d2;
+            }
+        }
+        if (nearest) push(world, vehicle, Insert::append, Action{.type = Action::Type::extinguish, .object = *nearest, .object_label = label(world, *nearest), .energy = cannon_water(cabin.type)});
+    }
+}
+
 std::vector<FireEvent> fire_step(World& world) {
     std::vector<FireEvent> events;
     if (world.fire_idle) {
@@ -698,7 +745,7 @@ std::vector<FireEvent> fire_step(World& world) {
 
     Field field;
     const auto add_source = [&](Vec3 at, const FireObject& object) {
-        if (object.burning && object.temperature > 0) field.add({at, object.temperature, object.inner, object.outer, &object});
+        if (object.burning && object.temperature > 0) field.add({at, object.temperature, object.outer, &object});
     };
     std::size_t burning = 0;
     for (const Entity entity : world.spawned) {
@@ -738,10 +785,10 @@ std::vector<FireEvent> fire_step(World& world) {
     const auto update = [&](FireObject& object, Vec3 at, double sprayed, const Who& who) {
         if (!can_burn(object)) return;
         if (object.burning) {
-            blaze(world, object, sprayed, world.step_ms, who);
+            blaze(world, object, sprayed, dt, who);
         } else {
             const content::Material& material = world.materials[static_cast<std::size_t>(object.material)];
-            const double received = sprayed > 0 ? 0 : feel(field, at, material.resistance, &object).first;
+            const double received = sprayed > 0 ? 0 : feel(field, at, object.inner, material.resistance, &object);
             warm(world, object, received, sprayed, dt, who);
         }
         const bool cooling = object.energy > 0 && world.materials[static_cast<std::size_t>(object.material)].cooling > 0;
@@ -761,7 +808,7 @@ std::vector<FireEvent> fire_step(World& world) {
                 fire->reported = now;
                 events.push_back({entity, now ? FireEvent::What::starts : FireEvent::What::stops});
             }
-            const bool full = burnt_state(world, entity) == 2;
+            const bool full = burnt_state(world, entity) == full_burned;
             if (full && !fire->fullburned) events.push_back({entity, FireEvent::What::fullburned});
             fire->fullburned = full;
         }
@@ -778,40 +825,12 @@ std::vector<FireEvent> fire_step(World& world) {
             continue;
         }
         const content::Material& material = world.materials[static_cast<std::size_t>(heat->material)];
-        Traits* traits = world.registry.try_get<Traits>(entity);
-        if (traits && traits->ignore_energy > 0) continue;  // PushIgnoreEnergy.
-        double resistance = material.resistance;
-        if (traits && (traits->resistance_set & (1u << injure_fire)) && traits->resistance[injure_fire] > resistance) resistance = traits->resistance[injure_fire];
-        const auto [received, beyond] = feel(field, world.registry.get<Position>(entity).value, resistance, nullptr);
-        if (traits) {
-            if (beyond <= 0 || traits->dead) continue;
-            if (!traits->injured) {
-                traits->injured = true;
-                traits->health = 0;
-                if (traits->drain <= 0) traits->drain = world.fire_drain;
-                count_harm(world, entity, false);
-                note(world, "injure " + label(world, entity) + " by fire, " + amount(beyond) + " a second beyond its resistance " + amount(resistance));
-            }
-            const double lost = beyond * dt;
-            const double life = static_cast<double>(traits->life) - lost;
-            traits->life = life > 0 ? static_cast<float>(life) : 0.0f;
-            if (traits->life <= 0) {
-                traits->dead = true;
-                count_harm(world, entity, true);
-                note(world, "die " + label(world, entity) + " by fire");
-            }
-            continue;
-        }
         Cabin* cabin = world.registry.try_get<Cabin>(entity);
         if (!cabin || cabin->destroyed) continue;
-        double energy = heat->energy;
-        if (received > 0) {
-            const double gained = received * dt;
-            energy += gained;
-        } else {
-            const double lost = static_cast<double>(material.cooling) * dt;
-            energy -= lost;
-        }
+        const double received = feel(field, world.registry.get<Position>(entity).value, 0, material.resistance, nullptr);
+        const double net = received - static_cast<double>(material.cooling);
+        const double gained = net * dt;
+        const double energy = heat->energy + gained;
         heat->energy = energy > 0 ? static_cast<float>(energy) : 0.0f;
         active = active || heat->energy > 0;
         if (heat->energy < material.combustion) continue;

@@ -327,16 +327,15 @@ struct Traits {
     bool arrested = false;
     float life = 1000, health = 1000, drain = 0, gain = 0;
     // The resistance a script gave it to each injury reason (SetResistance), by the scripts'
-    // INJUREREASON_ value; resistance_set marks the reasons given one. Only fire's is read: a
-    // person feels a fire hotter than the larger of it and its material's resistance (fire_step).
+    // INJUREREASON_ value; resistance_set marks the reasons given one. Only the shots' is read.
     std::array<float, 8> resistance{};
     std::uint8_t resistance_set = 0;
     // The ID of the house a script put the person in (Person::SetEnteredHouseID), -1 for none.
     // Nothing else changes with it (chosen without evidence, probe 46).
     std::int32_t house = -1;
-    // How many PushIgnoreEnergy calls PopIgnoreEnergy has not undone. While any is left the person
-    // feels no fire's heat; shots and the scripts' Hurt and Injure still harm it (chosen without
-    // evidence, probe 53).
+    // How many PushIgnoreEnergy calls PopIgnoreEnergy has not undone. Nothing reads it: shots and
+    // the scripts' Hurt and Injure harm the person all the same (chosen without evidence, probe
+    // 53), and heat harms no one (fire_step).
     std::uint32_t ignore_energy = 0;
 };
 // The scripts' INJUREREASON_ names, by their values on the original (inventory section 8).
@@ -422,12 +421,13 @@ struct FireObject {
     float inner = 0, outer = 0;  // The radius of its hottest core and the one its heat reaches.
     float energy = 0;            // Heat received and kept, toward the material's combustion.
     float temperature = 0;       // While it burns: rising to the material's maximum.
-    std::int64_t burnt_ms = 0;   // How long it has burnt, toward the material's burn time.
+    double fuel = 1;             // What is left to burn, from 1 to 0 (FireObject::GetEnergy).
     bool burning = false;
     bool out = false;  // Burnt out or exploded: it does not burn again until Restart.
     // Switched on, as FireObject::SetActive leaves it: one switched off neither gathers heat nor
-    // burns (set_fire_active).
+    // burns, and one that burned when it was switched off burns again once on (set_fire_active).
     bool active = true;
+    bool resumes = false;
     bool inhouse = false;  // The fire child's Inhouse Fire: a fire inside a house.
 };
 // An object's fire objects, in its prototype's order, and whether it burned at the last fire step,
@@ -449,8 +449,8 @@ struct FireRef {
     bool loose = false;
     bool operator==(const FireRef&) const = default;
 };
-// What a person or vehicle feels of heat at its origin, by its prototype's Material: a person is
-// hurt by heat beyond the material's resistance, a vehicle gathers energy toward its combustion.
+// What a vehicle feels of heat at its origin, by its prototype's Material: it gathers energy
+// toward its combustion.
 struct Heat {
     std::int32_t material = -1;
     float energy = 0;
@@ -824,11 +824,12 @@ struct World {
     bool fire_idle = true;
     std::uint32_t next_hose = 1;
     // How far, in map units in x and y, an extinguisher's and a hose's water reaches, and a
-    // vehicle's cannon's. No file gives a reach (chosen without evidence, probe 35).
+    // vehicle's cannon's. No file gives a reach. On the original an extinguisher worked from 263
+    // away and a TLF from 900; the rest is chosen (probe 35).
     float extinguisher_reach = 400, hose_reach = 600, cannon_reach = 1000;
-    // The life a person that fire injures loses a second once injured, the traits dialog's default
-    // injury life drain, for one the map gives none (chosen, probe 35).
-    float fire_drain = 2;
+    // The life an injured person loses a second where the map gives it no drain of its own: the
+    // traits dialog's default, and what the original's GetInjuredLifeDrain reads of a created one.
+    float injury_drain = 2;
     RouteCounts routes;
     TickCosts ticks;
     FireCosts fires;
@@ -1141,15 +1142,18 @@ void check_triggers(World& world, const std::function<void(const std::string& tr
 // An object burns while any of its fire objects burns. A fire object without a material never
 // burns, nor one burnt out. ignite sets one burning at temperature 0, traced with how; burn
 // ignites every one of an object that can (the scripts' Burn) and returns whether any did;
-// stop_burning puts out every burning one at once, keeping the time it burnt (StopBurning).
+// stop_burning puts out every burning one at once, keeping what is left to burn (StopBurning), and
+// the mission hears of no stop, as on the original.
 std::int32_t material_index(const World& world, std::string_view name);
 Fire make_fire(const World& world, const std::vector<content::FireChild>& children, const std::array<float, 9>& rotation);
 void ignite(World& world, Entity entity, std::size_t index, std::string_view how);
 bool burn(World& world, Entity entity, std::string_view how);
 void stop_burning(World& world, Entity entity, std::string_view how);
 bool burns(const World& world, Entity entity);
-// How burnt an object is: 2 when every fire object that has a material is out, 1 when one has
-// burnt half its material's burn time, else 0 (chosen without evidence, probe 35).
+// How burnt an object is, as GetBurningStatus tells: full_burned when every fire object that has a
+// material is out, half_burned when one has less than half left to burn, else unburned, also
+// while it begins to burn. The original gave all three so to objects with one fire object.
+inline constexpr std::int32_t unburned = 1, half_burned = 2, full_burned = 4;
 std::int32_t burnt_state(const World& world, Entity entity);
 // Fire objects that can still burn: with a material, switched on and not out
 // (GetNumActiveFireChilds).
@@ -1168,32 +1172,37 @@ Vec3 fire_place(const World& world, const FireRef& ref);
 // What scripts do to one fire object, each traced and, inside a callback, undone with it. light
 // sets it burning at temperature 0, as Burn does, and returns false, traced, for one that cannot
 // burn or burns already. set_fire_active switches it off or on: off, it stops burning at once,
-// keeping the time it burnt, loses the heat it gathered, gathers none and does not count as
-// active; on, it can burn again (missions 7 and 12 switch off fire objects that must not burn
-// yet). set_fire_temperature sets a burning one's temperature, at most its material's maximum,
-// and leaves one that does not burn as it is, traced. restart_fire makes one as it was before it
-// burnt: not burning, not out, without heat or time burnt (mission 12 restarts a fully burnt fire
-// object before it burns it again). The rules are chosen without evidence (probe 35).
+// without the mission hearing of a stop, keeps what is left to burn, loses the heat it gathered,
+// gathers none and does not count as active; on, it burns again if it burned when it was switched
+// off, as on the original (missions 7 and 12 switch off fire objects that must not burn yet).
+// set_fire_temperature sets a burning one's temperature, at most its material's maximum, and
+// leaves one that does not burn as it is, traced. restart_fire makes one as it was before it
+// burnt: not burning, not out, without heat and with everything left to burn (mission 12 restarts
+// a fully burnt fire object before it burns it again). set_fire_fuel sets what is left to burn, of
+// which 1 is the whole of its material's burn time, and more is taken, as on the original.
+// set_fire_material gives it another material.
 bool light(World& world, const FireRef& ref, std::string_view how);
 void set_fire_active(World& world, const FireRef& ref, bool active);
 void set_fire_temperature(World& world, const FireRef& ref, float temperature);
+void set_fire_fuel(World& world, const FireRef& ref, double fuel);
+void set_fire_material(World& world, const FireRef& ref, std::int32_t material);
 void restart_fire(World& world, const FireRef& ref);
 // Inside a callback, keeps the map's own fire objects as they were before the callback first
 // changed one; outside one, does nothing.
 void touch_loose_fires(World& world);
 
 // Vehicles' energy. destroy_vehicle sets a vehicle's energy to 0 and destroys it, traced with
-// why; one destroyed already is left, traced. set_energy sets the energy, at most the maximum;
-// at 0 the vehicle is destroyed, and one destroyed stays so (chosen without evidence, probe 35).
+// why; one destroyed already is left, traced. set_energy sets what damage leaves, and at 0 the
+// vehicle is destroyed, and stays so (chosen without evidence, probe 35). A script's SetEnergy
+// only sets the number, as on the original.
 void destroy_vehicle(World& world, Entity vehicle, std::string_view why);
 void set_energy(World& world, Entity vehicle, float energy, std::string_view why);
-// The scripts' Explode, at once: a vehicle is destroyed; any other object's fire objects whose
-// material explodes and that can burn explode and are out. The blast is not simulated, and the
-// mission's OnExplode is not asked: the script calling it is the mission's (chosen without
-// evidence, probe 35).
+// An explosion the mission's OnExplode let happen: a vehicle is destroyed; any other object's fire
+// objects whose material explodes and that can burn explode and are out. The blast is not
+// simulated.
 void explode(World& world, Entity entity, std::string_view how);
 // Injury at run time. injure makes a person injured if it is not: health 0 and, unless the map
-// gave it a drain, World::fire_drain a second, as fire injures; a dead or injured person is left,
+// gave it a drain, World::injury_drain a second; a dead or injured person is left,
 // traced. hurt takes health away, and at none injures. kill makes a person dead and injured with
 // no life or health. Each is traced with why (chosen without evidence, probe 33). The injury
 // keeps what caused it.
@@ -1231,6 +1240,10 @@ void disconnect_hose(World& world, Entity entity, std::string_view why);
 // rules); and whether its spraying is done this tick.
 std::string spray_refusal(const World& world, Entity person, const Action& action);
 bool spray_done(World& world, Entity person, const Action& action);
+// Vehicles that hold Extinguish and have nothing to do spray the nearest burning object their
+// cannon reaches by themselves, as a TLF did on the original beside a pile that caught fire. A
+// firefighter with an extinguisher 500 units from one did nothing.
+void idle_cannons(World& world);
 
 // What a fire step reports for the mission: an object that starts or stops burning, or a vehicle
 // whose material explodes.
@@ -1239,33 +1252,38 @@ struct FireEvent {
     Entity entity{};
     What what = What::starts;
 };
-// One fire step, at the fixed tick (session.cpp states where it sits in the boundary). Every rule
-// is chosen without evidence where the T08 notes say so (probe 35):
+// One fire step, at the fixed tick (session.cpp states where it sits in the boundary). The rules
+// for heat, gathering, cooling and the time things burn were fitted to what the original did with
+// wood piles of made-up materials and to how fire spread on mission 10's map, where they light 18 of
+// the 19 objects it lit, within 7% of its times, and no others (inventory section 8, third probe
+// run); what water does is chosen without evidence (probe 35):
 //
-// - Heat. A burning fire object radiates its temperature in x and y: all of it within its inner
-//   radius, falling in a straight line to nothing at its outer radius. A fire object, person or
+// - Heat. A burning fire object radiates its temperature. The gap it crosses is the distance to the
+//   receiver's place, height included, less the receiver's own inner radius: it falls with the
+//   square of 1 - gap / the source's outer radius. A vehicle has no inner radius. A fire object or
 //   vehicle feels each burning fire object but itself whose heat where it stands reaches its
 //   material's resistance, and receives their sum a second. The sources are taken as they stood
 //   before the step, so the order of updates changes no heat.
-// - Not burning. A fire object that receives heat gathers it as energy; one that receives none
-//   loses its material's cooling a second, down to 0; one sprayed with water receives nothing and
-//   loses its cooling and the water a second. At its material's combustion it ignites, at
-//   temperature 0, or with an explode material it explodes, traced, the blast not simulated, and
-//   is out.
+// - Not burning. A fire object gathers the heat it receives as energy and loses its material's
+//   cooling a second, heated or not, down to 0; one sprayed with water receives nothing and
+//   loses its cooling and the water a second. At its material's combustion it ignites, or with an
+//   explode material it explodes, traced, the blast not simulated, and is out. It ignites at its
+//   combustion over its burn time in degrees, as a pile lit by heat burnt 62 s where one lit by a
+//   script would have burnt 65.
 // - Burning. Its temperature rises by its material's maximum over its charge time a second, to the
 //   maximum, unless water reaches it, which lowers it by the water a second; at 0 it is put out
-//   and keeps no energy. Each second it burns counts toward its material's burn time, after which
-//   it is out.
-// - Persons. One that feels heat is injured by fire, if it was not, with fire_drain unless the
-//   map gave it a drain, and loses the heat beyond its resistance from its life a second, from
-//   each fire it feels; at no life it is dead. Its resistance is its material's, or the fire
-//   resistance a script gave it where that is larger. A person in a vehicle feels nothing, nor
-//   does one ignoring energy (Traits::ignore_energy).
+//   and keeps no energy. A material without a charge time is at its maximum at once and stays
+//   there under water, as a pile at 500 did on the original under an extinguisher and a TLF. It
+//   burns down in its material's burn time at the maximum temperature, and slower in proportion
+//   below it, and is then out.
+// - Persons. Heat does nothing to them. On the original a civilian stood 47 s at 100 units from a
+//   pile at 1,000 degrees, inside its inner radius, and persons lay beside mission 10's burning
+//   houses, unhurt. What the person materials' heat resistance is for is not established.
 // - Vehicles. One gathers and loses energy as a fire object does; at its material's combustion it
 //   is destroyed, its energy 0, traced, an explosion not simulated.
 // - Order. Entities in spawn order, each one's fire objects in its prototype's order, then the
 //   map's loose fires; traces and events follow it. An object that starts or stops burning is
-//   reported, then one that has become fully burnt (burnt_state 2), once until it is restarted.
+//   reported, then one that has become fully burnt (burnt_state), once until it is restarted.
 // - Switched off. A fire object switched off (set_fire_active) is passed over: it gives no heat,
 //   gathers none and does not burn.
 std::vector<FireEvent> fire_step(World& world);

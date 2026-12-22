@@ -423,9 +423,9 @@ View looking_at(Vec3 point, float height, float yaw, float pitch, float roll) {
 
 // A fire object's state as the capture writes it, once anything differs from a cold one.
 void write_fire(std::string& out, const std::string& lead, const FireObject& fire) {
-    if (fire.energy == 0 && fire.temperature == 0 && fire.burnt_ms == 0 && !fire.burning && !fire.out && fire.active) return;
-    out += lead + " energy " + bits(fire.energy) + " temperature " + bits(fire.temperature) + " burnt " + std::to_string(fire.burnt_ms) + (fire.burning ? " burning" : fire.out ? " out" : "") +
-           (fire.active ? "" : " off") + "\n";
+    if (fire.energy == 0 && fire.temperature == 0 && fire.fuel == 1 && !fire.burning && !fire.out && fire.active) return;
+    out += lead + " energy " + bits(fire.energy) + " temperature " + bits(fire.temperature) + " fuel " + bits(static_cast<float>(fire.fuel)) + (fire.burning ? " burning" : fire.out ? " out" : "") +
+           (fire.active ? "" : fire.resumes ? " off, to burn again" : " off") + "\n";
 }
 std::string hex(std::uint32_t value) {
     char text[16];
@@ -1706,10 +1706,14 @@ struct Session::State {
             case Action::Type::lift:
             case Action::Type::arrest:
             case Action::Type::pick_up:
-            case Action::Type::extinguish:
             case Action::Type::cool:
             case Action::Type::shoot:
             case Action::Type::pull: set(0, id); break;
+            case Action::Type::extinguish:
+                set(0, id);
+                set(1, std::bit_cast<std::int32_t>(action.energy));
+                std::get<script::Record>(parameters[1]).store->slots[1] = action.energy;
+                break;
             case Action::Type::turn:
                 if (!action.to_point) set(0, id);
                 break;
@@ -1841,9 +1845,9 @@ struct Session::State {
             else if (name == "squad vehicles") count += of == Kind::vehicle && squad(world.registry.get<Identity>(entity).prototype, of);
             else if (name == "houses") count += house(of);
             else if (name == "burning houses") count += house(of) && burns(world, entity);
-            else if (name == "burnt houses") count += house(of) && burnt_state(world, entity) == 2;
+            else if (name == "burnt houses") count += house(of) && burnt_state(world, entity) == full_burned;
             else if (name == "burning objects") count += of == Kind::object && burns(world, entity);
-            else if (name == "burnt objects") count += of == Kind::object && burnt_state(world, entity) == 2;
+            else if (name == "burnt objects") count += of == Kind::object && burnt_state(world, entity) == full_burned;
             else count += of == Kind::vehicle && world.registry.all_of<Cabin>(entity) && world.registry.get<Cabin>(entity).destroyed;
         }
         return count;
@@ -2663,9 +2667,9 @@ void Session::State::register_host() {
 
     host.add_constant("NULL", 0);
     host.add_constant("PERSONSTATE_NORMAL", 0);
-    // GetBurningStatus's values, this host's own: scripts compare them only by name.
-    host.add_constant("OBS_HALFBURNED", 1);
-    host.add_constant("OBS_FULLBURNED", 2);
+    // GetBurningStatus's values (burnt_state).
+    host.add_constant("OBS_HALFBURNED", half_burned);
+    host.add_constant("OBS_FULLBURNED", full_burned);
     for (const Insertion& known : insertions) host.add_constant(known.name, known.value);
     for (const auto& [name, value] : actor_types) host.add_constant(name, value);
     enumeration(host, {"MOVE_ABORT", "MOVE_HOUSE_TO_HOUSE", "MOVE_HOUSE_TO_POSITION", "MOVE_INTO_HOUSE", "MOVE_TO_POSITION"}, 0);
@@ -3536,8 +3540,6 @@ void Session::State::register_host() {
         return static_cast<std::int32_t>(fire ? fire->objects.size() : 0);
     });
     add("int GameObject::GetNumActiveFireChilds()", [this](HostCall& call) -> Value { return static_cast<std::int32_t>(active_fires(world, self(call))); });
-    // 0 for an object fire has not harmed, this host's own value, then OBS_HALFBURNED and
-    // OBS_FULLBURNED (burnt_state).
     add("int GameObject::GetBurningStatus()", [this](HostCall& call) -> Value { return burnt_state(world, self(call)); });
     // Whether a fire object of an Inhouse Fire burns, or one of another: Data's Extinguish and Cool
     // ask it for a person in a turntable ladder's basket.
@@ -3545,14 +3547,14 @@ void Session::State::register_host() {
     add("bool GameObject::IsBurningOutside()", [this](HostCall& call) -> Value { return burns_inside(world, self(call), false); });
 
     // Fire objects (fire_alive and the functions after it). By index, an object's fire object in
-    // its prototype's order, past its last failing; by name, as fire_child_named finds it, or a
-    // null FireObject, which missions 7 and 9 test with IsValid.
+    // its prototype's order; by name, as fire_child_named finds it. One it does not have is a null
+    // FireObject, as on the original; missions 7 and 9 test for it with IsValid.
     add("FireObject GameObject::GetFireChild(int)", [this](HostCall& call) -> Value {
         const Entity entity = self(call);
         const Fire* fire = world.registry.try_get<Fire>(entity);
         const std::int32_t i = call.integer(0);
         const std::size_t count = fire ? fire->objects.size() : 0;
-        if (i < 0 || static_cast<std::size_t>(i) >= count) throw HostError(label(world, entity) + " has no fire child " + std::to_string(i) + ": it has " + std::to_string(count));
+        if (i < 0 || static_cast<std::size_t>(i) >= count) return script::Object{fire_object, {}};
         return fire_value({entity, static_cast<std::uint32_t>(i), false});
     });
     add("FireObject GameObject::GetFireChild(const char*)", [this](HostCall& call) -> Value {
@@ -3576,6 +3578,19 @@ void Session::State::register_host() {
     add("FireObject(Actor*)", [this](HostCall& call) -> Value {
         const Handle handle = call.handle(0);
         return script::Object{fire_object, handle.type == fire_object ? handle : Handle{}};
+    });
+    add("bool FireObject::IsBurned()", [this](HostCall& call) -> Value { return fire_at(world, fire_ref_at(std::get<script::Object>(call.self).handle, "the fire object")).out; });
+    // What is left to burn, 1 at first and 0 when burnt out, and what a script sets it to.
+    add("float FireObject::GetEnergy()", [this](HostCall& call) -> Value { return static_cast<float>(fire_at(world, fire_ref_at(std::get<script::Object>(call.self).handle, "the fire object")).fuel); });
+    add("void FireObject::SetEnergy(float)", [this](HostCall& call) -> Value {
+        set_fire_fuel(world, fire_ref_at(std::get<script::Object>(call.self).handle, "the fire object"), call.real(0));
+        return {};
+    });
+    add("void FireObject::SetMaterial(const char*)", [this](HostCall& call) -> Value {
+        const std::int32_t material = material_index(world, call.text(0));
+        if (material < 0) throw HostError("no material is named '" + std::string(call.text(0)) + "'");
+        set_fire_material(world, fire_ref_at(std::get<script::Object>(call.self).handle, "the fire object"), material);
+        return {};
     });
     add("bool FireObject::IsBurning()", [this](HostCall& call) -> Value { return fire_at(world, fire_ref_at(std::get<script::Object>(call.self).handle, "the fire object")).burning; });
     add("void FireObject::Burn()", [this](HostCall& call) -> Value {
@@ -5928,6 +5943,7 @@ void Session::State::tick() {
     world.now_ms += world.step_ms;
     if (apply_routes(world) > 0) failed = true;
     // The calls of stays that have ended are forgotten.
+    idle_cannons(world);
     std::erase_if(trigger_calls, [&](const auto& call) { return call.second.at_ms < world.now_ms - world.step_ms; });
     check_triggers(world, [this](const std::string& trigger, Entity entity) { on_trigger(trigger, entity); });
     advance(world);

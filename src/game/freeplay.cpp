@@ -242,7 +242,7 @@ void settle(World& world, Freeplay& freeplay) {
         }
         std::erase_if(incident.burning, [&](Entity object) { return !alive(world, object); });
         for (const Entity object : incident.burning) {
-            if (lost.empty() && burnt_state(world, object) == 2) lost = label(world, object) + " burnt down";
+            if (lost.empty() && burnt_state(world, object) == full_burned) lost = label(world, object) + " burnt down";
         }
         if (!lost.empty()) {
             ++kind.failed;
