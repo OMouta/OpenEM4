@@ -177,8 +177,8 @@ void io(Archive& a, BodySettings& settings) {
 }
 
 void io(Archive& a, Traits& traits) {
-    auto& [role, tool, runs, injured, dead, classified, injury, arrested, life, health, drain, gain, resistance, resistance_set, house, ignore_energy] = traits;
-    fields(a, role, tool, runs, injured, dead, classified, injury, arrested, life, health, drain, gain, resistance, resistance_set, house, ignore_energy);
+    auto& [role, tool, runs, injured, dead, classified, injury, stabilised, busy_ms, arrested, life, health, drain, gain, resistance, resistance_set, house, ignore_energy] = traits;
+    fields(a, role, tool, runs, injured, dead, classified, injury, stabilised, busy_ms, arrested, life, health, drain, gain, resistance, resistance_set, house, ignore_energy);
 }
 
 void io(Archive& a, Armed& armed) {

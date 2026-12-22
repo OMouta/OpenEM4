@@ -1855,6 +1855,51 @@ struct Session::State {
         }
     }
 
+    // A doctor who has had nothing to do for idle_doctor_ms goes by itself to treat the nearest
+    // injured person within idle_doctor_reach whom no one treats or goes to treat, as on the original
+    // (inventory section 8, third probe run). Once that patient has its full life it goes straight on
+    // to the next (treat).
+    void idle_doctors() {
+        std::vector<Entity> idle;
+        for (const auto [entity, traits] : world.registry.view<Traits>().each()) {
+            constexpr std::int32_t squad_role = 2;
+            if (traits.role != squad_role || world.now_ms - traits.busy_ms < idle_doctor_ms || traits.injured || traits.dead) continue;
+            if (world.registry.any_of<Removed, Actions, PathFollow, Inside, Held>(entity) || person_types[static_cast<std::size_t>(person_type(entity))].second != "PT_DOCTOR") continue;
+            idle.push_back(entity);
+        }
+        if (idle.empty()) return;
+        std::ranges::sort(idle, {}, [&](Entity entity) { return world.registry.get<Identity>(entity).spawn; });
+        std::set<Entity> taken;
+        for (const auto [entity, actions] : world.registry.view<Actions>().each()) {
+            for (const Action& action : actions.queue) {
+                if (action.type == Action::Type::heal) taken.insert(action.object);
+            }
+        }
+        for (const Entity doctor : idle) {
+            const Vec3 at = world.registry.get<Position>(doctor).value;
+            std::optional<Entity> patient;
+            double best = static_cast<double>(idle_doctor_reach) * idle_doctor_reach;
+            for (const Entity entity : world.spawned) {
+                const Traits* traits = world.registry.try_get<Traits>(entity);
+                if (!traits || !traits->injured || traits->dead || traits->stabilised || taken.contains(entity)) continue;
+                const Vec3 there = world.registry.get<Position>(entity).value;
+                const double dx = static_cast<double>(there[0]) - at[0], dy = static_cast<double>(there[1]) - at[1];
+                const double dx2 = dx * dx, dy2 = dy * dy;
+                const double d2 = dx2 + dy2;
+                if (d2 >= best || world.registry.any_of<Inside, Held>(entity) || enclosing(world, entity)) continue;
+                patient = entity;
+                best = d2;
+            }
+            if (!patient) continue;
+            taken.insert(*patient);
+            const std::string shown = label(world, *patient);
+            note(world, label(world, doctor) + " goes to treat " + shown + " by itself");
+            push(world, doctor, Insert::append, Action{.type = Action::Type::move, .object = *patient, .object_label = shown, .door = DoorKind::treat});
+            push(world, doctor, Insert::append, Action{.type = Action::Type::turn, .object = *patient, .object_label = shown});
+            push(world, doctor, Insert::append, Action{.type = Action::Type::heal, .flag = true, .object = *patient, .object_label = shown});
+        }
+    }
+
     // Whether a path moves an object now: it has no actions and nothing carries or draws it.
     bool on_path(Entity entity) const { return world.registry.all_of<PathFollow>(entity) && !world.registry.any_of<Actions, Inside, Held, Coupled>(entity); }
 
@@ -2142,7 +2187,7 @@ struct Session::State {
         const Entity entity = spawn(world, std::move(identity), at, std::move(held));
         note(world, "create " + label(world, entity) + " from " + prototype + " at " + text(at));
         if (kind == Kind::vehicle) world.registry.emplace<Cabin>(entity, cabin_of(prototype));
-        if (kind == Kind::person) world.registry.emplace<Traits>(entity, traits_of(prototype, nullptr));
+        if (kind == Kind::person) world.registry.emplace<Traits>(entity, traits_of(prototype, nullptr)).busy_ms = world.now_ms;
         if (const std::uint32_t bits = prototype_of(prototype).flags; bits != 0) world.registry.emplace<Flags>(entity, bits);
         give_fire(entity, kind, prototype, rotation);
         if (squad(prototype, kind)) world.registry.emplace<Selectable>(entity);
@@ -6167,6 +6212,7 @@ void Session::State::tick() {
     leave();
     gangster_step(world, [this](Entity person) { return person_types[static_cast<std::size_t>(person_type(person))].second == "PT_PSYCHOLOGIST"; });
     tell_actions();
+    idle_doctors();
     finish_paths();
     const std::uint64_t started_before = world.next_timer;
     while (const std::optional<Timer> timer = fire_timer(world, started_before)) fire(*timer);
@@ -6469,6 +6515,7 @@ std::string Session::capture() const {
             for (std::size_t i = 0; i < traits->resistance.size(); ++i) {
                 if (traits->resistance_set & (1u << i)) out += " resistance " + std::to_string(i) + " " + bits(traits->resistance[i]);
             }
+            if (traits->stabilised) out += " stabilised";
             if (traits->house != -1) out += " in house #" + std::to_string(traits->house);
             if (traits->ignore_energy > 0) out += " ignores energy " + std::to_string(traits->ignore_energy);
         }
@@ -6579,7 +6626,7 @@ std::string Session::capture() const {
                 case Action::Type::turn: out += action.to_point ? " turn to " + bits(action.target) : " turn toward " + spawn_of(action.object); break;
                 case Action::Type::equip: out += " equip " + std::to_string(static_cast<int>(action.tool)) + " from " + spawn_of(action.object); break;
                 case Action::Type::unequip: out += " unequip"; break;
-                case Action::Type::heal: out += " heal " + spawn_of(action.object); break;
+                case Action::Type::heal: out += " heal " + spawn_of(action.object) + (action.flag ? " by itself" : ""); break;
                 case Action::Type::lift: out += " lift " + spawn_of(action.object); break;
                 case Action::Type::load: out += " load into " + spawn_of(action.object); break;
                 case Action::Type::arrest: out += " arrest " + spawn_of(action.object) + (action.flag ? " fight true" : " fight false") + " " + std::to_string(action.remaining_ms); break;

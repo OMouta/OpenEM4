@@ -370,6 +370,10 @@ struct Traits {
     bool injured = false, dead = false, classified = false;
     // What injured it, kept for its scream (Session's listen) and not in the capture.
     Injury injury = Injury::other;
+    // Treated to full life by a doctor who began by itself, whom no other looks for again.
+    bool stabilised = false;
+    // When it last had an action, for a doctor who begins by itself.
+    std::int64_t busy_ms = 0;
     // Arrested by an officer, who leads it until it is put into a vehicle, where it stays arrested.
     bool arrested = false;
     float life = 1000, health = 1000, drain = 0, gain = 0;
@@ -832,6 +836,15 @@ inline constexpr float person_room = 25, vehicle_room = 120;
 inline constexpr float treat_distance = 51, lift_distance = 107, arrest_distance = 80, pull_distance = 105, object_clearance = 40;
 // How far behind an officer the person it leads follows.
 inline constexpr float lead_distance = 35;
+// The life at which an injured person on the ground dies; what a treated person gains a second
+// where the map gives it no gain of its own; and how much of its gain it gets below no life. A
+// patient at -25 with a drain of 2 and a gain of 10 gained 2 a second on the original.
+inline constexpr float death_life = -30, treat_gain = 10, treat_gain_below = 0.3f;
+// How long a doctor has nothing to do before it goes to treat someone by itself, and how far away
+// that person may be. The original's began after 10 to 13 s, one with a patient 1,000 units off; the
+// wait within that range and how far they look are chosen.
+inline constexpr std::int64_t idle_doctor_ms = 12000;
+inline constexpr float idle_doctor_reach = 1500;
 // How far above or below the ground a person or vehicle may be put, or sent, and still stand on it
 // (chosen).
 inline constexpr float ground_snap = 50;

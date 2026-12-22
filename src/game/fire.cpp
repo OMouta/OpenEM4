@@ -500,6 +500,9 @@ void injure(World& world, Entity person, std::string_view why, Injury injury) {
     hurt_now.injury = injury;
     hurt_now.health = 0;
     if (hurt_now.drain <= 0) hurt_now.drain = world.injury_drain;
+    if (hurt_now.gain <= 0) hurt_now.gain = treat_gain;
+    // The original classifies one shot at once, and any other when it is treated.
+    if (injury == Injury::shot) hurt_now.classified = true;
     count_harm(world, person, false);
     note(world, "injure " + label(world, person) + " (" + std::string(why) + "), losing " + amount(hurt_now.drain) + " life a second");
 }

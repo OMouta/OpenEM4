@@ -9497,6 +9497,46 @@ TEST_CASE("Data's freeplay starts the events of its endless parameters this worl
     CHECK(play(1).second == capture);
     CHECK(with_word(play(2).first, " at #") != with_word(lines, " at #"));
 }
+
+namespace {
+// A person's doctor kind comes from the personnel unit file that lists its prototype.
+void make_doctor(const Root& root, std::string_view prototype) {
+    const std::filesystem::path file = root.path / "Units/Personnel/Test/010DOCTOR/unit.xml";
+    std::filesystem::create_directories(file.parent_path());
+    std::ofstream(file, std::ios::binary) << "<unit id=\"DOCTOR\"><freeplay><missions value=\"22\"><prototypes><prototype name=\"" << prototype
+                                          << "\" level=\"0\"/></prototypes><price value=\"25\" /><space value=\"1\" /></missions></freeplay></unit>";
+}
+}
+
+TEST_CASE("A doctor with nothing to do for 12 seconds treats the injured in reach by itself, nearest first, each to its full life, the same from a save") {
+    const Root root("openem4-game-idle-doctor");
+    prepare_ward(root);
+    make_doctor(root, "mod:Prototypes/doc.e4p");
+    content::E4mMap map = ward();
+    // A third lies out of reach.
+    map.objects[1].life = 1000;
+    map.objects[2].life = 1000;
+    map.objects.push_back(map.objects[1]);
+    map.objects.back().id = 964;
+    map.objects.back().position = {0, -1600, -782};
+    game::Session session({root.path}, map, "ward");
+    session.load_commands();
+    const game::World& world = session.world();
+    session.run_until(11950);
+    CHECK(with_word(world.trace, "by itself").empty());
+    // The time it has had nothing to do for is in the save.
+    check_resume(session, {root.path}, map, "ward", 16000);
+    check_resume(session, {root.path}, map, "ward", 40000);
+    CHECK(with_word(world.trace, "by itself") == std::vector<std::string>{
+              "12.000 #961 'doc' goes to treat #962 'patient' by itself",
+              "19.150 #961 'doc' goes to treat #963 'faint' by itself",
+          });
+    CHECK(with_word(world.trace, "full life") == std::vector<std::string>{
+              "19.150 #962 'patient' has full life; #961 'doc' is done (action 3)",
+              "28.500 #963 'faint' has full life; #961 'doc' is done (action 6)",
+          });
+}
+
 TEST_CASE("A person on a path stops at a waiting point no one has taken, faces its way for its time and goes on; an animal passes it, and only a gangster stops at a gangster's") {
     const Root root("openem4-game-waiting-point");
     root.write("Game/Command/orders.script", orders);

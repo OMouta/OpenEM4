@@ -1943,8 +1943,7 @@ void equip(World& world, Entity person, const Action& action) {
 
 void unequip(World& world, Entity person, const Action& action) { set_tool(world, person, Tool::none, "action " + std::to_string(action.id)); }
 
-// Starts a treatment: the patient's life stops draining for good and it is classified, as LA
-// Mod's scripted treatment does at its first step (chosen without evidence, probe 33). Refused,
+// Starts a treatment, which classifies the patient at once. Its life goes on draining. Refused,
 // traced, unless the patient is an injured person alive, treated by no one else, held by no one,
 // outside any vehicle and within enter_reach of the doctor.
 bool start_treatment(World& world, Entity doctor, const Action& action) {
@@ -1977,15 +1976,17 @@ bool start_treatment(World& world, Entity doctor, const Action& action) {
     changed(world);
     Traits& treated = world.registry.get<Traits>(patient);
     treated.classified = true;
-    treated.drain = 0;
     char state[96];
     std::snprintf(state, sizeof state, "life %.2f, gain %.2f a second", treated.life, treated.gain);
     note(world, "treat " + label(world, patient) + " by " + who + " (action " + std::to_string(action.id) + "): " + state);
     return true;
 }
 
-// A tick of treatment: the patient regains gain a second up to max_life, when the treatment
-// ends. It ends early, traced, once the patient is deleted, dead, held or in a vehicle.
+// A tick of treatment: once lengths::treat has passed the patient gains gain a second, up to
+// max_life, besides what it loses. An ordered treatment goes on until another order ends it; one
+// the doctor began by itself (flag) ends at full life, and the doctor then looks for the next
+// patient at once, both as on the original. Either ends, traced, once the patient is deleted,
+// dead, held or in a vehicle.
 bool treat(World& world, Entity doctor, const Action& action) {
     const Entity patient = action.object;
     std::string stopped;
@@ -1997,12 +1998,17 @@ bool treat(World& world, Entity doctor, const Action& action) {
         note(world, "stop " + label(world, doctor) + " action " + std::to_string(action.id) + ": " + stopped);
         return true;
     }
+    if (world.now_ms - action.started_ms <= lengths::treat) return false;
     touch(world, patient);
     Traits& traits = world.registry.get<Traits>(patient);
-    const double gained = static_cast<double>(traits.gain) * static_cast<double>(world.step_ms) / 1000;
+    const double gained = static_cast<double>(traits.gain) * (traits.life < 0 ? treat_gain_below : 1) * static_cast<double>(world.step_ms) / 1000;
     const double life = static_cast<double>(traits.life) + gained;
     traits.life = life >= world.max_life ? world.max_life : static_cast<float>(life);
-    return traits.life >= world.max_life;
+    if (!action.flag || life < world.max_life) return false;
+    traits.stabilised = true;
+    note(world, label(world, patient) + " has full life; " + label(world, doctor) + " is done (action " + std::to_string(action.id) + ")");
+    world.registry.get<Traits>(doctor).busy_ms = world.now_ms - idle_doctor_ms;
+    return true;
 }
 
 // Why an officer cannot arrest a person now, or nothing: the person must be alive, uninjured,
@@ -2107,13 +2113,13 @@ void complete_use(World& world, Entity person, const Action& action) {
     place(world, freed, door_point(world, action.object, DoorKind::passenger, world.registry.get<Position>(person).value));
 }
 
-// A tick of an injured person's life draining, until it dies.
+// A tick of an injured person's life draining: below no life by half as much, until it dies at
+// death_life, or, carried, below no life.
 void drain(World& world, Entity person, Traits& traits) {
     touch(world, person);
-    const double lost = static_cast<double>(traits.drain) * static_cast<double>(world.step_ms) / 1000;
-    const double life = static_cast<double>(traits.life) - lost;
-    traits.life = life > 0 ? static_cast<float>(life) : 0.0f;
-    if (traits.life > 0) return;
+    const double lost = static_cast<double>(traits.drain) * static_cast<double>(world.step_ms) / (traits.life < 0 ? 2000 : 1000);
+    traits.life = static_cast<float>(static_cast<double>(traits.life) - lost);
+    if (traits.life > (world.registry.all_of<Held>(person) ? 0 : death_life)) return;
     traits.dead = true;
     count_harm(world, person, true);
     note(world, "die " + label(world, person));
@@ -2643,6 +2649,10 @@ bool progress(World& world, Entity entity, bool& tried) {
     if (action.home) world.leaving.push_back(entity);
     // The mission heard of a use of a path when it started.
     if (action.type != Action::Type::use_path) tell(world, entity, action, ended);
+    // A treatment that brought its patient to full life is told as ended besides, as on the original.
+    if (action.type == Action::Type::heal && action.flag && alive(world, action.object) && world.registry.get<Traits>(action.object).stabilised) {
+        tell(world, entity, action, ActionEvent::What::finished);
+    }
     // Completing an arrest removes the person's actions, which can move this queue in the
     // registry's storage, so the finished action leaves the queue first.
     const Action finished = std::move(action);
@@ -2750,6 +2760,7 @@ void advance(World& world) {
         const Vec3 from = world.registry.get<Position>(entity).value;
         bool tried = false;
         const auto* actions = world.registry.try_get<Actions>(entity);
+        if (auto* traits = actions ? world.registry.try_get<Traits>(entity) : nullptr) traits->busy_ms = world.now_ms;
         const bool backing = actions && actions->queue.front().route && actions->queue.front().route->backing;
         if (progress(world, entity, tried)) ended.push_back(entity);
         if (!alive(world, entity)) continue;
