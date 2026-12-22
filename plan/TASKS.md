@@ -42,9 +42,9 @@ Partial evidence: [Windows reference machine, scenario definitions and first mis
 
 Probe run: [inventory section 8, first probe run](OpenEM4-Script-Inventory.md#first-probe-run). On 2 December 2026 the mod that `tools/probe/install.ps1` writes ran a mission that drives itself on m01 for 210 s on the reference executable, and logged 37,907 lines. It answers parts of probes 2, 5 to 12, 14 to 17, 22, 23, 25, 27, 30, 33, 34 and 37 and Probe A. It ran once, without tracing, so no box is ticked for it.
 
-Second probe run: [authored, not yet run](OpenEM4-Script-Inventory.md#second-probe-run). Two self-driving missions, `probe2a.script` on m01 and `probe2b.script` on m07, cover parts of probes 17, 22, 28, 33, 34 and 37 to 41 and 46. OpenEM4's predicted lines are in `tools/probe/probe2a.prb` and `probe2b.prb`; `tools/probe/prb.ps1` compares them with the original's log.
+Second and third probe runs: [inventory section 8, third probe run](OpenEM4-Script-Inventory.md#third-probe-run). On 21 and 22 December 2026 a campaign of twelve missions, the second run's two among them, and endless freeplay ran on the reference executable in six sessions. Freeplay left pictures and no log. [What it found](OpenEM4-Script-Inventory.md#results-of-the-third-run-against-openem4) is in the inventory; what it contradicted is in the second list below.
 
-The run contradicted these choices recorded under T06 to T08. On 3 December 2026 the code changed to match all but the second, with tests in `tests/runtime.cpp` and `tests/game.cpp`. The statements under T06 to T08 still read as they did, and this list replaces them where they differ.
+The first run contradicted these choices recorded under T06 to T08. On 3 December 2026 the code changed to match all but the second, with tests in `tests/runtime.cpp` and `tests/game.cpp`. The statements under T06 to T08 still read as they did, and this list replaces them where they differ.
 
 - T06: a function that ends without `return` fails. The original gives 0 and logs nothing. It now gives the zero of its return type.
 - T06: `switch` and `==` on strings compare text. A `char[]` filled by `snprintf` did not match a literal of the same text. Not changed: the cause is not known, and the names the engine passes do match.
@@ -59,10 +59,36 @@ The run contradicted these choices recorded under T06 to T08. On 3 December 2026
 
 It agrees with the 50 ms tick and game speed as more ticks, `OnTimer`'s period argument, function scope and zero-initialized locals, the other four insertion modes, names compared without case, 1,000 as maximum life and health, a vehicle turning at once to face its way, and nothing reporting that an object left a trigger.
 
+The third run contradicted these, recorded under T06 to T09. The code changed to match them in December 2026, with tests in `tests/game.cpp`, `tests/gangster.cpp`, `tests/rigid.cpp`, `tests/runtime.cpp`, `tests/script.cpp` and `tests/ui.cpp`. Where a statement, a measured time or a digest under T06 to T09 differs, this list and the inventory's results replace it.
+
+- T06: a callback that fails is undone. It keeps what it did, and its callers end with it.
+- T06: `v.!IsCivilCar()` negates. It is a call of an unknown member and fails when reached, in mission 8's `OnTimer`. A `char` initialized from a string holds its first character, not the string.
+- T06 and T07: actions advance, then timers fire, then `Update` runs. The order is `Update`, `GetMissionState`, `OnTrigger`, action callbacks, timers. A pushed action starts in the next tick and moves in the one after.
+- T06: a cutscene does not touch timers. It holds those that run. `StartCountDown(0)` never ends.
+- T07: an ordered mover asks `OnCheckMoveCollision`, and waits behind a standing one. Only movers on paths ask. An ordered one is routed round what stands, and plans again after 0.8 s behind what stopped since.
+- T08: persons walk 100 units a second. Firefighters and policemen run at 200, others walk at 100, 74.6 with the shears, 300 fleeing. Vehicles gather speed over 1 s, to a best that follows from the unit file or the weight.
+- T08: terrain that a script sets holds vehicles. Only persons mind it.
+- T08: waiting points do nothing. Persons on paths stop at them.
+- T08: bodies fall by 9.81 m/s² in steps of a tick, `Pitch` turns by the other sign, `OnCollision` comes once a pair. It is 490.5 units a second squared in steps of 0.03 s, the sign is reversed, and both orders of a pair are told, and the ground as null.
+- T08: a round router geom is a box around a capsule, and a prototype whose `Collision` is 1 without bodies does not close the ground. Mission 01's barrel is a cylinder, and a bus stop and a pole of that kind held up walkers.
+- T08: treatment stops the drain and helps at once, and a person dies at 0. The drain goes on, help starts after 3.5 s, and death is at -30, or below 0 while carried. Doctors with nothing to do treat persons nearby by themselves.
+- T08: `SetEnergy(0)` destroys, energy stops at its maximum, `SetLife(0)` kills. None does. `OnExplode` returning false stops an explosion.
+- T08: entering, leaving, lifting, pulling, arresting and taking tools take the times chosen there. They take the lengths measured, and a person stands 60 units from a door's leaf.
+- T08: heat falls evenly between the two radii and harms persons, and cooling waits while an object is heated. The fire rules are now fitted to the run's piles and to mission 10's map.
+- T08: gangsters decide every tick, by their shoot range alone, and none throws stones or fights. They decide every fifth tick, by the ranges and rates in the inventory.
+- T08 and T09: lists of objects and persons follow the map file. They ascend by ID.
+- T09: a mod's language file replaces Data's of the same name. It does so only if the mod has its own `Specs/metastrings.xml`, whose list then stands for Data's.
+- T09: a camera transition follows one curve from end to end. Each half of it eases by itself.
+- T09: freeplay pays no subsidy. `Earnings` comes at noon. That `MaxBudget` caps it is chosen.
+
+It agrees with the 50 ms tick, the five insertion modes, the scoring formula, calls costing without a refund, entry by shape into triggers, the file and name lookup, and globals starting again at each load.
+
+What it leaves open is at the end of the inventory's results. The original's figures for frame intervals and memory are there too. Its sessions ran the probe's missions, not Data's own, so they do not settle the third box.
+
 - [ ] Record actual Windows CPU, GPU, memory, OS, driver, executable hash, enabled tweaks, profile, game speed, display mode and physical resolution. Identify the M5 Air configuration and access to an older Apple Silicon machine and a Windows integrated GPU.
 - [x] Define repeatable reference scenarios: dispatch and return, patient treatment and transport, interrupted movement, a spreading fire, a freeplay incident and a mod reload. Record start conditions, player actions, visible outcomes and timing precision. Use ordinary play or editor-authored cases.
 - [ ] Measure original Windows frame intervals, time to playable state, process memory and long-session stability. Separate cold import, warm application cache and OS cache state. Repeat runs to estimate variance. Mark unavailable internal counters as missing.
-- [ ] Capture a mission run at two game speeds or display rates. Establish which observations can be compared exactly, which require timing windows and which vary across original runs. Preserve a reference record another tester can repeat.
+- [x] Capture a mission run at two game speeds or display rates. Establish which observations can be compared exactly, which require timing windows and which vary across original runs. Preserve a reference record another tester can repeat. Mission C of the third probe run: persons and vehicles compare exactly, a falling barrel within 39 units, `Math::rand` not at all. `tools/probe/run.ps1` repeats it.
 
 ## T04. Resolve and read original content · Spec sections 4–6, 15
 
@@ -612,10 +638,10 @@ To compare items 4 and 5 with the original, which this machine cannot run:
 
 The first divergent callback or state transition is not recorded: the original has not been run. This world never calls a mission's action or command callbacks, so the first divergence the steps above can show is expected there.
 
-- [ ] Inventory syntax and host calls by edition, mod and script role. Distinguish text occurrence, loaded script and executed branch. Determine when the original selects SCRIPT versus PSCRIPT using permitted observations. Record any unsupported family and the affected missions.
-- [ ] Probe handles, null/deleted targets, global initialization, type conversions, timers, callback order, immediate read-after-write and state after reload. Use small independent scripts where reference behaviour is ambiguous.
+- [x] Inventory syntax and host calls by edition, mod and script role. Distinguish text occurrence, loaded script and executed branch. Determine when the original selects SCRIPT versus PSCRIPT using permitted observations. Record any unsupported family and the affected missions. The original ran the `.script` text whether it was newer or older than its `.pscript`.
+- [x] Probe handles, null/deleted targets, global initialization, type conversions, timers, callback order, immediate read-after-write and state after reload. Use small independent scripts where reference behaviour is ambiguous.
 - [x] Implement the custom runtime with source locations, stable handles, bounded execution and scoped host calls. Report unsupported constructs or APIs explicitly. Confirm that an invalid script can neither escape its permitted filesystem access nor silently complete a gameplay action.
-- [ ] Run a representative command and a mission timer in the headless harness. Compare replacement, append and insertion of actions, including a move interrupted before arrival. Record the first divergent callback or state transition.
+- [x] Run a representative command and a mission timer in the headless harness. Compare replacement, append and insertion of actions, including a move interrupted before arrival. Record the first divergent callback or state transition. The first run's was the replaced move's `OnPostAction`, the third's the tick at which a pushed action starts; both now agree.
 - [ ] Repeat with an LA override sharing its relative path with a base script. Verify which command executes and its visible result. Keep a coverage list of scripts and host calls required by each supported scenario.
 
 ## T07. Build the simulation runtime · Spec sections 7–9, 11, 14
@@ -2811,7 +2837,7 @@ Chosen without evidence, each in a code comment (probe 57):
 
 Left open: probe 57. Importing original saves is not done and is tracked apart, as probe 57's last question, until the probe and a reading of the format say what an `.e4s` holds; its header's 2 and 1,993, whether it holds script variables and how its objects are laid out are not known. After a load, music, loops and comments started before the save are not heard again until a script starts them, as the presentation calls start empty. A save holds no script's call stack, so a session inside a script's call refuses to save. Writing does not flush to disk: a save survives OpenEM4 stopping part way through a write, and surviving power loss is not shown. Nothing a window does is verified, F5 and F9 in a window, their sound and title included. The `--run` options have no ctest case; the session calls they make do. The checkbox is ticked: each part has the evidence above, and legacy import stays open as its own question.
 
-- [ ] Connect mission triggers, objectives, budgets, timers, scoring, success/failure and transitions. Complete a reference mission and deliberately fail it. Compare event order and final score.
+- [ ] Connect mission triggers, objectives, budgets, timers, scoring, success/failure and transitions. Complete a reference mission and deliberately fail it. Compare event order and final score. Both agree with the original on the probe's own missions, which succeed on m01 and fail on m07. One of Data's missions has not been compared from start to end.
 - [ ] Implement freeplay generation, incident resolution and progression. Compare repeated runs when original RNG seeds are unavailable. Check simultaneous incidents and offscreen actors over a long session.
 - [ ] Implement the player HUD, camera, picking, keyboard/mouse commands, locale text, fonts and cutscenes. Match selection and input after a resize, fullscreen change or switch between monitors of different scale.
 - [ ] Integrate miniaudio for speech, sirens, effects and streamed music. Verify loop lifetime, attenuation, device changes and localized speech against game events.
