@@ -4813,6 +4813,33 @@ TEST_CASE("A person walks to a vehicle's door, turns, gets in, rides with it and
     CHECK(capture.find(" inside ") == std::string::npos);
 }
 
+TEST_CASE("Each person who gets out stands clear of those who got out before it") {
+    const Root root("openem4-game-get-out");
+    prepare_car_park(root);
+    // A path gives the map navigation, and so persons and vehicles bodies.
+    content::E4mMap map = car_park();
+    content::E4mPath road{};
+    road.name = "Road";
+    road.points = {{3000, 3000, -782}, {4000, 3000, -782}};
+    road.lane_offsets = {100};
+    road.speed = 8;
+    map.paths = {road};
+    game::Session session({root.path}, map, "car park");
+    game::World& world = session.world();
+    const game::Entity van = session.find_object("van");
+    const std::vector<game::Entity> crew{session.find_object("driver"), session.find_object("mate"), session.find_object("third")};
+    game::set_seats(world, van, false, 3);
+    for (const game::Entity person : crew) game::seat(world, person, van, false, "test");
+    for (const game::Entity person : crew) game::unseat(world, person, "test");
+    CHECK(position(session, "driver") == game::Vec3{560, -100, -782});
+    for (std::size_t i = 0; i < crew.size(); ++i) {
+        for (std::size_t j = 0; j < i; ++j) {
+            const game::Vec3 a = world.registry.get<game::Position>(crew[i]).value, b = world.registry.get<game::Position>(crew[j]).value;
+            CHECK(std::hypot(a[0] - b[0], a[1] - b[1]) >= 75);
+        }
+    }
+}
+
 TEST_CASE("Getting in is refused for a full vehicle, a moving one, one too far away, and a person ordered elsewhere half-way never gets in") {
     const Root root("openem4-game-refusals");
     prepare_car_park(root);
@@ -5148,7 +5175,7 @@ TEST_CASE("Installed mission 01 succeeds once its fire is out and its three vict
     for (const std::string_view line : {
              "33.300 free #1551 'Injured' from under #79668 'Plank' (action 122)",
              "34.300 enter Mission01::OnPostAction('EActionPull', #96309 'FIREFIGHTER' action 122) [load 104]",
-             "40.650 equip #96309 'FIREFIGHTER' with fire extinguisher (from #96308 'RW', action 135)",
+             "40.850 equip #96309 'FIREFIGHTER' with fire extinguisher (from #96308 'RW', action 135)",
              "54.350 cutscene starts",
              "55.350 unfreeze #49332 'Debris'",
              "55.350 unfreeze #49334 'Debris'",
@@ -6249,8 +6276,8 @@ TEST_CASE("Installed commands hand a patient to an RTW that leaves, put an arres
     }, 200000);
     const std::vector<std::string>& m = medical->world().trace;
     CHECK(with_word(m, "treat #93573 'Unnamed' by #121022 'DOCTOR' (action 177): life 621.17, gain 6.00 a second").size() == 1);
-    CHECK(with_word(m, "117.050 carry #93573 'Unnamed' by #121020 'PARAMEDICS' (action 209)").size() == 1);
-    CHECK(with_word(m, "127.700 enter #93573 'Unnamed' into #121018 'RTW' (action 222 by #121020 'PARAMEDICS'): transport 1 of 1").size() == 1);
+    CHECK(with_word(m, "117.200 carry #93573 'Unnamed' by #121020 'PARAMEDICS' (action 209)").size() == 1);
+    CHECK(with_word(m, "127.750 enter #93573 'Unnamed' into #121018 'RTW' (action 222 by #121020 'PARAMEDICS'): transport 1 of 1").size() == 1);
     CHECK(with_word(m, "180.700 leave map #121018 'RTW'").size() == 1);
     CHECK(with_word(m, "180.700 return Mission15::OnMissionLeft").size() == 4);
 

@@ -421,18 +421,22 @@ std::vector<Entity> standing_movers(const World& world, Entity entity, const Act
 // Where a move ordered to a point ends: there, or, when a mover stands on it, at the first free
 // point round it: one step of the mover's grid away each way in x and y, then the grid's other
 // points outward. On the original persons went 37.5 units aside, first toward -x and +y, and
-// vehicles 150, first toward +x and +y; the points after the first are chosen.
-Vec3 free_target(const World& world, Entity entity, const Action& move) {
+// vehicles 150, first toward +x and +y; the points after the first are chosen. apart is how much
+// farther than its own radius it stays from persons.
+Vec3 free_target(const World& world, Entity entity, const Action& move, double apart = 0) {
     if (move.straight || !world.collision || !world.registry.all_of<Body>(entity)) return move.target;
     const bool vehicle = world.registry.get<Identity>(entity).kind == Kind::vehicle;
     const double radius = vehicle ? vehicle_agent.radius : person_agent.radius;
-    std::vector<std::vector<Point>> standing;
-    for (const Entity other : standing_movers(world, entity, move)) standing.push_back(outline_of(world, other));
+    std::vector<std::pair<std::vector<Point>, double>> standing;  // Each outline, and how far to stay from it.
+    for (const Entity other : standing_movers(world, entity, move)) {
+        standing.emplace_back(outline_of(world, other), world.registry.get<Identity>(other).kind == Kind::person ? radius + apart : radius);
+    }
     const auto taken = [&](Point at) {
-        return std::ranges::any_of(standing, [&](const std::vector<Point>& outline) {
+        return std::ranges::any_of(standing, [&](const auto& other) {
+            const auto& [outline, clear] = other;
             if (in_hull(outline, at)) return true;
             for (std::size_t i = 0; i < outline.size(); ++i) {
-                if (distance2(at, outline[i], outline[(i + 1) % outline.size()]) < radius * radius) return true;
+                if (distance2(at, outline[i], outline[(i + 1) % outline.size()]) < clear * clear) return true;
             }
             return false;
         });
@@ -1521,7 +1525,11 @@ void unseat(World& world, Entity person, std::string_view how) {
     Cabin& cabin = world.registry.get<Cabin>(inside.vehicle);
     std::erase(inside.squad ? cabin.squad : inside.transport ? cabin.transports : cabin.passengers, person);
     world.registry.remove<Inside>(person);
-    const Vec3 at = door_point(world, inside.vehicle, inside.transport || inside.squad ? DoorKind::rear : DoorKind::passenger);
+    // Em4.exe looks for a free position too. That it is found as a move's end is, and that the
+    // person faces as the vehicle does, is chosen without evidence. A stretcher team's model reaches
+    // 75 units ahead of its origin, so that far apart no two models meet.
+    const Vec3 at = free_target(world, person, {.target = door_point(world, inside.vehicle, inside.transport || inside.squad ? DoorKind::rear : DoorKind::passenger)}, 55);
+    if (const Faces* faces = world.registry.try_get<Faces>(inside.vehicle)) world.registry.emplace_or_replace<Faces>(person, Faces(*faces));
     world.registry.get<Position>(person).value = at;
     // Its body comes out with it; it stayed where the person got in.
     if (world.collision) carry(world, person);

@@ -1120,7 +1120,8 @@ std::string seat_refusal(const World& world, Entity person, Entity vehicle, bool
 // meets no mover, it stands where the vehicle stands, and how is traced.
 void seat(World& world, Entity person, Entity vehicle, bool transport, std::string_view how);
 // Puts an occupant out beside its vehicle's passenger door, or a transport or a squad member its
-// rear door, with door_point's first door of the kind.
+// rear door, with door_point's first door of the kind; at the next free point if somebody stands
+// there.
 void unseat(World& world, Entity person, std::string_view how);
 // Takes a person into a vehicle as its squad, at once, traced. Throws std::invalid_argument for one
 // that is no person or is inside a vehicle already, or a vehicle that is none.
