@@ -442,6 +442,8 @@ constexpr std::chrono::nanoseconds catch_up = std::chrono::milliseconds(250);
 // may issue more, and objects created. Without them a command that issues itself would hold the
 // boundary forever. Chosen without evidence.
 constexpr std::size_t commands_per_tick = 1024;
+// Where an object a script created stands until it is placed, and where one taken off the map is.
+constexpr Vec3 off_map{-65500, 65500, -65500};
 constexpr std::size_t objects_per_tick = 1024;
 
 // Thrown once a script has returned after an unload was asked for while it ran, to leave
@@ -1073,6 +1075,23 @@ struct Session::State {
     }
 
     float ground(float x, float y) const { return ground_height(heights, x, y); }
+
+    // Where scripts read an object to be: a person carried, enclosed or inside a vehicle off the
+    // map, where the original keeps what it takes off it.
+    Vec3 position_of(Entity entity) const {
+        const Held* held = world.registry.try_get<Held>(entity);
+        if ((held && !held->arrested) || world.registry.all_of<Inside>(entity) || enclosing(world, entity)) return off_map;
+        return world.registry.get<Position>(entity).value;
+    }
+
+    // Where a person or vehicle put at a point stands: on the ground, if the point lies within
+    // ground_snap of it, as the original's stood a unit below where scripts and the map put them.
+    Vec3 on_ground(Kind kind, Vec3 at) const {
+        if ((kind != Kind::person && kind != Kind::vehicle) || heights.values.empty()) return at;
+        const float z = ground(at[0], at[1]);
+        if (std::abs(at[2] - z) <= ground_snap) at[2] = z;
+        return at;
+    }
 
     void report(const script::RuntimeError& error) {
         const std::string text = error.what();
@@ -1973,6 +1992,7 @@ struct Session::State {
         std::vector<std::string> held = commands_of(prototype);
         Identity identity{.kind = kind, .map_id = world.next_id++, .name = std::move(name), .prototype = prototype};
         if (world.navigation && (kind == Kind::person || kind == Kind::vehicle)) identity.mover = class_of(prototype, kind);
+        at = on_ground(kind, at);
         const Entity entity = spawn(world, std::move(identity), at, std::move(held));
         note(world, "create " + label(world, entity) + " from " + prototype + " at " + text(at));
         if (kind == Kind::vehicle) world.registry.emplace<Cabin>(entity, cabin_of(prototype));
@@ -2332,7 +2352,7 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
         std::vector<std::string> commands = placed.commands.empty() ? commands_of(placed.prototype) : placed.commands;
         const Kind kind = kind_of(placed.type);
         ++counts[static_cast<int>(kind)];
-        const Entity entity = spawn(world, Identity{.kind = kind, .map_id = placed.id, .name = placed.name, .prototype = placed.prototype, .mover = {}}, placed.position, std::move(commands));
+        const Entity entity = spawn(world, Identity{.kind = kind, .map_id = placed.id, .name = placed.name, .prototype = placed.prototype, .mover = {}}, on_ground(kind, placed.position), std::move(commands));
         if (kind == Kind::vehicle) {
             Cabin& cabin = world.registry.emplace<Cabin>(entity, cabin_of(placed.prototype));
             cabin.energy = placed.energy;
@@ -2906,13 +2926,14 @@ void Session::State::register_host() {
         const Kind made = kind_made;
         add(signature, [this, made](HostCall& call) -> Value {
             count(created, objects_per_tick, "objects created");
-            return handle_of(create(made, std::string(call.text(0)), std::string(call.text(1)), {-65500, 65500, -65500}, {1, 0, 0, 0, 1, 0, 0, 0, 1}));
+            return handle_of(create(made, std::string(call.text(0)), std::string(call.text(1)), off_map, {1, 0, 0, 0, 1, 0, 0, 0, 1}));
         });
     }
     // Moves an object at once, a vehicle's occupants with it. 96% of the installed calls pass a
     // Vector; the other forms are not registered.
     add("void GameObject::SetPosition(Vector)", [this](HostCall& call) -> Value {
-        place(world, placed_at(std::get<script::Object>(call.self).handle, "the object"), point_of(call.arguments[0]));
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+        place(world, entity, on_ground(kind(entity), point_of(call.arguments[0])));
         return {};
     });
     // The budget the specs give the map, which calls spend. LA Mod's dispatch commands and
@@ -3020,7 +3041,7 @@ void Session::State::register_host() {
             const Area& area = world.navigation->areas.at(handle.index);
             return make_vector(call, {(area.box[0] + area.box[2]) / 2, (area.box[1] + area.box[3]) / 2, area.bottom + 100});
         }
-        return make_vector(call, world.registry.get<Position>(placed_at(handle, "the object")).value);
+        return make_vector(call, position_of(placed_at(handle, "the object")));
     });
     add("int GameObject::GetObjectType()", [this](HostCall& call) -> Value {
         return object_types[static_cast<std::size_t>(kind(placed_at(std::get<script::Object>(call.self).handle, "the object")))].second;

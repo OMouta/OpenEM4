@@ -726,6 +726,9 @@ struct FireCosts {
     std::size_t most_burning = 0;
 };
 
+// How far above or below the ground a person or vehicle may be put, or sent, and still stand on it
+// (chosen).
+inline constexpr float ground_snap = 50;
 // How many seconds of the day pass in one of freeplay, as the original's clock showed.
 inline constexpr float freeplay_time_speed = 24;
 // The world of one loaded map. One World serves every load of a session: unloading empties it
