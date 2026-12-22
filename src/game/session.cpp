@@ -848,19 +848,18 @@ struct Session::State {
         return object_list_of(found);
     }
     // A free position for an object near a point, within radius in x and y: the first of a square
-    // grid of points round it, twice the object's walking radius apart (more where the radius
-    // would take more than 64 a side), nearest first and then row by row, that lies on the walkable
-    // ground of its kind (the persons' mesh for a person, the vehicles' for anything else), moved
-    // onto it within half a step, where no person or vehicle outside a vehicle overlaps it, each
-    // taken as a circle of its walking radius. Without a mesh every point is ground. Chosen
-    // without evidence (probe 38).
+    // grid of points round it, half the radius apart, nearest first and then from the largest y,
+    // that lies on the walkable ground of its kind (the persons' mesh for a person, the vehicles'
+    // for anything else), moved onto it within the object's walking radius, where no person or
+    // vehicle outside a vehicle overlaps it, each taken as a circle of its walking radius. Without
+    // a mesh every point is ground. In the third probe run a car found none within 10 of a parked
+    // one, 100 along y within 100 of it and 500 along y within 1,000; the grid's other points are
+    // chosen.
     std::optional<Vec3> free_position(Entity entity, Vec3 wanted, double radius) {
         const bool person_like = kind(entity) == Kind::person;
         const double own = person_like ? person_agent.radius : vehicle_agent.radius;
-        double step = own * 2;
-        const double most = 64;
-        if (radius / step > most) step = radius / most;
-        const int n = static_cast<int>(radius / step);
+        const double step = radius / 2;
+        const int n = radius > 0 ? 2 : 0;
         std::vector<std::tuple<double, int, int>> candidates;
         for (int j = -n; j <= n; ++j) {
             for (int i = -n; i <= n; ++i) {
@@ -870,19 +869,19 @@ struct Session::State {
                 const double yy = dy * dy;
                 const double d2 = xx + yy;
                 const double r2 = radius * radius;
-                if (d2 <= r2) candidates.emplace_back(d2, j, i);
+                if (d2 <= r2) candidates.emplace_back(d2, -j, i);
             }
         }
         std::ranges::sort(candidates);
         const WalkMesh* mesh = !world.navigation ? nullptr : person_like ? world.navigation->persons.get() : world.navigation->vehicles.get();
-        for (const auto& [d2, j, i] : candidates) {
+        for (const auto& [d2, down, i] : candidates) {
             const double along_x = i * step;
-            const double along_y = j * step;
+            const double along_y = -down * step;
             const double x = wanted[0] + along_x;
             const double y = wanted[1] + along_y;
             Vec3 point{static_cast<float>(x), static_cast<float>(y), wanted[2]};
             if (mesh) {
-                const std::optional<Vec3> on = nearest_walkable(heights, *mesh, point, static_cast<float>(step / 2), 400);
+                const std::optional<Vec3> on = nearest_walkable(heights, *mesh, point, static_cast<float>(std::min(step / 2, own)), 400);
                 if (!on) continue;
                 point = *on;
                 const double ex = static_cast<double>(point[0]) - wanted[0];
@@ -3142,12 +3141,17 @@ void Session::State::register_host() {
     // (-65500, 65500, -65500), as on the original (inventory section 8, first probe run); an undo
     // frees its body with its slot. CreateVehicle and CreatePerson, which LA Mod's, BH's and MT's
     // dispatch commands and MT's missions call, make a vehicle with its prototype's seats and
-    // doors and a person the same way, at the same place.
+    // doors and a person the same way, at the same place. A path without the prefix mod: makes
+    // nothing, and gives a null object, as in the third probe run.
     for (const auto& [signature, kind_made] : {std::pair{"GameObject Game::CreateObject(const char*, const char*)", Kind::object},
                                           std::pair{"Vehicle Game::CreateVehicle(const char*, const char*)", Kind::vehicle},
                                           std::pair{"Person Game::CreatePerson(const char*, const char*)", Kind::person}}) {
         const Kind made = kind_made;
         add(signature, [this, made](HostCall& call) -> Value {
+            if (!lower(call.text(0)).starts_with("mod:")) {
+                note(world, "create from " + std::string(call.text(0)) + ": nothing, as the path has no mod:");
+                return script::Object{type_of(made), {}};
+            }
             count(created, objects_per_tick, "objects created");
             return handle_of(create(made, std::string(call.text(0)), std::string(call.text(1)), off_map, {1, 0, 0, 0, 1, 0, 0, 0, 1}));
         });
@@ -3370,7 +3374,13 @@ void Session::State::register_host() {
     // its searchlight commands a vehicle's; LA Mod's commands switch vehicles' blue lights.
     for (const bool blue : {true, false}) {
         add(blue ? "void GameObject::EnableBlueLights(bool)" : "void GameObject::EnableSpecialLights(bool)", [this, blue](HostCall& call) -> Value {
-            switch_lights(world, placed_at(std::get<script::Object>(call.self).handle, "the object"), blue, call.boolean(0), "a script");
+            const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+            // A civilian car has no blue lights to switch, as in the third probe run.
+            if (blue && !squad(world.registry.get<Identity>(entity).prototype, kind(entity))) {
+                note(world, "blue lights of " + label(world, entity) + " not switched: it is no squad vehicle");
+                return {};
+            }
+            switch_lights(world, entity, blue, call.boolean(0), "a script");
             return {};
         });
         add(blue ? "bool GameObject::IsBlueLightEnabled()" : "bool GameObject::IsSpecialLightEnabled()",
@@ -3505,7 +3515,10 @@ void Session::State::register_host() {
     add("bool GameObject::IsSelected()", [this](HostCall& call) -> Value { return std::ranges::contains(world.selection, self(call)); });
     add("void GameObject::Select()", [this](HostCall& call) -> Value {
         const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
-        if (const std::string refused = select_refusal(world, entity); !refused.empty()) note(world, "select " + label(world, entity) + " refused: " + refused);
+        // As in the third probe run, it adds a civilian too, whom the player cannot select.
+        const Traits* traits = world.registry.try_get<Traits>(entity);
+        const bool civilian = traits && traits->role == 1 && world.objects_selectable && !world.registry.all_of<Inside>(entity);
+        if (const std::string refused = select_refusal(world, entity); !refused.empty() && !civilian) note(world, "select " + label(world, entity) + " refused: " + refused);
         else game::select(world, entity, "Select");
         return {};
     });
@@ -3845,7 +3858,10 @@ void Session::State::register_host() {
         light(world, fire_ref_at(std::get<script::Object>(call.self).handle, "the fire object"), "Burn");
         return {};
     });
+    // Without a fire it does nothing, as in the third probe run: mission 7 calls it for tankers that
+    // have none.
     add("void FireObject::SetActive(bool)", [this](HostCall& call) -> Value {
+        if (std::get<script::Object>(call.self).handle.type == 0) return {};
         set_fire_active(world, fire_ref_at(std::get<script::Object>(call.self).handle, "the fire object"), call.boolean(0));
         return {};
     });
@@ -4478,9 +4494,8 @@ void Session::State::register_host() {
         }
         return script::Object{actor, {}};
     });
-    // Idle is having no action queued (chosen without evidence, probe 39): a person following a
-    // path, as a placed civilian, is idle.
-    add("bool GameObject::IsIdle()", [this](HostCall& call) -> Value { return !world.registry.all_of<Actions>(self(call)); });
+    // Idle is having no action queued and following no path, as on the original.
+    add("bool GameObject::IsIdle()", [this](HostCall& call) -> Value { return !world.registry.all_of<Actions>(self(call)) && !on_path(self(call)); });
     add("int GameObject::GetNumActions()", [this](HostCall& call) -> Value {
         const Actions* actions = world.registry.try_get<Actions>(self(call));
         return static_cast<std::int32_t>(actions ? actions->queue.size() : on_path(self(call)));
@@ -4537,10 +4552,10 @@ void Session::State::register_host() {
     });
     // Whether a vehicle of the type stands on the map with no action queued and not destroyed
     // (chosen without evidence, probe 39). Mission 01 passes 0 for the other two values, whose
-    // meaning is not known; any other value fails the call.
+    // meaning is not known; the original found none with either at 1 or 2 where it did with 0.
     add("bool Game::ExistsFreeVehicle(int, int, int)", [this](HostCall& call) -> Value {
         const std::int32_t type = call.integer(0);
-        if (call.integer(1) != 0 || call.integer(2) != 0) throw HostError("ExistsFreeVehicle with " + std::to_string(call.integer(1)) + ", " + std::to_string(call.integer(2)) + " is not implemented: what the values mean is not established");
+        if (call.integer(1) != 0 || call.integer(2) != 0) return false;
         return std::ranges::any_of(world.spawned, [&](Entity entity) {
             if (kind(entity) != Kind::vehicle || world.registry.all_of<Actions>(entity)) return false;
             const Cabin* cabin = world.registry.try_get<Cabin>(entity);
@@ -4685,12 +4700,12 @@ void Session::State::register_host() {
     });
 
     // Pulling (World's pull). A person takes hold of an object that is no person or vehicle, as
-    // Data's Pull walks it beside one first; StopPull lets go.
+    // Data's Pull walks it beside one first; StopPull lets go. Pulling anything else does nothing, as
+    // pulling a car did on the original.
     add("void GameObject::PushActionPull(int, Actor*)", [this](HostCall& call) -> Value {
         const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the person");
         if (kind(entity) != Kind::person) throw HostError(label(world, entity) + " is not a person");
         const Entity target = placed_at(call.handle(1), "the object");
-        if (kind(target) != Kind::object) throw HostError("pulling " + label(world, target) + ", which is a person, vehicle or house, is not implemented");
         push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::pull, .object = target, .object_label = label(world, target)});
         return {};
     });
@@ -4880,11 +4895,14 @@ void Session::State::register_host() {
     });
     // StartTransition(Vector Pos_, float height_, float yaw_, float pitch_, float roll_, float
     // duration_): mission 6 passes an exploding car's position and the camera's height. The eye
-    // looks at that point from that height, or stands above it where it cannot look down at it
-    // (chosen without evidence, probe 56).
+    // looks at that point from that height, or stands above it where it cannot look down at it,
+    // and then keeps to the player's heights, 1,400 to 3,500 above the ground, as in the third
+    // probe run.
     add("void Camera::StartTransition(Vector, float, float, float, float, float)", [this](HostCall& call) -> Value {
         const Vec3 point = point_of(call.arguments[0]);
-        const View to = looking_at(point, static_cast<float>(call.real(1)), static_cast<float>(call.real(2)), static_cast<float>(call.real(3)), static_cast<float>(call.real(4)));
+        View to = looking_at(point, static_cast<float>(call.real(1)), static_cast<float>(call.real(2)), static_cast<float>(call.real(3)), static_cast<float>(call.real(4)));
+        const float below = ground(to.eye[0], to.eye[1]);
+        to.eye[2] = std::clamp(to.eye[2], below + 1400, below + 3500);
         start_transition(to, call.real(5), true, false);
         note(world, "camera transition to look at " + text(point) + " over " + number(call.real(5)) + " s");
         return {};
@@ -5046,8 +5064,13 @@ void Session::State::register_mission_host() {
         const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the person");
         if (kind(entity) != Kind::person) throw HostError(label(world, entity) + " is not a person");
         touch(world, entity);
-        world.registry.get<Traits>(entity).house = call.integer(0);
-        note(world, label(world, entity) + " in house #" + std::to_string(call.integer(0)));
+        const std::int32_t id = call.integer(0);
+        const bool exists = std::ranges::any_of(world.spawned, [&](Entity house) {
+            const Identity& identity = world.registry.get<Identity>(house);
+            return identity.map_id == id && (identity.kind == Kind::house || identity.kind == Kind::open_house);
+        });
+        world.registry.get<Traits>(entity).house = exists ? id : -1;
+        note(world, label(world, entity) + (exists ? " in house #" + std::to_string(id) : " in no house: none has the ID " + std::to_string(id)));
         return {};
     });
 
@@ -5491,14 +5514,15 @@ void Session::State::register_mission_host() {
         return {};
     });
 
-    // A game string's text, as d03 names its objective, in UTF-8 as the language file holds it,
-    // cut to the buffer in bytes. A name no language file defines gives the name (chosen without
-    // evidence, probe 46).
+    // A game string's text, as d03 names its objective, in UTF-8 as the language file holds it.
+    // As in the third probe run, a name no language file defines gives the name, and a text that
+    // does not fit the buffer gives none.
     add("void Game::GetGameString(const char*, char*, int)", [this](HostCall& call) -> Value {
         const std::string name(call.text(0));
         if (call.integer(2) <= 0) throw HostError("a game string into " + std::to_string(call.integer(2)) + " characters");
         const std::string* text = strings.find(name);
-        call.write(1, std::string_view(text ? *text : name).substr(0, static_cast<std::size_t>(call.integer(2) - 1)));
+        const std::string_view shown = text ? *text : name;
+        call.write(1, shown.size() < static_cast<std::size_t>(call.integer(2)) ? shown : std::string_view());
         note(world, "game string " + game_text(name));
         return {};
     });
@@ -5815,12 +5839,12 @@ void Session::State::register_mission_host() {
         return {};
     });
 
-    // An engine setting from the player's em4.cfg. d01 asks only e4_detaillevel, to give its
-    // predator a shader effect at 2 and above: a world without a window draws no detail, so 0.
-    // Other settings, such as e4_difficulty, are not read (chosen without evidence, probe 53).
+    // An engine setting from the player's em4.cfg, which is not read: the values the third probe
+    // run gave, and 0 for a name the original does not know.
     add("int System::GetEnvInt(const char*)", [](HostCall& call) -> Value {
-        if (call.text(0) != "e4_detaillevel") throw HostError("the setting '" + std::string(call.text(0)) + "' is not read");
-        return std::int32_t{0};
+        constexpr std::pair<std::string_view, std::int32_t> settings[]{{"e4_detaillevel", 2}, {"e4_difficulty", 1}, {"soundMaxDistance", 6000}};
+        const auto found = std::ranges::find(settings, call.text(0), &std::pair<std::string_view, std::int32_t>::first);
+        return found == std::end(settings) ? 0 : found->second;
     });
 
     // The fog's colour by component, 0 to 2, as mission 6 sets it, the symbol shown over a
@@ -6782,7 +6806,7 @@ std::string Session::capture() const {
         out += std::string("camera player") + (camera.moves ? " moves" : "") + (camera.zooms ? " zooms" : "") + (camera.rotates ? " rotates" : "") +
                (camera.entry_point ? " entry point" : "") + "\n";
     }
-    if (level.rain != 0 || !level.rain_visible) out += "rain " + bits(level.rain) + (level.rain_visible ? " shown\n" : " hidden\n");
+    if (level.rain != Level{}.rain || !level.rain_visible) out += "rain " + bits(level.rain) + (level.rain_visible ? " shown\n" : " hidden\n");
     if (level.update_on_pause) out += "mission updates on pause\n";
     for (std::size_t i = 0; i < level.weather.size(); ++i) {
         if (level.weather[i] != 0 || level.weather_hidden[i]) out += "weather " + std::to_string(i) + " " + bits(level.weather[i]) + (level.weather_hidden[i] ? " hidden\n" : " shown\n");

@@ -1803,6 +1803,7 @@ std::string pull_refusal(const World& world, Entity person, const Action& action
     const Entity object = action.object;
     std::string refused;
     if (!alive(world, object)) refused = "its object " + action.object_label + " was deleted";
+    else if (world.registry.get<Identity>(object).kind != Kind::object) refused = label(world, object) + " is a person, vehicle or house";
     else if (const Pulled* pulled = world.registry.try_get<Pulled>(object)) refused = label(world, object) + " is pulled by " + label(world, pulled->by);
     else if (const Inside* inside = world.registry.try_get<Inside>(person)) refused = who + " is inside " + label(world, inside->vehicle);
     else if (const Holding* holding = world.registry.try_get<Holding>(person)) refused = who + " holds " + label(world, holding->person);

@@ -682,8 +682,8 @@ struct Level {
     bool cutscene = false;
     SceneCamera camera;
     // The rain's intensity and whether it shows (Weather). No map is read for its weather, so it
-    // starts with no rain (chosen without evidence, probe 39).
-    float rain = 0;
+    // starts at what mission 01's map gave on the original, and nothing draws it.
+    float rain = 0.199f;
     bool rain_visible = true;
     // Game::EnableUpdateMissionOnPause. A paused session runs nothing here, so nothing reads it yet.
     bool update_on_pause = false;
