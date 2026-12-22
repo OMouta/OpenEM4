@@ -365,6 +365,86 @@ std::vector<Point> corners_of(const content::RouterBox& box, Vec3 at, Facing fac
     return seen;
 }
 
+// A person's or vehicle's shape seen from above where it stands, as the hull of its boxes, or
+// eight points of its circle.
+std::vector<Point> outline_of(const World& world, Entity entity) {
+    const BodyShape& shape = world.collision->shape_of(world.registry.get<Body>(entity).shape);
+    const Vec3 at = world.registry.get<Position>(entity).value;
+    std::vector<Point> points;
+    if (shape.boxes.empty()) {
+        const double r = shape.radius, half = r * 0.7071067811865476;
+        for (const Point& point : {Point{r, 0}, Point{half, half}, Point{0, r}, Point{-half, half}, Point{-r, 0}, Point{-half, -half}, Point{0, -r}, Point{half, -half}}) {
+            points.push_back({at[0] + point[0], at[1] + point[1]});
+        }
+        return points;
+    }
+    const Faces* faces = world.registry.try_get<Faces>(entity);
+    for (const content::RouterBox& box : shape.boxes) {
+        for (const Point& corner : corners_of(box, at, faces ? faces->value : Facing{1, 0})) points.push_back(corner);
+    }
+    return hull(std::move(points));
+}
+
+// The other persons and vehicles with bodies that an order goes round or finds in the place it
+// makes for: those on the map that do not move now, waiting ones among them. Not the one it heads
+// to, nor whom it carries or leads.
+std::vector<Entity> standing_movers(const World& world, Entity entity, const Action& move) {
+    std::vector<Entity> found;
+    const Registry& registry = world.registry;
+    for (const Entity other : world.spawned) {
+        const Kind kind = registry.get<Identity>(other).kind;
+        if (other == entity || (kind != Kind::person && kind != Kind::vehicle) || !registry.all_of<Body>(other) || registry.any_of<Inside, Held>(other)) continue;
+        if (move.door && other == move.object) continue;
+        const Waiting* waiting = registry.try_get<Waiting>(other);
+        if (moving(world, other) && !(waiting && waiting->behind)) continue;
+        found.push_back(other);
+    }
+    return found;
+}
+
+// Where a move ordered to a point ends: there, or, when a mover stands on it, at the first free
+// point round it: one step of the mover's grid away each way in x and y, then the grid's other
+// points outward. On the original persons went 37.5 units aside, first toward -x and +y, and
+// vehicles 150, first toward +x and +y; the points after the first are chosen.
+Vec3 free_target(const World& world, Entity entity, const Action& move) {
+    if (move.straight || !world.collision || !world.registry.all_of<Body>(entity)) return move.target;
+    const bool vehicle = world.registry.get<Identity>(entity).kind == Kind::vehicle;
+    const double radius = vehicle ? vehicle_agent.radius : person_agent.radius;
+    std::vector<std::vector<Point>> standing;
+    for (const Entity other : standing_movers(world, entity, move)) standing.push_back(outline_of(world, other));
+    const auto taken = [&](Point at) {
+        return std::ranges::any_of(standing, [&](const std::vector<Point>& outline) {
+            if (in_hull(outline, at)) return true;
+            for (std::size_t i = 0; i < outline.size(); ++i) {
+                if (distance2(at, outline[i], outline[(i + 1) % outline.size()]) < radius * radius) return true;
+            }
+            return false;
+        });
+    };
+    const Point wanted{move.target[0], move.target[1]};
+    if (!taken(wanted)) return move.target;
+    const double step = vehicle ? 150 : 37.5;
+    const WalkMesh* mesh = !world.navigation ? nullptr : vehicle ? world.navigation->vehicles.get() : world.navigation->persons.get();
+    const auto free = [&](int i, int j) -> std::optional<Vec3> {
+        const double dx = i * step, dy = j * step;
+        const Point at{wanted[0] + dx, wanted[1] + dy};
+        if (taken(at)) return std::nullopt;
+        const Vec3 point{static_cast<float>(at[0]), static_cast<float>(at[1]), move.target[2]};
+        return mesh ? nearest_walkable(world.navigation->heights, *mesh, point, 1, 400) : std::optional(point);
+    };
+    const int side = vehicle ? 1 : -1;
+    for (int ring = 1; ring <= 8; ++ring) {
+        for (const auto& [i, j] : {std::pair{side * ring, ring}, std::pair{-side * ring, ring}, std::pair{-side * ring, -ring}, std::pair{side * ring, -ring}}) {
+            if (const std::optional<Vec3> point = free(i, j)) return *point;
+        }
+        for (int along = 1 - ring; along < ring; ++along) {
+            for (const auto& [i, j] : {std::pair{along, ring}, std::pair{ring, along}, std::pair{along, -ring}, std::pair{-ring, along}}) {
+                if (const std::optional<Vec3> point = free(i, j)) return *point;
+            }
+        }
+    }
+    return move.target;
+}
 
 // A person walks the persons' mesh. A vehicle with a class drives on the streets of the map, boats
 // and ships on its waterways, and every other class, trains among them, on land streets, over
@@ -404,7 +484,16 @@ RouteQuery query_for(World& world, Entity entity, const Action& move) {
 RouteRequest ask_route(World& world, Entity entity, Action& move) {
     RouteRequest request{world.generation, world.topology, {}, std::make_shared<Route>()};
     ++world.routes.asked;
-    request.job = world.jobs->submit([route = request.route, router = world.router, query = query_for(world, entity, move)] {
+    RouteQuery asked = query_for(world, entity, move);
+    move.rounded.clear();
+    if (asked.walk && world.collision && world.registry.all_of<Body>(entity)) {
+        const bool vehicle = world.registry.get<Identity>(entity).kind == Kind::vehicle;
+        asked.room = vehicle ? vehicle_room : person_room;
+        asked.half_width = vehicle ? vehicle_agent.radius : person_agent.radius;
+        move.rounded = standing_movers(world, entity, move);
+        for (const Entity other : move.rounded) asked.standing.push_back(outline_of(world, other));
+    }
+    request.job = world.jobs->submit([route = request.route, router = world.router, query = std::move(asked)] {
         const auto start = std::chrono::steady_clock::now();
         *route = router(query);
         route->took = std::chrono::steady_clock::now() - start;
@@ -536,6 +625,7 @@ Clearance clearance(World& world, Entity entity, Vec3 at, double distance, bool 
     const auto spawn = [&](std::uint64_t other) { return world.registry.get<Identity>(static_cast<Entity>(other)).spawn; };
     std::ranges::sort(hits, [&](const Collision::Hit& a, const Collision::Hit& b) { return a.distance != b.distance ? a.distance < b.distance : spawn(a.entity) < spawn(b.entity); });
     const Waiting* waiting = world.registry.try_get<Waiting>(entity);
+    const bool ordered = world.registry.all_of<Actions>(entity) && world.registry.get<Actions>(entity).queue.front().type == Action::Type::move;
     // It keeps going through those it went through before that its shape still overlaps or meets
     // ahead.
     if (waiting) {
@@ -549,7 +639,9 @@ Clearance clearance(World& world, Entity entity, Vec3 at, double distance, bool 
         const auto other = static_cast<Entity>(hit.entity);
         if (result.behind || std::ranges::find(result.through, other) != result.through.end()) continue;
         std::string why;
-        if (goes_through(world, entity, other)) {
+        if (ordered) {
+            // meet says what it does about it.
+        } else if (goes_through(world, entity, other)) {
             why = "each waits for the other";
         } else if (waiting && waiting->behind == other && stands(world, other) && world.now_ms - waiting->since_ms >= world.stand_ms) {
             why = "it has stood in the way " + seconds(world.now_ms - waiting->since_ms) + " s";
@@ -565,8 +657,9 @@ Clearance clearance(World& world, Entity entity, Vec3 at, double distance, bool 
     return result;
 }
 
-// Records whether a mover waits after its step and traces each change.
-void wait_or_go(World& world, Entity entity, const Clearance& clear) {
+// Records whether a mover waits after its step and traces each change; one on a path asks the
+// mission.
+void wait_or_go(World& world, Entity entity, const Clearance& clear, bool on_path) {
     const Waiting* waiting = world.registry.try_get<Waiting>(entity);
     for (const auto& [other, why] : clear.began) note(world, "pass " + label(world, entity) + " through " + label(world, other) + ": " + why);
     if (!clear.behind && clear.through.empty()) {
@@ -576,16 +669,42 @@ void wait_or_go(World& world, Entity entity, const Clearance& clear) {
         return;
     }
     const bool held_before = waiting && clear.behind && waiting->behind == clear.behind;
-    if (clear.behind && !held_before) {
-        note(world, "halt " + label(world, entity) + " behind " + label(world, *clear.behind) + " at " + text(world.registry.get<Position>(entity).value));
-        world.contacts.emplace_back(entity, *clear.behind);
-    }
-    world.registry.emplace_or_replace<Waiting>(entity, clear.behind, held_before ? waiting->since_ms : world.now_ms, clear.through);
+    if (clear.behind && !held_before) note(world, "halt " + label(world, entity) + " behind " + label(world, *clear.behind) + " at " + text(world.registry.get<Position>(entity).value));
+    const bool asks = on_path && clear.behind && (!held_before || world.now_ms - waiting->asked_ms >= ask_ms);
+    if (asks) world.contacts.emplace_back(entity, *clear.behind);
+    world.registry.emplace_or_replace<Waiting>(entity, clear.behind, held_before ? waiting->since_ms : world.now_ms, asks ? world.now_ms : held_before ? waiting->asked_ms : 0, clear.through);
 }
 
 // Whether contact applies to a mover's step this tick: on a map with a collision world, for a
 // mover with a body that moves.
 bool in_contact(const World& world, Entity entity, Vec3 from, Vec3 at) { return world.collision && world.registry.all_of<Body>(entity) && at != from; }
+
+// What a mover under orders does about the one that holds it: goes through it if its route was
+// planned round it, even when it has moved since (in the third probe run two cars ordered at one
+// tick drove through each other), plans its route again once it has waited long enough behind one
+// that does not move, and otherwise waits (advance states the rule).
+void meet(World& world, Entity entity, Action& action, Clearance& clear) {
+    const Entity other = *clear.behind;
+    if (std::ranges::contains(action.rounded, other)) {
+        clear.behind.reset();
+        clear.through.push_back(other);
+        clear.began.emplace_back(other, "there is no way round it");
+        return;
+    }
+    const Waiting* waiting = world.registry.try_get<Waiting>(entity);
+    if (!waiting || waiting->behind != other) return;
+    const Waiting* its = world.registry.try_get<Waiting>(other);
+    const bool held = its && its->behind;
+    if (!held && moving(world, other)) return;
+    const auto spawn = [&](Entity of) { return world.registry.get<Identity>(of).spawn; };
+    const bool gives = held && *its->behind == entity && spawn(entity) < spawn(other);
+    if (world.now_ms - waiting->since_ms < replan_ms * (gives ? 2 : 1)) return;
+    note(world, "replan " + label(world, entity) + " action " + std::to_string(action.id) + " round " + label(world, other));
+    action.from = world.registry.get<Position>(entity).value;
+    action.route.reset();
+    action.next = 0;
+    action.requested = ask_route(world, entity, action);
+}
 
 // A tick along a route's points, at the mover's speed, a person's scaled by the terrain it stands
 // in, no nearer to a mover in its way than the contact rule lets it. Returns whether it arrived;
@@ -610,7 +729,8 @@ bool drive(World& world, Entity entity, Action& action, bool& tried) {
         return arrived;
     }
     tried = true;
-    const Clearance clear = clearance(world, entity, at, step - distance, arrived, action.door ? std::optional(action.object) : std::nullopt, route->backing);
+    Clearance clear = clearance(world, entity, at, step - distance, arrived, action.door ? std::optional(action.object) : std::nullopt, route->backing);
+    if (clear.behind) meet(world, entity, action, clear);
     if (clear.behind) {
         at = position;
         next = action.next;
@@ -620,7 +740,7 @@ bool drive(World& world, Entity entity, Action& action, bool& tried) {
     }
     position = at;
     action.next = next;
-    wait_or_go(world, entity, clear);
+    wait_or_go(world, entity, clear, false);
     return arrived;
 }
 
@@ -673,7 +793,7 @@ bool follow(World& world, Entity entity, PathFollow& following, double path_spee
     }
     position = walked.at;
     following = walked.state;
-    if (clear) wait_or_go(world, entity, *clear);
+    if (clear) wait_or_go(world, entity, *clear, true);
     return walked.ended;
 }
 
@@ -763,6 +883,146 @@ Route straight_route(const RouteQuery& query) {
 }
 
 namespace {
+// Bends a route over the ground round the standing movers it would touch: past the side of each
+// one's shape nearer the way, or past the other where the ground on that one cannot be walked. A
+// person who starts beside one, as at the door of a vehicle, goes round the end the way leads to. A
+// mover it cannot pass so stays in the way.
+void go_round(const RouteQuery& query, Route& route) {
+    std::vector<Vec3> way;
+    std::vector<bool> passed(query.standing.size());
+    Vec3 at = query.from;
+    std::size_t next = 0;
+    while (next < route.via.size()) {
+        const double dx = static_cast<double>(route.via[next][0]) - at[0], dy = static_cast<double>(route.via[next][1]) - at[1];
+        const double dx2 = dx * dx, dy2 = dy * dy;
+        const double length = std::sqrt(dx2 + dy2);
+        // The extent of a shape along the leg and to its left, from its start.
+        struct Extent {
+            double near = 0, far = 0, right = 0, left = 0;
+            // The only side to pass one the leg starts beside, and how far along the leg to go over
+            // to that side: short of its corner there by the room kept from it.
+            std::optional<std::pair<double, double>> corner{};
+        };
+        const auto along = [&](double x, double y) {
+            const double a = (x - at[0]) * dx, b = (y - at[1]) * dy;
+            return (a + b) / length;
+        };
+        const auto left = [&](double x, double y) {
+            const double a = (y - at[1]) * dx, b = (x - at[0]) * dy;
+            return (a - b) / length;
+        };
+        // The part of a shape along the leg from a point of it on, cut off square there, as points
+        // along the leg and to its left.
+        const auto part_from = [&](const std::vector<Point>& outline, double start) {
+            std::vector<Point> part;
+            for (std::size_t i = 0; i < outline.size(); ++i) {
+                const Point& c = outline[i];
+                const Point& d = outline[(i + 1) % outline.size()];
+                const Point p{along(c[0], c[1]) - start, left(c[0], c[1])}, q{along(d[0], d[1]) - start, left(d[0], d[1])};
+                if (p[0] >= 0) part.push_back({p[0] + start, p[1]});
+                if ((p[0] >= 0) != (q[0] >= 0)) {
+                    const double moved = p[0] / (p[0] - q[0]) * (q[1] - p[1]);
+                    part.push_back({start, p[1] + moved});
+                }
+            }
+            return part;
+        };
+        // For a shape the leg starts beside: whether the way touches it ahead, and if so the side
+        // to pass it.
+        const auto starts_beside = [&](const std::vector<Point>& outline, Extent& extent) {
+            if (extent.far <= 0 || in_hull(outline, {at[0], at[1]})) return false;
+            const std::vector<Point> ahead = part_from(outline, 0);
+            const auto [right, left_most] = std::ranges::minmax(ahead, {}, [](const Point& p) { return p[1]; });
+            if (!(right[1] - query.half_width < 0 && left_most[1] + query.half_width > 0)) return false;
+            const auto here = std::ranges::find(ahead, 0.0, [](const Point& p) { return p[0]; });
+            const bool on_left = here != ahead.end() && (*here)[1] > 0;
+            // The corner the way round turns at: the one seen farthest to that side from the start.
+            double corner = 0;
+            std::optional<double> slope;
+            for (const Point& p : ahead) {
+                if (p[0] <= 0) continue;
+                const double seen = p[1] / p[0];
+                if (!slope || (on_left ? seen < *slope : seen > *slope)) {
+                    slope = seen;
+                    corner = p[0];
+                }
+            }
+            // Beyond the leg's end it is not in the way.
+            if (corner >= length) return false;
+            extent.right = right[1];
+            extent.left = left_most[1];
+            extent.corner = std::pair{on_left ? right[1] - query.room : left_most[1] + query.room, std::max(0.0, corner - query.room)};
+            return true;
+        };
+        std::optional<std::size_t> met;
+        Extent met_extent;
+        for (std::size_t i = 0; length > 0 && i < query.standing.size(); ++i) {
+            if (passed[i]) continue;
+            const std::vector<Point>& outline = query.standing[i];
+            Extent extent{along(outline[0][0], outline[0][1]), 0, left(outline[0][0], outline[0][1]), 0};
+            extent.far = extent.near;
+            extent.left = extent.right;
+            for (const Point& corner : outline) {
+                const double a = along(corner[0], corner[1]), l = left(corner[0], corner[1]);
+                extent.near = std::min(extent.near, a);
+                extent.far = std::max(extent.far, a);
+                extent.right = std::min(extent.right, l);
+                extent.left = std::max(extent.left, l);
+            }
+            // One that lies behind where the leg starts or beyond its end is not in its way.
+            const bool touches = extent.near > 0 ? extent.right - query.half_width < 0 && extent.left + query.half_width > 0 && extent.near - query.half_width < length
+                                                 : !query.network && starts_beside(outline, extent);
+            if (touches && (!met || extent.near < met_extent.near)) {
+                met = i;
+                met_extent = extent;
+            }
+        }
+        if (!met) {
+            way.push_back(route.via[next]);
+            at = way.back();
+            ++next;
+            continue;
+        }
+        passed[*met] = true;
+        // The point of the route beyond the mover, the last at the latest.
+        std::size_t beyond = next;
+        while (beyond + 1 < route.via.size() && along(route.via[beyond][0], route.via[beyond][1]) < met_extent.far) ++beyond;
+        const double exit = std::min(met_extent.far, std::max(met_extent.near, along(route.via[beyond][0], route.via[beyond][1])));
+        std::vector<double> sides{met_extent.left + query.room, met_extent.right - query.room};
+        if (std::abs(sides[1]) < std::abs(sides[0])) std::swap(sides[0], sides[1]);
+        if (met_extent.corner) sides = {met_extent.corner->first};
+        for (const double side : sides) {
+            const auto beside = [&](double a) -> std::optional<Vec3> {
+                const double x_a = dx * a, x_l = dy * side, y_a = dy * a, y_l = dx * side;
+                const Vec3 point{static_cast<float>(at[0] + (x_a - x_l) / length), static_cast<float>(at[1] + (y_a + y_l) / length), at[2]};
+                return nearest_walkable(query.navigation->heights, *query.walk, point, 1, 400);
+            };
+            const std::optional<Vec3> in = beside(met_extent.corner ? met_extent.corner->second : met_extent.near), out = beside(exit);
+            if (!in || !out) continue;
+            const WalkRoute to = walk(*query.navigation, *query.walk, *query.terrains, query.mover, at, *in);
+            const WalkRoute past = walk(*query.navigation, *query.walk, *query.terrains, query.mover, *in, *out);
+            const WalkRoute on = walk(*query.navigation, *query.walk, *query.terrains, query.mover, *out, route.via[beyond]);
+            if (!to.failure.empty() || !past.failure.empty() || !on.failure.empty() || to.via.size() != 1 || past.via.size() > 1) continue;
+            way.push_back(*in);
+            if (*out != *in) way.push_back(*out);
+            at = *out;
+            // The way on may turn round the ground's obstacles, each leg of it with movers of its own.
+            std::vector<Vec3> rest = on.via;
+            rest.insert(rest.end(), route.via.begin() + static_cast<std::ptrdiff_t>(beyond) + 1, route.via.end());
+            route.via = std::move(rest);
+            next = 0;
+            break;
+        }
+    }
+    route.via = std::move(way);
+    route.length = 0;
+    at = query.from;
+    for (const Vec3& point : route.via) {
+        route.length += straight_route(RouteQuery{at, point, {}, {}, nullptr, nullptr, content::MoverClass::anything}).length;
+        at = point;
+    }
+}
+
 // The way without regard to the movers on it.
 Route way_there(const RouteQuery& query) {
     Route route{query.from, query.to, {}, 0, {}, {}, {}, false};
@@ -867,6 +1127,7 @@ Route find_route(const RouteQuery& query) {
         const bool off_road = straight_route(query).length <= street_reach || route.onto > street_reach;
         if (ground.failure.empty() && (off_road || !route.failure.empty() || ground.length * street_detour < route.length)) route = std::move(ground);
     }
+    if (!query.standing.empty() && route.failure.empty()) go_round(query, route);
     return route;
 }
 
@@ -1959,6 +2220,7 @@ void start_action(World& world, Entity entity) {
         }
         if (action.door) action.target = door_point(world, action.object, *action.door, action.from);
         if (!quiet) tell(world, entity, action, ActionEvent::What::started);
+        if (!action.home) action.target = free_target(world, entity, action);
         // A mover ends on the ground, whatever height its order gave, unless that is far above it.
         if (world.navigation && !world.navigation->heights.values.empty()) {
             const float z = ground_height(world.navigation->heights, action.target[0], action.target[1]);

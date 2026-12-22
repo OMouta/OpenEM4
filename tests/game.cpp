@@ -9496,3 +9496,22 @@ TEST_CASE("Data's freeplay starts the events of its endless parameters this worl
     CHECK(play(1).second == capture);
     CHECK(with_word(play(2).first, " at #") != with_word(lines, " at #"));
 }
+TEST_CASE("A person beside a vehicle goes round the end its way leads to, not through it") {
+    const Root root("openem4-game-beside");
+    prepare_walking(root);
+    // 600 long in x and 200 wide, its near side 10 clear of the walker, whose way goes across it.
+    put(root, "Prototypes/bus.e4p", wall_file("mod:Prototypes/bus.e4p", 600, 200, 150));
+    content::E4mMap map = walking_map({placed(8, 603, "bus", {100, 130, -782})});
+    game::Session session({root.path}, map, "beside");
+    session.load_commands();
+    float farthest = 0;
+    session.move("walker", 250, 500);
+    session.run_until(50);
+    until_done(session, "walker", [&](game::Vec3 at) {
+        CHECK_FALSE((at[0] > -200 && at[0] < 400 && at[1] > 30 && at[1] < 230));
+        farthest = std::max(farthest, at[0]);
+    });
+    CHECK(position(session, "walker") == game::Vec3{250, 500, -782});
+    CHECK(farthest > 400);
+}
+

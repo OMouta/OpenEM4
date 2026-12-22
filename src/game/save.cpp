@@ -122,9 +122,9 @@ void io(Archive& a, RouteRequest& request) {
 }
 
 void io(Archive& a, Action& action) {
-    auto& [id, type, target, flag, remaining_ms, command, object, object_label, child, door, tool, energy, to_point, straight, home, speed, pace, applied, quiet, started, started_ms, from,
+    auto& [id, type, target, flag, remaining_ms, command, object, object_label, child, door, tool, energy, to_point, straight, home, speed, pace, rounded, applied, quiet, started, started_ms, from,
            requested, route, next, path, path_speed, path_next, path_reverse] = action;
-    fields(a, id, type, target, flag, remaining_ms, command, object, object_label, child, door, tool, energy, to_point, straight, home, speed, pace, applied, quiet, started, started_ms, from,
+    fields(a, id, type, target, flag, remaining_ms, command, object, object_label, child, door, tool, energy, to_point, straight, home, speed, pace, rounded, applied, quiet, started, started_ms, from,
            requested, route, next, path, path_speed, path_next, path_reverse);
 }
 
@@ -150,8 +150,8 @@ void io(Archive& a, Body& body) {
 void io(Archive& a, Faces& faces) { io(a, faces.value); }
 
 void io(Archive& a, Waiting& waiting) {
-    auto& [behind, since_ms, through] = waiting;
-    fields(a, behind, since_ms, through);
+    auto& [behind, since_ms, asked_ms, through] = waiting;
+    fields(a, behind, since_ms, asked_ms, through);
 }
 
 void io(Archive& a, Cabin& cabin) {
