@@ -263,12 +263,31 @@ void settle(World& world, Freeplay& freeplay) {
 }
 }
 
+namespace {
+// Pays the subsidy in the tick in which the day clock reaches noon.
+void subsidize(World& world, const Freeplay& freeplay) {
+    constexpr double day = 86400, noon = 43200;
+    const Level& level = world.level;
+    const double run = static_cast<double>(world.now_ms - level.day_set_ms) / 1000;
+    const double passed = run * level.time_speed;
+    const double now = level.day_s + passed;
+    const double step = static_cast<double>(world.step_ms) / 1000;
+    const double stepped = step * level.time_speed;
+    const double before = now - stepped;
+    if (std::floor((now - noon) / day) == std::floor((before - noon) / day)) return;
+    const std::int64_t money = std::max(world.money, std::min(world.money + freeplay.earnings, freeplay.max_budget));
+    if (money != world.money) set_money(world, money, "the subsidy at noon");
+}
+}
+
 Freeplay make_freeplay(const World& world, const content::FreeplayParameters& parameters, const content::FreeplayParameters& scores) {
     using content::value_named;
     Freeplay freeplay;
     const double factor = value_named(parameters.values, "GlobalEventFrequencyFactor").value_or(1);
     freeplay.gap_ms = thousandths(value_named(parameters.values, "MinDurationBetweenEvents").value_or(0));
     freeplay.next_ms = world.now_ms + thousandths(value_named(parameters.values, "InitialEventWaitDuration").value_or(0));
+    freeplay.earnings = std::llround(value_named(parameters.values, "Earnings").value_or(0));
+    freeplay.max_budget = std::llround(value_named(parameters.values, "MaxBudget").value_or(0));
     freeplay.boost = std::clamp<std::int64_t>(std::llround(value_named(parameters.values, "InitialEventFrequencyBoost").value_or(1)), 1, std::int64_t{1} << 30);
     for (const content::FreeplayEvent& event : parameters.events) {
         const auto* found = std::ranges::find(carried, std::string_view(event.name), &std::pair<std::string_view, EventShape>::first);
@@ -301,6 +320,7 @@ void freeplay_step(World& world, Freeplay& freeplay, std::span<const FireEvent> 
     }
     settle(world, freeplay);
     generate(world, freeplay);
+    subsidize(world, freeplay);
 }
 
 void carried_off(World& world, Freeplay& freeplay, Entity person) {

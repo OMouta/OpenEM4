@@ -618,11 +618,12 @@ struct Level {
     std::array<float, 4> weather{};
     std::array<bool, 4> weather_hidden{};
     // The time of day, in seconds after midnight, at the simulated time day_set_ms, and the game
-    // seconds that pass in one simulated second. The map gives the time of day it starts at; that
-    // the clock runs at 1 until a script sets its speed is chosen without evidence (probe 46).
+    // seconds that pass in one simulated second. The map gives the time of day it starts at, where
+    // the clock stands until a script sets its speed, as on the original; freeplay's runs from the
+    // start (freeplay_time_speed).
     double day_s = 0;
     std::int64_t day_set_ms = 0;
-    float time_speed = 1;
+    float time_speed = 0;
     // What scripts set counters to and added to them (Mission::SetCounter and IncCounter), by
     // lower-case name.
     std::map<std::string, std::int32_t> counters;
@@ -728,6 +729,8 @@ struct FireCosts {
     std::size_t most_burning = 0;
 };
 
+// How many seconds of the day pass in one of freeplay, as the original's clock showed.
+inline constexpr float freeplay_time_speed = 24;
 // The world of one loaded map. One World serves every load of a session: unloading empties it
 // and keeps the registry, whose versions then make every identifier of the unloaded world
 // invalid, also once the next world reuses its slots.

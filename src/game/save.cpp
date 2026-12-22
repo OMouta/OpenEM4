@@ -362,8 +362,8 @@ void io(Archive& a, Incident& incident) {
 }
 
 void io(Archive& a, Freeplay& freeplay) {
-    auto& [kinds, not_generated, weight, gap_ms, boost, drop_reach, quake_houses, quake_persons, next_ms, first, next_number, incidents, points] = freeplay;
-    fields(a, kinds, not_generated, weight, gap_ms, boost, drop_reach, quake_houses, quake_persons, next_ms, first, next_number, incidents, points);
+    auto& [kinds, not_generated, weight, gap_ms, boost, drop_reach, quake_houses, quake_persons, next_ms, first, next_number, incidents, points, earnings, max_budget] = freeplay;
+    fields(a, kinds, not_generated, weight, gap_ms, boost, drop_reach, quake_houses, quake_persons, next_ms, first, next_number, incidents, points, earnings, max_budget);
     if (!a.reading()) return;
     for (const Incident& incident : incidents) {
         if (incident.kind >= kinds.size()) a.fail("a freeplay incident has kind " + std::to_string(incident.kind) + " of " + std::to_string(kinds.size()));

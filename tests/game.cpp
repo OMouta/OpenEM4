@@ -9357,6 +9357,24 @@ TEST_CASE("A freeplay casualty screams collapse where it falls") {
     CHECK(screams == std::vector<std::string>{"5000 collapse #801 ''"});
 }
 
+TEST_CASE("Freeplay pays its subsidy at each noon of the day clock, up to the budget's maximum") {
+    const Root root("openem4-game-freeplay-subsidy");
+    std::string parameters = freeplay_parameters(1000, "");
+    parameters.insert(parameters.find("<events>"), "<MaxBudget value=\"120000\"/><Earnings value=\"30000\"/>");
+    prepare_freeplay(root, parameters);
+    content::E4mMap map = fire_yard({{16, "", "bystander", 0, 0}});
+    // At 24 times real time noon comes 2.5 s after 11:59, and again an hour later.
+    map.time_of_day = {11, 59, 0};
+    game::Session session({root.path}, map, "mod:Maps/yard.e4m");
+    session.start_freeplay(1);
+    session.run_until(3700000);
+    CHECK(with_word(session.world().trace, "money ") == std::vector<std::string>{
+              "0.000 freeplay: money 75000",
+              "2.500 money 75000 -> 105000: the subsidy at noon",
+              "3602.500 money 105000 -> 120000: the subsidy at noon",
+          });
+}
+
 // Random fires on a straw bale alone, which a firefighter puts out, and on a bale 190 from a
 // shed, a house, that catches from it and burns down unattended.
 TEST_CASE("A freeplay fire put out scores its event's points, one that spreads takes in what catches from it, and one burnt down loses the event") {

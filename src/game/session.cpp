@@ -5581,6 +5581,7 @@ void Session::start_freeplay(std::uint32_t seed) {
     const auto read = [&](std::string_view logical) { return content::read_freeplay_parameters(content::read_file(content::find_logical(state.roots, logical))); };
     state.generator = make_freeplay(state.world, read("mod:Specs/fp_params_endless.xml"), read("mod:Specs/freeplayparameters.xml"));
     state.world.level.rand_state = seed;
+    state.world.level.time_speed = freeplay_time_speed;
     const Freeplay& freeplay = *state.generator;
     std::string not_generated;
     for (const std::string& name : freeplay.not_generated) not_generated += (not_generated.empty() ? "" : ", ") + name;
@@ -6371,7 +6372,7 @@ std::string Session::capture() const {
     for (std::size_t i = 0; i < level.weather.size(); ++i) {
         if (level.weather[i] != 0 || level.weather_hidden[i]) out += "weather " + std::to_string(i) + " " + bits(level.weather[i]) + (level.weather_hidden[i] ? " hidden\n" : " shown\n");
     }
-    if (level.day_set_ms != 0 || level.time_speed != 1) out += "day clock " + bits(level.day_s) + " since " + std::to_string(level.day_set_ms) + " speed " + bits(level.time_speed) + "\n";
+    if (level.day_set_ms != 0 || level.time_speed != 0) out += "day clock " + bits(level.day_s) + " since " + std::to_string(level.day_set_ms) + " speed " + bits(level.time_speed) + "\n";
     for (const auto& [name, value] : level.counters) out += "counter '" + name + "' " + std::to_string(value) + "\n";
     if (level.countdown_end_ms >= 0) out += "countdown ends " + std::to_string(level.countdown_end_ms) + "\n";
     if (level.rand_state != 1) out += "rand state " + std::to_string(level.rand_state) + "\n";

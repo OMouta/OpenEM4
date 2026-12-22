@@ -60,13 +60,18 @@ struct Freeplay {
     std::uint32_t next_number = 1;
     std::vector<Incident> incidents;  // Running, in the order started.
     std::int64_t points = 0;
+    // The subsidy, Earnings, paid each noon of the day clock, as the original paid it in the third
+    // probe run (inventory section 8), and MaxBudget, taken for what it fills the money up to at most
+    // (chosen).
+    std::int64_t earnings = 0, max_budget = 0;
 };
 
 // The events a parameter file enables, timed from now. scores is freeplayparameters.xml.
 Freeplay make_freeplay(const World& world, const content::FreeplayParameters& parameters, const content::FreeplayParameters& scores);
 
 // A tick's freeplay step, at the end of the tick boundary: incidents take in what caught fire from
-// them this tick (fires, the fire step's events), end, and a new event may start.
+// them this tick (fires, the fire step's events), end, a new event may start, and at noon the
+// subsidy is paid.
 void freeplay_step(World& world, Freeplay& freeplay, std::span<const FireEvent> fires);
 
 // A person leaving the map in a vehicle that returned to base: a casualty alive is carried off.
