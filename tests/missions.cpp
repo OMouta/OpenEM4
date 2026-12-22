@@ -167,7 +167,7 @@ object Survey : MissionScript
 		gUsable = mWalker.IsFlagSet(OF_USABLE);
 		mWalker.EnableCommand("Walk", false);
 		gWalkEnabled = mWalker.IsCommandEnabled("Walk");
-		mWalker.SetEnteredHouseID(7);
+		mWalker.SetEnteredHouseID(804);
 		gHouse = mWalker.GetEnteredHouseID();
 		mWalker.SetCommandable(false);
 		mWalker.SetLife(500.f);
@@ -232,7 +232,7 @@ object Muddle : CommandScript
 )";
 }
 
-TEST_CASE("A mission asks the world what the campaign's missions ask, and a failed callback undoes what it changed") {
+TEST_CASE("A mission asks the world what the campaign's missions ask, and an order changes the same state") {
     const Root root("openem4-missions-survey");
     root.put("Specs/terrain.xml", terrains);
     root.put("Scripts/Game/Mission/survey.script", survey);
@@ -246,7 +246,7 @@ TEST_CASE("A mission asks the world what the campaign's missions ask, and a fail
     for (const char* kept : {"gPaths = int 2", "gPathValid = true", "gNullValid = false", "gAreas = int 1", "gAreaNamed = true", "gAreaPrefixed = true",
                              "gPersons = int 1", "gAssigned = true", "gInPen = int 1", "gAtGate = true", "gAtGateCount = int 1", "gNoneAtGate = false",
                              "gRescued = int 6", "gRand1 = int 41", "gRand2 = int 18467", "gLength = int 9", "gFormatted = true", "gNamed = true",
-                             "gUsable = true", "gWalkEnabled = false", "gHouse = int 7", "gVans = int 1", "gSmoking = true",
+                             "gUsable = true", "gWalkEnabled = false", "gHouse = int 804", "gVans = int 1", "gSmoking = true",
                              "gTents = int 1", "gHour = int 13", "gMinute = int 30", "gEnded = true", "gLaterMinute = int 31"}) {
         CHECK(global(capture, std::string_view(kept).substr(0, std::string_view(kept).find(' '))) == kept);
     }
@@ -254,25 +254,29 @@ TEST_CASE("A mission asks the world what the campaign's missions ask, and a fail
     CHECK(global(capture, "gFog") == "gFog = float 3f000000");
     CHECK(global(capture, "gHealth") == "gHealth = float 43960000");
     CHECK(global(capture, "gSeconds") == "gSeconds = float 3f800000");
-    CHECK(capture.find(" in house #7") != std::string::npos);
+    CHECK(capture.find(" in house #804") != std::string::npos);
     CHECK(capture.find(" not commandable") != std::string::npos);
     CHECK(capture.find(" smoking smoke level 40000000") != std::string::npos);
     CHECK(capture.find("counter 'rescued' 6\n") != std::string::npos);
     CHECK(with_word(world.trace, "countdown").size() == 2);
     CHECK(with_word(world.trace, "1.000 countdown ended").size() == 1);
-    CHECK(with_word(world.trace, "0.000 objective 'NEVER' was never added").size() == 2);
+    CHECK(with_word(world.trace, "objective 'NEVER'") ==
+          std::vector<std::string>{"0.000 objective 'NEVER' accomplished", "0.000 objective 'NEVER' was never added; RemoveObjective leaves it"});
     CHECK(with_word(world.trace, "0.000 script error 'not fatal'").size() == 1);
     CHECK(with_word(world.trace, "0.000 present Game::EnableMultiSelection(false)").size() == 1);
     CHECK(with_word(world.trace, "0.000 place #803 'crate' at (500.00, 0.00, -782.00)").size() == 1);
     REQUIRE_FALSE(session.failed());
 
-    // The order changes a counter, the weather, a flag, the random numbers, the countdown, the day
-    // clock and a vehicle's smoke, then fails: all of it is undone.
-    const std::size_t before = world.trace.size();
+    // Adding an objective a second time is no error.
     session.issue("Muddle", "walker", 0, 0);
     session.run_until(1000);
-    CHECK(with_word(std::vector(world.trace.begin() + static_cast<std::ptrdiff_t>(before), world.trace.end()), "rollback") == std::vector<std::string>{"1.000 rollback 6 changes"});
-    CHECK(game::compare_captures(capture, session.capture()) == "");
+    CHECK_FALSE(session.failed());
+    CHECK(with_word(world.trace, "objective 'TWICE'") == std::vector<std::string>{"1.000 objective 'TWICE' added, '', ''", "1.000 objective 'TWICE' was added already"});
+    capture = session.capture();
+    CHECK(capture.find("counter 'rescued' 7\n") != std::string::npos);
+    CHECK(capture.find(" not commandable") == std::string::npos);
+    CHECK(capture.find(" not smoking smoke level") != std::string::npos);
+    CHECK(capture.find("weather 2 3f800000 shown\n") != std::string::npos);
 }
 
 // Needs a lawful installation: set OPENEM4_GAME_DATA to the Data directory. Each campaign mission
@@ -294,11 +298,10 @@ TEST_CASE("Installed campaign missions run as far as the world answers their cal
         {"m03", "3", true, {}},
         {"m04", "4", true, {}},
         {"m05", "5", true, {}},
-        {"m06", "6", true, {}},
-        // A tanker's explosion is no fire child here.
-        {"m07", "7", false, "0.000 error mod:Scripts/Game/Mission/7.script:180:49: the fire object is null in 'FireObject::SetActive'"},
-        // A barrel that appears: what its number gives is not established.
-        {"m08", "8", true, "38.000 error mod:Scripts/Game/Mission/8.script:1108:29: method 'GameObject::PushActionAppear(int, float)' is not registered"},
+        // The path a person goes back to by itself.
+        {"m06", "6", true, "14.800 error mod:Scripts/Game/Mission/6.script:765:25: method 'Person::SetStandardPath(const char*)' is not registered"},
+        {"m07", "7", true, {}},
+        {"m08", "8", true, {}},
         {"m09", "9", true, {}},
         {"m10", "10", true, {}},
         {"m11", "11", true, {}},
@@ -310,20 +313,15 @@ TEST_CASE("Installed campaign missions run as far as the world answers their cal
         {"m16", "16", true, {}},
         // Contamination, which nothing here does.
         {"m17", "17", false, "0.000 error mod:Scripts/Game/Mission/17.script:334:52: method 'GameObject::SetContaminationArea(int, float)' is not registered"},
-        // The injured count without its bool, which probe 46 decides.
-        {"m18", "18", true, "0.050 error mod:Scripts/Game/Mission/18.script:1825:46: 'Game::GetNumInjuredPersonNotOnTransport' takes (bool), not ()"},
+        {"m18", "18", true, {}},
         {"m19", "19", true, {}},
-        // The script's own slip: it sets the second marauders through the first ones' array, past
-        // those it filled. A call on a null person is probe 7's.
-        {"m20", "20", false, "0.000 error mod:Scripts/Game/Mission/20.script:423:50: the person is null in 'Person::SetNeverResort'"},
-        // Whether a spoken comment is playing.
-        {"tutorial", "tutorial", true, "0.900 error mod:Scripts/Game/Mission/tutorial.script:619:34: function 'Mission::IsCommentPlaying()' is not declared or registered"},
+        {"m20", "20", true, {}},
+        {"tutorial", "tutorial", true, {}},
         // The script's own slip: GetRandomValue(0, MAX_MINEFIELDS + 1) can draw one past its
         // minefields.
         {"d01", "d01", false, "0.000 error mod:Scripts/Game/Mission/d01.script:520:19: index 10 is outside an array of 10"},
         {"d02", "d02", true, {}},
-        // A fire object's energy.
-        {"d03", "d03", true, "1.300 error mod:Scripts/Game/Mission/d03.script:571:58: method 'FireObject::GetEnergy()' is not registered"},
+        {"d03", "d03", true, {}},
     };
     for (const Expected& mission : missions) {
         DYNAMIC_SECTION("mission " << mission.script) {

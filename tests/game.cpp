@@ -9608,3 +9608,96 @@ TEST_CASE("A person beside a vehicle goes round the end its way leads to, not th
     CHECK(farthest > 400);
 }
 
+namespace {
+constexpr std::string_view small_orders = R"(
+bool gMoving;
+bool gWaiting;
+bool gPrefix;
+bool gNoPrefix;
+bool gNamed;
+bool gOnPath;
+object Raise : CommandScript
+{
+	Raise() { SetValidTargets(ACTOR_OBJECT); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		GameObject sunk(Target);
+		sunk.PushActionAppear(ACTION_NEWLIST, 25.f);
+	}
+};
+object Leave : CommandScript
+{
+	Leave() { SetValidTargets(ACTOR_FLOOR); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		PathList paths("Lane");
+		Path *lane = paths.GetPath(0);
+		gNamed = StrCompare(lane->GetName(), "Lane") == 0;
+		Caller->RemoveObjectPath();
+		gOnPath = Caller->HasObjectPath("Lane");
+		Person no_one;
+		no_one.SetNeverResort(true);
+	}
+};
+object Ask : CommandScript
+{
+	Ask() { SetValidTargets(ACTOR_VEHICLE); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Person p(Caller);
+		Vehicle v(Target);
+		gWaiting = p.IsWaiting();
+		gMoving = v.IsMoving();
+		gPrefix = Game::HasNamePrefix("Barrel_01", "barrel");
+		gNoPrefix = Game::HasNamePrefix("Bar", "barrel");
+	}
+};
+)";
+}
+
+TEST_CASE("An object appears from under the ground at the speed given, a person taken off its path stays, and a person waits and a vehicle moves while they have such an action") {
+    const Root root("openem4-game-small");
+    root.write("Game/Command/orders.script", std::string(orders) + std::string(small_orders));
+    content::E4mMap map = yard();
+    for (content::E4mObject& object : map.objects) object.commands = {"Raise", "Leave", "Ask", "Append"};
+    map.objects[2].position = {-200, 0, -1032};
+    content::E4mPath lane{};
+    lane.name = "Lane";
+    lane.points = {{0, 0, -782}, {1000, 0, -782}};
+    lane.lane_offsets = {0};
+    lane.speed = 2;
+    map.paths = {lane};
+    map.objects[0].path = "Lane";
+    game::Session session({root.path}, map, "small");
+    session.load_commands();
+    session.run_until(1000);
+    const game::Vec3 left = position(session, "walker");
+    CHECK(left[0] > 0);
+    issue_now(session, "Leave", "walker", 0, 0);
+    issue_now(session, "Raise", "walker", "crate");
+    REQUIRE_FALSE(session.failed());
+    session.run_until(6000);
+    CHECK(position(session, "walker") == left);
+    // 1.25 a tick from its start, the tick after the order: on the ground after 200.
+    CHECK(position(session, "crate") == game::Vec3{-200, 0, -907});
+    check_resume(session, {root.path}, map, "small", 10950);
+    CHECK(position(session, "crate")[2] < -782);
+    session.run_until(11050);
+    CHECK(position(session, "crate") == game::Vec3{-200, 0, -782});
+    CHECK_FALSE(session.world().registry.all_of<game::Actions>(session.find_object("crate")));
+
+    const auto asked = [&] {
+        issue_now(session, "Ask", "walker", "van");
+        const std::string capture = session.capture();
+        return global(capture, "gWaiting") + ", " + global(capture, "gMoving");
+    };
+    CHECK(asked() == "gWaiting = false, gMoving = false");
+    session.move("van", 2000, 500);
+    issue_now(session, "Append", "walker", 0, 0);
+    session.run_until(12000);
+    CHECK(asked() == "gWaiting = true, gMoving = true");
+    const std::string capture = session.capture();
+    for (const char* kept : {"gPrefix = true", "gNoPrefix = false", "gNamed = true", "gOnPath = false"}) {
+        CHECK(global(capture, std::string_view(kept).substr(0, std::string_view(kept).find(' '))) == kept);
+    }
+}

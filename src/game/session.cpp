@@ -360,7 +360,7 @@ Tool tool_of(std::int32_t value) {
 // order of Action::Type. Execute and delete owner end as they start; no script names them.
 // Put in base and ending an aim have no name in the installed scripts or the recordings.
 constexpr std::string_view action_names[]{"EActionMove", "EActionWait", "", "", "EActionEnterCar", "EActionLeaveCar", "EActionTurnTo", "EActionGetEquipment", "EActionRemoveEquipment", "EActionTreatPerson", "EActionLiftPerson", "EActionPutInCar", "EActionArrestPerson", "EActionUseEquipment", "EActionExtinguish", "EActionCool",
-                                          "EActionShowHide", "", "EActionPickUp", "EActionDrop", "EActionUnloadPerson", "", "EActionPull", "EActionStopPulling", "EActionUsePath", "EActionNOP", "EActionInterruptAnim", "EActionShoot", "EActionPrepareAim", "", "EActionEquipWeapon", "EActionMoveToPoint", "EActionSwitchAnim", "EActionFightPerson", "EActionThrowStone"};
+                                          "EActionShowHide", "", "EActionPickUp", "EActionDrop", "EActionUnloadPerson", "", "EActionPull", "EActionStopPulling", "EActionUsePath", "EActionNOP", "EActionInterruptAnim", "EActionShoot", "EActionPrepareAim", "", "EActionEquipWeapon", "EActionMoveToPoint", "EActionSwitchAnim", "EActionFightPerson", "EActionThrowStone", "EActionAppear"};
 static_assert(std::size(action_names) == static_cast<std::size_t>(Action::last_type) + 1);
 
 // The names a mission's OnPreAction, OnPostAction and OnAbortAction receive, in the order of
@@ -370,7 +370,7 @@ static_assert(std::size(action_names) == static_cast<std::size_t>(Action::last_t
 // checking a connector and ending an aim are not known. Mission 11's OnPostAction names
 // EActionMoveToPoint and reads its speed.
 constexpr std::string_view callback_names[]{"EActionFindPath", "EActionWait", "EActionExecuteCommand", "", "EActionEnterCar", "EActionLeaveCar", "EActionTurnTo", "EActionGetEquipment", "EActionRemoveEquipment", "EActionTreatPerson", "EActionLiftPerson", "EActionPutInCar", "EActionArrestPerson", "EActionUseEquipment", "EActionExtinguish", "EActionCool",
-                                            "EActionShowHide", "", "EActionPickUp", "EActionDrop", "EActionUnloadPerson", "", "EActionPull", "EActionStopPulling", "EActionUsePath", "EActionNOP", "EActionInterruptAnim", "EActionShoot", "EActionPrepareAim", "", "EActionEquipWeapon", "EActionMoveToPoint", "EActionSwitchAnim", "EActionFightPerson", "EActionThrowStone"};
+                                            "EActionShowHide", "", "EActionPickUp", "EActionDrop", "EActionUnloadPerson", "", "EActionPull", "EActionStopPulling", "EActionUsePath", "EActionNOP", "EActionInterruptAnim", "EActionShoot", "EActionPrepareAim", "", "EActionEquipWeapon", "EActionMoveToPoint", "EActionSwitchAnim", "EActionFightPerson", "EActionThrowStone", "EActionAppear"};
 static_assert(std::size(callback_names) == std::size(action_names));
 
 // Lists of persons a script holds, as GetPassengers returns them, are kept per world and shared
@@ -606,7 +606,8 @@ struct Session::State {
     std::int64_t counted_ms = -1;
     std::size_t issued = 0, created = 0;
     bool paused = false;
-    int speed = 1;  // Ticks per tick of real time.
+    int speed = 1;  // Ticks per tick of real time,
+    double script_speed = 1;  // times this, which scripts set.
     std::chrono::nanoseconds owed{};  // Simulated time due that no tick has run yet.
     // Above 0 while the session runs something that can run scripts. An unload asked for then
     // waits for the script running to return.
@@ -1847,6 +1848,7 @@ struct Session::State {
                 set(2, equip_value(action.tool));
                 break;
             case Action::Type::move_to_point:
+            case Action::Type::appear:
                 set(0, std::bit_cast<std::int32_t>(action.path_speed));
                 std::get<script::Record>(parameters[0]).store->slots[1] = action.path_speed;
                 break;
@@ -2462,13 +2464,13 @@ struct Session::State {
     auto saved_fields() {
         [[maybe_unused]] auto& [serial, roots, map_name, strings, world, floor, heights, host, runtime, loads, loading, commands, by_name, missions, mission, mission_object, click,
                                 executed, presented, sounds, heard, sirens, failed, prototypes, animation_files, spec_seats, actor_lists, person_lists, object_lists, pending,
-                                units, kinds, freeplay, mission_index, base, generator, calls, next_order, counted_ms, issued, created, paused, speed, owed, running,
+                                units, kinds, freeplay, mission_index, base, generator, calls, next_order, counted_ms, issued, created, paused, speed, script_speed, owed, running,
                                 unload_asked, on_call, actor, game_object, person, vehicle, command_script, mission_script, vector, move_result, virtual_object, actor_list,
                                 person_list, object_list, trigger_actor, path_actor, fire_object, fire_object_list, fire_refs, fire_ref_index, fire_lists, path_class,
                                 path_list, vehicle_list, open_house, open_house_list, path_lists, action_callback, outcome, updates, scoring, start_money, score, progress,
                                 mission_scoring, person_shape, vehicle_shape, trigger_calls, mission_calls] = *this;
         return std::tie(floor, commands, by_name, missions, mission, mission_object, executed, sounds, heard, sirens, failed, actor_lists, person_lists, object_lists, pending,
-                        base, generator, calls, next_order, counted_ms, issued, created, paused, speed, owed, fire_refs, fire_lists, path_lists, outcome, updates,
+                        base, generator, calls, next_order, counted_ms, issued, created, paused, speed, script_speed, owed, fire_refs, fire_lists, path_lists, outcome, updates,
                         start_money, score, progress, person_shape, vehicle_shape, trigger_calls, mission_calls);
     }
 
@@ -2829,6 +2831,7 @@ void Session::State::unload_world() {
     click.reset();
     paused = false;
     speed = 1;
+    script_speed = 1;
     owed = {};
     clear(world);
 }
@@ -3286,6 +3289,12 @@ void Session::State::register_host() {
         remove_command(world, placed_at(std::get<script::Object>(call.self).handle, "the object"), call.text(0));
         return {};
     });
+    // Missions 19 and d03 ask it of persons beside IsIdle. That the action of that name is meant is
+    // chosen.
+    add("bool Person::IsWaiting()", [this](HostCall& call) -> Value {
+        const auto* actions = world.registry.try_get<Actions>(self(call));
+        return actions && actions->queue.front().type == Action::Type::wait;
+    });
     // The first action in the queue, started or pushed in this callback, by the engine's name for
     // it, compared without case as one script writes EActionloadup (chosen without evidence,
     // probe 10). No action of this world has the name of one it does not have, such as
@@ -3426,6 +3435,20 @@ void Session::State::register_host() {
     const auto cabin_of_self = [this](const HostCall& call) -> const Cabin& { return world.registry.get<Cabin>(vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle")); };
     add("int Vehicle::GetNumPassengers()", [cabin_of_self](HostCall& call) -> Value { return static_cast<std::int32_t>(cabin_of_self(call).passengers.size()); });
     add("int Vehicle::GetNumTransported()", [cabin_of_self](HostCall& call) -> Value { return static_cast<std::int32_t>(cabin_of_self(call).transports.size()); });
+    // Seats a script sets instead of the prototype's.
+    for (const bool transports : {false, true}) {
+        add(transports ? "void Vehicle::SetMaxTransports(int)" : "void Vehicle::SetMaxPassengers(int)", [this, transports](HostCall& call) -> Value {
+            const Entity entity = vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle");
+            const std::int32_t seats = call.integer(0);
+            if (seats < 0) throw HostError(std::to_string(seats) + " seats");
+            touch(world, entity);
+            changed(world);
+            Cabin& cabin = world.registry.get<Cabin>(entity);
+            (transports ? cabin.transport_seats : cabin.passenger_seats) = seats;
+            note(world, label(world, entity) + " has " + std::to_string(seats) + (transports ? " transport seats" : " passenger seats"));
+            return {};
+        });
+    }
     add("int Vehicle::GetFreePassengers()", [cabin_of_self](HostCall& call) -> Value {
         const Cabin& cabin = cabin_of_self(call);
         return cabin.passenger_seats - static_cast<std::int32_t>(cabin.passengers.size());
@@ -3745,6 +3768,22 @@ void Session::State::register_host() {
     // Rescue from a wreck. Using the shears on a vehicle runs the time the command gives, then
     // frees the person it encloses; using a hose on a hydrant joins it to the hydrant, or takes it
     // off the one it is joined to (World's use). Other tools and targets are not implemented.
+    // Encloses the one person of a name, whom it injures, as in the third probe run. There the
+    // person left the map until freed; here it stays where it is, as those the map encloses do.
+    add("void Vehicle::SetEnclosedPerson(const char*)", [this](HostCall& call) -> Value {
+        const Entity vehicle = vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle");
+        std::vector<Entity> named = objects_named(call.text(0));
+        std::erase_if(named, [&](Entity other) { return kind(other) != Kind::person; });
+        if (named.size() != 1) throw HostError(std::to_string(named.size()) + " persons are named '" + std::string(call.text(0)) + "'");
+        touch(world, vehicle);
+        changed(world);
+        world.registry.get_or_emplace<Flags>(vehicle).bits |= enclosed_flag;
+        world.registry.emplace_or_replace<Enclosing>(vehicle, named[0]);
+        note(world, label(world, vehicle) + " encloses " + label(world, named[0]));
+        injure(world, named[0], "enclosed", Injury::other);
+        tell_harmed();
+        return {};
+    });
     add("bool Vehicle::HasEnclosedPerson()", [this](HostCall& call) -> Value { return encloses(world, vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle")); });
     add("void GameObject::PushActionUseEquipment(int, Actor*, int, float)", [this](HostCall& call) -> Value {
         const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the person");
@@ -4139,6 +4178,13 @@ void Session::State::register_host() {
         note(world, "primary target of " + label(world, entity) + " set to " + label(world, target) + (kind(target) == Kind::person ? "" : ": it is not a person; it attacks no one first"));
         return {};
     });
+    // The ID of the person it is shooting at, -1 while it shoots at none.
+    add("int GameObject::GetAimTargetID()", [this](HostCall& call) -> Value {
+        const Actions* actions = world.registry.try_get<Actions>(self(call));
+        if (!actions || actions->queue.empty() || actions->queue.front().type != Action::Type::shoot) return std::int32_t{-1};
+        const Entity target = actions->queue.front().object;
+        return alive(world, target) ? static_cast<std::int32_t>(world.registry.get<Identity>(target).map_id) : std::int32_t{-1};
+    });
     add("bool GameObject::IsAiming()", [this](HostCall& call) -> Value {
         const Armed* armed = world.registry.try_get<Armed>(self(call));
         return armed && armed->aiming;
@@ -4185,6 +4231,8 @@ void Session::State::register_host() {
         return {};
     });
     // A vehicle's energy and its maximum as the map stores them, 0 once heat destroyed it.
+    // Whether it follows an order or path now. That one waiting on its way counts is chosen.
+    add("bool Vehicle::IsMoving()", [this](HostCall& call) -> Value { return moving(world, vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle")); });
     add("bool Vehicle::IsDestroyed()", [this](HostCall& call) -> Value { return world.registry.get<Cabin>(vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle")).destroyed; });
     add("float Vehicle::GetEnergy()", [this](HostCall& call) -> Value { return world.registry.get<Cabin>(vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle")).energy; });
     add("float Vehicle::GetMaxEnergy()", [this](HostCall& call) -> Value { return world.registry.get<Cabin>(vehicle_at(std::get<script::Object>(call.self).handle, "the vehicle")).max_energy; });
@@ -4348,6 +4396,17 @@ void Session::State::register_host() {
         set_facing(world, entity, facing_of(rows), "SetRotation");
         return {};
     });
+    // An object that stands upright, turned to its facing: the original gives back the nine values
+    // set, which are not kept here.
+    add("void GameObject::GetRotation(float&, float&, float&, float&, float&, float&, float&, float&, float&)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+        const Faces* faces = world.registry.try_get<Faces>(entity);
+        const auto placed = world.placed_facings.find(world.registry.get<Identity>(entity).map_id);
+        const Facing facing = faces ? faces->value : placed != world.placed_facings.end() ? placed->second : Facing{1, 0};
+        const float rows[]{facing[0], -facing[1], 0, facing[1], facing[0], 0, 0, 0, 1};
+        for (std::size_t i = 0; i < std::size(rows); ++i) call.store(i, rows[i]);
+        return {};
+    });
     add("void GameObject::SetRotation(GameObject*)", [this](HostCall& call) -> Value {
         const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
         const Entity other = placed_at(call.handle(0), "the other object");
@@ -4386,13 +4445,16 @@ void Session::State::register_host() {
     // Writes a free position near the one given into it and returns true, or leaves it and returns
     // false (free_position). Mission 19 places squad members it moves so; LA Mod's dispatch
     // commands place called cars. Only the form with a radius is registered.
-    add("bool Game::FindFreePosition(GameObject*, Vector&, float)", [this](HostCall& call) -> Value {
+    // FindAvailablePosition gave the same in the third probe run; without a radius it looks as far as
+    // mission 19 does (chosen), and what its last argument says is not known.
+    for (const char* signature : {"bool Game::FindFreePosition(GameObject*, Vector&, float)", "bool Game::FindAvailablePosition(GameObject*, Vector&)",
+                                  "bool Game::FindAvailablePosition(GameObject*, Vector&, float)", "bool Game::FindAvailablePosition(GameObject*, Vector&, float, bool)"}) add(signature, [this](HostCall& call) -> Value {
         const Entity entity = placed_at(call.handle(0), "the object");
         const auto* pointer = std::get_if<script::Pointer>(&call.arguments[1]);
         const std::shared_ptr<script::Store> store = pointer && !pointer->null ? pointer->store.lock() : nullptr;
         if (!store) throw HostError("the position to look near is null");
         const Vec3 wanted = point_of(store->slots[pointer->index]);
-        const double radius = call.real(2);
+        const double radius = call.arguments.size() > 2 ? call.real(2) : 300;
         if (!(radius >= 0) || radius > 1e5) throw HostError("a radius of " + number(radius));
         const std::optional<Vec3> found = free_position(entity, wanted, radius);
         if (!found) {
@@ -4402,6 +4464,17 @@ void Session::State::register_host() {
         note(world, "free position for " + label(world, entity) + " within " + number(radius) + " of " + text(wanted) + ": " + text(*found));
         call.store(1, make_vector(call, *found));
         return true;
+    });
+
+    add("float Game::GetGroundHeight(float, float)", [this](HostCall& call) -> Value { return ground(static_cast<float>(call.real(0)), static_cast<float>(call.real(1))); });
+    // How many ticks run in the time of one, times the player's speed: in the third probe run the
+    // ticks came 25 ms apart at 2.
+    add("void Game::SetGameSpeed(float)", [this](HostCall& call) -> Value {
+        const double speed = call.real(0);
+        if (!(speed > 0) || speed > 100) throw HostError("a game speed of " + number(speed));
+        script_speed = speed;
+        note(world, "game speed " + number(speed));
+        return {};
     });
 
     // Selectability as a whole (set_objects_selectable), which the tutorial turns off and on.
@@ -4583,6 +4656,21 @@ void Session::State::register_host() {
         if (i < 0 || static_cast<std::size_t>(i) >= paths.size()) throw HostError("path " + std::to_string(i) + " of a list of " + std::to_string(paths.size()));
         return script::Object{path_class, Handle{path_class, paths[static_cast<std::size_t>(i)], part_generation()}};
     });
+    // Every waiting point of the name.
+    for (const auto& [signature, active] : {std::pair{"void Game::ActivateWaitingPoint(const char*)", true}, std::pair{"void Game::DeactivateWaitingPoint(const char*)", false}}) {
+        add(signature, [this, active](HostCall& call) -> Value {
+            const std::string name = lower(call.text(0));
+            std::size_t count = 0;
+            touch_level(world);
+            for (WaitingPoint& point : world.level.waiting_points) {
+                if (lower(point.name) != name) continue;
+                point.active = active;
+                ++count;
+            }
+            note(world, std::string(active ? "activate" : "deactivate") + " waiting point '" + std::string(call.text(0)) + "': " + std::to_string(count) + " of that name");
+            return {};
+        });
+    }
     add("void Path::SetOnFinishDeleteObject(bool)", [this](HostCall& call) -> Value {
         const Handle handle = std::get<script::Object>(call.self).handle;
         if (handle.type == 0) throw HostError("the path is null");
@@ -4618,8 +4706,24 @@ void Session::State::register_host() {
         if (const std::optional<std::string> refusal = fall_refusal(world, entity)) throw HostError(*refusal);
         return entity;
     };
-    add("void GameObject::UnfreezePhysics()", [this, falling_at](HostCall& call) -> Value {
-        unfreeze(world, falling_at(call));
+    using Switch = void (*)(World&, Entity);
+    for (const auto& [signature, turn] : {std::pair<const char*, Switch>{"void GameObject::UnfreezePhysics()", unfreeze},
+                                          std::pair<const char*, Switch>{"void GameObject::FreezePhysics()", freeze},
+                                          std::pair<const char*, Switch>{"void GameObject::EnablePhysicsSimulation()", enable_physics},
+                                          std::pair<const char*, Switch>{"void GameObject::DisablePhysicsSimulation()", disable_physics}}) {
+        add(signature, [this, falling_at, act = turn](HostCall& call) -> Value {
+            act(world, falling_at(call));
+            return {};
+        });
+    }
+    // The original takes a speed in units a tick and answers it in units a second.
+    add("void GameObject::SetPhysicsVelocity(float, float, float)", [this, falling_at](HostCall& call) -> Value {
+        const auto unit = [&](std::size_t i) { return static_cast<float>(call.real(i) * 20); };
+        set_fall_speed(world, falling_at(call), {unit(0), unit(1), unit(2)});
+        return {};
+    });
+    add("void GameObject::SetPhysicsPosition(Vector)", [this, falling_at](HostCall& call) -> Value {
+        place(world, falling_at(call), point_of(call.arguments[0]));
         return {};
     });
     add("void GameObject::ApplyForce(int, Vector, Vector)", [this, falling_at](HostCall& call) -> Value {
@@ -4885,6 +4989,12 @@ void Session::State::register_host() {
         note(world, "camera transition to '" + std::string(call.text(0)) + "' over " + number(call.real(1)) + " s" + (call.boolean(2) ? "" : ", no smooth stop"));
         return {};
     });
+    add("void Camera::StartTransition(const char*, float, bool, bool)", [this](HostCall& call) -> Value {
+        start_transition(camera_location(call.text(0)), call.real(1), call.boolean(2), call.boolean(3));
+        note(world, "camera transition to '" + std::string(call.text(0)) + "' over " + number(call.real(1)) + " s" + (call.boolean(2) ? "" : ", no smooth stop") +
+                        (call.boolean(3) ? ", smooth start" : ""));
+        return {};
+    });
     // StartTransition(Vector pos_, float yaw_, float pitch_, float roll_, float duration_): to an
     // eye and its angles, as missions 4 and 7 go back to a view Get and GetRotation gave.
     add("void Camera::StartTransition(Vector, float, float, float, float)", [this](HostCall& call) -> Value {
@@ -4964,15 +5074,16 @@ void Session::State::register_host() {
     // 01 spaces its hints by it.
     add("int System::GetTickCount()", [this](HostCall&) -> Value { return static_cast<std::int32_t>(world.now_ms); });
 
-    // Presentation: music, sound, spoken comments, help texts and the HUD's blinking. A headless
-    // world has none of them, so each is traced as called and changes nothing. Area lights are
-    // lights the original makes around a trigger, which mission 01 finds by name to show and hide;
-    // none is made here, so the count of objects is the map's (chosen, probe 39).
+    // Presentation: music, sound, spoken comments, help texts, the HUD's blinking and the liquids
+    // mission 20 shows and hides, which stay drawn (chosen). A headless world has none of them, so
+    // each is traced as called and changes nothing. Area lights are objects the original makes along
+    // a trigger's outline, 400 units apart, which mission 01 finds by name to show and hide; none is
+    // made here.
     for (const char* signature : {"void Game::CreateAreaLightsAroundTrigger(const char*, const char*, float)", "void Game::ShowHelpTextWindow(const char*)",
-                                  "void Game::ShowHelpTextWindow(const char*, int)", "void Game::CloseHelpTextWindow()", "void Game::SetDefaultMessageGroup(const char*)",
+                                  "void Game::ShowHelpTextWindow(const char*, int)", "void Game::CloseHelpTextWindow()", "void Game::SetDefaultMessageGroup(const char*)", "void Game::ActivateLiquid(const char*)", "void Game::DeactivateLiquid(const char*)",
                                   "void Game::StopAmbientSound(const char*)", "void Game::SetAmbientSoundVolumeByName(const char*, float)",
                                   "void Audio::PlaySoundtrack(const char*)", "void Audio::SetMusicLevel(float)", "int Audio::PlaySample(const char*)",
-                                  "void Mission::PlayComment(const char*)", "void ScriptInterface::BlinkActionButton(int)", "void ScriptInterface::BlinkActionButton(const char*)",
+                                  "void Mission::PlayComment(const char*)", "void System::SetEnv(const char*, int)", "void ScriptInterface::ShowVehicleBrowser()", "void ScriptInterface::BlinkActionButton(int)", "void ScriptInterface::BlinkActionButton(const char*)",
                                   "void ScriptInterface::BlinkEquipmentButton(int)", "void ScriptInterface::BlinkEquipmentButton(const char*)",
                                   "void ScriptInterface::BlinkNavigatorAmbulanceButton(bool)", "void ScriptInterface::BlinkNavigatorFireDepartmentButton(bool)",
                                   "void ScriptInterface::BlinkSendVehicleTargetButton(bool)", "void ScriptInterface::BlinkCrewButton(const char*, bool)",
@@ -4997,6 +5108,8 @@ void Session::State::register_host() {
             return {};
         });
     }
+    // No spoken comment plays in a headless world, so no mission waits for one to end.
+    add("bool Mission::IsCommentPlaying()", [](HostCall&) -> Value { return false; });
     // The HUD's state as mission 01's tutorial asks it: a headless world has no command bar,
     // equipment menu or vehicle browser, so no command is current, no menu open, no vehicle of
     // the browser selected and no crew added.
@@ -5023,7 +5136,10 @@ void Session::State::register_mission_host() {
     add("bool Actor::HasNamePrefix(const char*)", [this, actor_name](HostCall& call) -> Value {
         return lower(actor_name(std::get<script::Object>(call.self).handle)).starts_with(lower(call.text(0)));
     });
-    add("const char* Actor::GetName()", [this, actor_name](HostCall& call) -> Value { return script::text(actor_name(std::get<script::Object>(call.self).handle)); });
+    add("bool Game::HasNamePrefix(const char*, const char*)", [](HostCall& call) -> Value { return lower(call.text(0)).starts_with(lower(call.text(1))); });
+    for (const char* signature : {"const char* Actor::GetName()", "const char* Path::GetName()"}) {
+        add(signature, [actor_name](HostCall& call) -> Value { return script::text(actor_name(std::get<script::Object>(call.self).handle)); });
+    }
     // A path from an actor a list of paths gave, as mission 6 keeps its terrorists' paths.
     add("Path(Actor*)", [this](HostCall& call) -> Value {
         const Handle handle = call.handle(0);
@@ -5135,7 +5251,8 @@ void Session::State::register_mission_host() {
         return {};
     });
 
-    // Presentation, as mission 01's: particles, lights, sounds, the countdown's colour. Each is
+    // Presentation, as mission 01's: particles, lights, sounds, the countdown's colour, a shader,
+    // the group a person's messages come from. Each is
     // traced with the object it is called on and changes nothing.
     const auto shown = [this](const Value& value) -> std::string {
         // The only records these take are Vectors.
@@ -5156,7 +5273,8 @@ void Session::State::register_mission_host() {
         };
     };
     for (const char* signature : {"void GameObject::SetParticleEffectStrength(float)", "void GameObject::EnableHeadLights(bool)",
-                                  "void Mission::SetCountDownColor(float, float, float)", "void Weather::SetFogColor(float, float, float)"}) {
+                                  "void Mission::SetCountDownColor(float, float, float)", "void Weather::SetFogColor(float, float, float)",
+                                  "void GameObject::SetEffect(const char*, const char*)", "void Person::SetMessageGroup(const char*)"}) {
         add(signature, [present = present(signature)](HostCall& call) -> Value {
             present(call);
             return {};
@@ -5590,7 +5708,7 @@ void Session::State::register_mission_host() {
     add("int Math::rand()", [this](HostCall&) -> Value { return next_rand(world); });
     // Injured persons, dead ones among them, outside any vehicle, as d02 counts those still to
     // be carried off. What its argument changes is not established and it is not read (probe 46).
-    add("int Game::GetNumInjuredPersonNotOnTransport(bool)", [this](HostCall&) -> Value {
+    for (const char* signature : {"int Game::GetNumInjuredPersonNotOnTransport()", "int Game::GetNumInjuredPersonNotOnTransport(bool)"}) add(signature, [this](HostCall&) -> Value {
         std::int32_t count = 0;
         for (const Entity entity : world.spawned) {
             const Traits* traits = world.registry.try_get<Traits>(entity);
@@ -5646,6 +5764,22 @@ void Session::State::register_mission_host() {
     };
     add("bool GameObject::IsSquadInRange(float)", [squad_in_range](HostCall& call) -> Value { return squad_in_range(call, false); });
     add("bool GameObject::IsPoliceSquadInRange(float)", [squad_in_range](HostCall& call) -> Value { return squad_in_range(call, true); });
+    // The same of the squads' vehicles, by which mission 9's looters notice a car.
+    add("bool GameObject::IsSquadCarInRange(float)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+        const double range = call.real(0);
+        if (!std::isfinite(range)) throw HostError("a range of " + number(range));
+        const Vec3 at = world.registry.get<Position>(entity).value;
+        return std::ranges::any_of(world.spawned, [&](Entity other) {
+            if (other == entity || kind(other) != Kind::vehicle || !squad(world.registry.get<Identity>(other).prototype, Kind::vehicle)) return false;
+            const Vec3 there = world.registry.get<Position>(other).value;
+            const double x = static_cast<double>(there[0]) - at[0];
+            const double y = static_cast<double>(there[1]) - at[1];
+            const double xx = x * x;
+            const double yy = y * y;
+            return xx + yy <= range * range;
+        });
+    });
 
     // Whether the object stands in a trigger of the name, by in_trigger, as mission 5 finds which
     // dealer a customer met.
@@ -5795,6 +5929,15 @@ void Session::State::register_mission_host() {
     });
     add("void GameObject::PushActionMoveToPoint(int, GameObject*, float, float)", [move_to_point](HostCall& call) -> Value {
         move_to_point(call);
+        return {};
+    });
+
+    // Mission 8 sets barrels 250 units under their path's start and raises them.
+    add("void GameObject::PushActionAppear(int, float)", [this](HostCall& call) -> Value {
+        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+        const float speed = call.real(1);
+        if (!(speed > 0 && speed <= 1e4F)) throw HostError("appearing at speed " + number(speed) + " is not implemented");
+        push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::appear, .path_speed = speed});
         return {};
     });
 
@@ -6491,7 +6634,8 @@ std::size_t Session::frame(std::chrono::nanoseconds elapsed, std::int64_t until_
     state.guarded([&] {
         state.run_commands();
         const std::chrono::nanoseconds step = std::chrono::milliseconds(state.world.step_ms);
-        state.owed = std::min(state.owed + std::min(elapsed, catch_up) * state.speed, catch_up * state.speed);
+        const auto sped = [&](std::chrono::nanoseconds real) { return std::chrono::nanoseconds(std::llround(static_cast<double>((real * state.speed).count()) * state.script_speed)); };
+        state.owed = std::min(state.owed + sped(std::min(elapsed, catch_up)), sped(catch_up));
         while (state.owed >= step && state.world.now_ms < until_ms && state.outcome == Outcome::running) {
             state.tick();
             state.owed -= step;
@@ -6747,6 +6891,7 @@ std::string Session::capture() const {
                 case Action::Type::shoot: out += " shoot " + spawn_of(action.object) + " next " + std::to_string(action.remaining_ms); break;
                 case Action::Type::fight: out += " fight " + spawn_of(action.object); break;
                 case Action::Type::throw_stone: out += " throw a stone at " + spawn_of(action.object) + " " + std::to_string(action.remaining_ms); break;
+                case Action::Type::appear: out += " appear " + bits(action.path_speed); break;
                 case Action::Type::aim: out += " aim"; break;
                 case Action::Type::end_aim: out += " end aim"; break;
                 case Action::Type::draw: out += action.flag ? " draw" : " put away"; break;

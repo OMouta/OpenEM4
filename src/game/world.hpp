@@ -172,8 +172,10 @@ struct Action {
     // from the tick it starts. Its speed goes from the one its owner has (OwnSpeed) to its own
     // (path_speed), in map units a tick: evenly over the way, or given a time (remaining_ms)
     // evenly over that, at the end of which it stops wherever it is. As in the third probe run.
-    enum class Type : std::uint8_t { move, wait, execute, delete_owner, enter, leave, turn, equip, unequip, heal, lift, load, arrest, use, extinguish, cool, show_hide, put_in_base, pick_up, drop, unload, check_connector, pull, stop_pull, use_path, nop, interrupt_anim, shoot, aim, end_aim, draw, move_to_point, switch_anim, fight, throw_stone };
-    static constexpr Type last_type = Type::throw_stone;
+    // appear raises its owner from under the ground at path_speed map units a second, from the tick
+    // it starts until it stands on the ground, as there.
+    enum class Type : std::uint8_t { move, wait, execute, delete_owner, enter, leave, turn, equip, unequip, heal, lift, load, arrest, use, extinguish, cool, show_hide, put_in_base, pick_up, drop, unload, check_connector, pull, stop_pull, use_path, nop, interrupt_anim, shoot, aim, end_aim, draw, move_to_point, switch_anim, fight, throw_stone, appear };
+    static constexpr Type last_type = Type::appear;
     std::uint32_t id = 0;  // In push order, from 1.
     Type type = Type::wait;
     Vec3 target{};                 // A move's destination, or the point a move_to_point makes for.

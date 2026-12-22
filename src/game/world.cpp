@@ -231,13 +231,18 @@ std::string describe(const Action& action) {
     }
     case Action::Type::fight: return "fight " + action.object_label;
     case Action::Type::throw_stone: return "throw a stone at " + action.object_label;
+    case Action::Type::appear: {
+        char speed[32];
+        std::snprintf(speed, sizeof speed, "%.2f", action.path_speed);
+        return std::string("appear from the ground at ") + speed;
+    }
     case Action::Type::delete_owner: break;
     }
     return "delete owner";
 }
 
 constexpr const char* type_names[]{"move", "wait", "execute", "delete owner", "enter", "leave", "turn", "equip", "unequip", "heal", "lift", "load", "arrest", "use", "extinguish", "cool",
-                                   "show or hide", "put in base", "pick up", "drop", "unload", "check connector", "pull", "stop pull", "use path", "nop", "interrupt anim", "shoot", "aim", "end aim", "draw", "move to point", "switch anim", "fight", "throw stone"};
+                                   "show or hide", "put in base", "pick up", "drop", "unload", "check connector", "pull", "stop pull", "use path", "nop", "interrupt anim", "shoot", "aim", "end aim", "draw", "move to point", "switch anim", "fight", "throw stone", "appear"};
 static_assert(std::size(type_names) == static_cast<std::size_t>(Action::last_type) + 1);
 
 std::string queue(const std::deque<Action>& actions) {
@@ -1905,6 +1910,16 @@ bool slide(World& world, Entity entity, const Action& action) {
     return action.remaining_ms <= 0 && made >= line.length && over();
 }
 
+// A tick of an appear. Returns whether its object stands on the ground.
+bool rise(World& world, Entity entity, const Action& action) {
+    Vec3& position = world.registry.get<Position>(entity).value;
+    const float ground = ground_height(world.navigation->heights, position[0], position[1]);
+    const double up = static_cast<double>(action.path_speed) * static_cast<double>(world.step_ms) / 1000;
+    position[2] = std::min(static_cast<float>(position[2] + up), ground);
+    if (world.collision) carry(world, entity);
+    return position[2] == ground;
+}
+
 // Turns an object to face another. An object that had no facing has one from now on.
 void turn(World& world, Entity entity, const Action& action) {
     if (!action.to_point && !alive(world, action.object)) {
@@ -2407,6 +2422,9 @@ void start_action(World& world, Entity entity) {
         if (!start_fight(world, entity, action)) end();
         return;
     case Action::Type::throw_stone: return;
+    case Action::Type::appear:
+        if (rise(world, entity, action)) end();
+        return;
     case Action::Type::arrest:
         action.remaining_ms = lengths::arrest;
         if (const std::string refused = arrest_refusal(world, entity, action); !refused.empty()) {
@@ -2639,6 +2657,8 @@ bool progress(World& world, Entity entity, bool& tried) {
         }
     } else if (action.type == Action::Type::move_to_point) {
         done = slide(world, entity, action);
+    } else if (action.type == Action::Type::appear) {
+        done = rise(world, entity, action);
     } else if (action.type == Action::Type::heal) {
         done = treat(world, entity, action);
         ended = ActionEvent::What::aborted;
