@@ -5,6 +5,7 @@
 #include <DetourNavMeshBuilder.h>
 #include <DetourNavMeshQuery.h>
 #include <Recast.h>
+#include <RecastAlloc.h>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -116,10 +117,40 @@ struct Grid {
     float size = 0;                 // Of a tile, in map units.
 };
 
+std::runtime_error failed(const char* step, int tile_x, int tile_z) {
+    return std::runtime_error(std::string(step) + " failed for tile (" + std::to_string(tile_x) + ", " + std::to_string(tile_z) + ")");
+}
+
+// Turns a tile's polygons into the form Detour takes.
+void store(Tile& tile, rcPolyMesh& mesh, const Agent& agent, int tile_x, int tile_z) {
+    for (int i = 0; i < mesh.npolys; ++i) mesh.flags[i] = 1;
+    dtNavMeshCreateParams params;
+    std::memset(&params, 0, sizeof params);
+    params.verts = mesh.verts;
+    params.vertCount = mesh.nverts;
+    params.polys = mesh.polys;
+    params.polyAreas = mesh.areas;
+    params.polyFlags = mesh.flags;
+    params.polyCount = mesh.npolys;
+    params.nvp = mesh.nvp;
+    params.walkableHeight = agent.height;
+    params.walkableRadius = agent.radius;
+    params.walkableClimb = agent.climb;
+    params.tileX = tile_x;
+    params.tileY = tile_z;
+    rcVcopy(params.bmin, mesh.bmin);
+    rcVcopy(params.bmax, mesh.bmax);
+    params.cs = agent.cell;
+    params.ch = agent.cell_height;
+    params.buildBvTree = true;
+    unsigned char* data = nullptr;
+    if (!dtCreateNavMeshData(&params, &data, &tile.size)) throw failed("dtCreateNavMeshData", tile_x, tile_z);
+    tile.data.reset(data);
+    tile.polygons = static_cast<std::size_t>(mesh.npolys);
+}
+
 Tile build_tile(const WalkInput& input, const Agent& agent, const Grid& grid, const std::vector<Footprint>& footprints, int tile_x, int tile_z) {
-    const auto fail = [&](const char* step) {
-        return std::runtime_error(std::string(step) + " failed for tile (" + std::to_string(tile_x) + ", " + std::to_string(tile_z) + ")");
-    };
+    const auto fail = [&](const char* step) { return failed(step, tile_x, tile_z); };
     rcContext context(false);
     const int radius = static_cast<int>(std::ceil(agent.radius / agent.cell));
     const int height = static_cast<int>(std::ceil(agent.height / agent.cell_height));
@@ -176,7 +207,58 @@ Tile build_tile(const WalkInput& input, const Agent& agent, const Grid& grid, co
         most[1] = std::max(most[1], vertices[i] + 1);
     }
 
+    // Flat ground that nothing closes and no area marks becomes the one square Recast would make of
+    // it, less the mover's radius at the ground's edge: most of a map's tiles beyond its middle.
+    const bool flat = most[1] - least[1] <= 2;
+    const bool clear = std::ranges::none_of(footprints, [&](const Footprint& obstacle) {
+        return obstacle.box[0] <= most[0] && obstacle.box[2] >= least[0] && obstacle.box[1] <= most[2] && obstacle.box[3] >= least[2];
+    }) && (!input.areas || std::ranges::none_of(*input.areas, [&](const Area& area) {
+        return area.box[0] <= most[0] && area.box[2] >= least[0] && -area.box[3] <= most[2] && -area.box[1] >= least[2];
+    }));
     Working work;
+    if (flat && clear) {
+        const auto side = [&](int index, float low, float high) {
+            if (heights.values.empty()) return std::pair{0, agent.tile};
+            const float begins = low + static_cast<float>(index) * grid.size;
+            const int ends = static_cast<int>(std::ceil((high - begins) / agent.cell)) - radius - 1;
+            return std::pair{index == 0 ? radius + 1 : 0, std::min(agent.tile, ends)};
+        };
+        const auto [x0, x1] = side(tile_x, input.extent[0], input.extent[2]);
+        const auto [z0, z1] = side(tile_z, -input.extent[3], -input.extent[1]);
+        if (x0 >= x1 || z0 >= z1) return tile;
+        work.polygons = rcAllocPolyMesh();
+        if (!work.polygons) throw fail("rcAllocPolyMesh");
+        rcPolyMesh& mesh = *work.polygons;
+        const auto room = [&]<typename T>(T*& into, std::size_t count) {
+            into = static_cast<T*>(rcAlloc(count * sizeof(T), RC_ALLOC_PERM));
+            if (!into) throw fail("rcAlloc");
+        };
+        room(mesh.verts, 4 * 3);
+        room(mesh.polys, 2 * DT_VERTS_PER_POLYGON);
+        room(mesh.areas, 1);
+        room(mesh.flags, 1);
+        mesh.nverts = 4;
+        mesh.npolys = 1;
+        mesh.nvp = DT_VERTS_PER_POLYGON;
+        std::ranges::copy(std::array{least[0] + pad, least[1], least[2] + pad}, mesh.bmin);
+        std::ranges::copy(std::array{most[0] - pad, most[1] + static_cast<float>(height) * agent.cell_height, most[2] - pad}, mesh.bmax);
+        const std::array<std::array<int, 2>, 4> corners{{{x0, z1}, {x1, z1}, {x1, z0}, {x0, z0}}};
+        const std::array<bool, 4> joins{z1 == agent.tile, x1 == agent.tile, z0 == 0, x0 == 0};
+        std::fill_n(mesh.polys, 2 * DT_VERTS_PER_POLYGON, static_cast<unsigned short>(RC_MESH_NULL_IDX));
+        for (std::size_t i = 0; i < 4; ++i) {
+            mesh.verts[i * 3] = static_cast<unsigned short>(corners[i][0]);
+            mesh.verts[i * 3 + 1] = 1;
+            mesh.verts[i * 3 + 2] = static_cast<unsigned short>(corners[i][1]);
+            mesh.polys[i] = static_cast<unsigned short>(i);
+            // Recast's mark of an edge on the tile's side: its low x, high z, high x and low z as 0 to 3.
+            if (joins[i]) mesh.polys[DT_VERTS_PER_POLYGON + i] = static_cast<unsigned short>(0x8000 | ((i + 1) % 4));
+        }
+        mesh.areas[0] = 1;
+        tile.covers = {{}};
+        store(tile, mesh, agent, tile_x, tile_z);
+        return tile;
+    }
+
     const int cells = agent.tile + 2 * border;
     work.field = rcAllocHeightfield();
     if (!work.field || !rcCreateHeightfield(&context, *work.field, cells, cells, least, most, agent.cell, agent.cell_height)) throw fail("rcCreateHeightfield");
@@ -247,31 +329,7 @@ Tile build_tile(const WalkInput& input, const Agent& agent, const Grid& grid, co
     if (!work.polygons || !rcBuildPolyMesh(&context, *work.contours, DT_VERTS_PER_POLYGON, *work.polygons)) throw fail("rcBuildPolyMesh");
     rcPolyMesh& mesh = *work.polygons;
     if (mesh.npolys == 0) return tile;
-    for (int i = 0; i < mesh.npolys; ++i) mesh.flags[i] = 1;
-
-    dtNavMeshCreateParams params;
-    std::memset(&params, 0, sizeof params);
-    params.verts = mesh.verts;
-    params.vertCount = mesh.nverts;
-    params.polys = mesh.polys;
-    params.polyAreas = mesh.areas;
-    params.polyFlags = mesh.flags;
-    params.polyCount = mesh.npolys;
-    params.nvp = mesh.nvp;
-    params.walkableHeight = agent.height;
-    params.walkableRadius = agent.radius;
-    params.walkableClimb = agent.climb;
-    params.tileX = tile_x;
-    params.tileY = tile_z;
-    rcVcopy(params.bmin, mesh.bmin);
-    rcVcopy(params.bmax, mesh.bmax);
-    params.cs = agent.cell;
-    params.ch = agent.cell_height;
-    params.buildBvTree = true;
-    unsigned char* data = nullptr;
-    if (!dtCreateNavMeshData(&params, &data, &tile.size)) throw fail("dtCreateNavMeshData");
-    tile.data.reset(data);
-    tile.polygons = static_cast<std::size_t>(mesh.npolys);
+    store(tile, mesh, agent, tile_x, tile_z);
     return tile;
 }
 
@@ -330,20 +388,9 @@ double length_of(Vec3 a, Vec3 b) {
 }
 
 std::array<float, 4> walk_extent(const content::E4mMap& map) {
-    std::array<float, 4> box{std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest()};
-    const auto take = [&](const std::array<float, 3>& point) {
-        box = {std::min(box[0], point[0]), std::min(box[1], point[1]), std::max(box[2], point[0]), std::max(box[3], point[1])};
-    };
-    for (const content::E4mObject& object : map.objects) take(object.position);
-    for (const auto* shapes : {&map.triggers}) {
-        for (const content::E4mShape& shape : *shapes) std::ranges::for_each(shape.points, take);
-    }
-    for (const content::E4mPath& path : map.paths) std::ranges::for_each(path.points, take);
-    for (const content::E4mStreet& street : map.streets) std::ranges::for_each(street.points, take);
-    for (const content::E4mVirtualObject& area : map.virtual_objects) std::ranges::for_each(area.points, take);
-    if (box[0] > box[2]) return {};
-    constexpr float margin = 1000, edge = 16384;
-    return {std::max(box[0] - margin, -edge), std::max(box[1] - margin, -edge), std::min(box[2] + margin, edge), std::min(box[3] + margin, edge)};
+    if (map.objects.empty() && map.triggers.empty() && map.paths.empty() && map.streets.empty() && map.virtual_objects.empty()) return {};
+    constexpr float edge = 16384;
+    return {-edge, -edge, edge, edge};
 }
 
 std::array<Vec3, 8> place_box(const content::RouterBox& box, const content::E4mObject& object) {

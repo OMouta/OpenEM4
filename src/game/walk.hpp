@@ -15,8 +15,8 @@
 class dtNavMesh;
 
 // The ground persons walk and vehicles drive off the streets: a Recast navigation mesh built from
-// a map's height grid and the router boxes of its placed objects, which Detour searches. T08 in
-// plan/TASKS.md gives the evidence for each choice marked here.
+// a map's height grid and the boxes of its placed objects that block the mover, which Detour
+// searches. T08 in plan/TASKS.md gives the evidence for each choice marked here.
 namespace game {
 // The mover a mesh is built for, in map units, and the cells Recast samples the ground in. A
 // tile is that many cells a side.
@@ -46,9 +46,9 @@ struct WalkInput {
     std::array<float, 4> extent{};  // Least x and y, then greatest.
 };
 
-// The part of a map a mesh covers: the box around its placed objects, paths, streets, virtual
-// objects and triggers, 1,000 units wider on each side, within the height grid's square (chosen
-// without evidence, probe 25). Zero size if the map has none.
+// The part of a map a mesh covers: the height grid's square, as the original's persons and cars went
+// where a map has nothing placed. Zero size if the map has no objects, paths, streets, virtual
+// objects or triggers.
 std::array<float, 4> walk_extent(const content::E4mMap& map);
 
 // The corners of a router box placed by an object's position and nine rotation values, applied
