@@ -231,7 +231,7 @@ struct Play {
     std::string aim_command, aim_unit;
     bool selecting = false;  // A selection is ordered for the next tick boundary.
     std::string message;
-    std::string replay;  // The --run options of every order given.
+    std::string replay;  // The `openem4 run` options of every order given.
     // The buttons of the HUD and the panel as last drawn, by key, and the panel's own rectangle.
     std::map<std::string, std::array<float, 4>> buttons;
     std::array<float, 4> panel_rect{};
@@ -496,7 +496,7 @@ struct Play {
 
     // Gives an order for the next tick boundary, which the window's clicks fall on, as the
     // simulation next runs there: when the original applies a click within its step is not
-    // known. Logged as the --run option that gives it; a refusal is shown in the panel.
+    // known. Logged as the `openem4 run` option that gives it; a refusal is shown in the panel.
     template <typename Give>
     void order(const std::string& option, Give&& give) {
         const game::World& state = world();
@@ -1378,7 +1378,7 @@ std::optional<float> number_in(const std::string& word) {
 // the simulation held at that time until the input and two more frames are through. A click on an
 // object first centres the camera on it, as a player scrolls to it, and clicks a point that picks
 // it; while the scripts hold the camera or forbid moving it, the camera stays. Lines:
-//   <seconds> click <object>          left click on the object, named as --run names objects
+//   <seconds> click <object>          left click on the object, named as `openem4 run` names objects
 //   <seconds> click <x> <y>           left click on the ground at (x, y)
 //   <seconds> right <object>          right click on the object
 //   <seconds> right <x> <y>           right click on the ground at (x, y)
@@ -1660,8 +1660,8 @@ int play(const PlayOptions& options) {
     view.emplace(gpu, color_format, scheduler);
     state.emplace(current, gpu, *view, scheduler, routes, *session, map, overlay, painter);
 
-    // What a mission did, printed as it is left, as --run --campaign prints each mission: without
-    // a window its trace, the host functions it executed and its digest; its orders as --run options.
+    // What a mission did, printed as it is left, as `run --campaign` prints each mission: without
+    // a window its trace, the host functions it executed and its digest; its orders as `run` options.
     bool failed = false;
     const auto report = [&] {
         if (scripted) {
@@ -1678,7 +1678,7 @@ int play(const PlayOptions& options) {
         failed = failed || session->failed();
     };
     // On into the campaign mission the player continued to, its world loaded into the session as
-    // --run --campaign loads it, or into the session resumed from the quick save, whose orders
+    // `run --campaign` loads it, or into the session resumed from the quick save, whose orders
     // replay with --resume; its map drawn anew.
     const auto go_on = [&] {
         const std::optional<content::CampaignMission> next = state->next_up;

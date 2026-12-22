@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-// A button of the HUD under the key the stopgap panel gave the same order, which --play scripts
+// A button of the HUD under the key the stopgap panel gave the same order, which play scripts
 // name: "pause", "speed <n>", "command <name>" and "unit <ID>", and the vehicle browser's
 // "browser up" and "browser down".
 struct HudButton {

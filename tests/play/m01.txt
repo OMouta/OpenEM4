@@ -1,5 +1,5 @@
 # Mission 01 played to its success with the mouse, as plan/TASKS.md's headless run in T09 plays it:
-# openem4 --play mod:Maps/m01.e4m --root <Data> --mission mod:Scripts/Game/Mission/1.script
+# openem4 play mod:Maps/m01.e4m --root <Data> --mission mod:Scripts/Game/Mission/1.script
 #     --script tests/play/m01.txt --for 300
 # A click on a unit selects it at the next tick boundary, so the panel lists its commands a tick later.
 

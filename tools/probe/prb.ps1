@@ -32,7 +32,7 @@ if ($Run -eq 3) {
 }
 
 function Get-Prediction($m, [string[]]$extra) {
-    $trace = & $Exe --run $m.Map --root $root --root $Data --mission "mod:Scripts/Game/Mission/$($m.Name).script" --for $m.For @extra 2>&1
+    $trace = & $Exe run $m.Map --root $root --root $Data --mission "mod:Scripts/Game/Mission/$($m.Name).script" --for $m.For @extra 2>&1
     foreach ($t in $trace) {
         $s = "$t"
         if ($s -match "^[0-9.]+ log '(PRB (?!MADE |STEP |SKIP ).*)'$") { $Matches[1] }

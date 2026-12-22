@@ -88,7 +88,7 @@ The executable is `build/native/bin/openem4`.
 ### Look at a map
 
 ```sh
-openem4 --map mod:Maps/m01.e4m --root "<game>/Data"
+openem4 view mod:Maps/m01.e4m --root "<game>/Data"
 ```
 
 Left drag orbits, right drag slides the view, the wheel zooms and WASD moves. F1 shows frame times and draw counts.
@@ -96,32 +96,40 @@ Left drag orbits, right drag slides the view, the wheel zooms and WASD moves. F1
 To load a mod, give its folder first and the game's `Data` after it:
 
 ```sh
-openem4 --map mod:Maps/freeplay.e4m --root "<game>/Mods/Los Angeles Mod v2.1" --root "<game>/Data"
+openem4 view mod:Maps/freeplay.e4m --root "<game>/Mods/Los Angeles Mod v2.1" --root "<game>/Data"
 ```
 
 A single vehicle or object:
 
 ```sh
-openem4 --prototype mod:Prototypes/Vehicles/Ambulance/itw.e4p --root "<game>/Data"
+openem4 view mod:Prototypes/Vehicles/Ambulance/itw.e4p --root "<game>/Data"
 ```
 
-### Play mission 1
+### Play
 
 ```sh
-openem4 --play mod:Maps/m01.e4m --mission mod:Scripts/Game/Mission/1.script --root "<game>/Data"
+openem4
 ```
+
+This finds your Steam installation and starts the campaign at its first mission. To play a mod, name its folder in `Mods`:
+
+```sh
+openem4 --profile "Los Angeles Mod v2.1"
+```
+
+The choice is remembered. `--profile base` goes back to the base game.
 
 Left click selects a person or vehicle, and a left drag selects several. Right click on the ground sends the selection there. For any other order, click its icon and then the target. Units are called the same way from the list on the left. Middle drag orbits, right drag slides the view, the wheel zooms and WASD moves.
 
 ### Run the simulation
 
-`--run` loads a map and its scripts without a window, simulates the given number of seconds and prints what happened:
+`run` loads a map and its scripts without a window, simulates the given number of seconds and prints what happened:
 
 ```sh
-openem4 --run mod:Maps/m01.e4m --root "<game>/Data" --for 5
+openem4 run mod:Maps/m01.e4m --root "<game>/Data" --for 5
 ```
 
-It can also give orders at set times, call units and start fires. `openem4 --help` lists every option.
+It can also give orders at set times, call units and start fires. `openem4 run --help` lists every option.
 
 ### Tests
 

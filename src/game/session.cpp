@@ -5025,7 +5025,7 @@ void Session::State::register_host() {
         note(world, "camera set to '" + std::string(call.text(0)) + "'");
         return {};
     });
-    // What the player may do to the view, which --play holds to. The tutorial calls
+    // What the player may do to the view, which play holds to. The tutorial calls
     // DisableCameraXYMovement "to disable entry point", so it also withdraws EnableEntryPoint.
     const auto freedom = [this](bool SceneCamera::* flag, bool on, std::string_view shown) {
         return [this, flag, on, shown](HostCall&) -> Value {

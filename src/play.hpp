@@ -46,8 +46,8 @@ struct PlayOptions {
 //
 // With a script, plays without a window: each line gives the simulated time it waits for, then
 // input as a player would give it, which goes through the same handling as the window's. Prints
-// the trace and the host functions run, as --run does.
+// the trace and the host functions run, as `openem4 run` does.
 //
-// Every order given is logged as the --run option that gives it, and printed together at the end,
-// so that the run can be repeated headless. Returns 1 if a callback failed.
+// Every order given is logged as the `openem4 run` option that gives it, and printed together at
+// the end, so that the run can be repeated headless. Returns 1 if a callback failed.
 int play(const PlayOptions& options);

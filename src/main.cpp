@@ -6,7 +6,6 @@
 #include "jobs/scheduler.hpp"
 #include "play.hpp"
 #include "script/syntax.hpp"
-#include "triangle.hpp"
 #include "viewer.hpp"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
@@ -27,124 +26,157 @@
 #include <vector>
 
 namespace {
-constexpr const char* usage =
-    "Usage:\n"
-    "  openem4                         show the authored test triangle\n"
-    "  openem4 --smoke-test            verify the triangle offscreen and exit\n"
-    "  openem4 (--prototype <logical> | --map <logical>) --root <dir> [--root <dir>...]\n"
-    "          [--capture <file.png> [--overlay]] [--measure <frames>] [--size <width> <height>]\n"
-    "          [--yaw <degrees>] [--pitch <degrees>]\n"
-    "          [--target <x> <y> <z>] [--distance <units>] [--time <seconds>] [--animation <name>]\n"
-    "          [--lights <name>[,<name>...]] [--workers <n>] [--no-vsync]\n"
-    "          [--switch-after <uploads> (--prototype <logical> | --map <logical>) --root <dir>...]...\n"
-    "      Show a prototype such as mod:Prototypes/Vehicles/Ambulance/itw.e4p, or a map such as\n"
-    "      mod:Maps/m01.e4m with its terrain and objects. Roots are searched in the order given: a\n"
-    "      mod directory first, then the game's Data directory.\n"
-    "      Animations start --time seconds in, 0 by default, and run on in the window. Each object\n"
-    "      plays its default animation, or the one --animation names.\n"
-    "      Fixed lights show by day. --lights switches on more, as the game's scripts and clock\n"
-    "      would: night, rear, blue, head, special, green, yellow, red, left, right, or all.\n"
-    "      In the window: left drag orbits, right or middle drag slides the view over the ground,\n"
-    "      the wheel zooms, and WASD or the arrow keys move. Hold Shift to move faster. On a\n"
-    "      trackpad, a two-finger scroll slides the view, with Alt or Option held it orbits, and a\n"
-    "      pinch zooms. F1 shows or hides the debug overlay of frame times, the load's figures and\n"
-    "      the last frame's draws.\n"
-    "      The window shows frames at the display's refresh, which holds the frame rate to it.\n"
-    "      --no-vsync shows them as they finish instead; they may tear.\n"
-    "      Objects appear as they load. --switch-after loads another scene in place of the one\n"
-    "      loading once that has uploaded the given number of textures and buffers or finished, as\n"
-    "      a profile switch would. It may repeat.\n"
-    "      With --capture, write one frame of the last scene, once it has loaded, to a PNG and exit.\n"
-    "      --overlay draws the debug overlay into it.\n"
-    "      --measure draws that many frames offscreen once the last scene has loaded, time\n"
-    "      advancing a 60th of a second a frame, waits for each, and prints the mean and slowest\n"
-    "      time of each part of a frame. A capture, if asked for, comes after them.\n"
-    "      --workers loads, and helps frames pose and simulate particles, on n threads, 1 or more;\n"
-    "      by default one fewer than the processor's hardware threads.\n"
-    "  openem4 --resolve <logical> --root <dir> [--root <dir>...]\n"
-    "      Print where a logical name is looked for, in order, and which file is selected.\n"
-    "  openem4 --installations [--game <folder>] [--profile <name>]\n"
-    "      Print where settings, logs, caches and saves go, the installations found, each with its\n"
-    "      edition, language and profiles, and the profile chosen. Installations are found through\n"
-    "      Steam's libraries on Windows, and in a game folder in the current directory, where\n"
-    "      tools/fetch_game.py puts one.\n"
-    "  Commands that take --root play the chosen profile without one. --game chooses the\n"
-    "  installation, the folder that holds Data, and --profile base or a mod by its folder name in\n"
-    "  Mods. Both are remembered for later runs. Roots given with --root are used alone.\n"
-    "  openem4 --parse-script <file>\n"
-    "      Print a script's objects, functions with their parameters and globals, and the function\n"
-    "      bodies that do not parse. For a .pscript, the engine's rewrite of a mission script, print\n"
-    "      what its payload records, the same for the script it holds, the instances it adds, and\n"
-    "      how it differs from the .script of the same name beside it.\n"
-    "  openem4 --run <map> --root <dir> [--root <dir>...] [--mission <logical>]\n"
-    "          [--issue <seconds> <command> <object> (<x> <y> | <target>)]... [--move <seconds> <object> <x> <y>]...\n"
-    "          [--select <seconds> (<object>[,<object>...] | none)]... [--call <seconds> <unit> <x> <y>]...\n"
-    "          [--home <seconds> <object>]... [--cancel <seconds> (<call> | <object>)]... [--burn <seconds> <object>]... [--blue-lights <seconds> <object>]...\n"
-    "          [--camera <seconds> <x> <y> <z> <yaw> <pitch>]... [--entry <seconds>]...\n"
-    "          --for <seconds> [--frames <per second> | --frames irregular] [--speed <n>] [--workers <n>]\n"
-    "          [--triggers origin|shape] [--campaign <seconds>] [--freeplay <seed>] [--report <seconds>] [--digest]\n"
-    "          [--save <seconds> <name>]... [--resume <name>]\n"
-    "      Run scripts headless on a map such as mod:Maps/m01.e4m: load every command script and\n"
-    "      the mission, if given, and run its Start. At each --issue time, give the command to the\n"
-    "      object, named or as #<map ID>, as a click on the floor at (x, y) or on the target object,\n"
-    "      named the same way. At each --move time, order the person or vehicle to (x, y) without a\n"
-    "      command. At each --select time, select those objects in place of the selection. At each\n"
-    "      --call time, call the unit of that ID in the unit files to (x, y), as the vehicle\n"
-    "      browser's SEND TO would; calls are numbered from 1. At each --home time, send the vehicle\n"
-    "      back to base. At each --cancel time, cancel the call of that number, or the object's\n"
-    "      orders. At each --burn time, set the object burning as the scripts' Burn does. At each\n"
-    "      --blue-lights time, switch the vehicle's blue lights off if they are on, else on. At each\n"
-    "      --camera time, move the camera to the player's view: the eye at (x, y, z), looking along\n"
-    "      the heading yaw in degrees and pitch degrees below the horizon. At each --entry time, jump\n"
-    "      to the entry point as the Home key does. --issue, --move, --home, --cancel and --blue-lights\n"
-    "      to the object 'selection' go to each object selected then.\n"
-    "      Print the trace after the given simulated time, then the host functions run, the route\n"
-    "      jobs with their cost, the fire steps' cost and, on a map with navigation, the collision\n"
-    "      world's bodies and the time ticks spend in it. Exit 1 if a callback failed.\n"
-    "      --frames drives the ticks from frames of real time at a steady rate, or at intervals of\n"
-    "      0.1 to 120 ms with a 1.5 s stall every 40 frames, at game speed --speed (1 by default).\n"
-    "      Without it, ticks run back to back. --workers runs route jobs on n threads, or with 0 on\n"
-    "      the simulation's thread; by default one fewer than the processor's hardware threads.\n"
-    "      Triggers test the shape of a person or vehicle, on a map with navigation; --triggers\n"
-    "      origin tests its origin instead. --campaign goes on from a campaign mission that succeeds to\n"
-    "      the next in Specs/campaign.xml's order and runs it for the given time, and so on while\n"
-    "      each succeeds, printing each mission's trace and host functions in turn.\n"
-    "      --freeplay starts freeplay's events on a freeplay map, with the scripts' random numbers\n"
-    "      seeded with seed. --report prints, every given simulated seconds and at the end, the\n"
-    "      objects on the map, those burning, injured and dead, the incidents, the trace's length\n"
-    "      and the process's memory, before the trace.\n"
-    "      --digest prints the state capture's digest last.\n"
-    "      --save saves the session at that simulated time as name in the saves folder that\n"
-    "      --installations prints, and goes on; each save is printed after the host functions, with\n"
-    "      the number of trace lines before it. --resume goes on from such a save of the same map\n"
-    "      instead of loading the map's scripts. The save holds the mission, freeplay's events, the\n"
-    "      orders not yet run and the trigger rule, so --mission, --freeplay and --triggers are\n"
-    "      refused with it. --for is the simulated time to run to from the start of the saved run.\n"
-    "  openem4 --play <map> --root <dir> [--root <dir>...] [--mission <logical>] [--speed <n>] [--workers <n>]\n"
-    "          [--yaw <degrees>] [--pitch <degrees>] [--target <x> <y> <z>] [--distance <units>] [--no-vsync]\n"
-    "          [--script <file> --for <seconds> [--frames <per second>] [--size <width> <height>] [--density <n>]\n"
-    "          [--digest]]\n"
-    "      Play a map such as mod:Maps/m01.e4m in a window, with every command script and the\n"
-    "      mission, if given, loaded as --run loads them. Time runs at game speed --speed, 1 by\n"
-    "      default, from the first frame after the map has loaded. Left click selects a person or\n"
-    "      vehicle, a left drag those in its frame, and a right click on the ground orders the\n"
-    "      selection there with MoveTo. The panel pauses, sets the speed, and lists the commands of\n"
-    "      the first object selected and the units that can be called; after choosing one, left\n"
-    "      click its target. Middle drag orbits, right drag slides the view and the wheel zooms. The\n"
-    "      keys of Specs/keys.xml move, tilt and zoom the view, pause, set the speed, send the\n"
-    "      selection home, jump to squad units and to the entry point, and save to and load from\n"
-    "      quicksave in the saves folder, which --run --resume also takes; Ctrl with a right click\n"
-    "      adds to the selection. The view starts at the map's start view, or where --yaw, --pitch,\n"
-    "      --target and --distance put it, and goes to the session as --camera orders. While a\n"
-    "      cutscene or a script's camera transition runs, it shows the scripts' camera. Black bars\n"
-    "      show as the scripts set them.\n"
-    "      F1 shows the debug overlay. On exit, print every order given as the --run options that\n"
-    "      give it.\n"
-    "      --script plays without a window, giving the input the file lists at its simulated times\n"
-    "      (src/play.cpp describes its lines) while drawing --frames frames a second of pretended\n"
-    "      real time, 60 by default, at --size, 1280 by 800 window units, with --density pixels a\n"
-    "      unit, 1 by default, until --for seconds or the mission's end. Then print what --run\n"
-    "      prints but the costs, the orders, and with --digest the state capture's digest.";
+constexpr const char* overview = R"(Usage: openem4 [--game <folder>] [--profile <name>]
+       openem4 <command> [options]
+
+On its own, openem4 plays the campaign from its first mission, as play does.
+
+  play [map]           Play a map, the campaign's first mission by default
+  view <file>          Look at a map (.e4m) or a prototype (.e4p)
+  run <map>            Simulate a map without a window and print its trace
+  resolve <path>       Print which file a logical path selects
+  parse-script <file>  Print a script's declarations and parse errors
+  installations        List the installations, their mods and the user folders
+
+Which game to use, with or without a command:
+  --game <folder>      Installation, the folder that holds Data. Remembered
+  --profile <name>     A mod's folder name, or base. Remembered
+  --root <folder>      Content folder to use instead. Repeat it, mod first, then Data
+
+openem4 <command> --help lists the command's options.
+)";
+
+constexpr const char* play_help = R"(Usage: openem4 play [map] [options]
+Plays a map such as mod:Maps/m01.e4m, or the campaign from its first mission.
+
+  --mission <script>       Mission script to load with the map
+  --speed <n>              Game speed, 1 by default
+  --no-vsync               Don't wait for the display's refresh
+  --workers <n>            Worker threads, 1 to 256
+
+First view, the map's own by default:
+  --target <x> <y> <z>     Point to look at
+  --distance <units>       Distance from it
+  --yaw <degrees>
+  --pitch <degrees>
+
+Without a window:
+  --script <file>          Input to play, in the format src/play.cpp describes
+  --for <seconds>          Simulated time to stop at, required with --script
+  --frames <n>             Frames a second, 60 by default
+  --size <w> <h>           Window size, 1280 800 by default
+  --density <n>            Pixels per window unit, 1 by default
+  --digest                 Print a digest of the final state
+
+Controls:
+  Left click or drag       Select
+  Right click              Move the selection
+  Ctrl + right click       Add to the selection
+  Middle drag              Orbit
+  Right drag               Slide the view
+  Wheel                    Zoom
+  F1                       Debug overlay
+  The other keys are the game's, from Specs/keys.xml.
+
+On exit it prints your orders as options for openem4 run.
+--game, --profile and --root are in openem4 --help.
+)";
+
+constexpr const char* view_help = R"(Usage: openem4 view <file> [options]
+Shows a map such as mod:Maps/m01.e4m, or a prototype such as
+mod:Prototypes/Vehicles/Ambulance/itw.e4p.
+
+  --lights <name>[,...]    Lights to switch on: all, night, rear, blue, head, special,
+                           green, yellow, red, left, right
+  --animation <name>       Animation to play instead of each object's default
+  --time <seconds>         Where animations start, 0 by default
+  --target <x> <y> <z>     Point to look at
+  --distance <units>       Distance from it
+  --yaw <degrees>          35 by default
+  --pitch <degrees>        25 by default
+  --no-vsync               Don't wait for the display's refresh
+
+Without a window:
+  --capture <file.png>     Write one frame
+  --overlay                Draw the debug overlay into it
+  --measure <frames>       Time this many frames
+  --size <w> <h>           Frame size, 1280 800 by default
+
+Testing the loader:
+  --workers <n>            Worker threads, 1 to 256
+  --switch-after <n> <file>
+                           Load this file instead after n uploads. Can repeat
+
+Controls:
+  Left drag                Orbit
+  Right or middle drag     Slide the view
+  Wheel                    Zoom
+  WASD or arrows           Move, faster with Shift
+  F1                       Debug overlay
+
+--game, --profile and --root are in openem4 --help.
+)";
+
+constexpr const char* run_help = R"(Usage: openem4 run <map> --for <seconds> [options]
+Simulates a map such as mod:Maps/m01.e4m without a window and prints its trace.
+Exits 1 if a script callback failed.
+
+  --for <seconds>          Simulated time to stop at
+  --mission <script>       Mission script to load with the map
+  --campaign <seconds>     After each success, run the next mission this long
+  --freeplay <seed>        Start freeplay's events, on a freeplay map
+  --save <at> <name>       Save at this time
+  --resume <name>          Start from a save. Not with --mission, --freeplay or --triggers
+
+Orders, each given at a simulated time:
+  --select <at> <object>[,...]              Select these, or none
+  --move <at> <object> <x> <y>
+  --issue <at> <command> <object> <x> <y>   Give a command, aimed at the ground
+  --issue <at> <command> <object> <target>  Give a command, aimed at an object
+  --call <at> <unit> <x> <y>                Call a unit from base
+  --home <at> <object>                      Send a vehicle back to base
+  --cancel <at> <call>                      Cancel a call. The first is 1
+  --cancel <at> <object>                    Cancel an object's orders
+  --blue-lights <at> <object>               Switch blue lights on or off
+  --burn <at> <object>                      Set an object on fire
+  --camera <at> <x> <y> <z> <yaw> <pitch>   Move the player's view
+  --entry <at>                              Jump to the entry point
+An object is a name, #<map ID>, or selection for what is selected.
+
+Output:
+  --report <seconds>       Print object, fire, casualty and memory counts this often
+  --digest                 Print a digest of the final state
+
+Timing:
+  --frames <n>|irregular   Advance by frames, n a second or uneven. Back to back by default
+  --speed <n>              Game speed, 1 by default
+  --triggers shape|origin  What of a unit sets off a trigger, shape by default
+  --workers <n>            Route threads, 0 to 256
+
+--game, --profile and --root are in openem4 --help.
+)";
+
+constexpr const char* resolve_help = R"(Usage: openem4 resolve <path>
+Prints every file a logical path such as mod:Maps/m01.e4m could be, in search order,
+and which one is selected. Exits 1 if none exists.
+
+--game, --profile and --root are in openem4 --help.
+)";
+
+constexpr const char* parse_script_help = R"(Usage: openem4 parse-script <file>
+Prints a .script's objects, functions and globals, and the bodies that do not parse.
+For a .pscript, also how it differs from the .script beside it.
+)";
+
+constexpr const char* installations_help = R"(Usage: openem4 installations [--game <folder>] [--profile <name>]
+Lists the user folders, each installation's edition, languages and profiles, and the
+profile in use. Exits 1 if there is none.
+)";
+
+// A command line openem4 does not take. main adds which help to read.
+struct UsageError : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
 
 std::filesystem::path utf8_path(std::string_view text) { return std::u8string(text.begin(), text.end()); }
 
@@ -179,7 +211,8 @@ std::vector<std::filesystem::path> profile_roots(const Choice& choice) {
 }
 
 // Returns 1 if no profile can be chosen.
-int print_installations(const Choice& choice) {
+int print_installations(const std::vector<std::string_view>& args, const Choice& choice) {
+    if (!args.empty()) throw UsageError("Unknown option " + std::string(args[0]));
     const std::filesystem::path user = user_folder();
     const install::UserFolders folders = install::user_folders(user);
     std::printf("settings %s\nlogs %s\ncache %s\nsaves %s\n", utf8(folders.settings).c_str(), utf8(folders.logs).c_str(), utf8(folders.cache).c_str(),
@@ -206,10 +239,20 @@ int print_installations(const Choice& choice) {
 // Prints each candidate as selected, found or missing. Returns 1 if none exists.
 int print_lookup(const std::vector<std::string_view>& args, const Choice& choice) {
     std::vector<std::filesystem::path> roots;
-    for (std::size_t i = 2; i + 1 < args.size() && args[i] == "--root"; i += 2) roots.emplace_back(std::string(args[i + 1]));
-    if (args.size() != 2 + 2 * roots.size()) throw std::runtime_error(usage);
+    std::string logical;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        if (args[i] == "--root") {
+            if (++i >= args.size()) throw UsageError("--root needs a value");
+            roots.emplace_back(std::string(args[i]));
+        } else if (logical.empty() && !args[i].starts_with("--")) {
+            logical = args[i];
+        } else {
+            throw UsageError("Unknown option " + std::string(args[i]));
+        }
+    }
+    if (logical.empty()) throw UsageError("resolve needs a logical path");
     if (roots.empty()) roots = profile_roots(choice);
-    const content::Lookup lookup = content::trace_logical(roots, args[1]);
+    const content::Lookup lookup = content::trace_logical(roots, logical);
     for (const content::Candidate& candidate : lookup.candidates) {
         const char* state = candidate.file == lookup.selected ? "selected" : candidate.exists ? "found" : "missing";
         std::printf("%-8s %s\n", state, candidate.file.generic_string().c_str());
@@ -308,9 +351,12 @@ void print_rewrite(const std::filesystem::path& file) {
     std::printf("twin %s: %zu declarations differ in content, %zu moved\n", twin.generic_string().c_str(), changed, moved);
 }
 
-void print_script(const std::filesystem::path& file) {
-    if (lowered(file.extension().string()) == ".pscript") return print_rewrite(file);
-    print_declarations(script::parse_script(file.generic_string(), content::read_file(file)));
+int print_script(const std::vector<std::string_view>& args, const Choice&) {
+    if (args.size() != 1) throw UsageError("parse-script takes one file");
+    const std::filesystem::path file = std::string(args[0]);
+    if (lowered(file.extension().string()) == ".pscript") print_rewrite(file);
+    else print_declarations(script::parse_script(file.generic_string(), content::read_file(file)));
+    return 0;
 }
 
 // Drives a session to a simulated time with frames of real time: rate frames a second, or
@@ -330,7 +376,7 @@ void drive(game::Session& session, std::string_view rate, std::int64_t end) {
         return;
     }
     const double per_second = std::atof(std::string(rate).c_str());
-    if (!(per_second >= 1 && per_second <= 100'000)) throw std::runtime_error("--frames takes frames per second, from 1 to 100000, or 'irregular'\n" + std::string(usage));
+    if (!(per_second >= 1 && per_second <= 100'000)) throw UsageError("--frames takes 1 to 100000 frames a second, or irregular");
     const std::chrono::nanoseconds interval(std::llround(1e9 / per_second));
     while (session.world().now_ms < end) session.frame(interval, end);
 }
@@ -378,6 +424,7 @@ int run_scenario(const std::vector<std::string_view>& args, const Choice& choice
         bool enters = false;  // An --entry.
         bool toggles_lights = false;  // A --blue-lights.
     };
+    std::string map;
     std::vector<std::filesystem::path> roots;
     std::string mission;
     std::vector<Order> orders;
@@ -393,9 +440,9 @@ int run_scenario(const std::vector<std::string_view>& args, const Choice& choice
     double report = -1;
     std::vector<std::pair<double, std::string>> saves;  // Each --save's time and name.
     std::string resume;
-    for (std::size_t i = 2; i < args.size(); ++i) {
+    for (std::size_t i = 0; i < args.size(); ++i) {
         const auto value = [&]() -> std::string {
-            if (++i >= args.size()) throw std::runtime_error(std::string(args[i - 1]) + " needs a value\n" + usage);
+            if (++i >= args.size()) throw UsageError(std::string(args[i - 1]) + " needs a value");
             return std::string(args[i]);
         };
         if (args[i] == "--root") {
@@ -469,7 +516,7 @@ int run_scenario(const std::vector<std::string_view>& args, const Choice& choice
             workers = std::atoll(value().c_str());
         } else if (args[i] == "--triggers") {
             const std::string rule = value();
-            if (rule != "origin" && rule != "shape") throw std::runtime_error("--triggers takes origin or shape\n" + std::string(usage));
+            if (rule != "origin" && rule != "shape") throw UsageError("--triggers takes origin or shape");
             trigger_shapes = rule == "shape";
         } else if (args[i] == "--digest") {
             digest = true;
@@ -482,11 +529,15 @@ int run_scenario(const std::vector<std::string_view>& args, const Choice& choice
             saves.emplace_back(at, value());
         } else if (args[i] == "--resume") {
             resume = value();
+        } else if (map.empty() && !args[i].starts_with("--")) {
+            map = args[i];
         } else {
-            throw std::runtime_error("Unknown argument " + std::string(args[i]) + "\n" + usage);
+            throw UsageError("Unknown option " + std::string(args[i]));
         }
     }
-    if (duration < 0 || workers < 0 || workers > 256) throw std::runtime_error(usage);
+    if (map.empty()) throw UsageError("run needs a map");
+    if (duration < 0) throw UsageError("run needs --for with the seconds to simulate");
+    if (workers < 0 || workers > 256) throw UsageError("--workers takes 0 to 256");
     if (!resume.empty() && (!mission.empty() || seed || !trigger_shapes)) throw std::runtime_error("--resume takes the mission, freeplay's events and the trigger rule from the save; leave out --mission, --freeplay and --triggers");
     // Saves go to the per-user saves folder under a plain name, never beside the game's files.
     const auto save_file = [](const std::string& name) {
@@ -501,7 +552,6 @@ int run_scenario(const std::vector<std::string_view>& args, const Choice& choice
     if (roots.empty()) roots = profile_roots(choice);
     const auto ms = [](double seconds) { return static_cast<std::int64_t>(std::llround(seconds * 1000)); };
 
-    const std::string map(args[1]);
     const content::E4mMap e4m = content::reading(map, [&] { return content::read_e4m(content::read_file(content::find_logical(roots, map))); });
     jobs::Scheduler scheduler(static_cast<std::size_t>(workers));
     std::unique_ptr<game::Session> made;
@@ -621,10 +671,14 @@ scene::LightSwitches parse_lights(std::string_view list) {
             continue;
         }
         const auto found = std::ranges::find(types, name);
-        if (found == std::begin(types) || found == std::end(types)) throw std::runtime_error("Unknown light " + std::string(name) + "\n" + usage);
+        if (found == std::begin(types) || found == std::end(types)) throw UsageError("Unknown light " + std::string(name));
         lights.types |= 1u << (found - std::begin(types));
     }
     return lights;
+}
+
+void check_size(std::uint32_t width, std::uint32_t height) {
+    if (width < 16 || width > 8192 || height < 16 || height > 8192) throw UsageError("--size takes 16 to 8192 each way");
 }
 
 ViewerOptions parse_viewer_options(const std::vector<std::string_view>& args, const Choice& choice) {
@@ -632,30 +686,28 @@ ViewerOptions parse_viewer_options(const std::vector<std::string_view>& args, co
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string_view name = args[i];
         const auto text = [&]() -> std::string {
-            if (++i >= args.size()) throw std::runtime_error(std::string(name) + " needs a value\n" + usage);
+            if (++i >= args.size()) throw UsageError(std::string(name) + " needs a value");
             return std::string(args[i]);
         };
         const auto number = [&] { return static_cast<float>(std::atof(text().c_str())); };
         SceneSource& scene = options.switches.empty() ? options.scene : options.switches.back().second;
-        if (name == "--prototype") {
-            scene.prototype = text();
-        } else if (name == "--map") {
-            scene.map = text();
-        } else if (name == "--root") {
+        if (name == "--root") {
             scene.roots.emplace_back(text());
         } else if (name == "--switch-after") {
-            options.switches.push_back({static_cast<std::size_t>(std::atoll(text().c_str())), {}});
+            const std::size_t uploads = static_cast<std::size_t>(std::atoll(text().c_str()));
+            options.switches.push_back({uploads, {}});
         } else if (name == "--capture") {
             options.capture = text();
         } else if (name == "--overlay") {
             options.overlay = true;
         } else if (name == "--measure") {
             const long long frames = std::atoll(text().c_str());
-            if (frames < 1 || frames > 100'000) throw std::runtime_error("--measure takes 1 to 100000 frames\n" + std::string(usage));
+            if (frames < 1 || frames > 100'000) throw UsageError("--measure takes 1 to 100000 frames");
             options.measure = static_cast<std::size_t>(frames);
         } else if (name == "--size") {
             options.width = static_cast<std::uint32_t>(std::atoi(text().c_str()));
             options.height = static_cast<std::uint32_t>(std::atoi(text().c_str()));
+            check_size(options.width, options.height);
         } else if (name == "--yaw") {
             options.yaw = number();
         } else if (name == "--pitch") {
@@ -674,16 +726,23 @@ ViewerOptions parse_viewer_options(const std::vector<std::string_view>& args, co
             options.lights = parse_lights(text());
         } else if (name == "--workers") {
             const long long workers = std::atoll(text().c_str());
-            if (workers < 1 || workers > 256) throw std::runtime_error("--workers takes 1 to 256\n" + std::string(usage));
+            if (workers < 1 || workers > 256) throw UsageError("--workers takes 1 to 256");
             options.workers = static_cast<std::size_t>(workers);
         } else if (name == "--no-vsync") {
             options.vsync = false;
+        } else if (scene.map.empty() && scene.prototype.empty() && !name.starts_with("--")) {
+            const std::string file(name), extension = lowered(std::filesystem::path(file).extension().string());
+            if (extension != ".e4m" && extension != ".e4p") throw UsageError("view shows an .e4m map or an .e4p prototype, not " + file);
+            (extension == ".e4m" ? scene.map : scene.prototype) = file;
         } else {
-            throw std::runtime_error("Unknown argument " + std::string(name) + "\n" + usage);
+            throw UsageError("Unknown option " + std::string(name));
         }
     }
+    const auto unnamed = [](const SceneSource& scene) { return scene.map.empty() && scene.prototype.empty(); };
+    if (unnamed(options.scene)) throw UsageError("view needs a map or a prototype");
+    if (std::ranges::any_of(options.switches, unnamed, &std::pair<std::size_t, SceneSource>::second)) throw UsageError("--switch-after needs a map or a prototype");
     // Scenes given no --root play the chosen profile.
-    const auto rootless = [](const SceneSource& scene) { return scene.roots.empty() && (!scene.prototype.empty() || !scene.map.empty()); };
+    const auto rootless = [](const SceneSource& scene) { return scene.roots.empty(); };
     if (rootless(options.scene) || std::ranges::any_of(options.switches, rootless, &std::pair<std::size_t, SceneSource>::second)) {
         const std::vector<std::filesystem::path> roots = profile_roots(choice);
         if (rootless(options.scene)) options.scene.roots = roots;
@@ -691,22 +750,18 @@ ViewerOptions parse_viewer_options(const std::vector<std::string_view>& args, co
             if (rootless(scene)) scene.roots = roots;
         }
     }
-    const auto complete = [](const SceneSource& scene) { return scene.prototype.empty() != scene.map.empty() && !scene.roots.empty(); };
-    const bool sane_size = options.width >= 16 && options.width <= 8192 && options.height >= 16 && options.height <= 8192;
-    if (!complete(options.scene) || !std::ranges::all_of(options.switches, complete, &std::pair<std::size_t, SceneSource>::second) || !sane_size) {
-        throw std::runtime_error(usage);
-    }
     return options;
 }
 
+std::filesystem::path quick_save() { return install::user_folders(user_folder()).saves / "quicksave"; }
+
 PlayOptions parse_play_options(const std::vector<std::string_view>& args, const Choice& choice) {
     PlayOptions options;
-    options.map = args[1];
     bool sized = false;
-    for (std::size_t i = 2; i < args.size(); ++i) {
+    for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string_view name = args[i];
         const auto text = [&]() -> std::string {
-            if (++i >= args.size()) throw std::runtime_error(std::string(name) + " needs a value\n" + usage);
+            if (++i >= args.size()) throw UsageError(std::string(name) + " needs a value");
             return std::string(args[i]);
         };
         const auto number = [&] { return static_cast<float>(std::atof(text().c_str())); };
@@ -718,7 +773,7 @@ PlayOptions parse_play_options(const std::vector<std::string_view>& args, const 
             options.speed = std::atoi(text().c_str());
         } else if (name == "--workers") {
             const long long workers = std::atoll(text().c_str());
-            if (workers < 1 || workers > 256) throw std::runtime_error("--workers takes 1 to 256\n" + std::string(usage));
+            if (workers < 1 || workers > 256) throw UsageError("--workers takes 1 to 256");
             options.workers = static_cast<std::size_t>(workers);
         } else if (name == "--yaw") {
             options.yaw = number();
@@ -738,63 +793,90 @@ PlayOptions parse_play_options(const std::vector<std::string_view>& args, const 
             options.seconds = std::atof(text().c_str());
         } else if (name == "--frames") {
             options.frames = std::atof(text().c_str());
-            if (!(options.frames >= 1 && options.frames <= 1000)) throw std::runtime_error("--frames takes 1 to 1000 frames a second\n" + std::string(usage));
+            if (!(options.frames >= 1 && options.frames <= 1000)) throw UsageError("--frames takes 1 to 1000 frames a second");
         } else if (name == "--size") {
             options.width = static_cast<std::uint32_t>(std::atoi(text().c_str()));
             options.height = static_cast<std::uint32_t>(std::atoi(text().c_str()));
+            check_size(options.width, options.height);
             sized = true;
         } else if (name == "--density") {
             options.density = number();
-            if (!(options.density >= 0.5f && options.density <= 4)) throw std::runtime_error("--density takes 0.5 to 4 pixels a unit\n" + std::string(usage));
+            if (!(options.density >= 0.5f && options.density <= 4)) throw UsageError("--density takes 0.5 to 4 pixels a unit");
             sized = true;
         } else if (name == "--digest") {
             options.digest = true;
+        } else if (options.map.empty() && !name.starts_with("--")) {
+            options.map = name;
         } else {
-            throw std::runtime_error("Unknown argument " + std::string(name) + "\n" + usage);
+            throw UsageError("Unknown option " + std::string(name));
         }
     }
-    const bool sane_size = options.width >= 16 && options.width <= 8192 && options.height >= 16 && options.height <= 8192;
     const bool scripted = !options.script.empty();
-    if (options.speed < 1 || !sane_size || scripted != (options.seconds > 0) || (!scripted && (sized || options.digest))) {
-        throw std::runtime_error(usage);
-    }
+    if (options.speed < 1) throw UsageError("--speed takes 1 or more");
+    if (scripted != (options.seconds > 0)) throw UsageError("--script and --for go together");
+    if (!scripted && (sized || options.digest)) throw UsageError("--size, --density and --digest need --script");
+    if (options.map.empty() && !options.mission.empty()) throw UsageError("--mission needs a map");
     if (options.roots.empty()) options.roots = profile_roots(choice);
-    options.quick_save = install::user_folders(user_folder()).saves / "quicksave";
+    if (options.map.empty()) {
+        const std::optional<content::CampaignMission> first = content::first_mission(options.roots);
+        if (!first) throw std::runtime_error("Specs/campaign.xml has no mission to start with. Name a map to play");
+        options.map = first->map;
+        options.mission = first->script;
+    }
+    options.quick_save = quick_save();
     return options;
 }
+
+struct Command {
+    std::string_view name;
+    const char* help;
+    int (*run)(const std::vector<std::string_view>& args, const Choice& choice);  // Returns the exit code.
+};
+
+constexpr Command commands[]{
+    {"play", play_help, [](const std::vector<std::string_view>& args, const Choice& choice) { return play(parse_play_options(args, choice)); }},
+    {"view", view_help,
+     [](const std::vector<std::string_view>& args, const Choice& choice) {
+         view_scene(parse_viewer_options(args, choice));
+         return 0;
+     }},
+    {"run", run_help, run_scenario},
+    {"resolve", resolve_help, print_lookup},
+    {"parse-script", parse_script_help, print_script},
+    {"installations", installations_help, print_installations},
+};
 }
 
 int main(int argc, char** argv) {
+    std::vector<std::string_view> args(argv + 1, argv + argc);
+    const Command* command = nullptr;  // None plays.
     try {
-        std::vector<std::string_view> args(argv + 1, argv + argc);
+        if (!args.empty() && !args[0].starts_with("-")) {
+            const Command* found = std::ranges::find(commands, args[0], &Command::name);
+            if (found == std::end(commands)) throw UsageError("Unknown command " + std::string(args[0]));
+            command = found;
+            args.erase(args.begin());
+        }
+        if (std::ranges::any_of(args, [](std::string_view arg) { return arg == "--help" || arg == "-h"; })) {
+            std::fputs(command ? command->help : overview, stdout);
+            return 0;
+        }
         Choice choice;
-        for (std::size_t i = 0; i + 1 < args.size();) {
-            if (args[i] == "--game") choice.game = utf8_path(args[i + 1]);
-            else if (args[i] == "--profile") choice.profile = args[i + 1];
-            else {
+        for (std::size_t i = 0; i < args.size();) {
+            if (args[i] != "--game" && args[i] != "--profile") {
                 ++i;
                 continue;
             }
+            if (i + 1 >= args.size()) throw UsageError(std::string(args[i]) + " needs a value");
+            if (args[i] == "--game") choice.game = utf8_path(args[i + 1]);
+            else choice.profile = args[i + 1];
             args.erase(args.begin() + static_cast<std::ptrdiff_t>(i), args.begin() + static_cast<std::ptrdiff_t>(i) + 2);
         }
-        if (args.empty() && argc > 1) throw std::runtime_error(usage);
-        if (args.size() == 1 && args[0] == "--installations") return print_installations(choice);
-        if (args.empty()) {
-            triangle::show();
-        } else if (args.size() == 1 && args[0] == "--smoke-test") {
-            triangle::smoke_test();
-        } else if (args.size() >= 2 && args[0] == "--resolve") {
-            return print_lookup(args, choice);
-        } else if (args.size() == 2 && args[0] == "--parse-script") {
-            print_script(std::string(args[1]));
-        } else if (args.size() >= 2 && args[0] == "--run") {
-            return run_scenario(args, choice);
-        } else if (args.size() >= 2 && args[0] == "--play") {
-            return play(parse_play_options(args, choice));
-        } else {
-            view_scene(parse_viewer_options(args, choice));
-        }
-        return 0;
+        return command ? command->run(args, choice) : play(parse_play_options(args, choice));
+    } catch (const UsageError& error) {
+        const std::string help = command ? "openem4 " + std::string(command->name) + " --help" : "openem4 --help";
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "%s. See %s", error.what(), help.c_str());
+        return 1;
     } catch (const std::exception& error) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "%s", error.what());
         return 1;
