@@ -161,21 +161,28 @@ struct Action {
     // ping-pong path it runs until it is removed. The mission is told that it starts and ends in
     // the tick it starts, as on the original, where moves to the path's points follow it. nop never
     // ends: it holds its owner, and so its path, until another action replaces or removes it.
-    // interrupt_anim plays an animation once and ends after its length (remaining_ms).
+    // interrupt_anim plays an animation once and ends after its length (remaining_ms); switch_anim
+    // ends as it starts, as on the original.
+    // turn faces its object or point as it starts, or at the end of its remaining_ms.
     // shoot fires at its object until it cannot (gangster.hpp states the rules); aim, end_aim and
     // draw end as they start: aim and end_aim start and end a rifleman's aiming, and draw draws a
     // pistol, or with flag unset puts it away.
     // move_to_point goes in a straight line to where its object, a frame, stood when it was pushed,
-    // at its own speed in path speed units (path_speed), and ends there (chosen without evidence,
-    // probe 50).
-    enum class Type : std::uint8_t { move, wait, execute, delete_owner, enter, leave, turn, equip, unequip, heal, lift, load, arrest, use, extinguish, cool, show_hide, put_in_base, pick_up, drop, unload, check_connector, pull, stop_pull, use_path, nop, interrupt_anim, shoot, aim, end_aim, draw, move_to_point };
+    // from the tick it starts. Its speed goes from the one its owner has (OwnSpeed) to its own
+    // (path_speed), in map units a tick: evenly over the way, or given a time (remaining_ms)
+    // evenly over that, at the end of which it stops wherever it is. As in the third probe run.
+    enum class Type : std::uint8_t { move, wait, execute, delete_owner, enter, leave, turn, equip, unequip, heal, lift, load, arrest, use, extinguish, cool, show_hide, put_in_base, pick_up, drop, unload, check_connector, pull, stop_pull, use_path, nop, interrupt_anim, shoot, aim, end_aim, draw, move_to_point, switch_anim };
+    static constexpr Type last_type = Type::switch_anim;
     std::uint32_t id = 0;  // In push order, from 1.
     Type type = Type::wait;
     Vec3 target{};                 // A move's destination, or the point a move_to_point makes for.
-    bool flag = false;             // A move's third argument or an execute's fifth, whose meanings are unknown.
-    std::int64_t remaining_ms = 0;  // What a wait has left to run.
+    // A move's third argument or an execute's fifth, whose meanings are unknown; or that a heal's
+    // owner began it by itself.
+    bool flag = false;
+    std::int64_t remaining_ms = 0;  // What a wait has left to run. The time given a move_to_point.
     // What an execute runs: the command, its target and childID. Also the object an enter, leave,
-    // turn or a move to a door names. An interrupt_anim's animation.
+    // turn or a move to a door names. An interrupt_anim's or switch_anim's
+    // animation.
     std::string command;
     Entity object{};
     std::string object_label;  // For the trace, should the target be deleted first.
@@ -551,6 +558,14 @@ struct UserData {
     std::int32_t value = 0;
 };
 
+// The speed an object starts a move to a frame with, in map units a tick: what a script gave it
+// (SetSpeed), and the speed its last one ended with (both chosen: missions 8 and 14 set 1 and then
+// push moves of 2, 4, 8, 10 and 14). Without one a vehicle starts with 15 and anything else with
+// 10, as a created car and a created barrel on the original.
+struct OwnSpeed {
+    float value = 0;
+};
+
 // The lights a script or the player switched on (GameObject::EnableBlueLights and
 // EnableSpecialLights, and the ToggleBL key): a prototype's lights of type blue and special show
 // while they are on. Only objects with one on have it; the map's own light switches are not read.
@@ -740,6 +755,7 @@ struct Saved {
     std::optional<Emission> emission;
     std::optional<OpenDoors> doors;
     std::optional<UserData> user_data;
+    std::optional<OwnSpeed> own_speed;
     std::optional<Lights> lights;
 };
 

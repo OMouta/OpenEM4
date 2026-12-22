@@ -358,24 +358,19 @@ Tool tool_of(std::int32_t value) {
 
 // The engine's action names, which IsCurrentAction takes, for the actions this world has, in the
 // order of Action::Type. Execute and delete owner end as they start; no script names them.
-// Put in base has no name in the installed scripts, nor have using a path, doing nothing, ending
-// an aim and drawing a pistol. An interrupting animation is EActionSwitchAnim: missions 2 and 19
-// push a cough with PushActionInterruptAnim only while IsCurrentAction("EActionSwitchAnim") is
-// false. Moving to a frame is EActionMoveToPoint, its name to mission 11's OnPostAction
-// (chosen for IsCurrentAction, probe 50).
+// Put in base and ending an aim have no name in the installed scripts or the recordings.
 constexpr std::string_view action_names[]{"EActionMove", "EActionWait", "", "", "EActionEnterCar", "EActionLeaveCar", "EActionTurnTo", "EActionGetEquipment", "EActionRemoveEquipment", "EActionTreatPerson", "EActionLiftPerson", "EActionPutInCar", "EActionArrestPerson", "EActionUseEquipment", "EActionExtinguish", "EActionCool",
-                                          "EActionShowHide", "", "EActionPickUp", "EActionDrop", "EActionUnloadPerson", "", "EActionPull", "EActionStopPulling", "", "", "EActionSwitchAnim", "EActionShoot", "EActionPrepareAim", "", "", "EActionMoveToPoint"};
-static_assert(std::size(action_names) == static_cast<std::size_t>(Action::Type::move_to_point) + 1);
+                                          "EActionShowHide", "", "EActionPickUp", "EActionDrop", "EActionUnloadPerson", "", "EActionPull", "EActionStopPulling", "EActionUsePath", "EActionNOP", "EActionInterruptAnim", "EActionShoot", "EActionPrepareAim", "", "EActionEquipWeapon", "EActionMoveToPoint", "EActionSwitchAnim"};
+static_assert(std::size(action_names) == static_cast<std::size_t>(Action::last_type) + 1);
 
 // The names a mission's OnPreAction, OnPostAction and OnAbortAction receive, in the order of
 // Action::Type: those IsCurrentAction takes, but EActionFindPath for a move and
 // EActionExecuteCommand for an execute action, as the original passed them (inventory section 8,
-// first probe run). A deleted owner hears nothing, and the original's names for putting in base
-// and checking a connector are not known, nor those of using a path and doing nothing (probe 50),
-// ending an aim and drawing a pistol. Mission 11's OnPostAction names EActionMoveToPoint and
-// reads its speed.
+// first probe run). A deleted owner hears nothing, and the original's names for putting in base,
+// checking a connector and ending an aim are not known. Mission 11's OnPostAction names
+// EActionMoveToPoint and reads its speed.
 constexpr std::string_view callback_names[]{"EActionFindPath", "EActionWait", "EActionExecuteCommand", "", "EActionEnterCar", "EActionLeaveCar", "EActionTurnTo", "EActionGetEquipment", "EActionRemoveEquipment", "EActionTreatPerson", "EActionLiftPerson", "EActionPutInCar", "EActionArrestPerson", "EActionUseEquipment", "EActionExtinguish", "EActionCool",
-                                            "EActionShowHide", "", "EActionPickUp", "EActionDrop", "EActionUnloadPerson", "", "EActionPull", "EActionStopPulling", "", "", "EActionSwitchAnim", "EActionShoot", "EActionPrepareAim", "", "", "EActionMoveToPoint"};
+                                            "EActionShowHide", "", "EActionPickUp", "EActionDrop", "EActionUnloadPerson", "", "EActionPull", "EActionStopPulling", "EActionUsePath", "EActionNOP", "EActionInterruptAnim", "EActionShoot", "EActionPrepareAim", "", "EActionEquipWeapon", "EActionMoveToPoint", "EActionSwitchAnim"};
 static_assert(std::size(callback_names) == std::size(action_names));
 
 // Lists of persons a script holds, as GetPassengers returns them, are kept per world and shared
@@ -5564,47 +5559,47 @@ void Session::State::register_mission_host() {
         return data ? data->value : 0;
     });
 
-    // A turn with a third number, as mission 5 turns its customers to the dealer with 0.5 and
-    // mission 14 its helicopter with 20: what the number changes is not established, so the turn
-    // is the two-argument one and the number is traced (chosen without evidence, probe 50).
-    add("void GameObject::PushActionTurnTo(int, Actor*, float)", [this](HostCall& call) -> Value {
+    // A turn that takes time, as mission 5 turns its customers to the dealer with 0.5 and mission
+    // 14 its helicopter with 20: 0.9 s for each 1 of the number, by half turns with 0.5 and 2 in
+    // the third probe run. A smaller turn takes as long, and its owner faces the target at the
+    // end rather than bit by bit (both chosen).
+    const auto turn_ms = [](double seconds) -> std::int64_t {
+        if (!(seconds >= 0 && seconds <= 1e5)) throw HostError("a turn of " + number(seconds) + " is not implemented");
+        return std::llround(seconds * 900);
+    };
+    add("void GameObject::PushActionTurnTo(int, Actor*, float)", [this, turn_ms](HostCall& call) -> Value {
         const Entity entity = self(call);
         if (kind(entity) != Kind::person && kind(entity) != Kind::vehicle) throw HostError(label(world, entity) + " cannot turn");
         const Entity target = placed_at(call.handle(1), "the target");
-        note(world, label(world, entity) + " turn's third argument " + number(call.real(2)) + " is not read");
-        push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::turn, .object = target, .object_label = label(world, target)});
+        push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::turn, .remaining_ms = turn_ms(call.real(2)), .object = target, .object_label = label(world, target)});
         return {};
     });
-    add("void GameObject::PushActionTurnTo(int, Vector, float)", [this](HostCall& call) -> Value {
+    add("void GameObject::PushActionTurnTo(int, Vector, float)", [this, turn_ms](HostCall& call) -> Value {
         const Entity entity = self(call);
         if (kind(entity) != Kind::person && kind(entity) != Kind::vehicle) throw HostError(label(world, entity) + " cannot turn");
-        note(world, label(world, entity) + " turn's third argument " + number(call.real(2)) + " is not read");
-        push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::turn, .target = point_of(call.arguments[1]), .to_point = true});
+        push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::turn, .target = point_of(call.arguments[1]), .remaining_ms = turn_ms(call.real(2)), .to_point = true});
         return {};
     });
-    // An animation played as an action. PushActionInterruptAnim's action is EActionSwitchAnim to
-    // IsCurrentAction (missions 2 and 19), so this one is that action too, and lasts as long
-    // (animation_ms; chosen without evidence, probe 50).
+    // Switches the animation its owner plays from then on, which takes no time.
     add("void GameObject::PushActionSwitchAnim(int, const char*)", [this](HostCall& call) -> Value {
         const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
-        const std::int64_t ms = animation_ms(entity, call.text(1));
-        push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::interrupt_anim, .remaining_ms = ms, .command = std::string(call.text(1))});
+        push(world, entity, insertion(call.integer(0)), Action{.type = Action::Type::switch_anim, .command = std::string(call.text(1))});
         return {};
     });
 
     // A move to a frame, as missions 8, 11, 14 and 18 slide house parts, waggons and planes along
-    // the frames their maps place: to where the frame stands now, at the speed given in path speed
-    // units. The frame's rotation is not taken, nor is the object's SetSpeed read, and missions 8
-    // and 14 pass a fourth number whose meaning is not established, which is traced (chosen
-    // without evidence, probe 50).
+    // the frames their maps place: toward where the frame stands now, ending at the speed given in
+    // map units a tick, and where missions 8 and 14 pass a fourth number after that many seconds.
+    // The frame's rotation is not taken.
     const auto move_to_point = [this](HostCall& call) {
         const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
         const Entity frame = placed_at(call.handle(1), "the frame");
         const float speed = call.real(2);
         if (!(speed > 0 && speed <= 1e4F)) throw HostError("a move to a frame at speed " + number(speed) + " is not implemented");
-        if (call.arguments.size() > 3) note(world, label(world, entity) + " move to point's fourth argument " + number(call.real(3)) + " is not read");
+        const double seconds = call.arguments.size() > 3 ? call.real(3) : 0;
+        if (!(seconds >= 0 && seconds <= 1e5)) throw HostError("a move to a frame in " + number(seconds) + " s is not implemented");
         push(world, entity, insertion(call.integer(0)),
-             Action{.type = Action::Type::move_to_point, .target = world.registry.get<Position>(frame).value, .object = frame, .object_label = label(world, frame), .path_speed = speed});
+             Action{.type = Action::Type::move_to_point, .target = world.registry.get<Position>(frame).value, .remaining_ms = std::llround(seconds * 1000), .object = frame, .object_label = label(world, frame), .path_speed = speed});
     };
     add("void GameObject::PushActionMoveToPoint(int, GameObject*, float)", [move_to_point](HostCall& call) -> Value {
         move_to_point(call);
@@ -5649,13 +5644,9 @@ void Session::State::register_mission_host() {
         const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
         const double speed = call.real(0);
         if (!(speed > 0) || speed > 1e4) throw HostError("a speed of " + number(speed));
-        PathFollow* following = world.registry.try_get<PathFollow>(entity);
-        if (!following) {
-            note(world, label(world, entity) + " speed " + number(speed) + " is not read: it follows no path");
-            return {};
-        }
         touch(world, entity);
-        following->speed = static_cast<float>(speed);
+        if (PathFollow* following = world.registry.try_get<PathFollow>(entity)) following->speed = static_cast<float>(speed);
+        else world.registry.emplace_or_replace<OwnSpeed>(entity, static_cast<float>(speed));
         note(world, label(world, entity) + " speed " + number(speed));
         return {};
     });
@@ -6454,6 +6445,7 @@ std::string Session::capture() const {
             for (const std::int32_t door : doors->open) out += " door " + std::to_string(door) + " open";
         }
         if (const auto* user_data = registry.try_get<UserData>(entity)) out += " user data " + std::to_string(user_data->value);
+        if (const auto* speed = registry.try_get<OwnSpeed>(entity)) out += " own speed " + bits(speed->value);
         if (const auto* lights = registry.try_get<Lights>(entity)) out += std::string(lights->blue ? " blue lights" : "") + (lights->special ? " special lights" : "");
         if (const auto* escape = registry.try_get<EscapePath>(entity)) out += " escape path '" + world.navigation->paths[escape->path].name + "'" + (escape->fleeing ? " fleeing" : "");
         const auto* cabin = registry.try_get<Cabin>(entity);
@@ -6560,11 +6552,12 @@ std::string Session::capture() const {
                     break;
                 case Action::Type::nop: out += " nothing"; break;
                 case Action::Type::interrupt_anim: out += " play '" + action.command + "' " + std::to_string(action.remaining_ms); break;
+                case Action::Type::switch_anim: out += " switch to '" + action.command + "'"; break;
                 case Action::Type::shoot: out += " shoot " + spawn_of(action.object) + " next " + std::to_string(action.remaining_ms); break;
                 case Action::Type::aim: out += " aim"; break;
                 case Action::Type::end_aim: out += " end aim"; break;
                 case Action::Type::draw: out += action.flag ? " draw" : " put away"; break;
-                case Action::Type::move_to_point: out += " move to point " + bits(action.target) + " frame " + spawn_of(action.object) + " speed " + bits(action.path_speed); break;
+                case Action::Type::move_to_point: out += " move to point " + bits(action.target) + " frame " + spawn_of(action.object) + " speed " + bits(action.speed) + " to " + bits(action.path_speed) + " in " + std::to_string(action.remaining_ms); break;
                 }
                 if (action.quiet) out += " quiet";
                 if (action.started) out += " started " + std::to_string(action.started_ms) + " from " + bits(action.from);

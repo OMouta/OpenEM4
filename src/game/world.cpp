@@ -50,6 +50,7 @@ Saved keep(const Registry& registry, Entity entity) {
     if (const auto* emission = registry.try_get<Emission>(entity)) saved.emission = *emission;
     if (const auto* doors = registry.try_get<OpenDoors>(entity)) saved.doors = *doors;
     if (const auto* user_data = registry.try_get<UserData>(entity)) saved.user_data = *user_data;
+    if (const auto* speed = registry.try_get<OwnSpeed>(entity)) saved.own_speed = *speed;
     if (const auto* lights = registry.try_get<Lights>(entity)) saved.lights = *lights;
     return saved;
 }
@@ -115,6 +116,8 @@ void put_back(Registry& registry, Entity entity, Saved saved) {
     else registry.remove<OpenDoors>(entity);
     if (saved.user_data) registry.emplace_or_replace<UserData>(entity, *saved.user_data);
     else registry.remove<UserData>(entity);
+    if (saved.own_speed) registry.emplace_or_replace<OwnSpeed>(entity, *saved.own_speed);
+    else registry.remove<OwnSpeed>(entity);
     if (saved.lights) registry.emplace_or_replace<Lights>(entity, *saved.lights);
     else registry.remove<Lights>(entity);
 }
@@ -187,7 +190,7 @@ std::string describe(const Action& action) {
         return "execute " + action.command + " on " + action.object_label + " child " + std::to_string(action.child) + (action.flag ? " flag true" : " flag false");
     case Action::Type::enter: return "enter " + action.object_label;
     case Action::Type::leave: return "leave by " + action.object_label;
-    case Action::Type::turn: return action.to_point ? "turn to " + text(action.target) : "turn to " + action.object_label;
+    case Action::Type::turn: return "turn to " + (action.to_point ? text(action.target) : action.object_label) + (action.remaining_ms > 0 ? " in " + seconds(action.remaining_ms) + " s" : "");
     case Action::Type::equip: return "equip " + std::string(tool_names[static_cast<int>(action.tool)]) + " from " + action.object_label;
     case Action::Type::unequip: return "unequip";
     case Action::Type::heal: return "treat " + action.object_label;
@@ -216,6 +219,7 @@ std::string describe(const Action& action) {
     }
     case Action::Type::nop: return "nothing";
     case Action::Type::interrupt_anim: return "play '" + action.command + "' for " + seconds(action.remaining_ms) + " s";
+    case Action::Type::switch_anim: return "play '" + action.command + "' from here on";
     case Action::Type::shoot: return "shoot at " + action.object_label;
     case Action::Type::aim: return "aim";
     case Action::Type::end_aim: return "end aiming";
@@ -223,7 +227,7 @@ std::string describe(const Action& action) {
     case Action::Type::move_to_point: {
         char speed[32];
         std::snprintf(speed, sizeof speed, "%.2f", action.path_speed);
-        return "move to " + action.object_label + " at " + text(action.target) + " speed " + speed;
+        return "move to " + action.object_label + " at " + text(action.target) + " speed " + speed + (action.remaining_ms > 0 ? " in " + seconds(action.remaining_ms) + " s" : "");
     }
     case Action::Type::delete_owner: break;
     }
@@ -231,7 +235,8 @@ std::string describe(const Action& action) {
 }
 
 constexpr const char* type_names[]{"move", "wait", "execute", "delete owner", "enter", "leave", "turn", "equip", "unequip", "heal", "lift", "load", "arrest", "use", "extinguish", "cool",
-                                   "show or hide", "put in base", "pick up", "drop", "unload", "check connector", "pull", "stop pull", "use path", "nop", "interrupt anim", "shoot", "aim", "end aim", "draw", "move to point"};
+                                   "show or hide", "put in base", "pick up", "drop", "unload", "check connector", "pull", "stop pull", "use path", "nop", "interrupt anim", "shoot", "aim", "end aim", "draw", "move to point", "switch anim"};
+static_assert(std::size(type_names) == static_cast<std::size_t>(Action::last_type) + 1);
 
 std::string queue(const std::deque<Action>& actions) {
     std::string text = "[";
@@ -1829,6 +1834,42 @@ void load(World& world, Entity holder, const Action& action) {
     seat(world, person, action.object, true, "action " + std::to_string(action.id) + " by " + who);
 }
 
+// A tick of a move_to_point. Returns whether it is over: at its point, or once its time has run
+// wherever that left it.
+bool slide(World& world, Entity entity, const Action& action) {
+    const auto straight = [&](Vec3 from) { return straight_route(RouteQuery{from, action.target, {}, {}, nullptr, nullptr, content::MoverClass::anything}); };
+    const auto over = [&] {
+        world.registry.emplace_or_replace<OwnSpeed>(entity, action.path_speed);
+        return true;
+    };
+    if (action.remaining_ms > 0 && world.now_ms - action.started_ms >= action.remaining_ms) return over();
+    Vec3& position = world.registry.get<Position>(entity).value;
+    const Route line = straight(action.from);
+    const double gain = static_cast<double>(action.path_speed) - action.speed;
+    double made = line.length;
+    if (action.remaining_ms > 0) {
+        const double ticks = static_cast<double>(world.now_ms - action.started_ms) / static_cast<double>(world.step_ms) + 1;
+        const double all = static_cast<double>(action.remaining_ms) / static_cast<double>(world.step_ms);
+        const double evenly = action.speed * ticks;
+        const double gained = gain * ticks * ticks / (2 * all);
+        made = std::clamp(evenly + gained, 0.0, line.length);
+    } else if (const double left = straight(position).length; left > 0) {
+        const double speed = action.speed + gain * (1 - left / line.length);
+        made = std::min(line.length - left + speed, line.length);
+    }
+    if (made < line.length) {
+        const double fraction = made / line.length;
+        for (std::size_t i = 0; i < 3; ++i) {
+            const double moved = line.offset[i] * fraction;
+            position[i] = static_cast<float>(line.from[i] + moved);
+        }
+    } else {
+        position = line.to;
+    }
+    if (world.collision) carry(world, entity);
+    return action.remaining_ms <= 0 && made >= line.length && over();
+}
+
 // Turns an object to face another. An object that had no facing has one from now on.
 void turn(World& world, Entity entity, const Action& action) {
     if (!action.to_point && !alive(world, action.object)) {
@@ -2274,6 +2315,12 @@ void start_action(World& world, Entity entity) {
     case Action::Type::use_path:
     case Action::Type::nop:
     case Action::Type::interrupt_anim: return;
+    case Action::Type::move_to_point: {
+        const OwnSpeed* own = world.registry.try_get<OwnSpeed>(entity);
+        action.speed = own ? own->value : world.registry.get<Identity>(entity).kind == Kind::vehicle ? 15.0f : 10.0f;
+        if (slide(world, entity, action)) end();
+        return;
+    }
     case Action::Type::execute: {
         // Its command runs while it is the current action, and it ends when the command returns:
         // the original calls OnPreAction, the command's PushActions and OnPostAction in one tick,
@@ -2545,19 +2592,7 @@ bool progress(World& world, Entity entity, bool& tried) {
             }
         }
     } else if (action.type == Action::Type::move_to_point) {
-        const Route line = straight_route(RouteQuery{action.from, action.target, {}, {}, nullptr, nullptr, content::MoverClass::anything});
-        const double rate = static_cast<double>(action.path_speed) * world.path_speed_unit;
-        const double travelled = rate * static_cast<double>(world.now_ms - action.started_ms) / 1000;
-        done = travelled >= line.length;
-        if (done) {
-            position = line.to;
-        } else {
-            const double fraction = travelled / line.length;
-            for (std::size_t i = 0; i < 3; ++i) {
-                const double moved = line.offset[i] * fraction;
-                position[i] = static_cast<float>(line.from[i] + moved);
-            }
-        }
+        done = slide(world, entity, action);
     } else if (action.type == Action::Type::heal) {
         done = treat(world, entity, action);
         ended = ActionEvent::What::aborted;

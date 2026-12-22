@@ -255,6 +255,7 @@ void io(Archive& a, Coupled& coupled);
 void io(Archive& a, Emission& emission);
 void io(Archive& a, OpenDoors& doors);
 void io(Archive& a, UserData& data);
+void io(Archive& a, OwnSpeed& speed);
 void io(Archive& a, Lights& lights);
 void io(Archive& a, Trigger& trigger);
 void io(Archive& a, ActionEvent& event);
