@@ -136,21 +136,21 @@ float real_attribute(const content::E4pElement& element, std::string_view name) 
     return 0;
 }
 
-// A vehicle prototype's doors: each child under Doors with its Door element's ActionType.
-std::vector<Door> doors_of(const content::E4pElement& root) {
-    std::vector<Door> doors;
-    for (const content::E4pElement& group : root.children) {
-        if (group.name != "Doors") continue;
-        for (const content::E4pElement& child : group.children) {
-            if (child.name != "Child") continue;
-            Door door{-1, {real_attribute(child, "PosX"), real_attribute(child, "PosY"), real_attribute(child, "PosZ")}};
-            for (const content::E4pElement& part : child.children) {
-                if (part.name == "Door") door.action = integer_attribute(part, "ActionType").value_or(-1);
-            }
-            doors.push_back(door);
-        }
+// A prototype child's Rotation, nine numbers in rows, if it has one.
+std::optional<std::array<float, 9>> rotation_of(const content::E4pElement& child) {
+    const content::E4pValue* value = child.attribute("Rotation");
+    const auto* text = value ? std::get_if<std::string>(value) : nullptr;
+    if (!text) return std::nullopt;
+    std::array<float, 9> rotation{};
+    const char* at = text->data();
+    const char* const end = at + text->size();
+    for (float& number : rotation) {
+        while (at != end && *at == ' ') ++at;
+        const auto [next, error] = std::from_chars(at, end, number);
+        if (error != std::errc{}) return std::nullopt;
+        at = next;
     }
-    return doors;
+    return rotation;
 }
 
 // A vehicle prototype's hose connectors: each child named connector and a number, as the GTF's
@@ -161,7 +161,7 @@ std::vector<Door> connectors_of(const content::E4pElement& element) {
         if (child.name == "Child") {
             const auto* name = child.attribute("Name");
             const auto* text = name ? std::get_if<std::string>(name) : nullptr;
-            if (text && lower(*text).starts_with("connector")) found.push_back(Door{-1, {real_attribute(child, "PosX"), real_attribute(child, "PosY"), real_attribute(child, "PosZ")}});
+            if (text && lower(*text).starts_with("connector")) found.push_back(Door{-1, {real_attribute(child, "PosX"), real_attribute(child, "PosY"), real_attribute(child, "PosZ")}, {}});
         }
         for (Door& door : connectors_of(child)) found.push_back(door);
     }
@@ -1220,6 +1220,36 @@ struct Session::State {
              .target_label = target_label, .point = {}, .child = child, .scripted = true});
     }
 
+    // A vehicle prototype's doors: each child under Doors with its Door element's ActionType. Its own
+    // model hangs from its hinge along y, x pointing out: as on the original, a person stands before
+    // the middle of the leaf.
+    std::vector<Door> doors_of(const content::E4pElement& root) {
+        std::vector<Door> doors;
+        for (const content::E4pElement& group : root.children) {
+            if (group.name != "Doors") continue;
+            for (const content::E4pElement& child : group.children) {
+                if (child.name != "Child") continue;
+                Door door{-1, {real_attribute(child, "PosX"), real_attribute(child, "PosY"), real_attribute(child, "PosZ")}, {}};
+                for (const content::E4pElement& part : child.children) {
+                    if (part.name == "Door") door.action = integer_attribute(part, "ActionType").value_or(-1);
+                }
+                const std::optional<std::array<float, 9>> rotation = rotation_of(child);
+                const content::E4pValue* file = child.attribute("Filename");
+                if (rotation && file && std::holds_alternative<std::string>(*file)) {
+                    door.out = facing_of(*rotation);
+                    if (const std::optional<content::RouterBox> box = box_of(prototype_of(std::get<std::string>(*file)))) {
+                        const double middle = box->centre[1];
+                        const double along_x = (*rotation)[1] * middle, along_y = (*rotation)[4] * middle;
+                        door.position[0] = static_cast<float>(door.position[0] + along_x);
+                        door.position[1] = static_cast<float>(door.position[1] + along_y);
+                    }
+                }
+                doors.push_back(door);
+            }
+        }
+        return doors;
+    }
+
     Prototype& prototype_of(const std::string& logical) {
         auto [found, added] = prototypes.try_emplace(logical);
         if (added) {
@@ -1462,11 +1492,28 @@ struct Session::State {
         }
     }
 
-    // The boxes a prototype's router collisions name, none if it cannot be read.
+    // The box round a prototype's model, or none if it has none or it cannot be read, which
+    // box_error then says.
+    std::optional<content::RouterBox> box_of(Prototype& read) {
+        if (read.model.empty()) return std::nullopt;
+        try {
+            return content::model_box(content::read_logical(roots, read.model, [](std::vector<std::byte> bytes) { return content::read_v3o(bytes); }));
+        } catch (const content::Error& error) {
+            read.box_error = error.what();
+            return std::nullopt;
+        }
+    }
+
+    // The boxes a prototype closes the ground with: those its router collisions name, or its
+    // model's. None if it cannot be read.
     const std::vector<content::RouterBox>& boxes_of(const std::string& logical) {
         Prototype& read = prototype_of(logical);
         if (read.told_boxes) return read.boxes;
         read.told_boxes = true;
+        if (read.whole && !read.particle) {
+            if (const std::optional<content::RouterBox> box = box_of(read)) read.boxes.push_back(*box);
+        }
+        if (!read.box_error.empty()) note(world, "prototype " + logical + " gives no router boxes: " + read.box_error);
         return read.boxes;
     }
 

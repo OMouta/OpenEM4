@@ -103,8 +103,8 @@ void io(Archive& a, std::chrono::nanoseconds& time) {
 // compile here until the save holds it or says why it does not.
 
 void io(Archive& a, Door& door) {
-    auto& [action, position] = door;
-    fields(a, action, position);
+    auto& [action, position, out] = door;
+    fields(a, action, position, out);
 }
 
 void io(Archive& a, Route& route) {

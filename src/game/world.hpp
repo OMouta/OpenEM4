@@ -129,11 +129,12 @@ inline constexpr const char* tool_names[]{"nothing", "fire extinguisher", "shear
 // No other bit is established, and a person holding one holds nothing here.
 constexpr Tool person_tool(std::uint32_t bits) { return bits == 0x40 ? Tool::pistol : bits == 0x80 ? Tool::rifle : Tool::none; }
 
-// A door of a vehicle's prototype: its Door element's ActionType and the door child's position in
-// the vehicle's model.
+// A door of a vehicle's prototype in the vehicle's model: its Door element's ActionType, where the
+// middle of its leaf is, and the way out of it, which one without a rotation has none of.
 struct Door {
     std::int32_t action = 0;
     Vec3 position{};
+    std::optional<Facing> out;
 };
 
 struct Action {
@@ -920,9 +921,9 @@ struct World {
     // How long a mover on a path waits behind one that stands, with no orders and no path, before
     // it goes through it. Chosen without evidence (probe 27).
     std::int64_t stand_ms = 5000;
-    // How far out from a door, in map units, a person stands to get in or out: a person's radius
-    // and the contact gap. Chosen without evidence (probe 30).
-    float door_clearance = 40;
+    // How far out from a door's child, in map units, a person stands to get in or out, as on the
+    // original.
+    float door_clearance = 60;
     // How near, in map units in x and y, a person must stand to a door it may use for its enter
     // action to seat it, and to anything else it lays hands on. The original's reach is not known;
     // this admits the farthest it was seen to act from and the free places round a target that
@@ -1073,14 +1074,16 @@ void advance(World& world);
 //
 // Where a person stands to use a door of a kind: beside a door of the vehicle's prototype whose
 // ActionType the kind names (2 the passenger door, 3 the rear door, 1 the equipment door, any for
-// any), turned with the vehicle, door_clearance out from its side, or from its end for a door on
-// the model's centre line; the one nearest near if given, else the first in the prototype's order.
-// Without a door of the kind, any door; without any door, door_clearance beyond the vehicles'
-// walking radius left of the vehicle's origin (all chosen without evidence, probe 30). Beside a
-// person or another object that is no vehicle, whatever the kind: door_clearance from it toward
-// near, or along x without near, as the scripts' TARGET_TREATMENT, TARGET_TOUCHPERSON and
-// TARGET_FOLLOW name and a hydrant's TARGET_FREE_CONNECTOR (chosen without evidence, probes 33 and
-// 35). To spray an object or at its flame, whatever its kind: fire_point.
+// any), turned with the vehicle, door_clearance out from the middle of its leaf; for a door that
+// does not say which way out is, from the vehicle's side, or from its end for one on the model's
+// centre line. The one nearest near if given, else the first in the prototype's order.
+// The original stands a person there. TARGET_ANY is on it the middle of the side of the vehicle's
+// box nearest near; without a box or near, any door. Without a door of the kind, any door;
+// without any door, door_clearance beyond the vehicles' walking radius left of the vehicle's
+// origin (chosen). Beside a person or another object that is no vehicle: the kind's distance from
+// it toward near (treat_distance and the others), or along x without near; for a hydrant's
+// TARGET_FREE_CONNECTOR object_clearance (chosen without evidence, probe 35). To spray an object
+// or at its flame, whatever its kind: fire_point.
 Vec3 door_point(const World& world, Entity vehicle, DoorKind kind, std::optional<Vec3> near = {});
 // Whether someone treats a person now: a heal of it has started.
 bool treated(const World& world, Entity person);

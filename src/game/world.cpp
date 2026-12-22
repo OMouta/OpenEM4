@@ -855,13 +855,20 @@ Vec3 to_map(const World& world, Entity vehicle, double x, double y) {
     return {static_cast<float>(at[0] + (x_x - x_y)), static_cast<float>(at[1] + (y_x + y_y)), at[2]};
 }
 
-// Where a person stands for one door: out from the side the door is on, or from the end for a door
-// on the centre line.
+// Where a person stands for one door: out of it, or if it does not say which way that is, out from
+// the side the door is on, or from the end for a door on the centre line.
 Vec3 beside(const World& world, Entity vehicle, const Door& door) {
     double x = door.position[0], y = door.position[1];
     const double out = world.door_clearance;
-    if (std::abs(y) >= 1) y += y > 0 ? out : -out;
-    else x += x >= 0 ? out : -out;
+    if (door.out) {
+        const double out_x = (*door.out)[0] * out, out_y = (*door.out)[1] * out;
+        x += out_x;
+        y += out_y;
+    } else if (std::abs(y) >= 1) {
+        y += y > 0 ? out : -out;
+    } else {
+        x += x >= 0 ? out : -out;
+    }
     return to_map(world, vehicle, x, y);
 }
 
@@ -1353,6 +1360,27 @@ void push(World& world, Entity entity, Insert mode, Action action) {
 
 Vec3 connector_point(const World& world, Entity vehicle, std::size_t index) { return beside(world, vehicle, (*world.registry.get<Cabin>(vehicle).connectors)[index]); }
 
+namespace {
+// Where the axes through a vehicle's origin leave its box, the one nearest a point, for one whose
+// body is made of boxes. The two at its sides are as the third probe run gave them.
+std::optional<Vec3> nearest_side(const World& world, Entity vehicle, Vec3 near) {
+    const Body* body = world.collision ? world.registry.try_get<Body>(vehicle) : nullptr;
+    if (!body || world.collision->shape_of(body->shape).boxes.empty()) return std::nullopt;
+    std::vector<Point> corners;
+    for (const content::RouterBox& box : world.collision->shape_of(body->shape).boxes) {
+        for (const Point& corner : corners_of(box, {}, {1, 0})) corners.push_back(corner);
+    }
+    const auto [x0, x1] = std::ranges::minmax(corners | std::views::transform([](const Point& point) { return point[0]; }));
+    const auto [y0, y1] = std::ranges::minmax(corners | std::views::transform([](const Point& point) { return point[1]; }));
+    std::optional<Vec3> best;
+    for (const Point& side : {Point{0, y0}, Point{0, y1}, Point{x0, 0}, Point{x1, 0}}) {
+        const Vec3 point = to_map(world, vehicle, side[0], side[1]);
+        if (!best || distance2_xy(point, near) < distance2_xy(*best, near)) best = point;
+    }
+    return best;
+}
+}
+
 Vec3 door_point(const World& world, Entity vehicle, DoorKind kind, std::optional<Vec3> near) {
     if (kind == DoorKind::extinguish || kind == DoorKind::flame) return fire_point(world, vehicle, kind == DoorKind::flame, near.value_or(world.registry.get<Position>(vehicle).value));
     if (kind == DoorKind::connector) {
@@ -1390,6 +1418,9 @@ Vec3 door_point(const World& world, Entity vehicle, DoorKind kind, std::optional
         if (kind == DoorKind::surface) away = pull_distance;
         const double out_x = way[0] * away, out_y = way[1] * away;
         return {static_cast<float>(at[0] + out_x), static_cast<float>(at[1] + out_y), at[2]};
+    }
+    if (kind == DoorKind::any && near) {
+        if (const std::optional<Vec3> side = nearest_side(world, vehicle, *near)) return *side;
     }
     const std::vector<const Door*> doors = doors_of(world, vehicle, kind);
     if (doors.empty()) return to_map(world, vehicle, 0, -(static_cast<double>(vehicle_agent.radius) + world.door_clearance));
