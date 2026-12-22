@@ -766,6 +766,7 @@ bool follow(World& world, Entity entity, PathFollow& following, double path_spee
         PathFollow state;
         bool ended = false;
         double distance = 0;  // What is left of the distance it was given.
+        bool turned = false;  // Whether it came to the end of a loop or a ping-pong path.
     };
     const auto walk_path = [&](double distance) {
         Walked walked{position, following, false, distance};
@@ -773,10 +774,14 @@ bool follow(World& world, Entity entity, PathFollow& following, double path_spee
         for (int pass = 0; pass < 3 && !walked.ended; ++pass) {
             if (!chase(walked.at, walked.state.next, line.lane[walked.state.reverse], walked.distance)) break;
             switch (line.mode) {
-            case content::PathMode::loop: walked.state.next = 0; break;
+            case content::PathMode::loop:
+                walked.state.next = 0;
+                walked.turned = true;
+                break;
             case content::PathMode::ping_pong:
                 walked.state.reverse = !walked.state.reverse;
                 walked.state.next = 0;
+                walked.turned = true;
                 break;
             default: walked.ended = true; break;
             }
@@ -794,6 +799,7 @@ bool follow(World& world, Entity entity, PathFollow& following, double path_spee
     }
     position = walked.at;
     following = walked.state;
+    if (walked.turned) world.path_events.emplace_back(entity, following);
     if (clear) wait_or_go(world, entity, *clear, true);
     return walked.ended;
 }
@@ -1239,12 +1245,8 @@ void remove_object(World& world, Entity entity) {
         occupants.insert(occupants.end(), cabin->squad.begin(), cabin->squad.end());
         for (const Entity occupant : occupants) remove_object(world, occupant);
     }
-    // A train's waggons go with it, as its occupants do (chosen without evidence, probe 50).
-    if (const Train* train = world.registry.try_get<Train>(entity)) {
-        std::vector<Entity> waggons;
-        for (const Waggon& waggon : train->waggons) waggons.push_back(waggon.entity);
-        for (const Entity waggon : waggons) remove_object(world, waggon);
-    }
+    // A train's waggons stay where they stand, as in the third probe run.
+    while (const Train* train = world.registry.try_get<Train>(entity)) uncouple(world, entity, train->waggons.back().entity, "the train was deleted");
     if (const auto* actions = world.registry.try_get<Actions>(entity)) {
         for (const Action& action : actions->queue) {
             note(world, removal(world, entity, action));
@@ -2128,8 +2130,7 @@ void set_fleeing(World& world, Entity person, bool fleeing) {
     escape->fleeing = fleeing;
     const std::uint32_t path = escape->path;
     if (!fleeing) {
-        if (const PathFollow* following = world.registry.try_get<PathFollow>(person); following && following->path == path) world.registry.remove<PathFollow>(person);
-        note(world, "stop fleeing " + label(world, person) + " at " + text(world.registry.get<Position>(person).value));
+        note(world, "stop fleeing " + label(world, person) + ": it runs on to the end of its path");
         return;
     }
     clear_actions(world, person);

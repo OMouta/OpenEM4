@@ -1111,9 +1111,9 @@ void switch_lights(World& world, Entity entity, bool blue, bool on, std::string_
 bool lights_on(const World& world, Entity entity, bool blue);
 // Fleeing. set_escape_path gives a person the path it flees along; set_fleeing(true) removes its
 // actions and sets it following that path from the point of it nearest where it stands, as a
-// placed person follows its path, at the path's speed; set_fleeing(false) stops it where it
-// stands. A person with no escape path that is set fleeing is traced and stays (chosen without
-// evidence, probe 41).
+// placed person follows its path, at the path's speed; set_fleeing(false) lets it run on to the
+// path's end, as on the original. A person with no escape path that is set fleeing is traced and
+// stays (chosen without evidence, probe 41).
 void set_escape_path(World& world, Entity person, std::uint32_t path);
 void set_fleeing(World& world, Entity person, bool fleeing);
 // Whether an object following a path is deleted at its open end: the map's Delete at end, unless a

@@ -1813,6 +1813,9 @@ struct Session::State {
         }
     }
 
+    // Whether a path moves an object now: it has no actions and nothing carries or draws it.
+    bool on_path(Entity entity) const { return world.registry.all_of<PathFollow>(entity) && !world.registry.any_of<Actions, Inside, Held, Coupled>(entity); }
+
     // Each object that reached its path's open end in this tick's movement pass, by an action, a
     // script's order or the map's, in the pass's order, after the actions are told of: the
     // mission's OnPathFinished(path, object), which 19 of Data's mission files define, decides
@@ -3176,16 +3179,25 @@ void Session::State::register_host() {
     // it, compared without case as one script writes EActionloadup (chosen without evidence,
     // probe 10). No action of this world has the name of one it does not have, such as
     // EActionCannonExtinguish.
+    // An object on a path, without orders of its own, is busy with one action, EActionMove, as on
+    // the original. Its callbacks for each point of the path (OnPreAction, OnPostAction) are not
+    // called here.
     add("bool GameObject::IsCurrentAction(const char*)", [this](HostCall& call) -> Value {
         const auto* actions = world.registry.try_get<Actions>(self(call));
-        if (!actions) return false;
+        if (!actions) return on_path(self(call)) && lower(call.text(0)) == "eactionmove";
         const std::string_view name = action_names[static_cast<int>(actions->queue.front().type)];
         return !name.empty() && lower(name) == lower(call.text(0));
     });
+    // Whether it follows a path: the one named, or any for NULL. Orders of its own leave it its
+    // path, as on the original.
     add("bool GameObject::HasObjectPath(Path*)", [this](HostCall& call) -> Value {
-        // No host call yields a Path, so only NULL reaches here: whether it follows any path.
-        const Entity entity = self(call);
-        return world.registry.all_of<PathFollow>(entity) && !world.registry.all_of<Inside>(entity);
+        const PathFollow* following = world.registry.try_get<PathFollow>(self(call));
+        const Handle path = call.handle(0);
+        return following && !world.registry.all_of<Inside>(self(call)) && (path.type == 0 || path.index == following->path);
+    });
+    add("bool GameObject::HasObjectPath(const char*)", [this](HostCall& call) -> Value {
+        const PathFollow* following = world.registry.try_get<PathFollow>(self(call));
+        return following && !world.registry.all_of<Inside>(self(call)) && lower(world.navigation->paths[following->path].name) == lower(call.text(0));
     });
     // The map's per-object role where the map places the person, else its prototype's Role. Only
     // a person has one.
@@ -4337,7 +4349,7 @@ void Session::State::register_host() {
     add("bool GameObject::IsIdle()", [this](HostCall& call) -> Value { return !world.registry.all_of<Actions>(self(call)); });
     add("int GameObject::GetNumActions()", [this](HostCall& call) -> Value {
         const Actions* actions = world.registry.try_get<Actions>(self(call));
-        return static_cast<std::int32_t>(actions ? actions->queue.size() : 0);
+        return static_cast<std::int32_t>(actions ? actions->queue.size() : on_path(self(call)));
     });
 
     // Lists of persons and vehicles on the map, in spawn order, those in vehicles among them, as
@@ -5055,23 +5067,73 @@ void Session::State::register_mission_host() {
         return script::Object{vehicle_list, Handle{vehicle_list, std::get<script::Object>(list).handle.index, part_generation()}};
     });
 
-    // A person, vehicle or object set following a path of the map by name, as the map's own
-    // followers do (World's PathFollow), or taken off its path with NULL. Missions 13, 14 and 17 set
-    // drowning persons and boats on their paths, and mission 17 its ice floes, which are objects.
-    add("void GameObject::SetObjectPath(const char*)", [this](HostCall& call) -> Value {
+    // A person, vehicle or object set following a path of the map, as the map's own followers do
+    // (World's PathFollow), or taken off its path with NULL. Missions 13, 14 and 17 set drowning
+    // persons and boats on their paths, and mission 17 its ice floes, which are objects. A number
+    // is the speed, in the path's units, and a false after it sends the object along the path in
+    // reverse, both as in the third probe run. An empty name takes it off its path too (chosen).
+    const auto set_path = [this](HostCall& call, std::optional<std::uint32_t> path) {
         const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
         if (kind(entity) == Kind::house || kind(entity) == Kind::open_house) throw HostError(label(world, entity) + " cannot follow a path");
-        const auto* name = std::get_if<script::String>(&call.arguments[0]);
+        const double speed = call.arguments.size() > 1 ? call.real(1) : 0;
+        if (!(speed >= 0 && speed <= 1e4)) throw HostError("a speed of " + number(speed));
         touch(world, entity);
-        if (!name || !name->chars) {
+        if (!path) {
             world.registry.remove<PathFollow>(entity);
             note(world, label(world, entity) + " leaves its path");
-            return {};
+            return;
         }
-        const std::vector<std::uint32_t> paths = paths_named(lower(call.text(0)));
-        if (paths.empty()) throw HostError("no path is named '" + std::string(call.text(0)) + "'");
-        world.registry.emplace_or_replace<PathFollow>(entity, join_path(*world.navigation, paths[0], kind(entity) == Kind::vehicle, world.registry.get<Position>(entity).value));
-        note(world, label(world, entity) + " follows '" + world.navigation->paths[paths[0]].name + "'");
+        const std::optional<bool> reversed = call.arguments.size() > 2 ? std::optional(!call.boolean(2)) : std::nullopt;
+        PathFollow following = join_path(*world.navigation, *path, kind(entity) == Kind::vehicle, world.registry.get<Position>(entity).value, reversed);
+        following.speed = static_cast<float>(speed);
+        world.registry.emplace_or_replace<PathFollow>(entity, following);
+        note(world, label(world, entity) + " follows '" + world.navigation->paths[*path].name + "'" + (speed > 0 ? " at speed " + number(speed) : "") + (reversed && *reversed ? " in reverse" : ""));
+    };
+    for (const char* signature : {"void GameObject::SetObjectPath(const char*)", "void GameObject::SetObjectPath(const char*, float)", "void GameObject::SetObjectPath(const char*, float, bool)"}) {
+        add(signature, [this, set_path](HostCall& call) -> Value {
+            const auto* name = std::get_if<script::String>(&call.arguments[0]);
+            if (!name || !name->chars || call.text(0).empty()) {
+                set_path(call, std::nullopt);
+                return {};
+            }
+            const std::vector<std::uint32_t> paths = paths_named(lower(call.text(0)));
+            if (paths.empty()) throw HostError("no path is named '" + std::string(call.text(0)) + "'");
+            set_path(call, paths[0]);
+            return {};
+        });
+    }
+    // The speed it follows its path at from here on, in the path's units; what a second argument
+    // says is not known. Off a path there is none. In the third probe run the car took up the
+    // new speed the tick after.
+    for (const char* signature : {"void GameObject::SetCurrentPathSpeed(float)", "void GameObject::SetCurrentPathSpeed(float, bool)", "void GameObject::SetCurrentPathSpeed(float, float)"}) {
+        add(signature, [this](HostCall& call) -> Value {
+            const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
+            const double speed = call.real(0);
+            if (!(speed >= 0) || speed > 1e4) throw HostError("a path speed of " + number(speed));
+            if (!world.registry.all_of<PathFollow>(entity)) {
+                note(world, "path speed of " + label(world, entity) + " not set: it follows no path");
+                return {};
+            }
+            touch(world, entity);
+            changed(world);
+            world.registry.get<PathFollow>(entity).speed = static_cast<float>(speed);
+            note(world, label(world, entity) + " follows its path at speed " + number(speed));
+            return {};
+        });
+    }
+    add("float GameObject::GetCurrentPathSpeed()", [this](HostCall& call) -> Value {
+        const PathFollow* following = world.registry.try_get<PathFollow>(self(call));
+        if (!following) return 0.0f;
+        return following->speed > 0 ? following->speed : world.navigation->paths[following->path].speed;
+    });
+    // With a Path a script holds, as with its name.
+    add("void GameObject::RemoveObjectPath()", [set_path](HostCall& call) -> Value {
+        set_path(call, std::nullopt);
+        return {};
+    });
+    add("void GameObject::SetObjectPath(Path*)", [set_path](HostCall& call) -> Value {
+        const Handle path = call.handle(0);
+        set_path(call, path.type == 0 ? std::nullopt : std::optional(path.index));
         return {};
     });
 
@@ -5579,21 +5641,6 @@ void Session::State::register_mission_host() {
         return make_vector(call, line.points.front());
     });
     add("float Path::GetPathSpeed()", [path_of](HostCall& call) -> Value { return path_of(call).speed; });
-    // SetObjectPath with a Path a script holds, as with its name.
-    add("void GameObject::SetObjectPath(Path*)", [this](HostCall& call) -> Value {
-        const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the object");
-        if (kind(entity) == Kind::house || kind(entity) == Kind::open_house) throw HostError(label(world, entity) + " cannot follow a path");
-        const Handle path = call.handle(0);
-        touch(world, entity);
-        if (path.type == 0) {
-            world.registry.remove<PathFollow>(entity);
-            note(world, label(world, entity) + " leaves its path");
-            return {};
-        }
-        world.registry.emplace_or_replace<PathFollow>(entity, join_path(*world.navigation, path.index, kind(entity) == Kind::vehicle, world.registry.get<Position>(entity).value));
-        note(world, label(world, entity) + " follows '" + world.navigation->paths[path.index].name + "'");
-        return {};
-    });
     // The speed an object follows its path at, in the path's units, as mission 8 gives each object
     // its path's own. On an object following no path it is traced and nothing reads it: missions
     // 11, 14 and 18 set it just before they move the object to frames at speeds of their own
