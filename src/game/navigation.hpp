@@ -130,7 +130,7 @@ std::int32_t find_terrain(const std::vector<content::TerrainRule>& rules, std::s
 // evidence, probe 19).
 float area_factor(const Navigation& navigation, const std::vector<std::int32_t>& terrains, content::MoverClass mover, std::uint32_t area);
 // The factor at a point: the least of the areas covering it, so that a blocked area wins where
-// areas overlap, as the editor manual says; 1 where no area lies (chosen without evidence, probe 19).
+// areas overlap, as the editor manual says; 1 where no area lies, as the original answers.
 float factor_at(const Navigation& navigation, const std::vector<std::int32_t>& terrains, content::MoverClass mover, Vec3 point);
 
 // The segment of a line of points nearest a point in x and y, the first of equals: the squared

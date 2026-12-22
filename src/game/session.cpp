@@ -923,7 +923,7 @@ struct Session::State {
     // objects (missions 18 and d03 reach theirs so), triggers and paths, each in the map's order,
     // then objects in spawn order, the map's by their IDs, as the original lists objects.
     // A list of a type holds the virtual objects and paths, in the map's order, then the objects
-    // whose kind's ACTOR_ bit it has, in spawn order (the order chosen, probe 46).
+    // whose kind's ACTOR_ bit it has.
     std::vector<Handle> listed(const HostCall& call) {
         const ActorQuery& query = actor_lists.at(std::get<script::Object>(call.self).handle.index);
         const std::string& name = query.name;
@@ -2094,15 +2094,13 @@ struct Session::State {
         }
     }
 
-    // Scores a success and calls the mission's GetSuccessComment with the scoring. The map's
-    // scoring table gives each row a range and a factor, and Em4.exe names the scoring's parts,
-    // Efficiency, TimeResult, BudgetResult, ThingsResult and PersonResult; how the original rates a
-    // row and combines the rows is not established, and this is chosen (probe 54): a row rates 1
-    // at or below its min, 0 at or above its max and linearly between; Efficiency is the mean of
-    // the rows' ratings weighted by their factors, times what the mission's GetRating returns if
-    // it defines one; TimeResult and BudgetResult are their rows' ratings, ThingsResult and
-    // PersonResult the weighted means of the burnt rows and of injuries and deaths. A mean over
-    // factors that are all 0 is 1. The rows count the person injuries, person deaths and burnt
+    // Scores a success and calls the mission's GetSuccessComment with the scoring, which came to
+    // the original's numbers in every success of the third probe run. The map's scoring table gives
+    // each row a range and a factor. A row rates 1 at or below its min, 0 at or above its max and
+    // linearly between; Efficiency is the mean of the rows' ratings weighted by their factors, times
+    // what the mission's GetRating returns if it defines one; TimeResult and BudgetResult are their
+    // rows' ratings, ThingsResult and PersonResult the plain means of the burnt rows and of injuries
+    // and deaths. A mean over factors that are all 0 is 1 (chosen). The rows count the person injuries, person deaths and burnt
     // counters, the minutes since the map loaded and the money spent of what the mission began
     // with. The score is Efficiency in whole percent, cut as mission 5 logs it.
     void score_mission() {
@@ -5702,8 +5700,9 @@ void Session::State::register_mission_host() {
         return {};
     });
 
-    // C's rand as Microsoft's runtime computes it, which the original was most likely built with,
-    // started from 1 at each load as that runtime starts it (chosen without evidence, probe 46).
+    // C's rand as Microsoft's runtime computes it, which gives numbers in the original's range, 0
+    // to 32,767. The original drew others on each load; here the draws start from 1, so that a
+    // mission repeats.
     host.add_constant("Math::RANDMAX", std::int32_t{0x7fff});
     add("int Math::rand()", [this](HostCall&) -> Value { return next_rand(world); });
     // Injured persons, dead ones among them, outside any vehicle, as d02 counts those still to

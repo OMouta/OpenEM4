@@ -258,11 +258,12 @@ struct Actions {
     std::deque<Action> queue;  // The first is the current action once it has started.
 };
 // Deleted by a callback that has not returned. Its handle fails at once, and it has left the
-// world's lists and passes, but its slot stays taken until the callback is kept, so that an undo
-// brings it back under the same identifier and no object made meanwhile can take the slot.
+// world's lists and passes, but its slot stays taken until the callback or load is done, so that
+// undoing a load that fails brings it back under the same identifier and no object made meanwhile
+// can take the slot.
 struct Removed {};
 // An object's body in the world's collision world: Jolt's identifier for it and its shape. Freed
-// with the entity's slot, so a deleted object an undo brings back keeps its body.
+// with the entity's slot, so a deleted object that comes back keeps its body.
 struct Body {
     std::uint32_t id = 0;
     std::uint32_t shape = 0;
@@ -295,7 +296,7 @@ struct Cabin {
     std::shared_ptr<const std::vector<Door>> connectors;
     std::vector<std::optional<Entity>> hoses;
     // The traits dialog's energy and its maximum, as the map stores them: 5,000 and 5,000 on all
-    // but three placed vehicles, which a created vehicle takes (chosen, probe 35). Heat does not
+    // but three placed vehicles, which a created vehicle takes, as on the original. Heat does not
     // lower it; a vehicle that heat destroys has 0 (chosen without evidence, probe 35).
     float energy = 5000, max_energy = 5000;
     bool destroyed = false;
@@ -328,8 +329,8 @@ struct Inside {
 // A person or vehicle the player may select. The session gives it to squad members and squad
 // vehicles at spawn; SetSelectable changes it.
 struct Selectable {};
-// An object a script has hidden (Hide, PushActionShowHide). Nothing else follows from it here:
-// what hiding does besides is not established (chosen without evidence, probe 38).
+// An object a script has hidden (Hide, PushActionShowHide). Nothing else follows from it: triggers
+// report a hidden person and vehicle, as on the original.
 struct Hidden {};
 // An object a script has highlighted (SetHighlighted), which the original draws outlined. Kept so
 // that a change is traced once, not on every call.
@@ -912,8 +913,7 @@ struct World {
     // the original's mission 01. In freeplay the base lies in the city and it is 0.
     std::int64_t campaign_travel_ms = 4000;
     std::int64_t now_ms = 0;
-    // The tick. The baseline gives the original's frame intervals, not its step; 50 ms is chosen
-    // (probe 8).
+    // The tick, the original's: its mission clock and its missions' updates counted 50 ms each.
     std::int64_t step_ms = 50;
     // Map units per second: a person walks 5 units a tick, as on the original (run_speed and
     // shears_speed are for others), and a vehicle whose prototype gives no mass to reckon its best
@@ -1336,7 +1336,7 @@ bool burns_inside(const World& world, Entity entity, bool inside);
 bool fire_alive(const World& world, const FireRef& ref);
 const FireObject& fire_at(const World& world, const FireRef& ref);
 Vec3 fire_place(const World& world, const FireRef& ref);
-// What scripts do to one fire object, each traced and, inside a callback, undone with it. light
+// What scripts do to one fire object, each traced. light
 // sets it burning at temperature 0, as Burn does, and returns false, traced, for one that cannot
 // burn or burns already. set_fire_active switches it off or on: off, it stops burning at once,
 // without the mission hearing of a stop, keeps what is left to burn, loses the heat it gathered,
