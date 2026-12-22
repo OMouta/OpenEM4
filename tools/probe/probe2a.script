@@ -31,6 +31,8 @@ object ProbeMissionA : MissionScript
 	int mCollLog;
 	int mOrd;
 	int mOrdSeq;
+	int mCut;
+	int mCutTimers;
 	int mEnd;
 	bool mDone;
 	bool mExplodeAnswer;
@@ -111,6 +113,7 @@ object ProbeMissionA : MissionScript
 
 	ProbeMissionA()
 	{
+		System::Log("PRB MADE A");
 		mT0 = 0;
 		mUpd = 0;
 		mGms = 0;
@@ -119,6 +122,8 @@ object ProbeMissionA : MissionScript
 		mCollLog = 0;
 		mOrd = 0;
 		mOrdSeq = 0;
+		mCut = 0;
+		mCutTimers = 0;
 		mEnd = 0;
 		mDone = false;
 		mExplodeAnswer = true;
@@ -737,12 +742,40 @@ object ProbeMissionA : MissionScript
 		Mission::StartCutScene();
 		mS3.PushActionMove(ACTION_NEWLIST, Vector(-2100.f, -330.f, GZ));
 		System::Log("PRB P39 cutscene started %d s3 n %d", mUpd, mS3.GetNumActions());
+		mCut = 1;
 	}
 
-	void StepCutsceneEnd()
+	// The original's running timers stopped firing when the cutscene started (21 December 2026),
+	// so Update ends it: whether timers begun during it fire, whether the old ones go on after it,
+	// and if not, they are started again, or the mission would never end.
+	void CutscenePart()
 	{
-		Mission::EndCutScene();
-		System::Log("PRB P39 cutscene ended %d", mUpd);
+		mCut = mCut + 1;
+		if (mCut == 5)
+		{
+			Mission::StartSingleTimer("cutsingle", 1.f);
+			Mission::StartIntervalTimer("cutinterval", 0.5f);
+		}
+		if (mCut == 40)
+			System::Log("PRB P39 cutscene %d running %d probe started %d", mUpd, B(Mission::IsCutSceneRunning()), B(Mission::TimerIsStarted("probe")));
+		if (mCut == 60)
+		{
+			mCutTimers = 0;
+			Mission::EndCutScene();
+			System::Log("PRB P39 cutscene ended %d", mUpd);
+		}
+		if (mCut == 100)
+		{
+			System::Log("PRB P39 cutscene over %d old timers %d", mUpd, mCutTimers);
+			Mission::StopTimer("cutinterval");
+			mCut = 0;
+			if (mCutTimers == 0)
+			{
+				Mission::StartIntervalTimer("probe", 0.5f);
+				Mission::StartIntervalTimer("samp", 0.05f);
+				Mission::StartIntervalTimer("slow", 0.5f);
+			}
+		}
 	}
 
 	void StepVehicles()
@@ -891,19 +924,7 @@ object ProbeMissionA : MissionScript
 		System::Log("PRB P40 f4 pulls a car n %d pulling %d", mF4.GetNumActions(), B(mF4.IsPulling()));
 	}
 
-	void StepStopNothing()
-	{
-		mF5.PushActionStopPulling(ACTION_NEWLIST);
-		System::Log("PRB P40 f5 stops pulling nothing n %d", mF5.GetNumActions());
-	}
-
-	void StepPullPerson()
-	{
-		if (!mF5.IsValid() || !mL[0].IsValid())
-			return;
-		mF5.PushActionPull(ACTION_NEWLIST, &mL[0]);
-		System::Log("PRB P40 f5 pulls a person n %d pulling %d", mF5.GetNumActions(), B(mF5.IsPulling()));
-	}
+	// PushActionStopPulling on someone who pulls nothing closed the original.
 
 	// ---- probe 17: stepped toward a trigger's edge ------------------------------------------
 	// Each step sets the object 5 (person) or 10 (car) units further and logs whether OnTrigger
@@ -984,6 +1005,8 @@ object ProbeMissionA : MissionScript
 
 	void StepRotationFrom()
 	{
+		if (!mBarrel.IsValid())
+			return;
 		mY1.SetRotation(&mBarrel);
 		System::Log("PRB P38 rotation from barrel");
 	}
@@ -1159,12 +1182,9 @@ object ProbeMissionA : MissionScript
 			case 116: StepPullWalk(); break;
 			case 130: StepPull2(); break;
 			case 140: StepCutscene(); break;
-			case 146: StepCutsceneEnd(); break;
 			case 150: StepPull3(); break;
 			case 158: StepPullCreate(); break;
 			case 160: StepPullCar(); break;
-			case 162: StepStopNothing(); break;
-			case 164: StepPullPerson(); break;
 			case 170: StepVehicles(); break;
 			case 171: StepFree(0, 0); break;
 			case 172: StepFree(1, 0); break;
@@ -1262,6 +1282,8 @@ object ProbeMissionA : MissionScript
 		End("Update");
 		if (mOrd > 0)
 			mOrd = mOrd - 1;
+		if (mCut > 0)
+			CutscenePart();
 	}
 
 	void OnTimer(const char *Timer, float Time)
@@ -1283,7 +1305,28 @@ object ProbeMissionA : MissionScript
 			case "probe":
 			{
 				mStep = mStep + 1;
-				PbStep(mStep);
+				if (mStep == 1)
+					Mission::PlayHint("OpenEM4 probe A: runs by itself, about 2 and a half minutes. Please do not click.");
+				if (mCut > 0)
+				{
+					mCutTimers = mCutTimers + 1;
+					System::Log("PRB P39 probe timer in or after the cutscene %d", mUpd);
+				}
+				System::Log("PRB STEP %d", mStep);
+				if (false) // steps left out
+					System::Log("PRB SKIP %d", mStep);
+				else
+					PbStep(mStep);
+			}
+			break;
+			case "cutsingle":
+			{
+				System::Log("PRB P39 single timer begun in the cutscene %d", mUpd);
+			}
+			break;
+			case "cutinterval":
+			{
+				System::Log("PRB P39 interval timer begun in the cutscene %d", mUpd);
 			}
 			break;
 			case "ordt":

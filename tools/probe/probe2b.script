@@ -3,8 +3,7 @@
 //
 // Probe 46: Math::rand at this second load. Probe 37: what mission 7's
 // GetFireChild("explosion") on tanker1 gives. Probe 39: what runs after MISSION_FAILED.
-// System::Error and the call on the explosion fire child come last, since either may open a
-// dialog in the original.
+// System::Error comes last, since it may open a dialog in the original.
 
 object ProbeMissionB : MissionScript
 {
@@ -17,6 +16,7 @@ object ProbeMissionB : MissionScript
 
 	ProbeMissionB()
 	{
+		System::Log("PRB MADE B");
 		mUpd = 0;
 		mStep = 0;
 		mEnd = 0;
@@ -85,10 +85,6 @@ object ProbeMissionB : MissionScript
 				System::Log("PRB P46 error before");
 				System::Error("PRB probe System::Error");
 				System::Log("PRB P46 error after");
-				break;
-			case 18:
-				System::Log("PRB P37 RISK explosion max before");
-				System::Log("PRB P37 RISK explosion max %d", (int)(mT1.GetFireChild("explosion").GetMaxMaterialTemperature()));
 				break;
 			case 20:
 				System::Log("PRB END B %d", mUpd);
