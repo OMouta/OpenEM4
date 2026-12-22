@@ -4106,27 +4106,25 @@ TEST_CASE("The player selects squad units, orders go to the selection, scripts r
     CHECK(global(session.capture(), "gWas") == "gWas = true");
     CHECK(selected() == std::vector<std::string>{"van", "mate", "third"});
 
-    // A failed callback leaves the selection and selectability as they were.
-    std::size_t before = world.trace.size();
-    const std::string kept = session.capture();
+    // A callback that fails leaves the selection as it had it when it failed.
+    const std::size_t before = world.trace.size();
     issue_now(session, "PickBadly", "van", "car");
-    std::vector<std::string> lines = lines_from(world, before, false);
+    const std::vector<std::string> lines = lines_from(world, before, false);
     CHECK(std::ranges::find(lines, "select #705 'car' (Select)") != lines.end());
     CHECK(std::ranges::find(lines, "deselect #704 'van': Deselect") != lines.end());
-    CHECK(lines.back() == "rollback 3 changes");
-    CHECK(session.capture() == kept);
+    CHECK(selected() == std::vector<std::string>{"mate", "third", "car"});
 
     // Made unselectable, seated or deleted, a unit leaves the selection.
     issue_now(session, "Shy", "driver", "mate");
     issue_now(session, "Seat", "third", "van");
-    issue_now(session, "Scrap", "driver", "van");
+    issue_now(session, "Scrap", "driver", "car");
     CHECK(selected().empty());
     CHECK(with_word(world.trace, "deselect") == std::vector<std::string>{
                 "1.500 deselect #701 'driver': Deselect",
                 "1.500 deselect #704 'van': Deselect",
                 "1.500 deselect #702 'mate': it is no longer selectable",
                 "1.500 deselect #703 'third': it got into #704 'van'",
-                "1.500 deselect #704 'van': deleted",
+                "1.500 deselect #705 'car': deleted",
             });
     // An order to an empty selection goes nowhere, traced.
     session.move("selection", 0, 0, 2000);
@@ -4235,7 +4233,7 @@ TEST_CASE("A called unit is charged with its crew, comes in at its entry point a
     session.run_until(1000);
     CHECK(with_word(world.trace, "1.000 call ") == std::vector<std::string>{
                 "1.000 call 1 'pumper' to (500.00, 0.00, -782.00)",
-                "1.000 call 1 'pumper' from mod:Units/Vehicles/Test/010PUMPER/unit.xml arrives at 6.000 at the ground entry (0.00, -2000.00, -782.00)",
+                "1.000 call 1 'pumper' from mod:Units/Vehicles/Test/010PUMPER/unit.xml arrives at 5.000 at the ground entry (0.00, -2000.00, -782.00)",
                 "1.000 call 2 'NOBODY' to (0.00, 0.00, -782.00)",
                 "1.000 call 2 'NOBODY' refused: no vehicle unit is named 'NOBODY'",
                 "1.000 call 3 'LATE' to (0.00, 0.00, -782.00)",
@@ -4245,7 +4243,7 @@ TEST_CASE("A called unit is charged with its crew, comes in at its entry point a
                 "1.000 call 5 'BOAT' to (0.00, 0.00, -782.00)",
                 "1.000 call 5 'BOAT' refused: the map has no entry point for sea vehicles of type 12",
                 "1.000 call 6 'CAB' to (0.00, 300.00, -782.00)",
-                "1.000 call 6 'CAB' from mod:Units/Vehicles/Test/020CAB/unit.xml arrives at 6.000 at the ground entry (-2000.00, 0.00, -782.00)",
+                "1.000 call 6 'CAB' from mod:Units/Vehicles/Test/020CAB/unit.xml arrives at 5.000 at the ground entry (-2000.00, 0.00, -782.00)",
                 "1.000 call 7 'PUMPER' to (0.00, 0.00, -782.00)",
                 "1.000 call 7 'PUMPER' refused: it costs 980 and 720 is left",
             });
@@ -4258,7 +4256,7 @@ TEST_CASE("A called unit is charged with its crew, comes in at its entry point a
 
     session.run_until(6000);
     const std::string arrived = session.capture();
-    CHECK(arrived.find("entity 2 vehicle #802 'PUMPER' 'mod:Prototypes/pumper.e4p' at 00000000 c4fa0000 c4438000 selectable") != std::string::npos);
+    CHECK(arrived.find("entity 2 vehicle #802 'PUMPER' 'mod:Prototypes/pumper.e4p' at 00000000 c4e24000 c4438000 selectable") != std::string::npos);
     CHECK(arrived.find("  occupants passengers 3 4 transports\n") != std::string::npos);
     CHECK(arrived.find("\ncall 1 'pumper' arrived to ") != std::string::npos);
     // The mission hears of each vehicle and each crew member as it arrives.
@@ -4271,7 +4269,7 @@ TEST_CASE("A called unit is charged with its crew, comes in at its entry point a
     CHECK(position(session, "pumper") == game::Vec3{500, 0, -782});
     CHECK(position(session, "cab") == game::Vec3{0, 300, -782});
     CHECK(with_word(world.trace, " start #802 ").size() == 2);
-    CHECK(std::ranges::contains(world.trace, std::string("6.000 start #802 'PUMPER' action 1 move from (0.00, -2000.00, -782.00) to (0.00, -1700.00, -782.00)")));
+    CHECK(std::ranges::contains(world.trace, std::string("5.050 start #802 'PUMPER' action 1 move from (0.00, -2000.00, -782.00) to (0.00, -1700.00, -782.00)")));
     REQUIRE_FALSE(session.failed());
 }
 
@@ -4405,14 +4403,14 @@ object Lost : CommandScript { Lost() { SetValidTargets(ACTOR_FLOOR); } void Push
                 "0.000 black bars shown over 3.000 s",
                 "0.000 camera transition to 'TOWER' over 2.000 s",
                 "0.500 the player's view refused: a cutscene runs",
-                "2.000 camera transition ended",
-                "2.000 enter Scene::OnCameraTransitionFinished() [load 2]",
-                "2.000 black bars hidden over 3.000 s",
-                "2.000 cutscene ends",
-                "2.000 camera transition back over 1.000 s",
+                "2.050 camera transition ended",
+                "2.050 enter Scene::OnCameraTransitionFinished() [load 2]",
+                "2.050 black bars hidden over 3.000 s",
+                "2.050 cutscene ends",
+                "2.050 camera transition back over 1.000 s",
                 "2.500 the player's view refused: a camera transition runs",
-                "3.000 camera transition ended",
-                "3.000 enter Scene::OnCameraTransitionFinished() [load 2]",
+                "3.100 camera transition ended",
+                "3.100 enter Scene::OnCameraTransitionFinished() [load 2]",
                 "4.000 the player's view from (100.00, 200.00, 1218.00), yaw 90.000, pitch 45.000",
                 "4.500 the jump to the entry point refused: no unit has been called",
                 // To look at the call's target from the view's height and angles.
@@ -4427,14 +4425,13 @@ object Lost : CommandScript { Lost() { SetValidTargets(ACTOR_FLOOR); } void Push
     capture = session.capture();
     CHECK(global(capture, "gFinished") == "gFinished = int 2");
     CHECK(global(capture, "gJumped") == "gJumped = int 2");
-    CHECK(capture.find("\ncamera bars hidden since 2000 over " + hex(3) + " black " + hex(0) + "\ncamera player zooms rotates entry point\n") != std::string::npos);
+    CHECK(capture.find("\ncamera bars hidden since 2050 over " + hex(3) + " black " + hex(0) + "\ncamera player zooms rotates entry point\n") != std::string::npos);
 
-    // A failed callback takes back what it did to the camera.
+    // A failed callback keeps what it did to the camera.
     std::size_t start = world.trace.size();
     issue_now(session, "Swing", "clerk", 0, 0);
     CHECK(std::ranges::contains(lines_from(world, start, false), std::string("black bars closed over 3.000 s, black for 2.000 s")));
-    CHECK(lines_from(world, start, false).back().starts_with("rollback "));
-    CHECK(session.capture() == capture);
+    CHECK(session.capture().find("\ncamera bars closed since ") != std::string::npos);
     start = world.trace.size();
     issue_now(session, "Lost", "clerk", 0, 0);
     CHECK(std::ranges::any_of(lines_from(world, start, false), [](const std::string& line) { return line.ends_with(": no camera location is named 'nowhere' in 'Camera::StartTransition'"); }));
@@ -4447,34 +4444,30 @@ object Lost : CommandScript { Lost() { SetValidTargets(ACTOR_FLOOR); } void Push
     CHECK(capture.find("\npending 9500 jump to the entry point\n") != std::string::npos);
 }
 
-TEST_CASE("Scripts create vehicles and persons, place them, charge for them and select them, and a failed callback undoes all of it") {
+TEST_CASE("Scripts create vehicles and persons, place them, charge for them and select them, and a failed callback keeps all it did") {
     const Root root("openem4-game-buying");
     prepare_dispatch(root);
     root.write("Game/Command/buying.script", buying_orders);
     game::Session session({root.path}, depot(), "mod:Maps/depot.e4m");
     session.load_commands();
     const game::World& world = session.world();
-    const std::string before = session.capture();
-    std::size_t start = world.trace.size();
-    issue_now(session, "BuyBadly", "clerk", 0, 0);
-    CHECK(lines_from(world, start, false).back() == "rollback 7 changes");
-    // All but the next spawn number and ID, which are not reused.
-    const auto without_next = [](std::string capture) {
-        const std::size_t at = capture.find("next spawn");
-        return capture.erase(at, capture.find('\n', at) - at);
-    };
-    CHECK(without_next(session.capture()) == without_next(before));
-    start = world.trace.size();
+    const std::size_t start = world.trace.size();
     issue_now(session, "Buy", "clerk", 0, 0);
     REQUIRE(world.money == 1500);
     // Each is made where the original makes one (inventory section 8), and moved from there.
     CHECK(with_word(lines_from(world, start, false), " at (-65500.00, 65500.00, -65500.00)") == std::vector<std::string>{
-              "create #804 'bought' from mod:Prototypes/pumper.e4p at (-65500.00, 65500.00, -65500.00)",
-              "create #805 'crew' from mod:Prototypes/hoseman.e4p at (-65500.00, 65500.00, -65500.00)",
+              "create #802 'bought' from mod:Prototypes/pumper.e4p at (-65500.00, 65500.00, -65500.00)",
+              "create #803 'crew' from mod:Prototypes/hoseman.e4p at (-65500.00, 65500.00, -65500.00)",
           });
     CHECK(position(session, "bought") == game::Vec3{100, 100, -782});
     CHECK(position(session, "crew") == game::Vec3{100, 100, -782});
     CHECK(world.selection == std::vector<game::Entity>{session.find_object("bought")});
+    issue_now(session, "BuyBadly", "clerk", 0, 0);
+    CHECK(world.money == 0);
+    const std::string capture = session.capture();
+    CHECK(capture.find("vehicle #804 'bought' ") != std::string::npos);
+    CHECK(capture.find("person #805 'crew' ") != std::string::npos);
+    CHECK(world.selection.size() == 2);
 }
 
 namespace {
@@ -4548,7 +4541,7 @@ TEST_CASE("A unit sent home drives to its exit and leaves with its occupants, re
     CHECK(has("8.000 cancel the orders of #802 'PUMPER'"));
     CHECK(with_word(trace, "8.000 remove #802").size() == 1);
     CHECK(has("15.000 send #802 'PUMPER' home"));
-    CHECK(has("16.000 remove #802 'PUMPER' action 5 move: aborted at (900.00, 0.00, -782.00)"));
+    CHECK(has("16.000 remove #802 'PUMPER' action 5 move: aborted at (690.00, 0.00, -782.00)"));
     CHECK(has("17.000 send #802 'PUMPER' home"));
     CHECK(with_word(trace, "leave map").size() == 1);
     CHECK(with_word(trace, "leave map")[0].ends_with("leave map #802 'PUMPER' at (3000.00, 0.00, -782.00), occupants 1"));
@@ -4556,9 +4549,9 @@ TEST_CASE("A unit sent home drives to its exit and leaves with its occupants, re
     // defines no callback this world does not call.
     CHECK(with_word(trace, "not called by this world").empty());
     CHECK(global(captures.back(), "gLeft") == "gLeft = int 2");
-    CHECK(global(captures.back(), "gLastLeft") == "gLastLeft = int 804");
+    CHECK(global(captures.back(), "gLastLeft") == "gLastLeft = int 802");
     CHECK(captures.back().find("'HOSEMAN' 'mod:Prototypes/hoseman.e4p'") != std::string::npos);
-    CHECK(captures.back().find("\ncall 1 'PUMPER' arrived to 43fa0000 00000000 c4438000 charged 980 arrives 6000 vehicle deleted\n") != std::string::npos);
+    CHECK(captures.back().find("\ncall 1 'PUMPER' arrived to 43fa0000 00000000 c4438000 charged 980 arrives 5000 vehicle deleted\n") != std::string::npos);
     CHECK(captures.back().find("\ncall 2 'CAB' cancelled ") != std::string::npos);
     CHECK(std::get<2>(reference) == 1020);
     // The same trace and captures on any number of workers.
@@ -4578,8 +4571,8 @@ TEST_CASE("A vehicle with no exit for its kind fails its return and stays, and i
     game::Session session({root.path}, closed, "mod:Maps/yard.e4m");
     session.call("PUMPER", 500, 0, 1000);
     session.send_home("PUMPER", 2000);
-    session.run_until(2000);
-    CHECK(session.world().trace.back() == "2.000 fail #802 'PUMPER' action 3 move: the map has no exit for ground vehicles of type 8");
+    session.run_until(2050);
+    CHECK(session.world().trace.back() == "2.050 fail #802 'PUMPER' action 3 move: the map has no exit for ground vehicles of type 8");
     session.load_world({root.path}, depot(), "mod:Maps/yard.e4m");
     session.call("PUMPER", 500, 0, 1000);
     session.send_home("PUMPER", 2000);
@@ -4613,7 +4606,6 @@ TEST_CASE("Person and Vehicle wrap only objects of their class, casts check the 
     issue_now(session, "BadCast", "driver", "van");
     std::vector<std::string> lines = lines_from(session.world(), before, false);
     REQUIRE(with_word(lines, ": a Person is not a Vehicle").size() == 1);
-    REQUIRE(lines.back() == "rollback 0 changes");
 
     // Kept past the van's deletion, the handle fails before any host function sees it.
     issue_now(session, "Scrap", "driver", "van");
@@ -4638,15 +4630,15 @@ TEST_CASE("A person walks to a vehicle's door, turns, gets in, rides with it and
     REQUIRE_FALSE(session.failed());
     // Both make for the passenger door, 40 units out from the van's left side.
     CHECK(cabin_lines(world) == std::vector<std::string>{
-                "6.700 turn #701 'driver' to face #704 'van': (-0.600, 0.800)",
-                "6.700 enter #701 'driver' into #704 'van' (action 3): passenger 1 of 2",
-                "6.750 turn #702 'mate' to face #704 'van': (-0.600, 0.800)",
-                "6.750 enter #702 'mate' into #704 'van' (action 6): passenger 2 of 2",
+                "6.800 turn #701 'driver' to face #704 'van': (-0.514, 0.857)",
+                "6.800 turn #702 'mate' to face #704 'van': (-0.514, 0.857)",
+                "7.400 enter #701 'driver' into #704 'van' (action 3): passenger 1 of 2",
+                "7.400 enter #702 'mate' into #704 'van' (action 6): passenger 2 of 2",
             });
     CHECK(global(session.capture(), "gFree") == "gFree = int 2");
     CHECK(global(session.capture(), "gCar") == "gCar = int -1");
     std::string capture = session.capture();
-    CHECK(capture.find("entity 1 person #701 'driver' 'mod:Prototypes/driver.e4p' at 43fa0000 00000000 c4438000 selectable role 2 facing bf19999a 3f4ccccd inside 4 passenger") != std::string::npos);
+    CHECK(capture.find("entity 1 person #701 'driver' 'mod:Prototypes/driver.e4p' at 43fa0000 00000000 c4438000 selectable role 2 facing bf03b5fe 3f5b84a8 inside 4 passenger") != std::string::npos);
     CHECK(capture.find(" inside 4 passenger commands") != std::string::npos);
     CHECK(capture.find("  occupants passengers 1 2 transports\n") != std::string::npos);
 
@@ -4661,10 +4653,10 @@ TEST_CASE("A person walks to a vehicle's door, turns, gets in, rides with it and
     CHECK(position(session, "mate") == game::Vec3{2000, 0, -782});
     std::size_t before = world.trace.size();
     session.issue("Unload", "van", "van", 17000);
-    session.run_until(17000);
+    session.run_until(19000);
     CHECK(cabin_lines(world, before) == std::vector<std::string>{
-                "17.000 leave #701 'driver' from #704 'van' (action 8) at (2060.00, -80.00, -782.00)",
-                "17.000 leave #702 'mate' from #704 'van' (action 9) at (2060.00, -80.00, -782.00)",
+                "17.600 leave #701 'driver' from #704 'van' (action 8) at (2060.00, -100.00, -782.00)",
+                "17.600 leave #702 'mate' from #704 'van' (action 9) at (2060.00, -100.00, -782.00)",
             });
     capture = session.capture();
     CHECK(capture.find("occupants") == std::string::npos);
@@ -4684,10 +4676,10 @@ TEST_CASE("Getting in is refused for a full vehicle, a moving one, one too far a
         session.issue("Board", "third", "car", 0);
         session.run_until(15000);
         CHECK(cabin_lines(world) == std::vector<std::string>{
-                    "10.050 turn #701 'driver' to face #705 'car': (0.000, 1.000)",
-                    "10.050 enter #701 'driver' into #705 'car' (action 3): passenger 1 of 1",
-                    "10.400 turn #703 'third' to face #705 'car': (0.000, 1.000)",
-                    "10.400 enter #703 'third' refused: #705 'car' has no free passenger seat (1 of 1 taken)",
+                    "10.200 turn #701 'driver' to face #705 'car': (0.000, 1.000)",
+                    "10.600 turn #703 'third' to face #705 'car': (0.000, 1.000)",
+                    "10.800 enter #701 'driver' into #705 'car' (action 3): passenger 1 of 1",
+                    "10.800 enter #703 'third' stops: #705 'car' has no free passenger seat (1 of 1 taken)",
                 });
     }
     SECTION("moving") {
@@ -4696,14 +4688,14 @@ TEST_CASE("Getting in is refused for a full vehicle, a moving one, one too far a
         session.run_until(12000);
         // It walked to where the door was when it set off; the van left meanwhile.
         CHECK(cabin_lines(world) == std::vector<std::string>{
-                    "5.700 turn #701 'driver' to face #704 'van': (0.940, 0.342)",
-                    "5.700 enter #701 'driver' refused: #704 'van' is moving",
+                    "5.800 turn #701 'driver' to face #704 'van': (0.514, 0.857)",
+                    "5.850 enter #701 'driver' refused: #704 'van' is moving",
                 });
     }
     SECTION("too far") {
         session.issue("Climb", "driver", "van", 0);
         session.run_until(100);
-        CHECK(cabin_lines(world) == std::vector<std::string>{"0.000 enter #701 'driver' refused: #701 'driver' stands farther than 100 from every door of #704 'van'"});
+        CHECK(cabin_lines(world) == std::vector<std::string>{"0.050 enter #701 'driver' refused: #701 'driver' stands farther than 200 from every door of #704 'van'"});
     }
     SECTION("interrupted on the way") {
         session.issue("Board", "driver", "van", 0);
@@ -4717,7 +4709,7 @@ TEST_CASE("Getting in is refused for a full vehicle, a moving one, one too far a
     REQUIRE_FALSE(session.failed());
 }
 
-TEST_CASE("Deleting a vehicle deletes its occupants, deleting an occupant frees its seat, and a failed callback undoes seating") {
+TEST_CASE("Deleting a vehicle deletes its occupants, deleting an occupant frees its seat, and a failed callback keeps the seat it gave") {
     const Root root("openem4-game-occupants");
     prepare_car_park(root);
     game::Session session({root.path}, car_park(), "car park");
@@ -4752,31 +4744,27 @@ TEST_CASE("Deleting a vehicle deletes its occupants, deleting an occupant frees 
     SECTION("the vehicle leaving the map") {
         std::size_t before = world.trace.size();
         issue_now(session, "Away", "van", 0, 0);
+        session.run_until(50);
         CHECK(cabin_lines(world, before) == std::vector<std::string>{
-                    "0.000 delete #704 'van'",
-                    "0.000 delete #701 'driver'",
-                    "0.000 unseat #701 'driver' from #704 'van': deleted",
-                    "0.000 delete #702 'mate'",
-                    "0.000 unseat #702 'mate' from #704 'van': deleted",
+                    "0.050 delete #704 'van'",
+                    "0.050 delete #701 'driver'",
+                    "0.050 unseat #701 'driver' from #704 'van': deleted",
+                    "0.050 delete #702 'mate'",
+                    "0.050 unseat #702 'mate' from #704 'van': deleted",
                 });
     }
-    SECTION("a full vehicle fails AddPassenger, and a failed callback that seated a person is undone") {
+    SECTION("a full vehicle fails AddPassenger, and a failed callback that seated a person leaves it seated") {
         std::size_t before = world.trace.size();
         issue_now(session, "Seat", "third", "van");
         std::vector<std::string> lines = lines_from(world, before, false);
         CHECK(with_word(lines, ": #704 'van' has no free passenger seat (2 of 2 taken)").size() == 1);
         before = world.trace.size();
-        const std::string seated = session.capture();
         issue_now(session, "SeatBadly", "third", "van");
         lines = lines_from(world, before, false);
-        CHECK(lines[lines.size() - 6] == "seats #704 'van': 3 passengers, 1 transports");
-        CHECK(lines[lines.size() - 5] == "enter #703 'third' into #704 'van' (AddPassenger): passenger 3 of 3");
-        CHECK(lines.back() == "rollback 2 changes");
-        // Seats, occupants and the person's place are as before the callback.
-        CHECK(session.capture() == seated);
-        CHECK(position(session, "third") == game::Vec3{0, 200, -782});
+        CHECK(std::ranges::contains(lines, std::string("enter #703 'third' into #704 'van' (AddPassenger): passenger 3 of 3")));
+        CHECK(world.registry.get<game::Inside>(session.find_object("third")).vehicle == session.find_object("van"));
     }
-    REQUIRE(world.registry.storage<game::Inside>().size() <= 2);
+    REQUIRE(world.registry.storage<game::Inside>().size() <= 3);
 }
 
 TEST_CASE("A person in a vehicle is in no trigger and in no mover's way, and the same orders give the same trace and captures on any number of workers") {
@@ -4822,14 +4810,14 @@ TEST_CASE("A person in a vehicle is in no trigger and in no mover's way, and the
     // In the yard trigger it leaves once inside and enters again once out, each found by the
     // next tick's check. Walking in, it is inside once its circle of radius 35 overlaps the edge.
     CHECK(with_word(trace, "trigger 'yard': #601") == std::vector<std::string>{
-                "2.850 trigger 'yard': #601 'walker' entered",
-                "5.850 trigger 'yard': #601 'walker' left",
-                "24.050 trigger 'yard': #601 'walker' entered",
+                "2.900 trigger 'yard': #601 'walker' entered",
+                "6.550 trigger 'yard': #601 'walker' left",
+                "24.650 trigger 'yard': #601 'walker' entered",
             });
-    CHECK(with_word(trace, " enter #601") == std::vector<std::string>{"5.800 enter #601 'walker' into #704 'van' (action 3): passenger 1 of 2"});
+    CHECK(with_word(trace, " enter #601") == std::vector<std::string>{"6.500 enter #601 'walker' into #704 'van' (action 3): passenger 1 of 2"});
     // It rode to the van's new place and got out beside its door there.
     CHECK(with_word(trace, " leave #601").size() == 1);
-    CHECK(with_word(trace, " leave #601")[0].starts_with("24.000 leave #601 'walker' from #704 'van' (action "));
+    CHECK(with_word(trace, " leave #601")[0].starts_with("24.600 leave #601 'walker' from #704 'van' (action "));
     // The guard is held by nobody: the walker's body stays where it got in, met by no mover.
     CHECK(with_word(trace, " halt #602").empty());
     CHECK(reference.second[0].find(" inside 3 passenger") != std::string::npos);
@@ -4858,7 +4846,7 @@ TEST_CASE("A person walking to a vehicle's door is not held by that vehicle when
     session.run_until(12000);
     const game::World& world = session.world();
     CHECK(contact_lines(world).empty());
-    CHECK(with_word(world.trace, " enter #601") == std::vector<std::string>{"4.950 enter #601 'walker' into #704 'van' (action 3): passenger 1 of 2"});
+    CHECK(with_word(world.trace, " enter #601") == std::vector<std::string>{"5.850 enter #601 'walker' into #704 'van' (action 3): passenger 1 of 2"});
 }
 
 namespace {
@@ -5487,11 +5475,6 @@ object ArmBadly : CommandScript
 	ArmBadly() { SetValidTargets(ACTOR_FLOOR); }
 	void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->SetEquipment(EQUIP_BOTTLE); }
 };
-object Unknown : CommandScript
-{
-	Unknown() { SetValidTargets(ACTOR_VEHICLE); }
-	void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject t(Target); gBlocked = t.IsFlagSet(OF_USABLE); }
-};
 )";
 
 // A flat map without navigation: a firefighter, a person the map flags as blocked, an engine
@@ -5503,7 +5486,7 @@ content::E4mMap equipment_yard() {
                    placed(8, 954, "wagon", {-500, 0, -782})};
     map.objects[1].flags = 0x80000100;
     map.objects[2].flags = 0x20990;
-    for (content::E4mObject& object : map.objects) object.commands = {"Fetch", "Stow", "Look", "Arm", "ArmBadly", "Unknown"};
+    for (content::E4mObject& object : map.objects) object.commands = {"Fetch", "Stow", "Look", "Arm", "ArmBadly"};
     return map;
 }
 
@@ -5530,27 +5513,26 @@ TEST_CASE("A person fetches the shears at a vehicle's equipment door and puts th
     CHECK(global(session.capture(), "gHasShears") == "gHasShears = true");
     session.run_until(8000);
     REQUIRE_FALSE(session.failed());
-    // The equipment door at (-100, -60) in the engine's model, 40 out from its side.
+    // The equipment door at (-100, -60) in the engine's model, 60 out from its side.
     CHECK(with_word(lines_from(world, before), "equip ") == std::vector<std::string>{
               "0.000 push #951 'hand' action 6 equip shears from #953 'engine' append queue [4 5 6]",
-              "4.150 start #951 'hand' action 6 equip shears from #953 'engine'",
-              "4.150 equip #951 'hand' with shears (from #953 'engine', action 6)",
+              "4.350 start #951 'hand' action 6 equip shears from #953 'engine'",
+              "5.800 equip #951 'hand' with shears (from #953 'engine', action 6)",
           });
-    CHECK(position(session, "hand") == game::Vec3{400, -100, -782});
+    CHECK(position(session, "hand") == game::Vec3{400, -120, -782});
     issue_now(session, "Look", "hand", "pinned");
     std::string capture = session.capture();
     CHECK(global(capture, "gBlocked") == "gBlocked = true");
     CHECK(global(capture, "gEquipped") == "gEquipped = true");
-    CHECK(global(capture, "gHeld") == "gHeld = int 16384");
-    CHECK(capture.find("'hand' 'mod:Prototypes/hand.e4p' at 43c80000 c2c80000 c4438000 selectable role 2 tool 2 facing ") != std::string::npos);
+    CHECK(global(capture, "gHeld") == "gHeld = int 2");
+    CHECK(capture.find("'hand' 'mod:Prototypes/hand.e4p' at 43c80000 c2f00000 c4438000 selectable role 2 tool 2 facing ") != std::string::npos);
     CHECK(capture.find("'pinned' 'mod:Prototypes/pinned.e4p' at 00000000 43960000 c4438000 selectable role 2 flags 80000100 commands") != std::string::npos);
     CHECK(capture.find("'engine' 'mod:Prototypes/engine.e4p' at 43fa0000 00000000 c4438000 selectable flags 00020990 commands") != std::string::npos);
     // The shears stay with the person when the vehicle they came from is gone.
     game::remove_object(session.world(), session.find_object("engine"));
-    CHECK(session.capture().find("'hand' 'mod:Prototypes/hand.e4p' at 43c80000 c2c80000 c4438000 selectable role 2 tool 2 facing ") != std::string::npos);
+    CHECK(session.capture().find("'hand' 'mod:Prototypes/hand.e4p' at 43c80000 c2f00000 c4438000 selectable role 2 tool 2 facing ") != std::string::npos);
 
-    // Put away; set directly; a bottle is nothing this world has, and a flag whose bit is not
-    // established fails rather than guess. Each failure is undone.
+    // Put away; set directly; a bottle is nothing this world has.
     issue_now(session, "Stow", "hand", "hand");
     session.run_until(world.now_ms + 50);
     CHECK(world.trace.back().ends_with("unequip #951 'hand': shears (action 7)"));
@@ -5560,9 +5542,7 @@ TEST_CASE("A person fetches the shears at a vehicle's equipment door and puts th
     before = world.trace.size();
     issue_now(session, "ArmBadly", "hand", 0, 0);
     CHECK(with_word(lines_from(world, before), "EQUIP_BOTTLE is nothing this world has: no vehicle or object gives it and no map's person holds it").size() == 1);
-    issue_now(session, "Unknown", "hand", "wagon");
-    CHECK(with_word(lines_from(world, before), "the bit of the map's object flags that is OF_USABLE has not been established").size() == 1);
-    CHECK(session.capture().find("'hand' 'mod:Prototypes/hand.e4p' at 43c80000 c2c80000 c4438000 selectable role 2 tool 8 facing ") != std::string::npos);
+    CHECK(session.capture().find("'hand' 'mod:Prototypes/hand.e4p' at 43c80000 c2f00000 c4438000 selectable role 2 tool 8 facing ") != std::string::npos);
 }
 
 namespace {
@@ -5610,7 +5590,7 @@ object Check : CommandScript
 )";
 
 // A flat map without navigation: a doctor, a patient the map injures with life 800, losing 1 a
-// second and regaining 20 under treatment, and another with life 2.
+// second and regaining 20 under treatment, and another a second's loss from death.
 content::E4mMap ward() {
     content::E4mMap map = yard();
     map.objects = {placed(16, 961, "doc", {0, 0, -782}), placed(16, 962, "patient", {300, 0, -782}), placed(16, 963, "faint", {0, 400, -782})};
@@ -5622,7 +5602,7 @@ content::E4mMap ward() {
         injured->life_gain = 20;
     }
     map.objects[1].life = 800;
-    map.objects[2].life = 2;
+    map.objects[2].life = -29;
     return map;
 }
 
@@ -5633,7 +5613,7 @@ void prepare_ward(const Root& root) {
 }
 }
 
-TEST_CASE("An injured person loses life until treated; treatment classifies it and gives life back until whole, and a doctor ordered away leaves it so") {
+TEST_CASE("An injured person loses life, treated or not, and dies at -30; a treatment classifies it and, once it has lasted 3.5 seconds, gives life back until another order ends it") {
     const Root root("openem4-game-treatment");
     prepare_ward(root);
     game::Session session({root.path}, ward(), "freeplay");
@@ -5647,45 +5627,45 @@ TEST_CASE("An injured person loses life until treated; treatment classifies it a
     };
     CHECK(check("patient") == "gHealing = false, gInjured = true, gClassified = false, gDead = false, gLife = float 44480000");
 
-    // A failed callback leaves no treatment queued.
+    // A callback that fails after pushing a treatment leaves it queued.
     issue_now(session, "TreatBadly", "doc", "patient");
-    CHECK(world.trace.back() == "0.000 rollback 1 changes");
-    CHECK_FALSE(world.registry.all_of<game::Actions>(session.find_object("doc")));
+    CHECK(world.registry.all_of<game::Actions>(session.find_object("doc")));
 
     std::size_t before = world.trace.size();
     issue_now(session, "Treat", "doc", "patient");
     session.run_until(3000);
-    // The faint one dies at 2 s; the doctor reaches the point beside the patient at 2.6 s.
+    // Below no life the faint one loses half its drain a second, so it dies after 2 s; the doctor
+    // reaches the point beside the patient at 2.6 s.
     CHECK(with_word(lines_from(world, before), "die ") == std::vector<std::string>{"2.050 die #963 'faint'"});
     CHECK(with_word(lines_from(world, before), "treat ") == std::vector<std::string>{
               "0.000 push #961 'doc' action 4 treat #962 'patient' append queue [2 3 4]",
-              "2.600 start #961 'doc' action 4 treat #962 'patient'",
-              "2.600 treat #962 'patient' by #961 'doc' (action 4): life 797.40, gain 20.00 a second",
+              "2.650 start #961 'doc' action 4 treat #962 'patient'",
+              "2.650 treat #962 'patient' by #961 'doc' (action 4): life 797.35, gain 20.00 a second",
           });
-    CHECK(position(session, "doc") == game::Vec3{260, 0, -782});
-    CHECK(check("patient") == "gHealing = true, gInjured = true, gClassified = true, gDead = false, gLife = float 444959a4");
-    CHECK(check("faint") == "gHealing = false, gInjured = true, gClassified = false, gDead = true, gLife = float 00000000");
-    CHECK(session.capture().find("  condition injured 1 dead 1 classified 0 arrested 0 life 00000000 health 00000000 drain 3f800000 gain 41a00000\n") != std::string::npos);
+    CHECK(position(session, "doc") == game::Vec3{249, 0, -782});
+    CHECK(check("patient") == "gHealing = true, gInjured = true, gClassified = true, gDead = false, gLife = float 4447400c");
+    CHECK(check("faint") == "gHealing = false, gInjured = true, gClassified = false, gDead = true, gLife = float c1f0332b");
+    CHECK(session.capture().find("  condition injured 1 dead 1 classified 0 arrested 0 life c1f0332b health 00000000 drain 3f800000 gain 41a00000\n") != std::string::npos);
 
-    // Ordered away at 5 s, the doctor leaves the patient classified, its life no longer draining.
+    // Ordered away at 5 s, the doctor leaves the patient classified, with nothing gained.
     session.move("doc", -500, 0, 5000);
     session.run_until(8000);
-    CHECK(check("patient") == "gHealing = false, gInjured = true, gClassified = true, gDead = false, gLife = float 445359a4");
-    CHECK(with_word(lines_from(world, before), "remove #961 'doc' action 4 heal: aborted at (260.00, 0.00, -782.00)").size() == 1);
+    CHECK(check("patient") == "gHealing = false, gInjured = true, gClassified = true, gDead = false, gLife = float 44460020");
+    CHECK(with_word(lines_from(world, before), "remove #961 'doc' action 4 heal: aborted at (249.00, 0.00, -782.00)").size() == 1);
 
-    // The dead are refused; treated again, the patient is whole, and still injured.
+    // The dead are refused; treated again, the patient is whole, still injured and still treated,
+    // each tick's gain making good the tick's loss.
     before = world.trace.size();
     issue_now(session, "Treat", "doc", "faint");
     session.run_until(15000);
     issue_now(session, "Treat", "doc", "patient");
     session.run_until(40000);
-    CHECK(check("patient") == "gHealing = false, gInjured = true, gClassified = true, gDead = false, gLife = float 447a0000");
+    CHECK(check("patient") == "gHealing = true, gInjured = true, gClassified = true, gDead = false, gLife = float 4479fccd");
     CHECK(with_word(lines_from(world, before), "by #961 'doc'") == std::vector<std::string>{
-              "11.650 treat #963 'faint' by #961 'doc' refused: #963 'faint' is dead",
-              "19.350 treat #962 'patient' by #961 'doc' (action 11): life 845.40, gain 20.00 a second",
+              "11.700 treat #963 'faint' by #961 'doc' refused: #963 'faint' is dead",
+              "19.300 treat #962 'patient' by #961 'doc' (action 11): life 780.70, gain 20.00 a second",
           });
-    // 845.40 back to 1000 at 1 a tick takes 155 ticks.
-    CHECK(with_word(lines_from(world, before), "finish #961 'doc' action 11") == std::vector<std::string>{"27.100 finish #961 'doc' action 11 heal"});
+    CHECK(with_word(lines_from(world, before), "finish #961 'doc' action 11").empty());
 }
 
 namespace {
@@ -5707,11 +5687,6 @@ object Carry : CommandScript
 		Caller->PushActionLift(ACTION_APPEND, Target);
 	}
 };
-object CarryBadly : CommandScript
-{
-	CarryBadly() { SetValidTargets(ACTOR_PERSON); }
-	void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionLift(ACTION_NEWLIST, Target); Missing(); }
-};
 object Board : CommandScript
 {
 	Board() { SetValidTargets(ACTOR_VEHICLE); }
@@ -5732,11 +5707,6 @@ object Load : CommandScript
 		Caller->PushActionTurnTo(ACTION_APPEND, Target);
 		Caller->PushActionPutInCar(ACTION_APPEND, Target);
 	}
-};
-object DropBadly : CommandScript
-{
-	DropBadly() { SetValidTargets(ACTOR_PERSON); }
-	void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject doomed(Target); Game::RemoveGameObject(&doomed); Missing(); }
 };
 object Drop : CommandScript
 {
@@ -5768,7 +5738,7 @@ content::E4mMap stretcher_yard() {
                    placed(16, 974, "hurt2", {200, -300, -782}), placed(16, 975, "hurt3", {200, 300, -782}),  placed(8, 976, "van", {600, 0, -782}),
                    placed(16, 978, "hurt4", {200, -600, -782}),
                    placed(8, 977, "coupe", {-600, 0, -782})};
-    for (content::E4mObject& object : map.objects) object.commands = {"Carry", "CarryBadly", "Board", "Load", "Drop", "Who"};
+    for (content::E4mObject& object : map.objects) object.commands = {"Carry", "Board", "Load", "Drop", "Who"};
     for (content::E4mObject* injured : {&map.objects[2], &map.objects[3], &map.objects[4], &map.objects[6]}) {
         injured->injured = true;
         injured->health = 0;
@@ -5798,15 +5768,11 @@ TEST_CASE("A team lifts a person and carries it, gets into a vehicle with it in 
     session.load_commands();
     const game::World& world = session.world();
 
-    // A failed callback leaves no lift queued.
-    issue_now(session, "CarryBadly", "team", "hurt");
-    CHECK(world.trace.back() == "0.000 rollback 1 changes");
-
     std::size_t before = world.trace.size();
     issue_now(session, "Carry", "team", "hurt");
     session.select({"team"});
     session.run_until(3000);
-    CHECK(with_word(lines_from(world, before), "carry ") == std::vector<std::string>{"1.600 carry #973 'hurt' by #971 'team' (action 4)"});
+    CHECK(with_word(lines_from(world, before), "carry ") == std::vector<std::string>{"2.500 carry #973 'hurt' by #971 'team' (action 3)"});
     issue_now(session, "Who", "team", "hurt");
     std::string capture = session.capture();
     CHECK(global(capture, "gCarrying") == "gCarrying = true");
@@ -5814,10 +5780,6 @@ TEST_CASE("A team lifts a person and carries it, gets into a vehicle with it in 
     CHECK(global(capture, "gInSelection") == "gInSelection = true");
     CHECK(global(capture, "gCarriedID") == "gCarriedID = int 973");
     CHECK(capture.find(" carries 3 ") != std::string::npos);
-    // A callback that deletes the carried person and then fails leaves it carried.
-    issue_now(session, "DropBadly", "team", "hurt");
-    CHECK(world.trace.back() == "3.000 rollback 2 changes");
-    CHECK(session.capture().find(" carries 3 ") != std::string::npos);
     CHECK(world.registry.get<game::Held>(session.find_object("hurt")).by == session.find_object("team"));
 
     // Carried, it goes where the team goes, and a move of its own fails.
@@ -5851,20 +5813,20 @@ TEST_CASE("A team lifts a person and carries it, gets into a vehicle with it in 
     const std::vector<std::string> lines = lines_from(world, before);
     CHECK(with_word(lines, "die ") == std::vector<std::string>{"30.050 die #975 'hurt3'"});
     CHECK(with_word(lines, "release #") == std::vector<std::string>{
-              "42.150 release #975 'hurt3' from #972 'helper': put into #977 'coupe'",
-              "67.000 release #973 'hurt' from #971 'team': taken into #976 'van'",
+              "42.250 release #975 'hurt3' from #972 'helper': put into #977 'coupe'",
+              "67.700 release #973 'hurt' from #971 'team': taken into #976 'van'",
               "90.000 release #974 'hurt2' from #972 'helper': it was deleted",
               "110.000 release #978 'hurt4' from #972 'helper': its holder was deleted",
           });
     CHECK(with_word(lines, "transport 1 of 1") == std::vector<std::string>{
-              "42.150 enter #975 'hurt3' into #977 'coupe' (action 12 by #972 'helper'): transport 1 of 1",
-              "67.000 enter #973 'hurt' into #976 'van' (action 18 by #971 'team'): transport 1 of 1",
+              "42.250 enter #975 'hurt3' into #977 'coupe' (action 11 by #972 'helper'): transport 1 of 1",
+              "67.700 enter #973 'hurt' into #976 'van' (action 17 by #971 'team'): transport 1 of 1",
           });
-    CHECK(with_word(lines, "refused") == std::vector<std::string>{"53.500 enter #971 'team' refused: #977 'coupe' has no free transport seat (1 of 1 taken)"});
+    CHECK(with_word(lines, "refused") == std::vector<std::string>{"53.800 enter #971 'team' refused: #977 'coupe' has no free transport seat (1 of 1 taken)"});
     // Nobody is left held: the dead person sits in the coupe, the carried one in the van.
     CHECK(world.registry.view<game::Holding>().empty());
     CHECK(world.registry.view<game::Held>().empty());
-    CHECK(session.capture().find("  condition injured 1 dead 1 classified 0 arrested 0 life 00000000") != std::string::npos);
+    CHECK(session.capture().find("  condition injured 1 dead 1 classified 0 arrested 0 life bd4c19fb health 00000000 drain 3f800000") != std::string::npos);
 }
 
 namespace {
@@ -5953,44 +5915,45 @@ TEST_CASE("An officer arrests a gangster after the arrest's time and leads it in
     // Ordered away during the arrest, the officer arrests no one.
     std::size_t before = world.trace.size();
     issue_now(session, "Cuff", "cop2", "crook2");
-    session.move("cop2", 0, -700, 2700);
+    session.move("cop2", 0, -700, 2400);
     session.run_until(9000);
     CHECK(with_word(lines_from(world, before), "action 2 arrest") == std::vector<std::string>{
               "0.000 push #982 'cop2' action 2 arrest #984 'crook2' fight true append queue [1 2]",
-              "2.600 start #982 'cop2' action 2 arrest #984 'crook2' fight true",
-              "2.700 remove #982 'cop2' action 2 arrest: aborted at (260.00, -400.00, -782.00)",
+              "2.300 start #982 'cop2' action 2 arrest #984 'crook2' fight true",
+              "2.400 remove #982 'cop2' action 2 arrest: aborted at (220.00, -400.00, -782.00)",
           });
     CHECK(state("cop2", "crook2") == "gState = int 0, gArrested = false, gLinked = false, gArrestedID = int -1");
 
-    // Arrested 4 ticks after the arrest starts beside it, as on the original (inventory section 8),
+    // Arrested 3 ticks after the arrest starts beside it, as on the original (inventory section 8),
     // the gangster is led into the car's transport seat. The action goes by the original's name.
     before = world.trace.size();
     issue_now(session, "Cuff", "cop", "crook");
-    session.run_until(11750);
+    session.run_until(11400);
     CHECK(state("cop", "crook") == "gState = int 0, gArrested = false, gLinked = false, gArrestedID = int -1");
     CHECK(global(session.capture(), "gArresting") == "gArresting = true");
     session.run_until(15000);
-    CHECK(state("cop", "crook") == "gState = int 1, gArrested = true, gLinked = true, gArrestedID = int 983");
+    CHECK(state("cop", "crook") == "gState = int 0, gArrested = true, gLinked = true, gArrestedID = int 983");
     CHECK(session.capture().find(" leads 3 ") != std::string::npos);
     issue_now(session, "Jail", "cop", "patrol");
     session.run_until(30000);
     CHECK(with_word(lines_from(world, before), "crook' ") == std::vector<std::string>{
-              "9.000 push #981 'cop' action 4 move beside #983 'crook' flag false newlist queue [4]",
-              "9.000 push #981 'cop' action 5 arrest #983 'crook' fight true append queue [4 5]",
-              "11.600 start #981 'cop' action 5 arrest #983 'crook' fight true",
-              "11.800 lead #983 'crook' by #981 'cop' (action 5)",
-              "24.500 release #983 'crook' from #981 'cop': put into #985 'patrol'",
-              "24.500 enter #983 'crook' into #985 'patrol' (action 8 by #981 'cop'): transport 1 of 1",
+              "9.000 push #981 'cop' action 8 move to #983 'crook' wait flag false newlist queue [8]",
+              "9.000 push #981 'cop' action 9 arrest #983 'crook' fight true append queue [8 9]",
+              "11.300 start #981 'cop' action 9 arrest #983 'crook' fight true",
+              "11.450 lead #983 'crook' by #981 'cop' (action 9)",
+              "24.450 release #983 'crook' from #981 'cop': put into #985 'patrol'",
+              "24.450 enter #983 'crook' into #985 'patrol' (action 12 by #981 'cop'): transport 1 of 1",
           });
-    CHECK(state("cop", "crook") == "gState = int 1, gArrested = true, gLinked = false, gArrestedID = int -1");
+    CHECK(state("cop", "crook") == "gState = int 0, gArrested = true, gLinked = false, gArrestedID = int -1");
 
-    // An officer deleted while it leads frees its prisoner; a car deleted takes its prisoner along.
+    // The prisoner of an officer deleted while it leads stays arrested, as on the original; a car
+    // deleted takes its prisoner along.
     before = world.trace.size();
     issue_now(session, "Cuff", "cop2", "crook2");
     session.run_until(40000);
-    CHECK(state("cop2", "crook2") == "gState = int 1, gArrested = true, gLinked = true, gArrestedID = int 984");
+    CHECK(state("cop2", "crook2") == "gState = int 0, gArrested = true, gLinked = true, gArrestedID = int 984");
     issue_now(session, "Gone", "cop", "cop2");
-    CHECK(state("cop", "crook2") == "gState = int 0, gArrested = false, gLinked = false, gArrestedID = int -1");
+    CHECK(state("cop", "crook2") == "gState = int 0, gArrested = true, gLinked = false, gArrestedID = int -1");
     issue_now(session, "Gone", "cop", "patrol");
     CHECK(with_word(lines_from(world, before), "release #984 'crook2' from #982 'cop2': its holder was deleted").size() == 1);
     CHECK(with_word(lines_from(world, before), "delete #983 'crook'").size() == 1);
@@ -6064,9 +6027,10 @@ TEST_CASE("The shears cut a wreck open in the time the command gives and free th
     REQUIRE(session.capture().find("'wreck' 'mod:Prototypes/wreck.e4p' at 43fa0000 00000000 c4438000 flags 00000991 encloses 4") != std::string::npos);
     // An enclosed person cannot be lifted before it is freed.
     issue_now(session, "Grab", "idle", "trapped");
-    CHECK(world.trace.back() == "0.000 lift #994 'trapped' by #992 'idle' refused: #994 'trapped' is enclosed in #993 'wreck'");
+    session.run_until(50);
+    CHECK(world.trace.back() == "0.050 lift #994 'trapped' by #992 'idle' refused: #994 'trapped' is enclosed in #993 'wreck'");
 
-    // Without the shears the command fails at its push and is undone.
+    // Without the shears the command fails at its push.
     issue_now(session, "Cut", "idle", "wreck");
     CHECK(global(session.capture(), "gEnclosed") == "gEnclosed = true");
     CHECK(with_word(world.trace, "using nothing on #993 'wreck' is not implemented, only the shears on a vehicle").size() == 1);
@@ -6076,12 +6040,12 @@ TEST_CASE("The shears cut a wreck open in the time the command gives and free th
     issue_now(session, "Arm", "idle", 0, 0);
     std::size_t before = world.trace.size();
     issue_now(session, "Cut", "idle", "wreck");
-    session.move("idle", 0, 300, 8000);
-    session.run_until(10000);
+    session.move("idle", 0, 300, 10000);
+    session.run_until(12000);
     CHECK(with_word(lines_from(world, before), "action 6 use") == std::vector<std::string>{
-              "0.000 push #992 'idle' action 6 use shears on #993 'wreck' for 6.000 s append queue [4 5 6]",
-              "6.800 start #992 'idle' action 6 use shears on #993 'wreck' for 6.000 s",
-              "8.000 remove #992 'idle' action 6 use: aborted at (560.00, -80.00, -782.00)",
+              "0.050 push #992 'idle' action 6 use shears on #993 'wreck' for 6.000 s append queue [4 5 6]",
+              "9.450 start #992 'idle' action 6 use shears on #993 'wreck' for 6.000 s",
+              "10.000 remove #992 'idle' action 6 use: aborted at (560.00, -100.00, -782.00)",
           });
     CHECK(session.capture().find("flags 00000991 encloses 4") != std::string::npos);
 
@@ -6096,13 +6060,13 @@ TEST_CASE("The shears cut a wreck open in the time the command gives and free th
     session.run_until(50000);
     const std::vector<std::string> lines = lines_from(world, before);
     CHECK(with_word(lines, "use shears on #993") == std::vector<std::string>{
-              "10.000 push #991 'cutter' action 10 use shears on #993 'wreck' for 6.000 s append queue [8 9 10]",
-              "15.700 start #991 'cutter' action 10 use shears on #993 'wreck' for 6.000 s",
+              "12.000 push #991 'cutter' action 10 use shears on #993 'wreck' for 6.000 s append queue [8 9 10]",
+              "19.800 start #991 'cutter' action 10 use shears on #993 'wreck' for 6.000 s",
               "30.000 push #991 'cutter' action 13 use shears on #993 'wreck' for 6.000 s append queue [11 12 13]",
           });
-    CHECK(with_word(lines, "21.700 free #994 'trapped' from #993 'wreck' (action 10)").size() == 1);
-    CHECK(with_word(lines, "21.700 place #994 'trapped' at (560.00, -80.00, -782.00)").size() == 1);
-    CHECK(with_word(lines, "42.000 use #995 'empty' by #991 'cutter': it encloses no one").size() == 1);
+    CHECK(with_word(lines, "25.800 free #994 'trapped' from #993 'wreck' (action 10)").size() == 1);
+    CHECK(with_word(lines, "25.800 place #994 'trapped' at (560.00, -100.00, -782.00)").size() == 1);
+    CHECK(with_word(lines, "44.200 use #995 'empty' by #991 'cutter': it encloses no one").size() == 1);
     CHECK(session.capture().find("'wreck' 'mod:Prototypes/wreck.e4p' at 43fa0000 00000000 c4438000 flags 00000990 commands") != std::string::npos);
 }
 
@@ -6163,11 +6127,11 @@ TEST_CASE("Installed commands hand a patient to an RTW that leaves, put an arres
         session.issue("GoHome", "#121018", "#121018", 160000);
     }, 200000);
     const std::vector<std::string>& m = medical->world().trace;
-    CHECK(with_word(m, "treat #93573 'Unnamed' by #121022 'DOCTOR' (action 12): life 619.80, gain 6.00 a second").size() == 1);
-    CHECK(with_word(m, "124.250 carry #93573 'Unnamed' by #121020 'PARAMEDICS' (action 15)").size() == 1);
-    CHECK(with_word(m, "126.400 enter #93573 'Unnamed' into #121018 'RTW' (action 18 by #121020 'PARAMEDICS'): transport 1 of 1").size() == 1);
-    CHECK(with_word(m, "198.600 leave map #121018 'RTW'").size() == 1);
-    CHECK(with_word(m, "198.600 return Mission15::OnMissionLeft").size() == 4);
+    CHECK(with_word(m, "treat #93573 'Unnamed' by #121022 'DOCTOR' (action 177): life 621.17, gain 6.00 a second").size() == 1);
+    CHECK(with_word(m, "117.050 carry #93573 'Unnamed' by #121020 'PARAMEDICS' (action 209)").size() == 1);
+    CHECK(with_word(m, "127.700 enter #93573 'Unnamed' into #121018 'RTW' (action 222 by #121020 'PARAMEDICS'): transport 1 of 1").size() == 1);
+    CHECK(with_word(m, "180.700 leave map #121018 'RTW'").size() == 1);
+    CHECK(with_word(m, "180.700 return Mission15::OnMissionLeft").size() == 4);
 
     const auto police = play("mod:Maps/m03.e4m", [](game::Session& session) {
         session.call("STW", -1200, -1500, 1000);
@@ -6178,9 +6142,9 @@ TEST_CASE("Installed commands hand a patient to an RTW that leaves, put an arres
         session.issue("GoHome", "STW", "STW", 110000);
     }, 140000);
     const std::vector<std::string>& p = police->world().trace;
-    CHECK(with_word(p, "64.400 start #137909 'POLICEMAN' action 6 arrest #27362 'dealer1' fight true").size() == 1);
-    CHECK(with_word(p, "82.400 enter #27362 'dealer1' into #137908 'STW' (action 9 by #137909 'POLICEMAN'): transport 1 of 2").size() == 1);
-    CHECK(with_word(p, "139.600 leave map #137908 'STW' at (-12348.62, -1607.56, -782.00), occupants 2").size() == 1);
+    CHECK(with_word(p, "63.100 start #137909 'POLICEMAN' action 394 arrest #27362 'dealer1' fight true").size() == 1);
+    CHECK(with_word(p, "84.550 enter #27362 'dealer1' into #137908 'STW' (action 490 by #137909 'POLICEMAN'): transport 1 of 2").size() == 1);
+    CHECK(with_word(p, "128.300 leave map #137908 'STW' at (-12348.62, -1607.56, -782.00), occupants 2").size() == 1);
     CHECK_FALSE(police->failed());
 
     const auto rescue = play("mod:Maps/freeplay.e4m", [](game::Session& session) {
@@ -6191,9 +6155,9 @@ TEST_CASE("Installed commands hand a patient to an RTW that leaves, put an arres
         session.issue("RemoveEquipment", "FIREFIGHTER", "FIREFIGHTER", 100000);
     }, 101000);
     const std::vector<std::string>& r = rescue->world().trace;
-    CHECK(with_word(r, "73.350 equip #642985 'FIREFIGHTER' with shears (from #642984 'RW', action 7)").size() == 1);
-    CHECK(with_word(r, "99.350 free #294875 'ccarp_12' from #294872 'ccar_12' (action 10)").size() == 1);
-    CHECK(with_word(r, "100.000 unequip #642985 'FIREFIGHTER': shears (action 11)").size() == 1);
+    CHECK(with_word(r, "74.200 equip #642985 'FIREFIGHTER' with shears (from #642984 'RW', action 224)").size() == 1);
+    CHECK(with_word(r, "94.800 free #294875 'ccarp_12' from #294872 'ccar_12' (action 236)").size() == 1);
+    CHECK(with_word(r, "100.050 unequip #642985 'FIREFIGHTER': shears (action 244)").size() == 1);
     CHECK_FALSE(rescue->failed());
 }
 
@@ -7187,9 +7151,7 @@ content::E4mMap unit_yard(const std::vector<OnYard>& placed) {
 }
 }
 
-// None of these rules is observed in the original (probe 38); the tests pin what world.hpp and
-// session.cpp state.
-TEST_CASE("Scripts list the map's objects by name, by prefix and all, hide and show them, turn and place them, and a failed callback undoes it") {
+TEST_CASE("Scripts list the map's objects by name, by prefix and all, hide and show them, turn and place them, and a failed callback keeps it") {
     const Root root("openem4-game-unit-objects");
     prepare_units(root);
     game::Session session({root.path},
@@ -7213,8 +7175,8 @@ TEST_CASE("Scripts list the map's objects by name, by prefix and all, hide and s
     session.run_until(1500);
     CHECK(session.capture().find("'van' 'mod:Prototypes/van.e4p' at 447a0000 00000000 c4438000 selectable hidden") != std::string::npos);
     session.run_until(2500);
-    CHECK(with_word(world.trace, "1.000 hide #804 'van' (action 1)").size() == 1);
-    CHECK(with_word(world.trace, "2.000 show #804 'van' (action 3)").size() == 1);
+    CHECK(with_word(world.trace, "1.050 hide #804 'van' (action 1)").size() == 1);
+    CHECK(with_word(world.trace, "2.150 show #804 'van' (action 3)").size() == 1);
     issue_now(session, "TurnNorth", "walker", "van");
     CHECK(session.capture().find("selectable facing 00000000 3f800000") != std::string::npos);
     issue_now(session, "Drop500", "walker", "#801");
@@ -7222,14 +7184,12 @@ TEST_CASE("Scripts list the map's objects by name, by prefix and all, hide and s
     CHECK(with_word(world.trace, "place #801 'crate' at (0.00, 0.00, -782.00)").size() == 1);
     CHECK(global(session.capture(), "gZ") == "gZ = float c4438000");
     // The crate has turned in no way: it faces as the map placed it.
-    std::size_t lines = world.trace.size();
+    const std::size_t lines = world.trace.size();
     issue_now(session, "TurnLike", "van", "#801");
     CHECK(with_word(lines_from(world, lines), "to face (1.000, 0.000) (SetRotation as #801 'crate')").size() == 1);
-    const std::string before = session.capture();
-    lines = world.trace.size();
     issue_now(session, "Muddle", "walker", "van");
-    CHECK(with_word(lines_from(world, lines), "rollback 3 changes").size() == 1);
-    CHECK(game::compare_captures(before, session.capture()) == "");
+    CHECK(session.failed());
+    CHECK(session.capture().find("'van' 'mod:Prototypes/van.e4p' at 447a0000 00000000 c4438000 selectable hidden facing 00000000 3f800000") != std::string::npos);
 }
 
 // On a yard without walkable ground, the first free point round a person standing on the point
@@ -7245,9 +7205,9 @@ TEST_CASE("FindFreePosition writes the nearest free point and returns true, or l
     std::string capture = session.capture();
     CHECK(global(capture, "gFound") == "gFound = true");
     CHECK(global(capture, "gX") == "gX = float 00000000");
-    CHECK(global(capture, "gY") == "gY = float c2200000");
+    CHECK(global(capture, "gY") == "gY = float 42480000");
     CHECK(global(capture, "gZ") == "gZ = float c4438000");
-    CHECK(with_word(world.trace, "free position for #801 'seeker' within 100.000 of (0.00, 0.00, -782.00): (0.00, -40.00, -782.00)").size() == 1);
+    CHECK(with_word(world.trace, "free position for #801 'seeker' within 100.000 of (0.00, 0.00, -782.00): (0.00, 50.00, -782.00)").size() == 1);
     issue_now(session, "SeekTight", "seeker", "stander");
     capture = session.capture();
     CHECK(global(capture, "gFound") == "gFound = false");
@@ -7272,7 +7232,7 @@ TEST_CASE("Nothing is selected while a mission has made nothing selectable, and 
     REQUIRE_FALSE(session.failed());
     CHECK(with_word(world.trace, "1.000 select #803 'crew2' refused: the mission has made nothing selectable").size() == 1);
     CHECK(with_word(world.trace, "2.000 select #803 'crew2' (the player)").size() == 1);
-    CHECK(with_word(world.trace, "3.000 put #801 'van' in base: it leaves the map at the next tick boundary").size() == 1);
+    CHECK(with_word(world.trace, "3.050 put #801 'van' in base: it leaves the map at the next tick boundary").size() == 1);
     CHECK(with_word(world.trace, "3.050 leave map #801 'van' at (0.00, 0.00, -782.00), occupants 1").size() == 1);
     const std::string capture = session.capture();
     CHECK(global(capture, "gLeft") == "gLeft = int 2");
@@ -7297,17 +7257,17 @@ TEST_CASE("A person picks up a person and drops it, a team unloads its patient, 
     session.issue("Unload", "other", "other", 3000);
     session.issue("Unload", "other", "other", 4000);
     session.issue("Grab", "boat", "drowning", 4000);
-    session.issue("Grab", "boat", "far", 4000);
-    session.run_until(4000);
+    session.issue("Grab", "boat", "far", 4100);
+    session.run_until(4200);
     REQUIRE_FALSE(session.failed());
     CHECK(global(session.capture(), "gCarrying") == "gCarrying = true");
     CHECK(global(session.capture(), "gCarryingObjects") == "gCarryingObjects = true");
-    CHECK(with_word(world.trace, "1.000 carry #802 'patient' by #801 'team' (action 1)").size() == 1);
-    CHECK(with_word(world.trace, "2.000 release #802 'patient' from #801 'team': drop, action 2").size() == 1);
-    CHECK(with_word(world.trace, "3.000 release #804 'swimmer' from #803 'other': unload, action 4").size() == 1);
-    CHECK(with_word(world.trace, "4.000 unload #803 'other': it carries no one").size() == 1);
-    CHECK(with_word(world.trace, "4.000 enter #806 'drowning' into #805 'boat' (action 6, picked up): transport 1 of 1").size() == 1);
-    CHECK(with_word(world.trace, "4.000 pick up #807 'far' by #805 'boat' refused: #805 'boat' has no free transport seat (1 of 1 taken)").size() == 1);
+    CHECK(with_word(world.trace, "1.050 carry #802 'patient' by #801 'team' (action 1)").size() == 1);
+    CHECK(with_word(world.trace, "2.050 release #802 'patient' from #801 'team': drop, action 2").size() == 1);
+    CHECK(with_word(world.trace, "3.050 release #804 'swimmer' from #803 'other': unload, action 4").size() == 1);
+    CHECK(with_word(world.trace, "4.050 unload #803 'other': it carries no one").size() == 1);
+    CHECK(with_word(world.trace, "4.050 enter #806 'drowning' into #805 'boat' (action 6, picked up): transport 1 of 1").size() == 1);
+    CHECK(with_word(world.trace, "4.150 pick up #807 'far' by #805 'boat' refused: #805 'boat' has no free transport seat (1 of 1 taken)").size() == 1);
 }
 
 TEST_CASE("The map's persons hold a pistol or a rifle by their equipment bits and are dead by their injured byte's second bit") {
@@ -7387,7 +7347,7 @@ TEST_CASE("Triggers report the movers their kinds select, between their heights,
     session.load_mission("mod:Scripts/Game/Mission/gatekeeper.script");
     const game::World& world = session.world();
     session.issue("CloseAll", "walker", 0, 0, 1000);
-    session.issue("AskSquad", "walker", 0, 0, 5000);
+    session.issue("AskSquad", "walker", 0, 0, 7700);
     session.move("walker", 1000, 0, 1000);
     session.move("crew", 1000, 20, 1000);
     session.move("van", 1000, -20, 1000);
@@ -7401,17 +7361,17 @@ TEST_CASE("Triggers report the movers their kinds select, between their heights,
     // Neither the trigger drawn 300 units up nor the one whose top lies 100 below the yard reports
     // anyone, nor the one for objects; the one for all is switched off at 1 s.
     CHECK(entered == std::vector<std::string>{
-              "5.050 trigger 'people': #801 'walker' entered",
-              "5.050 trigger 'people': #802 'crew' entered",
-              "5.050 trigger 'squads': #802 'crew' entered",
-              "5.050 trigger 'named': #801 'walker' entered",
-              "5.050 trigger 'all': #801 'walker' entered while it is switched off",
-              "5.050 trigger 'all': #802 'crew' entered while it is switched off",
-              "7.050 trigger 'cars': #803 'van' entered",
-              "7.050 trigger 'cars': #804 'car' entered",
-              "7.050 trigger 'squads': #803 'van' entered",
-              "7.050 trigger 'all': #803 'van' entered while it is switched off",
-              "7.050 trigger 'all': #804 'car' entered while it is switched off",
+              "5.100 trigger 'people': #801 'walker' entered",
+              "5.100 trigger 'people': #802 'crew' entered",
+              "5.100 trigger 'squads': #802 'crew' entered",
+              "5.100 trigger 'named': #801 'walker' entered",
+              "5.100 trigger 'all': #801 'walker' entered while it is switched off",
+              "5.100 trigger 'all': #802 'crew' entered while it is switched off",
+              "7.600 trigger 'cars': #803 'van' entered",
+              "7.600 trigger 'cars': #804 'car' entered",
+              "7.600 trigger 'squads': #803 'van' entered",
+              "7.600 trigger 'all': #803 'van' entered while it is switched off",
+              "7.600 trigger 'all': #804 'car' entered while it is switched off",
           });
     std::string capture = session.capture();
     CHECK(global(capture, "gSquad") == "gSquad = true");
@@ -7420,18 +7380,16 @@ TEST_CASE("Triggers report the movers their kinds select, between their heights,
     // both vehicles; 'all' is switched off.
     CHECK(global(capture, "gEntered") == "gEntered = int 190");
     CHECK(capture.find("trigger 7 'all' off inside") != std::string::npos);
-    const std::string before = session.capture();
-    const std::size_t lines = world.trace.size();
+    // A callback that fails leaves the trigger it switched off so.
     issue_now(session, "CloseBadly", "walker", 0, 0);
-    CHECK(with_word(lines_from(world, lines), "rollback ").size() == 1);
-    CHECK(game::compare_captures(before, session.capture()) == "");
-    // Switched on again, the trigger reports the walker coming back: 40 ticks in each of 'people',
+    CHECK(session.capture().find("trigger 1 'people' off inside") != std::string::npos);
+    // Switched on again, the trigger for all reports the walker coming back: 40 ticks in each of
     // 'named' and 'all'.
     session.issue("OpenAll", "walker", 0, 0, 12000);
     session.move("walker", 0, 0, 12000);
     session.run_until(20000);
-    CHECK(with_word(world.trace, "16.100 trigger 'all': #801 'walker' entered").size() == 1);
-    CHECK(global(session.capture(), "gEntered") == "gEntered = int 310");
+    CHECK(with_word(world.trace, "16.150 trigger 'all': #801 'walker' entered").size() == 1);
+    CHECK(global(session.capture(), "gEntered") == "gEntered = int 270");
     // Switched off while the walker walks back in and on again while it stands inside, the
     // trigger reports it from the next tick, as the original did a vehicle.
     session.issue("CloseAll", "walker", 0, 0, 20000);
@@ -8570,7 +8528,7 @@ TEST_CASE("A train draws its waggons along a path at their gaps, the mission kee
     CHECK(position(session, "waggon") != position(session, "tender"));
 }
 
-TEST_CASE("An action that does nothing holds a person off its path until another replaces it, and an animation played once is EActionSwitchAnim for its frames' time") {
+TEST_CASE("An action that does nothing holds a person off its path until another replaces it, and an animation played once is EActionInterruptAnim for its frames' time") {
     const Root root("openem4-game-hold");
     prepare_rails(root);
     game::Session session({root.path}, rail_yard(), "yard");
@@ -8580,17 +8538,17 @@ TEST_CASE("An action that does nothing holds a person off its path until another
     session.run_until(3000);
     // Walkway's 2 path units are 100 units a second.
     CHECK(position(session, "holder")[0] == 100);
-    CHECK(session.capture().find("action 1 nothing started 1000") != std::string::npos);
+    CHECK(session.capture().find("action 1 nothing started 1050 from ") != std::string::npos);
     session.issue("Free", "holder", 0, 0, 3000);
     session.run_until(5000);
     CHECK(with_word(world.trace, "#806 'holder' action ") == std::vector<std::string>{"1.000 push #806 'holder' action 1 nothing newlist queue [1]",
-                                                                                     "1.000 start #806 'holder' action 1 nothing",
+                                                                                     "1.050 start #806 'holder' action 1 nothing",
                                                                                      "3.000 push #806 'holder' action 2 wait 1.000 s replacefirst queue [2]",
                                                                                      "3.000 finish #806 'holder' action 1 nop: replaced",
-                                                                                     "4.000 finish #806 'holder' action 2 wait"});
-    CHECK(position(session, "holder")[0] == 200);
+                                                                                     "4.050 finish #806 'holder' action 2 wait"});
+    CHECK(position(session, "holder")[0] == 195);
 
-    session.issue("Cough", "cougher", 0, 0, 6000);
+    session.issue("Cough", "cougher", 0, 0, 5950);
     session.issue("AskAnim", "cougher", 0, 0, 6550);
     session.run_until(6550);
     CHECK(global(session.capture(), "gSwitching") == "gSwitching = true");
@@ -8598,7 +8556,7 @@ TEST_CASE("An action that does nothing holds a person off its path until another
     session.run_until(6650);
     CHECK(global(session.capture(), "gSwitching") == "gSwitching = false");
     // Two frames of 0.3 s and the last of 1 ms, the name compared without case.
-    CHECK(with_word(world.trace, "#807 'cougher' action ") == std::vector<std::string>{"6.000 push #807 'cougher' action 3 play 'cough' for 0.601 s insert queue [3]",
+    CHECK(with_word(world.trace, "#807 'cougher' action ") == std::vector<std::string>{"5.950 push #807 'cougher' action 3 play 'cough' for 0.601 s insert queue [3]",
                                                                                       "6.000 start #807 'cougher' action 3 play 'cough' for 0.601 s",
                                                                                       "6.650 finish #807 'cougher' action 3 interrupt anim"});
     const std::string before = session.capture();
@@ -8607,18 +8565,15 @@ TEST_CASE("An action that does nothing holds a person off its path until another
     CHECK(session.capture() == before);
 }
 
-TEST_CASE("A vehicle carries a person as its squad outside its seats, takes it along and deletes it with itself, and a failed callback undoes the boarding") {
+TEST_CASE("A vehicle carries a person as its squad outside its seats, takes it along and deletes it with itself, and a failed callback keeps the boarding") {
     const Root root("openem4-game-squad");
     prepare_rails(root);
     game::Session session({root.path}, rail_yard(), "yard");
     session.load_commands();
     const game::World& world = session.world();
-    const std::string before = session.capture();
     issue_now(session, "BoardBadly", "crew", "carrier");
-    CHECK(session.capture() == before);
-    issue_now(session, "Board", "crew", "carrier");
-    CHECK(with_word(world.trace, "(AddSquad)") == std::vector<std::string>{"0.000 enter #809 'crew' into #808 'carrier' (AddSquad): squad 1",
-                                                                           "0.000 enter #809 'crew' into #808 'carrier' (AddSquad): squad 1"});
+    CHECK(session.failed());
+    CHECK(with_word(world.trace, "(AddSquad)") == std::vector<std::string>{"0.000 enter #809 'crew' into #808 'carrier' (AddSquad): squad 1"});
     std::string capture = session.capture();
     CHECK(entity_line(capture, "crew").find(" inside 8 squad commands") != std::string::npos);
     CHECK(capture.find("  occupants passengers transports squad 9\n") != std::string::npos);
@@ -8627,9 +8582,10 @@ TEST_CASE("A vehicle carries a person as its squad outside its seats, takes it a
     issue_now(session, "Alight", "crew", "carrier");
     CHECK(with_word(world.trace, "#809 'crew' is not a passenger of #808 'carrier'").size() == 1);
     session.move("carrier", -1000, 0, 1000);
-    session.run_until(1000);
+    session.run_until(3000);
     CHECK(position(session, "crew") == position(session, "carrier"));
     issue_now(session, "Scrap", "carrier", 0, 0);
+    session.run_until(3050);
     CHECK(with_word(world.trace, "delete #809 'crew'").size() == 1);
 }
 
