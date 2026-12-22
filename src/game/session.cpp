@@ -7024,10 +7024,10 @@ const std::vector<Command>& Session::commands() const { return state_->commands;
 bool Session::freeplay() const { return state_->freeplay; }
 std::vector<Offer> Session::offered(Entity unit) { return state_->offered(unit); }
 bool Session::takes(std::size_t command, Entity unit, const std::variant<Entity, Vec3>& target) { return state_->taken(command, unit, target).has_value(); }
-std::optional<std::size_t> Session::fitting(Entity unit, const std::variant<Entity, Vec3>& target) {
+std::optional<std::size_t> Session::fitting(Entity unit, const std::variant<Entity, Vec3>& target, std::span<const Offer> offers) {
     State& state = *state_;
     std::optional<std::pair<std::int32_t, std::size_t>> best;
-    for (const Offer& offer : state.offered(unit)) {
+    for (const Offer& offer : offers) {
         if (!offer.possible || offer.equipment || (state.commands[offer.command].self_executes() && !(std::holds_alternative<Entity>(target) && std::get<Entity>(target) == unit))) continue;
         if (const std::optional<std::int32_t> priority = state.taken(offer.command, unit, target); priority && (!best || *priority > best->first)) best = {*priority, offer.command};
     }

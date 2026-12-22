@@ -201,7 +201,7 @@ TEST_CASE("The command bar shows what a unit can do, and asking changes nothing"
         return out;
     };
     const auto fit = [&](const std::variant<game::Entity, game::Vec3>& target) {
-        const std::optional<std::size_t> found = session.fitting(van, target);
+        const std::optional<std::size_t> found = session.fitting(van, target, session.offered(van));
         return found ? session.commands()[*found].name : std::string();
     };
     const std::string before = session.capture();

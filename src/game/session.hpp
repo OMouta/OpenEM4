@@ -17,6 +17,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -236,10 +237,10 @@ public:
     std::vector<Offer> offered(Entity unit);
     // Whether a command takes a click on the target, or on the floor at a point, for the unit.
     bool takes(std::size_t command, Entity unit, const std::variant<Entity, Vec3>& target);
-    // The command a right click on the target gives the unit with no icon chosen: of those offered
-    // as possible that take it, the one of the highest priority, the first held among equals. A
-    // self-executing one takes a click on its unit alone.
-    std::optional<std::size_t> fitting(Entity unit, const std::variant<Entity, Vec3>& target);
+    // The command a right click on the target gives the unit with no icon chosen: of what offered
+    // gave for the unit, those possible that take it, the one of the highest priority, the first
+    // held among equals. A self-executing one takes a click on its unit alone.
+    std::optional<std::size_t> fitting(Entity unit, const std::variant<Entity, Vec3>& target, std::span<const Offer> offers);
     // The IDs and prices of the vehicle units the vehicle browser offers on this map, in the order
     // the unit files are read; call takes the ID.
     std::vector<std::pair<std::string, std::int32_t>> offers() const;

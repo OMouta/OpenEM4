@@ -242,6 +242,7 @@ struct Play {
     };
     std::optional<Press> press;
     float mouse_x = 0, mouse_y = 0;
+    bool mouse_inside = false;  // It has moved over the window and not left it.
     scene::ScrollSource scroll;
     // Vehicles of a unit to call, all with one crew.
     struct Sending {
@@ -255,9 +256,10 @@ struct Play {
     // A selection ordered for the next tick boundary, and what it will hold: paused, that is far off.
     bool selecting = false;
     std::vector<Entity> chosen;
-    // The command bar, and the units and the tick it was last asked for.
+    // The command bar, and the units and the tick it was last asked for, with each unit's own offers.
     std::vector<game::Offer> bar;
     std::vector<Entity> bar_units;
+    std::vector<std::vector<game::Offer>> bar_offers;
     std::int64_t bar_ms = -1;
     bool equipment_open = false;  // It shows the equipment menu.
     std::string message;  // Why the last order or save was refused.
@@ -641,8 +643,9 @@ struct Play {
         const std::vector<Entity> units = selected();
         if (units == bar_units && world().now_ms == bar_ms) return;
         bar.clear();
+        bar_offers.clear();
         for (const Entity unit : units) {
-            for (const game::Offer& offer : session.offered(unit)) {
+            for (const game::Offer& offer : bar_offers.emplace_back(session.offered(unit))) {
                 const auto shown = std::ranges::find(bar, offer.command, &game::Offer::command);
                 if (shown == bar.end()) bar.push_back(offer);
                 else shown->possible = shown->possible || offer.possible;
@@ -722,7 +725,7 @@ struct Play {
         aim_sending.reset();
         const std::optional<Entity> picked = entity_at(x, y);
         if (clicks == 2 && picked && std::ranges::contains(selected(), *picked)) {
-            const std::optional<std::size_t> command = session.fitting(*picked, *picked);
+            const std::optional<std::size_t> command = command_for(std::nullopt, *picked, *picked);
             if (command && session.commands()[*command].double_clickable) issue(*command, {*picked}, *picked);
             return;
         }
@@ -770,44 +773,60 @@ struct Play {
         }
     }
 
+    // What a right click at a point of the window may be for: what is picked there, then the ground
+    // behind it, unless a person or vehicle is.
+    std::vector<Target> targets_at(float x, float y) {
+        std::vector<Target> targets;
+        bool stands = false;
+        if (const std::optional<Entity> picked = entity_at(x, y)) {
+            const game::Kind kind = world().registry.get<game::Identity>(*picked).kind;
+            stands = kind == game::Kind::person || kind == game::Kind::vehicle;
+            targets.emplace_back(*picked);
+        }
+        if (const std::optional<scene::Vec3> ground = stands ? std::nullopt : ground_at(x, y)) targets.emplace_back(*ground);
+        return targets;
+    }
+
+    // The command a right click on a target gives a selected unit: the one chosen in the bar if it
+    // takes the target, or with none chosen the one that fits it.
+    std::optional<std::size_t> command_for(std::optional<std::size_t> chosen_command, Entity unit, const Target& target) {
+        if (chosen_command) return session.takes(*chosen_command, unit, target) ? chosen_command : std::nullopt;
+        refresh_bar();
+        return session.fitting(unit, target, bar_offers.at(static_cast<std::size_t>(std::ranges::find(bar_units, unit) - bar_units.begin())));
+    }
+
     // A right click gives an order. The vehicles sent with SEND TO are called to the ground there. The
     // command chosen in the bar goes to the units that can give it to what was clicked, and stays
     // chosen if none can. With none chosen, each unit gets the command that fits what was clicked.
     // On anything but a person or vehicle that no command takes, the click counts for the ground
     // behind it (chosen without evidence).
     void right_click(float x, float y) {
-        const std::optional<Entity> picked = entity_at(x, y);
         // With Ctrl held, the person or vehicle clicked joins the selection: the tutorial's TUT41
         // has the player "hold the Ctrl key on your keyboard and right-click on the sniper" to
         // select it beside the marksman.
         if (keys_held.contains(SDL_SCANCODE_LCTRL) || keys_held.contains(SDL_SCANCODE_RCTRL)) {
+            const std::optional<Entity> picked = entity_at(x, y);
             if (!picked || !game::select_refusal(world(), *picked).empty()) return;
             std::vector<Entity> units = selected();
             if (!std::ranges::contains(units, *picked)) units.push_back(*picked);
             select(units);
             return;
         }
-        const std::optional<scene::Vec3> ground = ground_at(x, y);
         if (aim_sending) {
+            const std::optional<scene::Vec3> ground = ground_at(x, y);
             if (!ground) return;
             aim_sending->calling.to = {(*ground)[0], (*ground)[1]};
             send(*std::exchange(aim_sending, {}));
             return;
         }
-        std::vector<Target> targets;
-        if (picked) targets.emplace_back(*picked);
-        const auto stands = [&](Entity entity) {
-            const game::Kind kind = world().registry.get<game::Identity>(entity).kind;
-            return kind == game::Kind::person || kind == game::Kind::vehicle;
-        };
-        if (ground && !(picked && stands(*picked))) targets.emplace_back(*ground);
+        const std::vector<Target> targets = targets_at(x, y);
         const std::vector<Entity> units = selected();
         // The first target a command takes, given to every unit that has one for it.
-        const auto give = [&](auto&& command_for) {
+        const auto give = [&](std::optional<std::size_t> chosen_command) {
             for (const Target& target : targets) {
                 std::map<std::size_t, std::vector<Entity>> orders;
                 for (const Entity unit : units) {
-                    if (const std::optional<std::size_t> command = command_for(unit, target)) orders[*command].push_back(unit);
+                    if (const std::optional<std::size_t> command = command_for(chosen_command, unit, target)) orders[*command].push_back(unit);
                 }
                 for (const auto& [command, callers] : orders) issue(command, callers, target);
                 if (!orders.empty()) return true;
@@ -816,12 +835,50 @@ struct Play {
         };
         if (aim_command) {
             const std::size_t command = *aim_command;
-            const bool given = give([&](Entity unit, const Target& target) { return session.takes(command, unit, target) ? std::optional(command) : std::nullopt; });
+            const bool given = give(command);
             if (given && !session.commands()[command].stays_current) aim_command.reset();
             if (given || !fetches(command)) return;
             aim_command.reset();  // The equipment is on its way already.
         }
-        give([&](Entity unit, const Target& target) { return session.fitting(unit, target); });
+        give(std::nullopt);
+    }
+
+    // The name of the pointer's picture: over the world the cursor of the command a right click would
+    // give there, the first selected unit's that has one, as a picture of the original shows Move's
+    // with an ambulance selected. Where a command chosen in the bar cannot be given it is the plain
+    // arrow (chosen without evidence).
+    std::string pointer_name() {
+        if (over_hud(mouse_x, mouse_y) || (press && press->dragged)) return "default";
+        if (aim_sending) return "sendto";
+        const std::vector<Entity> units = selected();
+        if (units.empty()) return "default";
+        const std::vector<Target> targets = targets_at(mouse_x, mouse_y);
+        const auto cursor = [&](std::optional<std::size_t> chosen_command) -> std::optional<std::string> {
+            for (const Target& target : targets) {
+                for (const Entity unit : units) {
+                    const std::optional<std::size_t> found = command_for(chosen_command, unit, target);
+                    if (!found) continue;
+                    const game::Command& command = session.commands()[*found];
+                    return command.cursor.empty() ? command.name : command.cursor;
+                }
+            }
+            return std::nullopt;
+        };
+        std::optional<std::string> name = cursor(aim_command);
+        if (!name && aim_command && fetches(*aim_command)) name = cursor(std::nullopt);
+        return name.value_or("default");
+    }
+
+    // The game's pointer in place of the system's, one pixel of its picture a unit of the window as
+    // the original's, its tip at the picture's corner.
+    void pointer(ImDrawList& list) {
+        if (!mouse_inside || ImGui::GetIO().WantCaptureMouse) return;
+        const UiPainter::Image* image = painter.image("mod:UI/Game/Icons/Cursor/" + pointer_name() + ".dds");
+        if (!image) image = painter.image("mod:UI/Game/Icons/Cursor/missing.dds");
+        if (!image) return;
+        ImGui::SetMouseCursor(ImGuiMouseCursor_None);
+        const float x = std::floor(mouse_x), y = std::floor(mouse_y);
+        UiPainter::draw_image(list, *image, {x, y}, {x + image->width, y + image->height});
     }
 
     // Where an entity's origin shows, as drawn.
@@ -851,6 +908,9 @@ struct Play {
         if (event.type == SDL_EVENT_MOUSE_MOTION) {
             mouse_x = event.motion.x;
             mouse_y = event.motion.y;
+            mouse_inside = true;
+        } else if (event.type == SDL_EVENT_WINDOW_MOUSE_LEAVE) {
+            mouse_inside = false;
         }
         if (event.type == SDL_EVENT_KEY_UP) keys_held.erase(event.key.scancode);
         if (taken) {
@@ -1939,6 +1999,7 @@ struct Play {
             at = {at.x * across, at.y * down};
         }
         if (press && press->button == SDL_BUTTON_LEFT && press->dragged) list.AddRect({press->x, press->y}, {mouse_x, mouse_y}, IM_COL32(255, 255, 255, 255));
+        pointer(list);
     }
 
     // The ring under each unit selected, Textures/selector.dds, laid over the ground around the
