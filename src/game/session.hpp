@@ -75,6 +75,21 @@ struct Offer {
     bool equipment = false;   // It is in the equipment menu (CGROUP_GETEQUIPMENT).
 };
 
+// What the window's HUD shows, which the tutorial and the hints of the first missions ask about.
+// Without a window none of it is open.
+struct HudState {
+    bool objectives = false, fire_department = false, ambulance = false, equipment = false;  // The windows and menu open.
+    bool aiming = false;      // A vehicle sent with SEND TO waits for its target.
+    std::string unit;         // The unit whose crew screen is open.
+    std::int32_t crew = 0;    // How many persons it is to carry.
+    std::string command;      // The command chosen in the command bar.
+    bool operator==(const HudState&) const = default;
+};
+// It as the `openem4 run` option --hud takes it, as "fire-department,unit=RW,crew=2", or "none".
+// Reading throws std::invalid_argument for anything else.
+std::string to_text(const HudState& hud);
+HudState read_hud(std::string_view text);
+
 // A presentation call a script made, which a world without a window traces and otherwise ignores:
 // music, sound, speech, help texts and the HUD. The sound player (src/audio) consumes them;
 // nothing in the world reads them back.
@@ -146,6 +161,9 @@ public:
     // succeeded, is no campaign mission or none follows it (session.cpp gives the rule). The caller
     // loads it with load_world, load_commands and load_mission; its money is its own budget.
     std::optional<content::CampaignMission> next_mission();
+    // Whether the map is the campaign's tutorial, which is not scored and which the campaign's first
+    // mission follows without a summary.
+    bool tutorial() const;
     // The score of each campaign mission that has succeeded, by its index in Specs/campaign.xml, as
     // Save/campaignprogress.xml keeps them. Loading a world keeps them.
     const std::map<std::uint32_t, std::int32_t>& progress() const;
@@ -197,6 +215,16 @@ public:
     // the target of the last unit called, and the mission's OnJumpToEntryPoint is called
     // (session.cpp gives the rule and when it is refused).
     void jump_to_entry(std::optional<std::int64_t> at_ms = {});
+    // Tells the scripts what the HUD shows from the boundary on.
+    void set_hud(const HudState& hud, std::optional<std::int64_t> at_ms = {});
+    // The game string of the question the mission asks the player, as the tutorial's whether to
+    // train, or empty. It stays open until the player's answer, given at the boundary: yes for its
+    // OK button. An answer to no question is refused, traced.
+    const std::string& notice() const;
+    void answer_notice(bool yes, std::optional<std::int64_t> at_ms = {});
+    // Whether the mission lets a called vehicle be sent to a point of the ground, as the tutorial
+    // allows only one. Asking changes nothing, as takes.
+    bool sends_to(float x, float y);
     // Cancels an object's orders at the boundary: every action in its queue is removed, a started
     // one aborted where the object stands.
     void cancel(std::string_view object, std::optional<std::int64_t> at_ms = {});

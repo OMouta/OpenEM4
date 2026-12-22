@@ -146,6 +146,9 @@ Orders, each given at a simulated time:
   --burn <at> <object>                      Set an object on fire
   --camera <at> <x> <y> <z> <yaw> <pitch>   Move the player's view
   --entry <at>                              Jump to the entry point
+  --hud <at> <state>                        What the mission sees open, such as
+                                            fire-department,unit=RW,crew=2, or none
+  --notice <at> ok|cancel                   Answer the question the mission asks
 An object is a name, #<map ID>, or selection for what is selected.
 
 Output:
@@ -439,6 +442,8 @@ int run_scenario(const std::vector<std::string_view>& args, const Choice& choice
         std::optional<game::View> view;  // A --camera's.
         bool enters = false;  // An --entry.
         bool toggles_lights = false;  // A --blue-lights.
+        std::optional<game::HudState> hud;  // A --hud's.
+        std::optional<bool> answer;         // A --notice's.
     };
     std::string map;
     std::vector<std::filesystem::path> roots;
@@ -517,6 +522,16 @@ int run_scenario(const std::vector<std::string_view>& args, const Choice& choice
             Order order{std::atof(value().c_str()), {}, {}, 0, 0};
             order.enters = true;
             orders.push_back(order);
+        } else if (args[i] == "--hud") {
+            Order order{std::atof(value().c_str()), {}, {}, 0, 0};
+            order.hud = game::read_hud(value());
+            orders.push_back(order);
+        } else if (args[i] == "--notice") {
+            Order order{std::atof(value().c_str()), {}, {}, 0, 0};
+            const std::string answer = value();
+            if (answer != "ok" && answer != "cancel") throw UsageError("--notice takes ok or cancel");
+            order.answer = answer == "ok";
+            orders.push_back(order);
         } else if (args[i] == "--select") {
             Order order{std::atof(value().c_str()), {}, {}, 0, 0, {}, {}, true};
             order.chosen = listed(value());
@@ -587,6 +602,8 @@ int run_scenario(const std::vector<std::string_view>& args, const Choice& choice
         const bool call_number = !order.object.empty() && std::ranges::all_of(order.object, [](char c) { return c >= '0' && c <= '9'; });
         if (order.view) session.set_camera(*order.view, ms(order.at));
         else if (order.enters) session.jump_to_entry(ms(order.at));
+        else if (order.hud) session.set_hud(*order.hud, ms(order.at));
+        else if (order.answer) session.answer_notice(*order.answer, ms(order.at));
         else if (order.burns) session.burn(order.object, ms(order.at));
         else if (order.toggles_lights) session.toggle_blue_lights(order.object, ms(order.at));
         else if (order.cancels && call_number) session.cancel_call(static_cast<std::uint32_t>(std::atol(order.object.c_str())), ms(order.at));

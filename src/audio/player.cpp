@@ -39,7 +39,7 @@ struct Voice {
     std::int32_t number = 0;
     std::optional<game::Entity> owner;  // The object it follows, as GameObject::AttachSound sets.
     bool siren = false;                 // Its owner's siren, which stops when its blue lights go off.
-    bool briefing = false;
+    bool briefing = false, instruction = false;
 
     Voice() = default;
     Voice(const Voice&) = delete;
@@ -438,6 +438,12 @@ struct Player::State {
             // One comment speaks at a time; the next waits for it (chosen, probe 45).
             comments.push_back(text_of(call, 0));
             play_comment();
+        } else if (name == "ScriptInterface::ShowTutorialInstruction" || name == "ScriptInterface::CloseTutorialInstruction") {
+            // The instruction before, read out so far, ends with its window.
+            std::erase_if(samples, [&](const auto& voice) { return voice->instruction; });
+            if (name.ends_with("ShowTutorialInstruction")) {
+                if (Voice* voice = play_sample("mod:Lang/" + options.language + "/tutorial/" + text_of(call, 0) + ".wav", call.result, {}, false)) voice->instruction = true;
+            }
         } else if (name == "acknowledge") {
             // Heard wherever the camera is, as a radio answer (chosen, probe 51).
             if (const auto file = spoken(voiced(answers, "mod:Specs/audiocommands.xml", "command"), call)) play_sample(*file, 0, {}, false);

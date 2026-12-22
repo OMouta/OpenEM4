@@ -6,6 +6,7 @@
 #include "content/strings.hpp"
 #include "content/terrain_rules.hpp"
 #include "content/units.hpp"
+#include "content/video.hpp"
 #include "content/vmo.hpp"
 #include "content/xml.hpp"
 #include "game/freeplay.hpp"
@@ -88,14 +89,12 @@ enum MoveMode : std::int32_t { MOVE_ABORT, MOVE_HOUSE_TO_HOUSE, MOVE_HOUSE_TO_PO
 // OnMissionLeft, OnStartBurning, OnStopBurning, OnExplode, OnObjectFullburned,
 // OnCheckMoveCollision, OnCollision, OnPreAction, OnPostAction, OnAbortAction, OnPathFinished,
 // OnPersonInjured, OnPersonKilled, OnCountDownEnded, OnCameraTransitionFinished, OnJumpToEntryPoint, Update, GetMissionState,
-// GetFailReason, GetFailComment, GetRating and GetSuccessComment; a trace lists the others a
-// mission defines.
+// GetFailReason, GetFailComment, GetRating, GetSuccessComment, OnCheckCommand, OnPreCommand,
+// OnPostCommand, OnHit and OnCheckSendToTarget; a trace lists the others a mission defines.
 constexpr std::string_view mission_callbacks[]{
-    "SerializeTo", "SerializeFrom",
-    "OnPostCommand", "OnCheckCommand", "OnPreCommand", "OnPhysicsEvent",
-    "OnHit", "OnHalt", "OnRedirectVehicle",
+    "SerializeTo", "SerializeFrom", "OnPhysicsEvent", "OnHalt", "OnRedirectVehicle",
     "OnActionTag", "OnLoadSavegame", "OnUnitSelected", "OnVehicleBrowserOpened",
-    "OnVehicleBrowserClicked", "OnHeliHasReachedFollowTarget", "OnDummyRifleShoot", "OnCheckSendToTarget",
+    "OnVehicleBrowserClicked", "OnHeliHasReachedFollowTarget", "OnDummyRifleShoot",
     "OnClickedElement", "OnKey0", "OnKey8",
 };
 
@@ -545,6 +544,45 @@ constexpr std::size_t objects_per_tick = 1024;
 struct Unloading {};
 }
 
+// The windows of the HUD by the names to_text gives them.
+constexpr std::pair<std::string_view, bool HudState::*> hud_windows[]{
+    {"objectives", &HudState::objectives}, {"fire-department", &HudState::fire_department}, {"ambulance", &HudState::ambulance},
+    {"equipment", &HudState::equipment},   {"aiming", &HudState::aiming},
+};
+
+std::string to_text(const HudState& hud) {
+    std::string text;
+    const auto add = [&](const std::string& part) { text += (text.empty() ? "" : ",") + part; };
+    for (const auto& [name, open] : hud_windows) {
+        if (hud.*open) add(std::string(name));
+    }
+    if (!hud.unit.empty()) add("unit=" + hud.unit);
+    if (hud.crew != 0) add("crew=" + std::to_string(hud.crew));
+    if (!hud.command.empty()) add("command=" + hud.command);
+    return text.empty() ? "none" : text;
+}
+
+HudState read_hud(std::string_view text) {
+    HudState hud;
+    if (text == "none") return hud;
+    for (const auto part : std::views::split(text, ',')) {
+        const std::string_view word(part.begin(), part.end());
+        const std::string_view value = word.substr(std::min(word.find('=') + 1, word.size()));
+        if (const auto window = std::ranges::find(hud_windows, word, &std::pair<std::string_view, bool HudState::*>::first); window != std::end(hud_windows)) hud.*window->second = true;
+        else if (word.starts_with("unit=")) hud.unit = value;
+        else if (word.starts_with("command=")) hud.command = value;
+        else if (!word.starts_with("crew=") || std::from_chars(value.data(), value.data() + value.size(), hud.crew).ec != std::errc()) {
+            throw std::invalid_argument("the HUD shows no '" + std::string(word) + "'");
+        }
+    }
+    return hud;
+}
+
+static void io(Archive& a, HudState& hud) {
+    auto& [objectives, fire_department, ambulance, equipment, aiming, unit, crew, command] = hud;
+    fields(a, objectives, fire_department, ambulance, equipment, aiming, unit, crew, command);
+}
+
 struct Session::State {
     jobs::Scheduler serial{0};  // For route jobs when the session is given no scheduler.
     std::vector<std::filesystem::path> roots;
@@ -660,6 +698,9 @@ struct Session::State {
         // The player's view, or the player's jump to the entry point.
         std::optional<View> view;
         bool enters = false;
+        // What the HUD shows from then on, or the player's answer to the mission's question.
+        std::optional<HudState> hud;
+        std::optional<bool> answer;
     };
     std::vector<Order> pending;
 
@@ -675,7 +716,15 @@ struct Session::State {
     // it in read order: what makes a person of a kind (person_types).
     std::map<std::string, std::string> kinds;
     bool freeplay = true;
+    bool tutorial = false;
     std::uint32_t mission_index = 0;
+    // What scripts are told the HUD shows; the question the mission asks the player, a game string,
+    // empty once it is answered, and whether the last answer was yes; and when the supervisor's
+    // comments so far have all been spoken.
+    HudState hud;
+    std::string notice;
+    bool agreed = false;
+    std::int64_t comments_end_ms = 0;
     // In freeplay, how many vehicles of each prototype the base holds, by lower-case prototype.
     std::map<std::string, std::int32_t> base;
     // Freeplay's events, once the harness has started them (Session::start_freeplay).
@@ -1225,6 +1274,15 @@ struct Session::State {
         return undone;
     }
 
+    // How long the supervisor speaks a comment: as long as its video, or not at all if no root holds one.
+    std::int64_t comment_ms(std::string_view name) const {
+        try {
+            return content::read_logical(roots, "mod:Lang/en/Supervisor/" + std::string(name) + ".mpg", [](const std::vector<std::byte>& bytes) { return content::video_ms(bytes); });
+        } catch (const content::Error&) {
+            return 0;
+        }
+    }
+
     // Runs one callback. A script error ends it, with every function it was in, and is traced; what
     // it did before the error stays, as on the original (inventory section 8, third probe run),
     // and the run goes on. The actions it pushed start in the next tick.
@@ -1252,12 +1310,22 @@ struct Session::State {
     }
 
     // Asks a command's CheckPossible, CheckGroupVisibility or CheckTarget between ticks, for the
-    // HUD: the command's priority after a yes, or none for a no or a script error. What it does is
-    // undone, the script's variables and the numbers it gave out with the rest, and none of it is
-    // traced or counted, so a run whose HUD asks is the same run.
+    // HUD: the command's priority after a yes, or none for a no or a script error.
     std::optional<std::int32_t> answer(std::size_t index, const char* method, const std::vector<Value>& arguments) {
         const Command kept = commands[index];
-        script::Module* const module = loads[kept.load].module.get();
+        const std::optional<Value> result = ask_quietly(kept.load, kept.name, method, arguments);
+        const auto* yes = result ? std::get_if<bool>(&*result) : nullptr;
+        const auto* whole = result ? std::get_if<std::int32_t>(&*result) : nullptr;
+        const std::int32_t priority = commands[index].priority;
+        commands[index] = kept;
+        return (yes ? *yes : whole && *whole != 0) ? std::optional(priority) : std::nullopt;
+    }
+
+    // Calls a script between ticks, for the HUD: what it returns, or none for a script error. What it
+    // does is undone, the script's variables and the numbers it gave out with the rest, and none of
+    // it is traced or counted, so a run whose HUD asks is the same run.
+    std::optional<Value> ask_quietly(std::size_t load, const std::string& object, const char* method, const std::vector<Value>& arguments) {
+        script::Module* const module = loads[load].module.get();
         const script::Module* const read = module;
         const script::Image variables = runtime->image({&read, 1});
         const std::uint64_t first_order = next_order;
@@ -1270,12 +1338,9 @@ struct Session::State {
         ++running;
         asking = true;
         begin(world);
-        std::optional<std::int32_t> priority;
+        std::optional<Value> result;
         try {
-            const Value result = runtime->call(*module, kept.name, method, arguments);
-            const auto* yes = std::get_if<bool>(&result);
-            const auto* whole = std::get_if<std::int32_t>(&result);
-            if (yes ? *yes : whole && *whole != 0) priority = commands[index].priority;
+            result = runtime->call(*module, object, method, arguments);
         } catch (const script::RuntimeError&) {
         }
         undo(first_order, counts);
@@ -1295,9 +1360,8 @@ struct Session::State {
         fire_refs.resize(lists[5]);
         sounds = sound;
         failed = had_failed;
-        commands[index] = kept;
         runtime->restore({&module, 1}, variables);
-        return priority;
+        return result;
     }
 
     // What the map holds of the CPE_ bits. Which house has a locked door or a place for a jump pad,
@@ -1948,15 +2012,21 @@ struct Session::State {
     // hit in this tick's movement pass, shooter then target and where the target stood, in the
     // order fired, after the shot took effect. Its answer is not read: what the original does
     // with it is not established (chosen without evidence, probe 49).
+    // A Vector to give a callback a pointer to.
+    Value lent_vector(const Vec3& point) {
+        Value made = runtime->record(vector);
+        auto& fields = std::get<script::Record>(made).store->slots;
+        for (std::size_t i = 0; i < 3; ++i) fields[i] = point[i];
+        return made;
+    }
+
     void tell_hits() {
         std::vector<World::Hit> hits;
         hits.swap(world.hits);
         if (!mission || !loads[*mission].module->defines(mission_object, "OnHit")) return;
         for (const World::Hit& hit : hits) {
             if (!alive(world, hit.shooter) || !alive(world, hit.target)) continue;
-            const script::Lent point(runtime->record(vector));
-            auto& fields = std::get<script::Record>(point.value()).store->slots;
-            for (std::size_t i = 0; i < 3; ++i) fields[i] = hit.point[i];
+            const script::Lent point(lent_vector(hit.point));
             callback(*mission, mission_object, "OnHit", {handle_of(hit.shooter), handle_of(hit.target), point.pointer()}, label(world, hit.shooter) + ", " + label(world, hit.target));
         }
     }
@@ -2389,7 +2459,7 @@ struct Session::State {
         note(world, std::string("mission ") + (outcome == Outcome::succeeded ? "succeeded" : "failed") + " at " + number(static_cast<double>(world.now_ms) / 1000) +
                         " s; no tick runs after it");
         if (outcome == Outcome::succeeded) {
-            score_mission();
+            if (!tutorial) score_mission();
             return;
         }
         // The reason is a game string the summary shows; the comment names the supervisor's
@@ -2558,6 +2628,7 @@ struct Session::State {
     // freeplay parameter file the original reads for a map is not known; endless is chosen.
     void read_mission(std::string_view map_name) {
         freeplay = true;
+        tutorial = false;
         mission_index = 22;
         std::vector<content::CampaignMission> campaign;
         try {
@@ -2567,6 +2638,7 @@ struct Session::State {
         for (const content::CampaignMission& mission : campaign) {
             if (lower(mission.map) != lower(map_name)) continue;
             freeplay = false;
+            tutorial = mission.tutorial;
             mission_index = mission.index;
             world.money = mission.budget;
             note(world, "campaign mission " + std::to_string(mission.index) + ": money " + std::to_string(world.money));
@@ -2803,7 +2875,7 @@ struct Session::State {
     // The members a save holds besides the world, the collision world, the prototypes' marks and
     // the scripts' variables, in the order it holds them. The binding names every member, so that
     // one added fails to compile here until a save holds it or this says why not. Not saved:
-    // serial, roots, strings, heights, host, units, kinds, freeplay, mission_index, spec_seats,
+    // serial, roots, strings, heights, host, units, kinds, freeplay, tutorial, mission_index, spec_seats,
     // animation_files, scoring and the type identifiers, which the content and the host give
     // again; map_name and loads, which name what resuming loads again; runtime and loading, which
     // loading makes; click, running, unload_asked and asking, which hold nothing where a save is made
@@ -2813,13 +2885,13 @@ struct Session::State {
     auto saved_fields() {
         [[maybe_unused]] auto& [serial, roots, map_name, strings, world, floor, heights, host, runtime, loads, loading, commands, by_name, missions, mission, mission_object, click,
                                 executed, presented, sounds, heard, sirens, failed, prototypes, animation_files, spec_seats, actor_lists, person_lists, object_lists, pending,
-                                units, kinds, freeplay, mission_index, base, generator, calls, next_order, counted_ms, issued, created, paused, speed, script_speed, owed, running,
+                                units, kinds, freeplay, tutorial, mission_index, hud, notice, agreed, comments_end_ms, base, generator, calls, next_order, counted_ms, issued, created, paused, speed, script_speed, owed, running,
                                 unload_asked, asking, on_call, actor, game_object, person, vehicle, command_script, mission_script, vector, move_result, virtual_object, actor_list,
                                 person_list, object_list, trigger_actor, path_actor, fire_object, fire_object_list, fire_refs, fire_ref_index, fire_lists, path_class,
                                 path_list, vehicle_list, open_house, open_house_list, path_lists, action_callback, outcome, updates, scoring, start_money, score, progress,
                                 mission_scoring, person_shape, vehicle_shape, trigger_calls, mission_calls] = *this;
         return std::tie(floor, commands, by_name, missions, mission, mission_object, executed, sounds, heard, sirens, failed, actor_lists, person_lists, object_lists, pending,
-                        base, generator, calls, next_order, counted_ms, issued, created, paused, speed, script_speed, owed, fire_refs, fire_lists, path_lists, outcome, updates,
+                        hud, notice, agreed, comments_end_ms, base, generator, calls, next_order, counted_ms, issued, created, paused, speed, script_speed, owed, fire_refs, fire_lists, path_lists, outcome, updates,
                         start_money, score, progress, person_shape, vehicle_shape, trigger_calls, mission_calls);
     }
 
@@ -2838,9 +2910,9 @@ struct Session::State {
     }
     friend void io(Archive& a, Order& order) {
         auto& [due_ms, number, command, caller, caller_label, target, target_label, point, child, scripted, selects, to_selection, names, call, arrives, homes, clears,
-               burns, cancels, toggles_lights, caller_name, target_name, view, enters] = order;
+               burns, cancels, toggles_lights, caller_name, target_name, view, enters, hud, answer] = order;
         fields(a, due_ms, number, command, caller, caller_label, target, target_label, point, child, scripted, selects, to_selection, names, call, arrives, homes, clears,
-               burns, cancels, toggles_lights, caller_name, target_name, view, enters);
+               burns, cancels, toggles_lights, caller_name, target_name, view, enters, hud, answer);
     }
     friend void io(Archive& a, Call& call) {
         auto& [number, unit, meets, chosen, id, target, stage, arrives_ms, charged, prototype, entry, space, loadspace, speed, crew, vehicle] = call;
@@ -3175,7 +3247,12 @@ void Session::State::unload_world() {
     std::vector<std::uint8_t>().swap(sirens);
     base.clear();
     freeplay = true;
+    tutorial = false;
     mission_index = 0;
+    hud = {};
+    notice.clear();
+    agreed = false;
+    comments_end_ms = 0;
     generator.reset();
     spec_seats.clear();
     click.reset();
@@ -5224,6 +5301,12 @@ void Session::State::register_host() {
         note(world, "objective '" + name + "' removed");
         return {};
     });
+    add("void Mission::RemoveAllObjectives()", [this](HostCall&) -> Value {
+        touch_level(world);
+        world.level.objectives.clear();
+        note(world, "every objective removed");
+        return {};
+    });
     add("bool Mission::HasObjective(const char*)", [this, objective](HostCall& call) -> Value {
         const auto found = objective(call.text(0));
         return found != world.level.objectives.end() && found->added;
@@ -5445,7 +5528,7 @@ void Session::State::register_host() {
                                   "void Game::ShowHelpTextWindow(const char*, int)", "void Game::CloseHelpTextWindow()", "void Game::SetDefaultMessageGroup(const char*)", "void Game::ActivateLiquid(const char*)", "void Game::DeactivateLiquid(const char*)",
                                   "void Game::StopAmbientSound(const char*)", "void Game::SetAmbientSoundVolumeByName(const char*, float)",
                                   "void Audio::PlaySoundtrack(const char*)", "void Audio::SetMusicLevel(float)", "int Audio::PlaySample(const char*)",
-                                  "void Mission::PlayComment(const char*)", "void System::SetEnv(const char*, int)", "void ScriptInterface::ShowVehicleBrowser()", "void ScriptInterface::BlinkActionButton(int)", "void ScriptInterface::BlinkActionButton(const char*)",
+                                  "void System::SetEnv(const char*, int)", "void ScriptInterface::ShowVehicleBrowser()", "void ScriptInterface::BlinkActionButton(int)", "void ScriptInterface::BlinkActionButton(const char*)",
                                   "void ScriptInterface::BlinkEquipmentButton(int)", "void ScriptInterface::BlinkEquipmentButton(const char*)",
                                   "void ScriptInterface::BlinkNavigatorAmbulanceButton(bool)", "void ScriptInterface::BlinkNavigatorFireDepartmentButton(bool)",
                                   "void ScriptInterface::BlinkSendVehicleTargetButton(bool)", "void ScriptInterface::BlinkCrewButton(const char*, bool)",
@@ -5470,15 +5553,26 @@ void Session::State::register_host() {
             return {};
         });
     }
-    // No spoken comment plays in a headless world, so no mission waits for one to end.
-    add("bool Mission::IsCommentPlaying()", [](HostCall&) -> Value { return false; });
-    // The HUD's state as mission 01's tutorial asks it: a headless world has no command bar,
-    // equipment menu or vehicle browser, so no command is current, no menu open, no vehicle of
-    // the browser selected and no crew added.
-    add("bool ScriptInterface::IsCurrentCommand(const char*)", [](HostCall&) -> Value { return false; });
-    add("bool ScriptInterface::IsEquipmentMenuOpen()", [](HostCall&) -> Value { return false; });
-    add("bool ScriptInterface::IsFireDepartmentVehicleSelected(const char*)", [](HostCall&) -> Value { return false; });
-    add("int ScriptInterface::GetNumVehicleCrewMembersAdded()", [](HostCall&) -> Value { return std::int32_t{0}; });
+    // What the HUD shows, as the player's window tells it (set_hud).
+    add("bool ScriptInterface::IsCurrentCommand(const char*)", [this](HostCall& call) -> Value { return !hud.command.empty() && lower(call.text(0)) == lower(hud.command); });
+    for (const char* signature : {"bool ScriptInterface::IsFireDepartmentVehicleSelected(const char*)", "bool ScriptInterface::IsAmbulanceVehicleSelected(const char*)"}) {
+        add(signature, [this](HostCall& call) -> Value { return !hud.unit.empty() && lower(call.text(0)) == lower(hud.unit); });
+    }
+    add("bool ScriptInterface::IsEquipmentMenuOpen()", [this](HostCall&) -> Value { return hud.equipment; });
+    add("bool ScriptInterface::IsFireDepartmentWindowOpen()", [this](HostCall&) -> Value { return hud.fire_department; });
+    add("bool ScriptInterface::IsAmbulanceWindowOpen()", [this](HostCall&) -> Value { return hud.ambulance; });
+    add("bool ScriptInterface::IsObjectivesWindowOpen()", [this](HostCall&) -> Value { return hud.objectives; });
+    add("bool ScriptInterface::GetOrderTargetMode()", [this](HostCall&) -> Value { return hud.aiming; });
+    add("int ScriptInterface::GetNumVehicleCrewMembersAdded()", [this](HostCall&) -> Value { return hud.crew; });
+    // A question to the player, open until answered (answer_notice).
+    add("void ScriptInterface::ShowNotice(const char*)", [this](HostCall& call) -> Value {
+        notice = call.text(0);
+        agreed = false;
+        note(world, "asks the player " + game_text(notice));
+        return {};
+    });
+    add("bool ScriptInterface::NoticeIsHidden()", [this](HostCall&) -> Value { return notice.empty(); });
+    add("bool ScriptInterface::DidUserHitOK()", [this](HostCall&) -> Value { return agreed; });
     register_mission_host();
 }
 
@@ -5669,10 +5763,16 @@ void Session::State::register_mission_host() {
         present(call);
         return std::int32_t{0};
     });
+    // The supervisor speaks each comment, a video, after those before it.
+    add("void Mission::PlayComment(const char*)", [this, present = present("void Mission::PlayComment(const char*)")](HostCall& call) -> Value {
+        keep("Mission::PlayComment", call);
+        present(call);
+        comments_end_ms = std::max(comments_end_ms, world.now_ms) + comment_ms(call.text(0));
+        return {};
+    });
+    add("bool Mission::IsCommentPlaying()", [this](HostCall&) -> Value { return world.now_ms < comments_end_ms; });
     for (const char* signature : {"void Audio::PlaySoundtrack(const char*, float)", "void ScriptInterface::EnableTutorialMode()",
-                                  "void ScriptInterface::DisableTutorialMode()", "void ScriptInterface::ShowTutorialInstruction(const char*)",
-                                  "void ScriptInterface::ShowTutorialInstruction(const char*, float)", "void ScriptInterface::ShowTutorialInstruction(const char*, float, float)",
-                                  "void ScriptInterface::ShowTutorialInstruction(const char*, int, float, float)", "void ScriptInterface::CloseTutorialInstruction()",
+                                  "void ScriptInterface::DisableTutorialMode()", "void ScriptInterface::CloseTutorialInstruction()",
                                   "void ScriptInterface::ShowTutorialMessage(const char*, const char*)", "void ScriptInterface::ShowInvisibleTutorialOverlay()",
                                   "void ScriptInterface::HideTutorialOverlay()", "void ScriptInterface::BlinkNavigatorObjectivesButton(bool)",
                                   "void ScriptInterface::BlinkSendVehicleButton(bool)", "void ScriptInterface::CloseAllVehicleBrowsers()",
@@ -5684,12 +5784,23 @@ void Session::State::register_mission_host() {
                                   "void ScriptInterface::OpenInfoBar()", "void ScriptInterface::ShowInfoBar()", "void ScriptInterface::SetBaseWindowKeepOpen(bool)",
                                   "void ScriptInterface::SetEnableActionButtonsBlinking(bool)", "void ScriptInterface::SetMessageTickerSpeed(float)",
                                   "void ScriptInterface::SetShowVehiclePageAfterOrder(bool)", "void ScriptInterface::SetVehicleBrowserAutohide(bool)",
-                                  "void ScriptInterface::ShowNotice(const char*)", "void ScriptInterface::UnlockExit()"}) {
-        add(signature, [present = present(signature)](HostCall& call) -> Value {
+                                  "void ScriptInterface::UnlockExit()"}) {
+        const std::string_view whole = signature;
+        const std::string name(whole.substr(5, whole.find('(') - 5));
+        add(signature, [this, name, present = present(signature)](HostCall& call) -> Value {
+            keep(name, call);
             present(call);
             return {};
         });
     }
+    // An instruction in a window, which a voice reads out: the number of its sound. The one before,
+    // whose sound the tutorial passes, falls silent (chosen without evidence).
+    add("int ScriptInterface::ShowTutorialInstruction(const char*, int, float, float)",
+        [this, present = present("int ScriptInterface::ShowTutorialInstruction(const char*, int, float, float)")](HostCall& call) -> Value {
+            Presented& made = keep("ScriptInterface::ShowTutorialInstruction", call);
+            present(call);
+            return made.result = ++sounds;
+        });
     add("void ScriptInterface::SetRadarTexture(const char*)", [this, present = present("void ScriptInterface::SetRadarTexture(const char*)")](HostCall& call) -> Value {
         present(call);
         touch_level(world);
@@ -5703,15 +5814,10 @@ void Session::State::register_mission_host() {
         if (kind(entity) == Kind::person) set_animation(world, entity, call.text(0));
         return {};
     });
-    // The HUD's windows and the player's answers, as mission 01's HUD questions: a headless world
-    // shows no window, no notice and no tutorial message, and no player clicks OK. The tutorial
-    // waits on them, so it does not go on past its first instruction.
-    for (const char* signature : {"bool ScriptInterface::IsAmbulanceVehicleSelected(const char*)", "bool ScriptInterface::IsAmbulanceWindowOpen()",
-                                  "bool ScriptInterface::IsFireDepartmentWindowOpen()", "bool ScriptInterface::IsMessageTickerOpen()", "bool ScriptInterface::IsObjectivesWindowOpen()",
-                                  "bool ScriptInterface::IsTutorialMessageOpen()", "bool ScriptInterface::DidUserHitOK()"}) {
+    // The HUD has no message ticker, and no installed script shows a tutorial message.
+    for (const char* signature : {"bool ScriptInterface::IsMessageTickerOpen()", "bool ScriptInterface::IsTutorialMessageOpen()"}) {
         add(signature, [](HostCall&) -> Value { return false; });
     }
-    add("bool ScriptInterface::NoticeIsHidden()", [](HostCall&) -> Value { return true; });
 
     // Vehicles of a name, compared without case, in spawn order, as mission 3 finds its cars.
     add("VehicleList(const char*)", [this](HostCall& call) -> Value {
@@ -6081,6 +6187,7 @@ void Session::State::register_mission_host() {
     // to 32,767. The original drew others on each load; here the draws start from 1, so that a
     // mission repeats.
     host.add_constant("Math::RANDMAX", std::int32_t{0x7fff});
+    add("float Math::fabs(float)", [](HostCall& call) -> Value { return std::fabs(static_cast<float>(call.real(0))); });
     add("int Math::rand()", [this](HostCall&) -> Value { return next_rand(world); });
     // Injured persons, dead ones among them, outside any vehicle, as d02 counts those still to
     // be carried off. What its argument changes is not established and it is not read (probe 46).
@@ -6488,7 +6595,8 @@ void Session::load_mission(std::string_view logical) {
 }
 
 // The next mission is the one of Specs/campaign.xml with the least order above this one's, never
-// the tutorial; a final mission, the tutorial and one without an order lead to none. A failure
+// the tutorial, which leads to the campaign's first, as its script's ScheduleMissionStart(1, true)
+// does; a final mission and one without an order lead to none. A failure
 // leads to none, as its summary (MissionFailed.xml) offers only to repeat the mission or leave for
 // the main menu. What follows a special mission is not established: by order d01 leads to d02 and
 // d02 to d03, and none leads to d01 (chosen, probe 54).
@@ -6507,7 +6615,13 @@ std::optional<content::CampaignMission> Session::next_mission() {
     const auto here = std::ranges::find(campaign, state.mission_index, &content::CampaignMission::index);
     if (here == campaign.end()) return stop(current + " is not in Specs/campaign.xml");
     if (here->final) return stop(current + " is the campaign's last (final)");
-    if (here->tutorial || !here->order) return stop("no mission follows " + current);
+    if (here->tutorial) {
+        const std::optional<content::CampaignMission> first = content::first_mission(state.roots);
+        if (!first) return stop("no mission follows " + current);
+        note(state.world, "campaign: mission " + std::to_string(first->index) + " follows " + current + ", the tutorial");
+        return first;
+    }
+    if (!here->order) return stop("no mission follows " + current);
     const content::CampaignMission* next = nullptr;
     for (const content::CampaignMission& mission : campaign) {
         if (mission.tutorial || !mission.order || *mission.order <= *here->order) continue;
@@ -6520,6 +6634,8 @@ std::optional<content::CampaignMission> Session::next_mission() {
     }
     return *next;
 }
+
+bool Session::tutorial() const { return state_->tutorial; }
 
 const std::map<std::uint32_t, std::int32_t>& Session::progress() const { return state_->progress; }
 
@@ -6569,6 +6685,21 @@ void Session::State::run(const Order& order) {
         } else {
             jump_to_entry();
         }
+        return;
+    }
+    if (order.hud) {
+        hud = *order.hud;
+        note(world, "the HUD shows " + to_text(hud));
+        return;
+    }
+    if (order.answer) {
+        if (notice.empty()) {
+            note(world, "the player's answer refused: nothing is asked");
+            return;
+        }
+        note(world, std::string("the player answers ") + (*order.answer ? "yes" : "no") + " to " + game_text(notice));
+        agreed = *order.answer;
+        notice.clear();
         return;
     }
     // The player's selection replaces the one before; an object deleted since is skipped.
@@ -6679,11 +6810,26 @@ void Session::State::run(const Order& order) {
     const Value target_value = handle_of(order.target);
     const std::vector<Value> arguments{caller_value, target_value, order.child};
     const std::string shown = caller_text + ", " + target_text + ", " + std::to_string(order.child);
+    // The mission may stop a command, a script's as the player's: the tutorial's OnCheckCommand lets
+    // through a crane that only its script orders. It hears of it just before and after it is given.
+    const auto tell_mission = [&](const std::string& method) {
+        if (!mission || !loads[*mission].module->defines(mission_object, method)) return true;
+        const std::optional<Value> result = ask(method, {script::text(command.name), caller_value, target_value}, "'" + command.name + "', " + caller_text + ", " + target_text);
+        const auto* yes = result ? std::get_if<bool>(&*result) : nullptr;
+        return !yes || *yes;
+    };
+    const auto allowed = [&] {
+        if (tell_mission("OnCheckCommand")) return true;
+        note(world, "refused: the mission does not allow " + command.name);
+        return false;
+    };
     if (order.scripted) {
-        if (!load.module->defines(command.name, "PushActions")) return;
+        if (!load.module->defines(command.name, "PushActions") || !allowed()) return;
+        tell_mission("OnPreCommand");
         // An execute action runs it as a callback of its own, in the pass that starts actions.
         if (!world.journal) {
             callback(command.load, command.name, "PushActions", arguments, shown);
+            tell_mission("OnPostCommand");
             return;
         }
         // Inside the callback that issues it, it is part of that callback: its actions start when
@@ -6693,6 +6839,7 @@ void Session::State::run(const Order& order) {
         note(world, "enter " + name + "(" + shown + ") [load " + std::to_string(command.load + 1) + "]");
         const Value result = runtime->call(*load.module, command.name, "PushActions", arguments);
         note(world, "return " + name + describe(result));
+        tell_mission("OnPostCommand");
         return;
     }
     // A command takes a click only on a kind its constructor named a valid target (chosen without
@@ -6714,9 +6861,13 @@ void Session::State::run(const Order& order) {
     };
     // A callback may delete the caller or the target; the command stops there.
     const auto still = [&] { return alive(world, order.caller) && alive(world, order.target); };
-    if (passes("CheckPossible", {caller_value}, caller_text) && still() && passes("CheckTarget", arguments, shown) && still()) {
+    if (passes("CheckPossible", {caller_value}, caller_text) && still() && passes("CheckTarget", arguments, shown) && still() && allowed() && still()) {
+        tell_mission("OnPreCommand");
         // The unit answers the order it took (probe 51).
-        if (callback(command.load, command.name, "PushActions", arguments, shown) && alive(world, order.caller)) acknowledge(command.name, order.caller);
+        if (still() && callback(command.load, command.name, "PushActions", arguments, shown)) {
+            if (still()) tell_mission("OnPostCommand");
+            if (alive(world, order.caller)) acknowledge(command.name, order.caller);
+        }
     }
     click.reset();
 }
@@ -6961,6 +7112,33 @@ void Session::jump_to_entry(std::optional<std::int64_t> at_ms) {
                        .target_label = "floor"};
     order.enters = true;
     state.queue(std::move(order));
+}
+
+void Session::set_hud(const HudState& hud, std::optional<std::int64_t> at_ms) {
+    State& state = *state_;
+    State::Order order{.due_ms = boundary(state.world, at_ms), .number = 0, .command = {}, .caller = state.floor, .caller_label = "floor", .target = state.floor,
+                       .target_label = "floor"};
+    order.hud = hud;
+    state.queue(std::move(order));
+}
+
+const std::string& Session::notice() const { return state_->notice; }
+
+void Session::answer_notice(bool yes, std::optional<std::int64_t> at_ms) {
+    State& state = *state_;
+    State::Order order{.due_ms = boundary(state.world, at_ms), .number = 0, .command = {}, .caller = state.floor, .caller_label = "floor", .target = state.floor,
+                       .target_label = "floor"};
+    order.answer = yes;
+    state.queue(std::move(order));
+}
+
+bool Session::sends_to(float x, float y) {
+    State& state = *state_;
+    if (!state.mission || !state.loads[*state.mission].module->defines(state.mission_object, "OnCheckSendToTarget")) return true;
+    const script::Lent point(state.lent_vector({x, y, state.ground(x, y)}));
+    const std::optional<Value> result = state.ask_quietly(*state.mission, state.mission_object, "OnCheckSendToTarget", {point.pointer()});
+    const auto* yes = result ? std::get_if<bool>(&*result) : nullptr;
+    return !yes || *yes;
 }
 
 void Session::burn(std::string_view object, std::optional<std::int64_t> at_ms) {
@@ -7340,6 +7518,10 @@ std::string Session::capture() const {
                (objective.added ? "\n" : ", never added\n");
     }
     if (level.cutscene) out += "cutscene running\n";
+    if (state.hud != HudState{}) out += "HUD shows " + to_text(state.hud) + "\n";
+    if (!state.notice.empty()) out += "asks the player '" + state.notice + "'\n";
+    if (state.agreed) out += "the player answered yes\n";
+    if (state.comments_end_ms > world.now_ms) out += "comments until " + std::to_string(state.comments_end_ms) + "\n";
     // The camera, once anything of it differs from the map's start view.
     if (const SceneCamera& camera = level.camera; camera != SceneCamera{.view = world.start_view}) {
         constexpr const char* bars[]{"hidden", "shown", "closed"};

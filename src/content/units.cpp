@@ -140,6 +140,12 @@ std::optional<CampaignMission> first_mission(Roots roots) {
     return first ? std::optional(*first) : std::nullopt;
 }
 
+std::optional<CampaignMission> opening_mission(Roots roots) {
+    const std::vector<CampaignMission> campaign = read_logical(roots, "mod:Specs/campaign.xml", [](std::span<const std::byte> data) { return read_campaign(data); });
+    const auto tutorial = std::ranges::find(campaign, true, &CampaignMission::tutorial);
+    return tutorial != campaign.end() ? std::optional(*tutorial) : first_mission(roots);
+}
+
 std::vector<std::pair<std::string, std::int32_t>> read_freeplay_base(std::span<const std::byte> data) {
     const XmlElement root = read_xml(data);
     if (root.name != "freeplaybase") throw Error("a freeplay base file starts with <" + root.name + ">, expected <freeplaybase>");

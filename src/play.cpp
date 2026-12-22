@@ -20,6 +20,7 @@
 #include "model_view.hpp"
 #include "overlay.hpp"
 #include "scene/pick.hpp"
+#include "video.hpp"
 #include "viewer.hpp"
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -386,6 +387,27 @@ struct Play {
     std::string hint;
     std::int64_t hint_ms = 0;
     std::size_t trace_seen = 0;
+    // What the scripts have done to the HUD, by the presentation calls looked at so far: the
+    // supervisor's comments not yet spoken to their end, by name; the tutorial's instruction, a game
+    // string, and where it shows; the buttons that blink and those disabled, by key in lower case;
+    // and whether the player may open or close the objectives window.
+    std::size_t presented_seen = 0;
+    std::deque<std::string> comments;
+    struct Instruction {
+        std::string text;
+        std::optional<float> x;
+        float y;
+    };
+    std::optional<Instruction> instruction;
+    std::set<std::string> blinking, disabled;
+    bool objectives_locked = false;
+    bool navigator_shown = true;
+    // The first comment's video, and the real time played since it was last moved on.
+    std::optional<Video> supervisor;
+    std::chrono::nanoseconds spoken{};
+    // The HUD as last told to the session, and the tick boundary it was told for.
+    game::HudState told;
+    std::int64_t told_due = -1;
     // The actions of Specs/keys.xml by key, the keys held, and the spawn number of the unit the
     // last jump to a squad unit went to.
     std::map<SDL_Scancode, std::string> key_actions;
@@ -488,14 +510,22 @@ struct Play {
     // Runs the ticks a frame of elapsed time makes due, none past until, taking a pose after each.
     void advance(std::chrono::nanoseconds elapsed, std::int64_t until) {
         game::World& state = world();
+        if (!session.paused()) spoken += elapsed;
         for (;;) {
             const std::int64_t before_tick = state.now_ms;
             session.frame(elapsed, std::min(until, state.now_ms + state.step_ms));
             elapsed = {};
-            if (state.now_ms == before_tick) return;
+            if (state.now_ms == before_tick) break;
             snapshot();
             selecting = false;
         }
+        // The tutorial leads straight on to the first mission.
+        if (session.tutorial() && session.outcome() == game::Outcome::succeeded && !next_up && !no_next) next_mission();
+    }
+
+    void next_mission() {
+        next_up = session.next_mission();
+        no_next = !next_up;
     }
 
     // How far the frame is from the last tick to the next: 0 at the last, 1 at the next.
@@ -1170,7 +1200,7 @@ struct Play {
         }
         if (aim_sending) {
             const std::optional<scene::Vec3> ground = ground_at(x, y);
-            if (!ground) return;
+            if (!ground || !session.sends_to((*ground)[0], (*ground)[1])) return;
             aim_sending->calling.to = {(*ground)[0], (*ground)[1]};
             send(*std::exchange(aim_sending, {}));
             return;
@@ -1361,6 +1391,7 @@ struct Play {
 
     // What a HUD button does.
     void press_button(const std::string& key) {
+        if (disabled.contains(key)) return;
         if (key == "pause") {
             session.set_paused(!session.paused());
         } else if (key.starts_with("speed ")) {
@@ -1391,7 +1422,7 @@ struct Play {
         } else if (key == "browser down") {
             ++browser_first;
         } else if (key == "objectives") {
-            objectives_open = !objectives_open;
+            if (!objectives_locked) objectives_open = !objectives_open;
         } else if (key == "minimap") {
             minimap_open = !minimap_open;
         } else if (const auto filter = std::ranges::find(minimap_filters, key, &MinimapFilter::key); filter != std::end(minimap_filters)) {
@@ -1404,8 +1435,9 @@ struct Play {
             if (!kept) kept = camera;
             else if (!camera_held() && world().level.camera.moves) camera = *kept;
         } else if (key == "next" && !next_up && !no_next) {
-            next_up = session.next_mission();
-            no_next = !next_up;
+            next_mission();
+        } else if (key == "notice ok" || key == "notice cancel") {
+            order("--" + key, [&](std::int64_t due) { session.answer_notice(key == "notice ok", due); });
         } else if (key == "main menu") {
             to_menu = true;
         }
@@ -1582,14 +1614,17 @@ struct Play {
         camera.distance = std::clamp(distance * sine, std::min(min_height, now), std::max(max_height, now)) / sine;
     }
 
-    // The camera keys held through a frame of the given real seconds: Up, Down, Left and Right
-    // slide the view its distance a second, TiltCamDown and TiltCamUp make it 30 degrees a second
+    // The camera keys held through a frame of the given real seconds: Up, Down, Left and Right, and
+    // the pointer at that edge of the window, slide the view its distance a second, TiltCamDown and TiltCamUp make it 30 degrees a second
     // steeper or flatter, ZoomIn and ZoomOut halve or double its distance a second (rates and
     // the tilts' sense chosen without evidence, probe 52: e4_scrollspeed's unit is not known).
     void move_camera(float seconds) {
         const game::SceneCamera& held = world().level.camera;
         const auto axis = [&](std::string_view plus, std::string_view minus) { return (action_held(plus) ? 1.0f : 0.0f) - (action_held(minus) ? 1.0f : 0.0f); };
-        if (held.moves) camera.move(axis("Up", "Down") * camera.distance * seconds, axis("Right", "Left") * camera.distance * seconds);
+        constexpr float edge = 3;
+        const auto at_edge = [&](float at, float size) { return !mouse_inside || press || hud_down ? 0.0f : at < edge ? -1.0f : at >= size - edge ? 1.0f : 0.0f; };
+        const float up = std::clamp(axis("Up", "Down") - at_edge(mouse_y, height), -1.0f, 1.0f), right = std::clamp(axis("Right", "Left") + at_edge(mouse_x, width), -1.0f, 1.0f);
+        if (held.moves) camera.move(up * camera.distance * seconds, right * camera.distance * seconds);
         if (const float tilt = axis("TiltCamDown", "TiltCamUp"); tilt != 0 && held.rotates) tilt_to(camera.pitch_degrees + tilt * 30 * seconds);
         if (const float zoom = axis("ZoomOut", "ZoomIn"); zoom != 0 && held.zooms) zoom_to(camera.distance * std::pow(2.0f, zoom * seconds));
     }
@@ -1630,10 +1665,12 @@ struct Play {
     }
 
     // A button's state: pressed while a left press that began on it is held, true while what it
-    // stands for is on, highlighted under the mouse.
+    // stands for is on, highlighted under the mouse, and every other half second while a script has
+    // it blink (chosen without evidence of the original's rate).
     std::string_view state_of(const std::string& key, bool on) const {
         if (hud_down && *hud_down == key) return "pressed";
         if (on) return "true";
+        if (session.world().now_ms % 1000 < 500 && blinking.contains(game::lower(key))) return "highlighted";
         const HudButton* under = hud_button(mouse_x, mouse_y);
         return under && under->key == key ? "highlighted" : "normal";
     }
@@ -1691,6 +1728,164 @@ struct Play {
         }
     }
 
+    // What the scripts have done to the HUD since it was last looked at.
+    void read_presented() {
+        const std::vector<game::Presented>& calls = session.presented();
+        for (; presented_seen < calls.size(); ++presented_seen) {
+            const game::Presented& made = calls[presented_seen];
+            const auto argument = [&]<typename T>(std::size_t i, T otherwise) {
+                const T* value = i < made.arguments.size() ? std::get_if<T>(&made.arguments[i]) : nullptr;
+                return value ? *value : otherwise;
+            };
+            const auto switch_key = [](std::set<std::string>& keys, const std::string& key, bool on) {
+                if (on) keys.insert(game::lower(key));
+                else keys.erase(game::lower(key));
+            };
+            const std::string name = argument(0, std::string());
+            const std::string_view call = std::string_view(made.call).substr(std::min(made.call.find("::") + 2, made.call.size()));
+            if (made.call == "Mission::PlayComment") {
+                comments.push_back(name);
+            } else if (!made.call.starts_with("ScriptInterface::")) {
+                continue;
+            } else if (call == "ShowTutorialInstruction") {
+                const float x = argument(2, -1.0f);
+                instruction = Instruction{.text = name, .x = x >= 0 ? std::optional(x) : std::nullopt, .y = argument(3, 0.0f)};
+            } else if (call == "CloseTutorialInstruction") {
+                instruction.reset();
+            } else if (call == "HideNavigator" || call == "ShowNavigator") {
+                navigator_shown = call == "ShowNavigator";
+            } else if (call == "LockObjectivesWindow" || call == "UnlockObjectivesWindow") {
+                objectives_locked = call == "LockObjectivesWindow";
+            } else if (call == "CloseAllVehicleBrowsers") {
+                department = nullptr;
+                crewing.reset();
+            } else if (call == "EnableNavigatorFireDepartmentButton") {
+                switch_key(disabled, "fire department", !argument(0, true));
+            } else if (call == "EnableNavigatorAmbulanceButton") {
+                switch_key(disabled, "ambulance", !argument(0, true));
+            } else if (call == "BlinkActionButton" || call == "BlinkEquipmentButton") {
+                // One of the bar's buttons blinks at a time; a number, -1, stops it.
+                std::erase_if(blinking, [](const std::string& key) { return key == "equipment" || key.starts_with("command "); });
+                if (!name.empty()) blinking.insert(game::lower(name) == "getequipment" ? "equipment" : "command " + game::lower(name));
+            } else if (call == "BlinkNavigatorFireDepartmentButton") {
+                switch_key(blinking, "fire department", argument(0, false));
+            } else if (call == "BlinkNavigatorAmbulanceButton") {
+                switch_key(blinking, "ambulance", argument(0, false));
+            } else if (call == "BlinkNavigatorObjectivesButton") {
+                switch_key(blinking, "objectives", argument(0, false));
+            } else if (call == "BlinkSendVehicleButton") {
+                switch_key(blinking, "send", argument(0, false));
+            } else if (call == "BlinkSendVehicleTargetButton") {
+                switch_key(blinking, "send to", argument(0, false));
+            } else if (call == "BlinkCrewButton") {
+                switch_key(blinking, "add " + name, argument(1, false));
+            } else if (call == "BlinkFireDepartmentVehicle" || call == "BlinkAmbulanceVehicle") {
+                switch_key(blinking, "unit " + name, argument(1, false));
+            }
+        }
+    }
+
+    // Tells the session what the HUD shows, which scripts ask, once a tick at most.
+    void tell_hud() {
+        const game::World& state = world();
+        const game::HudState now{.objectives = objectives_open,
+                                 .fire_department = department && department->key == "fire department",
+                                 .ambulance = department && department->key == "ambulance",
+                                 .equipment = equipment_open,
+                                 .aiming = aim_sending.has_value(),
+                                 .unit = crewing ? crewing->calling.unit : std::string(),
+                                 .crew = crewing ? static_cast<std::int32_t>(crewing->calling.crew->size()) : 0,
+                                 .command = aim_command ? session.commands()[*aim_command].name : std::string()};
+        if (now == told || state.now_ms < told_due) return;
+        told_due = state.now_ms + state.step_ms;
+        told = now;
+        session.set_hud(told, told_due);
+        replay += " --hud " + seconds_text(told_due) + " " + in_quotes(to_text(told));
+    }
+
+    // Moves the supervisor's video on, and on to the next comment once one has ended.
+    void speak(SDL_GPUCommandBuffer* commands) {
+        const double seconds = std::chrono::duration<double>(std::exchange(spoken, {})).count();
+        if (supervisor && supervisor->ended()) {
+            supervisor.reset();
+            comments.pop_front();
+        }
+        while (!supervisor && !comments.empty()) {
+            try {
+                supervisor.emplace(gpu, options.roots, "mod:Lang/en/Supervisor/" + comments.front() + ".mpg", false);
+            } catch (const content::Error& error) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "The supervisor is not shown: %s", error.what());
+                comments.pop_front();
+            }
+        }
+        if (supervisor) supervisor->advance(commands, seconds);
+    }
+
+    // The supervisor while a comment is spoken, at the right edge, where supervisor.xml has its button
+    // that slides it out of view, which is not built (its height chosen without evidence).
+    void supervisor_window(ImDrawList& list) {
+        const content::UiElement* dialog = supervisor ? painter.dialog("base:UI/Game/Supervisor/supervisor.xml") : nullptr;
+        if (!dialog) return;
+        const float wide = dialog->number("width"), tall = dialog->number("height");
+        const std::vector<content::UiPlaced> placed = content::place(*dialog, hud_width - wide, (hud_height - tall) / 2);
+        for (const content::UiPlaced& entry : placed) {
+            const std::string* id = entry.element->attribute("id");
+            if (id && *id == "background") {
+                if (const UiPainter::Image* image = painter.image("base:UI/Game/Supervisor/background.dds")) {
+                    UiPainter::draw_image(list, *image, {entry.x, entry.y}, {entry.x + image->width, entry.y + image->height});
+                }
+            } else if (id && *id == "supervisor" && entry.element->kind == "staticbitmap") {
+                list.AddImage(ImTextureRef(static_cast<ImTextureID>(reinterpret_cast<intptr_t>(supervisor->texture))), {entry.x, entry.y},
+                              {entry.x + entry.width, entry.y + entry.height});
+            }
+        }
+    }
+
+    // The tutorial's instruction, in a box as high as its text.
+    void instruction_window(ImDrawList& list) {
+        const content::UiElement* dialog = instruction ? painter.dialog("base:UI/Game/Tutorial/tutorialinstruction.xml") : nullptr;
+        if (!dialog) return;
+        const float x = instruction->x.value_or(dialog->number("x"));
+        std::vector<content::UiPlaced> placed = content::place(*dialog, x - dialog->number("x"), instruction->y - dialog->number("y"));
+        const content::UiPlaced* text = content::find(placed, "textInstruction");
+        const UiPainter::Font* font = text && text->element->attribute("font") ? painter.font(*text->element->attribute("font")) : nullptr;
+        if (!font) return;
+        const std::string* found = session.strings().find(instruction->text);
+        const std::size_t lines =
+            UiPainter::lines(*font, found ? *found : instruction->text, text->element->number("charspaceh") / 10, text->width, text->element->number("textheight", 1)).size();
+        const float tall = 2 * (text->y - instruction->y) + font->height * text->element->number("textheight", 1) * static_cast<float>(lines);
+        for (content::UiPlaced& entry : placed) {
+            const std::string* id = entry.element->attribute("id");
+            if (id && *id == "bmpBackground") {
+                entry.height = tall;
+                hud_areas.push_back(entry);
+                draw(list, entry);
+            } else if (id && *id == "textInstruction") {
+                draw(list, entry, "normal", &instruction->text);
+            }
+        }
+    }
+
+    // The question the mission asks, over everything else until it is answered.
+    void notice_window(ImDrawList& list) {
+        const content::UiElement* dialog = session.notice().empty() ? nullptr : painter.dialog("base:UI/Game/Tutorial/TutorialNotice.xml");
+        if (!dialog) return;
+        hud_buttons.clear();
+        tooltips.clear();
+        hud_areas.push_back({.element = nullptr, .x = 0, .y = 0, .width = hud_width, .height = hud_height});
+        for (const content::UiPlaced& entry : content::place(*dialog, 0, 0)) {
+            const std::string* own = entry.element->attribute("id");
+            const std::string id = own ? *own : std::string();
+            if (id == "btnOk" || id == "btnCancel") {
+                const std::string key = id == "btnOk" ? "notice ok" : "notice cancel";
+                hud_buttons.push_back({key, entry});
+                draw(list, entry, state_of(key, false));
+            } else {
+                draw(list, entry, "normal", id == "textMessage" ? &session.notice() : nullptr);
+            }
+        }
+    }
+
     // The navigator at the bottom left: its top 170 rows, where its background's opaque part ends,
     // inside the window (chosen without evidence of how the original places it, probe 52). The
     // selected units' commands fill the command slots, those not possible now with their disabled
@@ -1734,7 +1929,7 @@ struct Play {
             // The command slots are drawn below; the button that opens a closed navigator is not built.
             if (id.starts_with("button") || id == "btnOpen") continue;
             if (const auto found = std::ranges::find(departments, id, &Department::id); found != std::end(departments)) {
-                draw(list, entry, offers_of(*found).empty() ? "disabled" : state_of(std::string(found->key), department == found));
+                draw(list, entry, offers_of(*found).empty() || disabled.contains(std::string(found->key)) ? "disabled" : state_of(std::string(found->key), department == found));
             } else if (id == "btnSpeed0") {
                 draw(list, entry, state_of("pause", session.paused()));
             } else if (id.starts_with("btnSpeed") && id.size() == 9 && id[8] >= '1' && id[8] <= '3') {
@@ -2191,7 +2386,6 @@ struct Play {
     // defRunningColorNormal or defSolvedColorNormal, defines the executable names. Left out, as no
     // file gives their content: the page tabs, which carry no text and no page, the briefing text,
     // the quests, tips, scores, map and message ticker, and an objective's points and buttons.
-    // Scripts are not told it is open: IsObjectivesWindowOpen stays false.
     void objectives_window(ImDrawList& list) {
         constexpr std::string_view name = "base:UI/Game/BaseWindow/basewindow.xml";
         const content::UiElement* dialog = painter.dialog(name);
@@ -2376,6 +2570,7 @@ struct Play {
         tooltips.clear();
         named.clear();
         read_trace();
+        read_presented();
         ImDrawList& list = *ImGui::GetBackgroundDrawList();
         const float across = width / hud_width, down = height / hud_height;
         painter.stretch_text(down / across);
@@ -2385,16 +2580,23 @@ struct Play {
             press.reset();
             hud_areas.push_back({.element = nullptr, .x = 0, .y = 0, .width = hud_width, .height = hud_height});
         } else {
-            navigator(list);
-            infobar(list);
-            minimap(list);
-            vehicle_browser(list);
-            crew_screen(list);
+            // A script that hides the navigator, as the tutorial's start does, hides all of these with
+            // it (chosen without evidence).
+            if (navigator_shown) {
+                navigator(list);
+                infobar(list);
+                minimap(list);
+                vehicle_browser(list);
+                crew_screen(list);
+                objectives_window(list);
+            }
             help_text(list);
-            objectives_window(list);
+            instruction_window(list);
         }
         black_bars(list);
-        if (session.outcome() != game::Outcome::running) outcome(list);
+        supervisor_window(list);
+        if (session.outcome() != game::Outcome::running && !next_up) outcome(list);
+        else notice_window(list);
         tooltip(list);
         for (int i = first; i < list.VtxBuffer.Size; ++i) {
             ImVec2& at = list.VtxBuffer[i].pos;
@@ -2447,6 +2649,7 @@ struct Play {
 
     // Records one frame: loading, the world posed, the scene and the HUD.
     void record(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32 pixels_wide, Uint32 pixels_high) {
+        speak(commands);
         view.draw(commands, color, pixels_wide, pixels_high, camera, seconds_drawn(), {}, map_loaded && !world().level.cutscene ? rings() : std::vector<ModelView::Decal>());
         const LoadFigures figures{.loaded = map_loaded && !busy_loading(), .nanoseconds = 0, .uploads = view.upload_stats()};
         overlay.draw(commands, color, pixels_wide, pixels_high, figures, view.draw_stats(), view.frame_times(), [&] {
@@ -2765,6 +2968,7 @@ std::vector<Line> play_script(Play& play, std::vector<Line> lines) {
             play.advance(interval, until);
             play.sync();
             play.follow_camera();
+            play.tell_hud();
         }
         if (!script.capture.empty()) {
             gpu.submit_frame(commands);
@@ -2941,6 +3145,7 @@ std::pair<MenuChoice, bool> play_started(const PlayOptions& options, Started& st
                 // A long stall, such as a window drag, must not turn into one huge step.
                 if (!overlay.wants_keyboard()) state->move_camera(std::min(static_cast<float>(last_frame ? now - last_frame : 0) / 1.0e9f, 0.1f));
                 state->follow_camera();
+                state->tell_hud();
                 last_frame = now;
                 if (sound) {
                     const scene::Vec3 eye = state->camera.eye(), target = state->camera.target;

@@ -71,6 +71,9 @@ std::vector<CampaignMission> read_campaign(std::span<const std::byte> data);
 // The mission the roots' campaign starts with: the one of least order, never the tutorial, as
 // game::Session::next_mission goes on from it. None if the campaign has no such mission.
 std::optional<CampaignMission> first_mission(Roots roots);
+// What a new campaign opens: its tutorial, which asks the player whether to train and leads to the
+// first mission, or the first mission of a campaign without one.
+std::optional<CampaignMission> opening_mission(Roots roots);
 
 // Specs/freeplaybase.xml: how many of each vehicle prototype the freeplay base holds.
 std::vector<std::pair<std::string, std::int32_t>> read_freeplay_base(std::span<const std::byte> data);

@@ -8248,6 +8248,75 @@ object Graded : MissionScript
     CHECK_FALSE(session.failed());
 }
 
+TEST_CASE("The mission asks the player a question, reads what the HUD shows, and refuses commands and places to send a unit to") {
+    const Root root("openem4-game-lesson");
+    root.write("Game/Command/walk.script", orders);
+    root.write("Game/Mission/lesson.script", R"(
+bool gAsked;
+bool gAgreed;
+bool gOpen;
+bool gChosen;
+bool gAiming;
+bool gWalking;
+int gCrew;
+object Lesson : MissionScript
+{
+	void Start() { Mission::StartSingleTimer("ask", 1.f); }
+	void OnTimer(const char *timer, float time)
+	{
+		if (timer == "ask") ScriptInterface::ShowNotice("ID_LESSON");
+		if (timer == "ask") Mission::StartIntervalTimer("look", 1.f);
+		if (timer != "look") return;
+		gAsked = ScriptInterface::NoticeIsHidden();
+		gAgreed = ScriptInterface::DidUserHitOK();
+		gOpen = ScriptInterface::IsFireDepartmentWindowOpen();
+		gChosen = ScriptInterface::IsFireDepartmentVehicleSelected("RW");
+		gCrew = ScriptInterface::GetNumVehicleCrewMembersAdded();
+		gAiming = ScriptInterface::GetOrderTargetMode();
+		gWalking = ScriptInterface::IsCurrentCommand("walk");
+	}
+	bool OnCheckCommand(const char *cmd, GameObject *caller, Actor *target) { return cmd != "Errand"; }
+	bool OnCheckSendToTarget(Vector *pos) { return pos->x < 100.f; }
+};
+)");
+    game::Session session({root.path}, yard(), "yard");
+    session.load_commands();
+    session.load_mission("mod:Scripts/Game/Mission/lesson.script");
+    const auto kept = [&](std::string_view name) { return global(session.capture(), name); };
+
+    session.answer_notice(true);
+    session.run_until(900);
+    CHECK(with_word(session.world().trace, "nothing is asked").size() == 1);
+    session.run_until(2000);
+    CHECK(session.notice() == "ID_LESSON");
+    CHECK(kept("gAsked") == "gAsked = false");
+    CHECK(kept("gOpen") == "gOpen = false");
+
+    session.set_hud({.fire_department = true, .aiming = true, .unit = "RW", .crew = 2, .command = "Walk"});
+    session.answer_notice(true);
+    session.run_until(3000);
+    CHECK(session.notice().empty());
+    for (const char* line : {"gAsked = true", "gAgreed = true", "gOpen = true", "gChosen = true", "gCrew = int 2", "gAiming = true", "gWalking = true"}) {
+        CHECK(kept(std::string_view(line).substr(0, std::string_view(line).find(' '))) == line);
+    }
+
+    issue_now(session, "Errand", "walker", 0, 0);
+    CHECK(session.world().trace.back() == "3.000 refused: the mission does not allow Errand");
+    CHECK(queue(session, "walker").empty());
+    issue_now(session, "Walk", "walker", 50, 0);
+    CHECK(queue(session, "walker").size() == 1);
+    CHECK(session.sends_to(50, 0));
+    CHECK_FALSE(session.sends_to(150, 0));
+    CHECK_FALSE(session.failed());
+}
+
+TEST_CASE("What the HUD shows reads back from its text") {
+    const game::HudState hud{.objectives = true, .equipment = true, .unit = "DLK", .crew = 3, .command = "MoveTo"};
+    CHECK(game::to_text(hud) == "objectives,equipment,unit=DLK,crew=3,command=MoveTo");
+    CHECK(game::to_text(game::read_hud(game::to_text(hud))) == game::to_text(hud));
+    CHECK(game::to_text(game::read_hud("none")) == "none");
+}
+
 // Written for this test: a campaign whose file order is not its order, with the tutorial between
 // the first two missions and a final mission after them, each a map that is the salvage yard.
 TEST_CASE("A campaign mission that succeeds leads to the next by order, its score kept, and a failure to none") {
@@ -8261,6 +8330,7 @@ TEST_CASE("A campaign mission that succeeds leads to the next by order, its scor
         "<mission index=\"21\" order=\"1\" tutorial=\"1\" budget=\"5000\" map=\"lesson\" script=\"mod:Scripts/Game/Mission/salvage.script\" />\n"
         "</campaign>");
     CHECK(content::first_mission(std::vector{root.path})->index == 3);
+    CHECK(content::opening_mission(std::vector{root.path})->index == 21);
     game::Session session({root.path}, salvage_yard(), "first");
     session.load_commands();
     session.load_mission("mod:Scripts/Game/Mission/salvage.script");
@@ -8301,6 +8371,19 @@ TEST_CASE("A campaign mission that succeeds leads to the next by order, its scor
         CHECK_FALSE(session.next_mission().has_value());
         CHECK(world.trace.back() == "1.050 campaign: mission 9 is the campaign's last (final)");
         CHECK(session.progress() == std::map<std::uint32_t, std::int32_t>{{3, 100}, {4, 100}, {9, 100}});
+    }
+    SECTION("the tutorial leads to the first mission, whatever its order, and has no score") {
+        session.load_world({root.path}, salvage_yard(), "lesson");
+        session.load_commands();
+        session.load_mission("mod:Scripts/Game/Mission/salvage.script");
+        session.issue("Succeed", "puller", 0, 0, 1000);
+        session.run_until(2000);
+        CHECK(session.tutorial());
+        const std::optional<content::CampaignMission> first = session.next_mission();
+        REQUIRE(first.has_value());
+        CHECK(first->index == 3);
+        CHECK(world.trace.back() == "1.050 campaign: mission 3 follows mission 21, the tutorial");
+        CHECK(session.progress().empty());
     }
     SECTION("a failure leads to none") {
         session.issue("Fail", "puller", 0, 0, 1000);

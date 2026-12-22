@@ -1,6 +1,7 @@
 #include "video.hpp"
 #include "content/files.hpp"
 #include "pl_mpeg.h"
+#include <algorithm>
 #include <cstring>
 
 Video::Video(const Gpu& gpu, const std::vector<std::filesystem::path>& roots, const std::string& logical, bool repeat)
@@ -45,10 +46,14 @@ Video::~Video() {
 
 void Video::advance(SDL_GPUCommandBuffer* commands) {
     const Uint64 now = SDL_GetTicksNS();
-    // The decoder gives the frames before the time it is taken to, so the first call takes it
-    // just past the first frame.
-    plm_decode(decoder_.get(), last_ ? static_cast<double>(now - last_) / 1e9 : 0.001);
+    advance(commands, last_ ? static_cast<double>(now - last_) / 1e9 : 0);
     last_ = now;
+}
+
+void Video::advance(SDL_GPUCommandBuffer* commands, double seconds) {
+    // The decoder gives the frames before the time it is taken to, so a start takes it just past the
+    // first frame.
+    if (seconds > 0 || plm_get_time(decoder_.get()) == 0) plm_decode(decoder_.get(), std::max(seconds, 0.001));
     if (!decoded_) return;
     decoded_ = false;
     void* memory = SDL_MapGPUTransferBuffer(device_, staging_, true);

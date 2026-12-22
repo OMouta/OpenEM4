@@ -20,9 +20,11 @@ public:
     Video(const Video&) = delete;
     Video& operator=(const Video&) = delete;
 
-    // Decodes up to now, the first call being the video's start, and records the upload of the
-    // frame that shows. Call it before the render pass that draws the texture.
+    // Decodes up to now, the first call being the video's start, or so many seconds further, and
+    // records the upload of the frame that shows. Call it before the render pass that draws the
+    // texture.
     void advance(SDL_GPUCommandBuffer* commands);
+    void advance(SDL_GPUCommandBuffer* commands, double seconds);
     bool ended() const;
 
     SDL_GPUTexture* texture = nullptr;

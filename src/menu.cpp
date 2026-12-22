@@ -248,11 +248,11 @@ void launch(const PlayOptions& options) {
         if (choice == MenuChoice::main_menu) {
             choice = menu.choose(false);
         } else if (choice == MenuChoice::new_campaign) {
-            const std::optional<content::CampaignMission> first = content::first_mission(options.roots);
-            if (!menu.introduce(*first)) return;
+            const std::optional<content::CampaignMission> opening = content::opening_mission(options.roots);
+            if (!menu.introduce(*opening)) return;
             PlayOptions mission = options;
-            mission.map = first->map;
-            mission.mission = first->script;
+            mission.map = opening->map;
+            mission.mission = opening->script;
             choice = play(mission, menu);
         } else {
             return;
