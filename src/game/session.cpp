@@ -1148,6 +1148,35 @@ struct Session::State {
         return result;
     }
 
+    // Asks the mission something while a script may be running: inside a callback the call is part
+    // of it, as on the original, except that an error in it ends it alone. What the original does
+    // after such an error was not observed.
+    std::optional<Value> ask(const std::string& method, std::vector<Value> arguments, const std::string& shown) {
+        if (!world.journal) return callback(*mission, mission_object, method, std::move(arguments), shown);
+        const std::string name = mission_object + "::" + method;
+        note(world, "enter " + name + "(" + shown + ") [load " + std::to_string(*mission + 1) + "]");
+        try {
+            std::optional<Value> result = runtime->call(*loads[*mission].module, mission_object, method, arguments);
+            note(world, "return " + name + describe(*result));
+            return result;
+        } catch (const script::RuntimeError& error) {
+            report(error);
+            failed = true;
+            return std::nullopt;
+        }
+    }
+
+    // Gives an entity an action. The mission hears of the action it aborts or ends inside the
+    // push, as on the original.
+    void push(World&, Entity entity, Insert mode, Action action) {
+        const std::size_t before = world.action_events.size();
+        game::push(world, entity, mode, std::move(action));
+        if (!mission || world.action_events.size() == before) return;
+        const std::vector<ActionEvent> events(world.action_events.begin() + static_cast<std::ptrdiff_t>(before), world.action_events.end());
+        world.action_events.resize(before);
+        for (const ActionEvent& event : events) tell_action(event);
+    }
+
     // Counts one more of what scripts set off at this boundary, or fails the call past the bound.
     void count(std::size_t& counter, std::size_t bound, const char* what) {
         if (counted_ms != world.now_ms) {
@@ -1650,11 +1679,10 @@ struct Session::State {
     // happened (World::action_events): OnPreAction when one starts, OnPostAction when it ends and
     // OnAbortAction when one that started is removed, each with the engine's name for it
     // (callback_names) and an ActionCallback whose Owner is the action's owner. An owner deleted
-    // since is not told of. The original calls OnAbortAction for a move ACTION_NEWLIST replaces,
-    // and OnPostAction for the action ACTION_REPLACEFIRST replaces, inside the push (probes 9 and
-    // 14); here they come with the rest, at the next delivery (chosen: one place calls them). A
-    // callback returning anything but ACTION_CONTINUE is traced as an error and the action goes
-    // on: what ACTION_SKIP does is not established (probe 39).
+    // since is not told of. What a push aborts or ends it hears of inside the push (push).
+    // ACTION_SKIP from OnPreAction takes the action out before it has moved anything, as in the
+    // third probe run; an action that ends in the tick it starts has been done by then. From the
+    // other two it does nothing.
     //
     // The parameters by what the action names: a move's target, the bits of its x, y and z in
     // iValue and the values in fValue of 0 to 2; an execute action 0, its childID and the target's
@@ -1670,16 +1698,19 @@ struct Session::State {
         std::vector<ActionEvent> events;
         events.swap(world.action_events);
         if (!mission) return;
+        for (const ActionEvent& event : events) tell_action(event);
+    }
+    void tell_action(const ActionEvent& event) {
         constexpr const char* methods[]{"OnPreAction", "OnPostAction", "OnAbortAction"};
-        for (const ActionEvent& event : events) {
+        {
             const std::string method = methods[static_cast<int>(event.what)];
-            if (!alive(world, event.owner) || !loads[*mission].module->defines(mission_object, method)) continue;
+            if (!alive(world, event.owner) || !loads[*mission].module->defines(mission_object, method)) return;
             const Action& action = event.action;
             const std::string shown = label(world, event.owner) + " action " + std::to_string(action.id);
             const std::string_view name = callback_names[static_cast<int>(action.type)];
             if (name.empty()) {
                 note(world, method + " not called for " + shown + ": the original's name for its kind of action is not known");
-                continue;
+                return;
             }
             const script::Lent data(runtime->record(action_callback));
             auto& fields = std::get<script::Record>(data.value()).store->slots;
@@ -1731,12 +1762,14 @@ struct Session::State {
                 break;
             default: break;
             }
-            const std::optional<Value> result = callback(*mission, mission_object, method, {script::text(name), data.pointer()}, "'" + std::string(name) + "', " + shown);
-            if (!result) continue;
+            const std::optional<Value> result = ask(method, {script::text(name), data.pointer()}, "'" + std::string(name) + "', " + shown);
+            if (!result) return;
             const auto* answer = std::get_if<std::int32_t>(&*result);
-            if (!answer || *answer != 0) {
-                note(world, "error " + method + " for " + shown + " returned no ACTION_CONTINUE; the action goes on");
+            if (!answer || *answer < 0 || *answer > 1) {
+                note(world, "error " + method + " for " + shown + " returned no ACTION_ constant; the action goes on");
                 failed = true;
+            } else if (*answer == 1 && event.what == ActionEvent::What::started) {
+                skip_action(world, event.owner, action.id);
             }
         }
     }
@@ -1877,9 +1910,8 @@ struct Session::State {
         return counted.value_or(0) + (added != world.level.counters.end() ? added->second : 0);
     }
 
-    // Each tick ends with the mission's Update, then its GetMissionState: the original calls each
-    // once a tick (inventory section 8, first probe run). Where in its tick is not known; last,
-    // after the player's orders, is chosen (probe 39). MISSION_SUCCEEDED or MISSION_FAILED ends
+    // Each tick begins with the mission's Update, then its GetMissionState, before its triggers,
+    // actions and timers, as on the original. MISSION_SUCCEEDED or MISSION_FAILED ends
     // the mission, and no tick runs after it, as the original leaves the map for its summary. On
     // a failure the mission's GetFailReason and GetFailComment are called, which the summary
     // shows; a success is scored and GetSuccessComment called with the scoring (score_mission). A
@@ -5872,7 +5904,10 @@ void Session::State::run(const Order& order) {
 
 // The order in which things take effect, and the only place it is decided. Simulated time moves
 // in ticks of World::step_ms. At the end of each tick, at its time t:
-//   0. Routes asked for at the boundary before t are applied, entities in spawn order. The
+//   0. The mission's Update runs, then its GetMissionState, which may end the mission
+//      (update_mission): first in the tick, as on the original, where the timers of 0.5 s after
+//      Start come after the tenth Update.
+//      Routes asked for at the boundary before t are applied, entities in spawn order. The
 //      simulation waits here for a job that has not finished, and never applies a route earlier
 //      or later, so outcomes do not depend on worker count or thread timing. A route asked for
 //      before the topology changed is discarded and asked for again, and waited for here.
@@ -5891,22 +5926,19 @@ void Session::State::run(const Order& order) {
 //      without evidence, probe 49).
 //      Then the mission hears of the actions that started, ended or were removed since it last
 //      did, in the order they did (tell_actions).
-//   2b. Fire steps once (fire_step): heat from the fires burning after the last step, water from
+//   3. Timers due by t fire, earliest due first, then in the order of their names, as the
+//      original's do. A timer started while timers fire waits for the next tick.
+//   3b. Fire steps once (fire_step): heat from the fires burning after the last step, water from
 //      the sprays running after this tick's actions, persons and vehicles where they now stand.
 //      Then the mission hears, in the step's order, of each object that started or stopped
-//      burning and each vehicle whose material exploded. After the actions, so that it sees
-//      where movers went and which sprays still run; before timers and commands, so that
-//      scripts at this boundary read this tick's fire (chosen without evidence, probe 35).
-//   3. Timers due by t fire, earliest due first, then in the order of their names, as the
-//      original's do. A timer started while timers fire waits for the next tick. Then a
-//      countdown that has run out, and a camera transition that has reached its end, tell the
-//      mission.
+//      burning and each vehicle whose material exploded. After the timers: on the original the
+//      mission heard in the same tick of a fire its OnTimer lit (third probe run).
+//      Then a countdown that has run out, and a camera transition that has reached its end, tell
+//      the mission.
 //   4. Commands stamped t run, in the order issued, each running its callbacks to the end; so
 //      do the player's other orders: selections, calls, cancellations, returns to base, the
 //      player's view and jumps to the entry point, and a called unit's arrival at its entry
 //      point.
-//   5. The mission's Update runs, then its GetMissionState, which may end the mission
-//      (update_mission).
 // A command a script issues waits for no step: its PushActions runs inside the call that issues
 // it, or inside the execute action that carries it, as on the original.
 // Actions a callback pushes start when it returns. A pass over entities covers those alive when
@@ -5956,6 +5988,8 @@ void Session::State::tick() {
     const auto start = std::chrono::steady_clock::now();
     const std::chrono::nanoseconds physics_before = world.collision ? world.collision->cost().total : std::chrono::nanoseconds{};
     world.now_ms += world.step_ms;
+    update_mission();
+    if (outcome != Outcome::running) return;
     if (apply_routes(world) > 0) failed = true;
     // The calls of stays that have ended are forgotten.
     idle_cannons(world);
@@ -5974,6 +6008,8 @@ void Session::State::tick() {
     gangster_step(world, [this](Entity person) { return person_types[static_cast<std::size_t>(person_type(person))].second == "PT_PSYCHOLOGIST"; });
     tell_actions();
     finish_paths();
+    const std::uint64_t started_before = world.next_timer;
+    while (const std::optional<Timer> timer = fire_timer(world, started_before)) fire(*timer);
     const auto fire_start = std::chrono::steady_clock::now();
     const std::vector<FireEvent> events = fire_step(world);
     const std::chrono::nanoseconds fire_cost = std::chrono::steady_clock::now() - fire_start;
@@ -5983,12 +6019,9 @@ void Session::State::tick() {
         constexpr const char* callbacks[]{"OnStartBurning", "OnStopBurning", "OnExplode", "OnObjectFullburned"};
         tell(callbacks[static_cast<int>(event.what)], event.entity);
     }
-    const std::uint64_t started_before = world.next_timer;
-    while (const std::optional<Timer> timer = fire_timer(world, started_before)) fire(*timer);
     if (world.level.countdown_end_ms >= 0 && world.now_ms >= world.level.countdown_end_ms) count_down();
     if (world.level.camera.end_ms >= 0 && world.now_ms >= world.level.camera.end_ms) finish_transition();
     run_commands();
-    update_mission();
     if (generator) freeplay_step(world, *generator, events);
     listen();
     if (!world.collision) return;

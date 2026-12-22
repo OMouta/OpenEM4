@@ -2600,6 +2600,18 @@ void clear_actions(World& world, Entity entity) {
     world.registry.erase<Actions>(entity);
 }
 
+void skip_action(World& world, Entity entity, std::uint64_t id) {
+    auto* actions = world.registry.try_get<Actions>(entity);
+    if (!actions) return;
+    const auto found = std::ranges::find(actions->queue, id, &Action::id);
+    if (found == actions->queue.end()) return;
+    touch(world, entity);
+    changed(world);
+    note(world, "skip " + label(world, entity) + " action " + std::to_string(id) + " " + type_names[static_cast<int>(found->type)] + ": the mission skips it");
+    actions->queue.erase(found);
+    if (actions->queue.empty()) world.registry.erase<Actions>(entity);
+}
+
 void advance(World& world) {
     // The end of a path and the start of an action can delete an object, so the passes run over a
     // copy of the list.

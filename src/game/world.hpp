@@ -1137,6 +1137,8 @@ void set_money(World& world, std::int64_t money, std::string_view why);
 void place(World& world, Entity entity, Vec3 at);
 // Removes an object's actions, each traced as removed, as the player cancelling its orders would.
 void clear_actions(World& world, Entity entity);
+// Takes an action out of an entity's queue, started or not, without the mission hearing of it.
+void skip_action(World& world, Entity entity, std::uint64_t id);
 // Gives an object a command it does not hold, or takes one away, names compared without case;
 // either is traced, also when it changes nothing.
 void assign_command(World& world, Entity entity, std::string_view command);
