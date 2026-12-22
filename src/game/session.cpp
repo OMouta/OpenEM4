@@ -3879,10 +3879,10 @@ void Session::State::register_host() {
     });
 
     // A script adds to a counter the world counts, and keeps counters of its own by names the world
-    // counts nothing by (Mission::SetCounter and IncCounter).
+    // counts nothing by (Mission::SetCounter and IncCounter). A name nothing counts reads 0, as on the
+    // original.
     add("int Mission::GetCounter(const char*)", [this](HostCall& call) -> Value {
-        if (const std::optional<std::int32_t> count = counter(lower(call.text(0)))) return *count;
-        throw HostError("no mission condition is named '" + std::string(call.text(0)) + "'");
+        return counter(lower(call.text(0))).value_or(0);
     });
     // Setting a counter the world counts fails: what the original does with the count it keeps
     // is not established. Adding to one is kept on top of the world's count, and adding to a
@@ -4694,16 +4694,22 @@ void Session::State::register_host() {
         return {};
     });
 
-    // Objectives, by name, compared with case as the HUD's texts are keys. Adding a name already
-    // added, or setting one never added, fails the call; one never added is not accomplished,
-    // and a mission without objectives has accomplished them all (chosen, probe 39).
+    // Objectives, by name, compared with case as the HUD's texts are keys. As in the third probe
+    // run, adding a name again leaves it as it is, and setting one never added is remembered
+    // without adding it. A mission without objectives has accomplished them all.
     const auto objective = [this](std::string_view name) {
         return std::ranges::find(world.level.objectives, name, &Objective::name);
     };
     const auto add_objective = [this, objective](std::string_view name, std::string_view text, std::string_view done) {
-        if (objective(name) != world.level.objectives.end()) throw HostError("the objective '" + std::string(name) + "' was added already");
         touch_level(world);
-        world.level.objectives.push_back({std::string(name), std::string(text), std::string(done), false});
+        if (const auto found = objective(name); found != world.level.objectives.end()) {
+            if (found->added) {
+                note(world, "objective '" + std::string(name) + "' was added already");
+                return;
+            }
+            world.level.objectives.erase(found);
+        }
+        world.level.objectives.push_back({std::string(name), std::string(text), std::string(done)});
         // The name is the game string the objectives window shows (objectives.xml); the other
         // two name the supervisor's videos in Lang/<language>/Supervisor, and stay names.
         note(world, "objective " + game_text(name) + " added, '" + std::string(text) + "', '" + std::string(done) + "'");
@@ -4716,12 +4722,12 @@ void Session::State::register_host() {
         add_objective(call.text(0), call.text(1), call.text(2));
         return {};
     });
-    // d03 removes its objective to add it again with a new count. One never added is left, as
-    // SetObjectiveAccomplished leaves it (chosen without evidence, probe 39).
+    // d03 removes its objective to add it again with a new count. One never added is left (chosen
+    // without evidence, probe 39).
     add("void Mission::RemoveObjective(const char*)", [this, objective](HostCall& call) -> Value {
         const std::string name(call.text(0));
         const auto found = objective(name);
-        if (found == world.level.objectives.end()) {
+        if (found == world.level.objectives.end() || !found->added) {
             note(world, "objective '" + name + "' was never added; RemoveObjective leaves it");
             return {};
         }
@@ -4730,25 +4736,26 @@ void Session::State::register_host() {
         note(world, "objective '" + name + "' removed");
         return {};
     });
-    add("bool Mission::HasObjective(const char*)", [this, objective](HostCall& call) -> Value { return objective(call.text(0)) != world.level.objectives.end(); });
+    add("bool Mission::HasObjective(const char*)", [this, objective](HostCall& call) -> Value {
+        const auto found = objective(call.text(0));
+        return found != world.level.objectives.end() && found->added;
+    });
     add("bool Mission::IsObjectiveAccomplished(const char*)", [this, objective](HostCall& call) -> Value {
         const auto found = objective(call.text(0));
         return found != world.level.objectives.end() && found->accomplished;
     });
     add("void Mission::SetObjectiveAccomplished(const char*, bool)", [this, objective](HostCall& call) -> Value {
         const std::string name(call.text(0));
-        // Mission 3 calls it every tick on an objective it adds only once someone is hurt, so the
-        // original does not fail it. Nothing changes (chosen without evidence, probe 39).
-        if (objective(name) == world.level.objectives.end()) {
-            note(world, "objective '" + name + "' was never added; SetObjectiveAccomplished leaves it");
-            return {};
-        }
+        // Mission 3 calls it every tick on an objective it adds only once someone is hurt.
         touch_level(world);
+        if (objective(name) == world.level.objectives.end()) world.level.objectives.push_back({.name = name, .added = false});
         objective(name)->accomplished = call.boolean(1);
         note(world, "objective '" + name + (call.boolean(1) ? "' accomplished" : "' not accomplished"));
         return {};
     });
-    add("bool Mission::AllObjectivesAccomplished()", [this](HostCall&) -> Value { return std::ranges::all_of(world.level.objectives, &Objective::accomplished); });
+    add("bool Mission::AllObjectivesAccomplished()", [this](HostCall&) -> Value {
+        return std::ranges::all_of(world.level.objectives, [](const Objective& each) { return each.accomplished || !each.added; });
+    });
     // The map's own mission conditions, the editor's default logic, are not read: nothing of them
     // speaks against the mission and nothing is left to fulfil (chosen, probe 39).
     add("bool Mission::IsDefaultLogicPositive()", [](HostCall&) -> Value { return true; });
@@ -6749,7 +6756,8 @@ std::string Session::capture() const {
     // yet to hear of.
     const Level& level = world.level;
     for (const Objective& objective : level.objectives) {
-        out += "objective '" + objective.name + "' '" + objective.text + "' '" + objective.done_text + (objective.accomplished ? "' accomplished\n" : "' open\n");
+        out += "objective '" + objective.name + "' '" + objective.text + "' '" + objective.done_text + (objective.accomplished ? "' accomplished" : "' open") +
+               (objective.added ? "\n" : ", never added\n");
     }
     if (level.cutscene) out += "cutscene running\n";
     // The camera, once anything of it differs from the map's start view.

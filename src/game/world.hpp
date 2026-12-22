@@ -618,6 +618,7 @@ struct ActionEvent {
 struct Objective {
     std::string name, text, done_text;
     bool accomplished = false;
+    bool added = true;  // Not yet, for one a script has only set accomplished or not.
 };
 
 // A view of the map, as the map's camera records give it (content::E4mCamera): where the eye is,

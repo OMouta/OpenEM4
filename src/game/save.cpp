@@ -279,8 +279,8 @@ void io(Archive& a, ActionEvent& event) {
 }
 
 void io(Archive& a, Objective& objective) {
-    auto& [name, text, done_text, accomplished] = objective;
-    fields(a, name, text, done_text, accomplished);
+    auto& [name, text, done_text, accomplished, added] = objective;
+    fields(a, name, text, done_text, accomplished, added);
 }
 
 void io(Archive& a, View& view) {
