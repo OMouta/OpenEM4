@@ -1,6 +1,7 @@
 #include "content/e4m.hpp"
 #include "game/session.hpp"
 #include "jobs/scheduler.hpp"
+#include "resume.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <array>
 #include <bit>
@@ -187,21 +188,22 @@ content::E4mObject person(std::uint32_t id, std::string name, float x, float y, 
 }
 
 // A flat map at z -782. The crook is a gangster with a pistol whose map block gives a shoot range
-// of 10 (500 units) and a civils flee range of 5 (250): the psychologist stands 100 from it, the
-// cop 300, the second cop 800 and the walker 200. Far off stand a sniper with a rifle, an
-// unarmed officer, a bystander and a van.
+// of 10 (500 units), a civils flee range of 5 (250) and the behaviour of an unarmed civilian: the psychologist stands 100 from it, the
+// cop 300, the second cop 800 and the walker 200. Far off stand a sniper with a rifle who behaves
+// so too, an unarmed officer, a bystander and a van.
 content::E4mMap street() {
     content::E4mMap map;
     map.height_columns = 3;
     map.height_rows = 3;
     map.heights.assign(9, 20000);
     map.objects.push_back(person(701, "crook", 0, 0, 3, 0x40));
-    map.objects.back().gangster = content::E4mGangster{20, 10, 45, 100, 1000, 120, 3, 5};
+    map.objects.back().gangster = content::E4mGangster{20, 10, 45, 100, 1000, 120, 5, 5};
     map.objects.push_back(person(702, "cop", 300, 0, 2));
     map.objects.push_back(person(703, "cop2", 800, 0, 2));
     map.objects.push_back(person(704, "walker", 0, 200, 1));
     map.objects.push_back(person(705, "shrink", 100, 0, 2));
     map.objects.push_back(person(706, "sniper", 5000, 0, 3, 0x80));
+    map.objects.back().gangster = content::E4mGangster{15, 18, 45, 100, 1000, 120, 5, 30};
     map.objects.push_back(person(707, "officer", 5000, 300, 2));
     map.objects.push_back(person(709, "bystander", 5000, 200, 1));
     content::E4mObject van = person(708, "van", 5000, -500, 0);
@@ -262,15 +264,16 @@ TEST_CASE("A gangster set to attack the squad shoots the nearest officer in rang
     session.load_commands();
     session.load_mission("mod:Scripts/Game/Mission/street.script");
     const game::World& world = session.world();
-    // The map's block is read as given, until a script changes it.
-    CHECK(entity_lines(session.capture(), "crook").ends_with("\n  armed reaction 41a00000 range 41200000 spread 42340000 power 42c80000 frequency 1000 sight 42f00000 flee 40a00000 map behaviour 3 behaviour -1"));
-    // Without a behaviour set by a script it attacks no one.
+    // The map's block is read as given.
+    CHECK(entity_lines(session.capture(), "crook").ends_with("\n  armed reaction 41a00000 range 41200000 spread 42340000 power 42c80000 frequency 1000 sight 42f00000 flee 40a00000 behaviour 5"));
+    // Behaving as a civilian it attacks no one.
     session.run_until(1000);
     CHECK(with_word(world.trace, "attack ").empty());
 
     // 400 a shot takes the cop's 1000 health in three shots, a second apart; the psychologist,
     // nearer, is passed over, and the second cop stands beyond the 500 units of the shoot range.
     // The mission hears of the shooting by the engine's name, and of each hit after it took effect.
+    // It looks for one to attack every fifth tick.
     session.issue("Attack", "crook", "crook", 1000);
     session.issue("Check", "walker", "walker", 2000);
     session.run_until(4000);
@@ -280,29 +283,29 @@ TEST_CASE("A gangster set to attack the squad shoots the nearest officer in rang
               "1.000 enter Attack::PushActions(#701 'crook', #701 'crook', 0) [load 1]",
               "1.000 shoot power of #701 'crook' set to 400.000",
               "1.000 behaviour of #701 'crook' set to BEHAVIOUR_GANGSTER_ATTACKSQUAD",
-              "1.050 attack #701 'crook': #702 'cop'",
-              "1.050 push #701 'crook' action 1 shoot at #702 'cop' append queue [1]",
-              "1.050 start #701 'crook' action 1 shoot at #702 'cop'",
-              "1.050 enter Street::OnPreAction('EActionShoot', #701 'crook' action 1) [load 2]",
-              "1.100 shot #701 'crook' at #702 'cop' for 400.00",
-              "1.100 hurt #702 'cop' by 400.00 (INJUREREASON_SHOT by #701 'crook'): health 600.00",
-              "1.100 enter Street::OnHit(#701 'crook', #702 'cop') [load 2]",
-              "2.100 shot #701 'crook' at #702 'cop' for 400.00",
-              "2.100 hurt #702 'cop' by 400.00 (INJUREREASON_SHOT by #701 'crook'): health 200.00",
-              "2.100 enter Street::OnHit(#701 'crook', #702 'cop') [load 2]",
-              "3.100 shot #701 'crook' at #702 'cop' for 400.00",
-              "3.100 hurt #702 'cop' by 400.00 (INJUREREASON_SHOT by #701 'crook'): health 0.00",
-              "3.100 enter Street::OnHit(#701 'crook', #702 'cop') [load 2]",
-              "3.150 stop shooting #701 'crook': #702 'cop' is injured",
-              "3.150 finish #701 'crook' action 1 shoot",
+              "1.250 attack #701 'crook': #702 'cop'",
+              "1.250 push #701 'crook' action 1 shoot at #702 'cop' append queue [1]",
+              "1.300 start #701 'crook' action 1 shoot at #702 'cop'",
+              "1.300 enter Street::OnPreAction('EActionShoot', #701 'crook' action 1) [load 2]",
+              "1.350 shot #701 'crook' at #702 'cop' for 400.00",
+              "1.350 hurt #702 'cop' by 400.00 (INJUREREASON_SHOT by #701 'crook'): health 600.00",
+              "1.350 enter Street::OnHit(#701 'crook', #702 'cop') [load 2]",
+              "2.350 shot #701 'crook' at #702 'cop' for 400.00",
+              "2.350 hurt #702 'cop' by 400.00 (INJUREREASON_SHOT by #701 'crook'): health 200.00",
+              "2.350 enter Street::OnHit(#701 'crook', #702 'cop') [load 2]",
+              "3.350 shot #701 'crook' at #702 'cop' for 400.00",
+              "3.350 hurt #702 'cop' by 400.00 (INJUREREASON_SHOT by #701 'crook'): health 0.00",
+              "3.350 enter Street::OnHit(#701 'crook', #702 'cop') [load 2]",
+              "3.400 stop shooting #701 'crook': #702 'cop' is injured",
+              "3.400 finish #701 'crook' action 1 shoot",
           });
-    CHECK(with_word(world.trace, "resort ") == std::vector<std::string>{"1.050 resort #704 'walker'", "1.100 resort #702 'cop'"});
+    CHECK(with_word(world.trace, "resort ") == std::vector<std::string>{"1.050 resort #704 'walker'", "1.350 resort #702 'cop'"});
     // The cop screams shot as the third shot injures it.
     std::vector<std::string> screams;
     for (const game::Presented& call : session.presented()) {
         if (call.call == "scream") screams.push_back(std::to_string(call.ms) + " " + std::get<std::string>(call.arguments.at(0)) + " " + game::label(world, *call.object));
     }
-    CHECK(screams == std::vector<std::string>{"3100 shot #702 'cop'"});
+    CHECK(screams == std::vector<std::string>{"3350 shot #702 'cop'"});
     const std::string capture = session.capture();
     CHECK(global(capture, "gHits") == "gHits = int 3");
     CHECK(global(capture, "gShooter") == "gShooter = int 701");
@@ -311,15 +314,15 @@ TEST_CASE("A gangster set to attack the squad shoots the nearest officer in rang
     CHECK(global(capture, "gShootHeard") == "gShootHeard = int 1");
     CHECK(global(capture, "gShootTarget") == "gShootTarget = int 702");
     CHECK(global(capture, "gResorting") == "gResorting = true");
-    // The walker resorts for 5 s after it last stood near the attacker, the cop after the last shot.
+    // The walker resorts for 5 s after it last stood near the attacker, the cop after it was hit.
     CHECK(entity_lines(capture, "walker").ends_with(" resorts until 9000"));
-    CHECK(entity_lines(capture, "cop").find("  armed reaction 41a00000 range 41700000 spread 42340000 power 42c80000 frequency 1000 sight 42f00000 flee 41f00000 map behaviour none behaviour -1 resorts until 8100") !=
+    CHECK(entity_lines(capture, "cop").find("  armed reaction 41700000 range 41900000 spread 42340000 power 43480000 frequency 1000 sight 42f00000 flee 41f00000 behaviour -1 resorts until 8350") !=
           std::string::npos);
 
     // Allowed to, it shoots the psychologist next.
     session.issue("Brave", "crook", "crook", 4000);
-    session.run_until(4100);
-    CHECK(with_word(world.trace, "attack ").back() == "4.050 attack #701 'crook': #705 'shrink'");
+    session.run_until(4300);
+    CHECK(with_word(world.trace, "attack ").back() == "4.250 attack #701 'crook': #705 'shrink'");
 }
 
 TEST_CASE("A script's shot takes the shoot power less the shot resistance, a person that never resorts does not, and only a person holding a weapon shoots, at a person") {
@@ -335,10 +338,10 @@ TEST_CASE("A script's shot takes the shoot power less the shot resistance, a per
     session.run_until(3000);
     REQUIRE_FALSE(session.failed());
     CHECK(with_word(world.trace, "'bystander' by") == std::vector<std::string>{
-              "1.050 hurt #709 'bystander' by 60.00 (INJUREREASON_SHOT by #706 'sniper'): health 940.00",
-              "2.050 hurt #709 'bystander' by 60.00 (INJUREREASON_SHOT by #706 'sniper'): health 880.00",
+              "1.100 hurt #709 'bystander' by 60.00 (INJUREREASON_SHOT by #706 'sniper'): health 940.00",
+              "2.100 hurt #709 'bystander' by 60.00 (INJUREREASON_SHOT by #706 'sniper'): health 880.00",
           });
-    CHECK(with_word(world.trace, "'officer' action").back() == "1.000 fail #707 'officer' action 2 shoot: it holds nothing");
+    CHECK(with_word(world.trace, "'officer' action").back() == "1.050 fail #707 'officer' action 2 shoot: it holds nothing");
     CHECK(with_word(world.trace, "resort ").empty());
     std::string capture = session.capture();
     CHECK(global(capture, "gShooting") == "gShooting = true");
@@ -358,45 +361,47 @@ TEST_CASE("A person draws a pistol and puts it away, a rifleman aims and stops, 
     game::Session session({root.path}, street(), "street");
     session.load_commands();
     const game::World& world = session.world();
+    // An action starts at the tick after its push.
+    const auto order = [&](std::string_view command, std::string_view who) {
+        session.issue(command, who, who);
+        session.run_until(world.now_ms + 50);
+    };
     const auto check = [&](std::string_view who) {
         issue_now(session, "Check", who, who);
         const std::string capture = session.capture();
         return global(capture, "gAiming") + ", " + global(capture, "gArmed");
     };
-    issue_now(session, "Draw", "officer", "officer");
+    order("Draw", "officer");
     CHECK(check("officer") == "gAiming = false, gArmed = int 1");
-    issue_now(session, "Aim", "officer", "officer");
+    order("Aim", "officer");
     CHECK(check("officer") == "gAiming = false, gArmed = int 1");
-    issue_now(session, "Holster", "officer", "officer");
+    order("Holster", "officer");
     CHECK(check("officer") == "gAiming = false, gArmed = int 0");
-    issue_now(session, "Aim", "sniper", "sniper");
+    order("Aim", "sniper");
     CHECK(check("sniper") == "gAiming = true, gArmed = int 2");
-    issue_now(session, "Draw", "sniper", "sniper");
-    issue_now(session, "AimEnd", "sniper", "sniper");
+    order("Draw", "sniper");
+    order("AimEnd", "sniper");
     CHECK(check("sniper") == "gAiming = false, gArmed = int 2");
     REQUIRE_FALSE(session.failed());
-    CHECK(with_word(world.trace, "equip #707") == std::vector<std::string>{"0.000 equip #707 'officer' with pistol (action 1)", "0.000 unequip #707 'officer': pistol (action 3)"});
-    CHECK(with_word(world.trace, " failed: ") == std::vector<std::string>{"0.000 aim #707 'officer' failed: it holds no rifle", "0.000 draw a pistol #706 'sniper' failed: it holds rifle"});
-    CHECK(with_word(world.trace, "aiming #706") == std::vector<std::string>{"0.000 end aiming #706 'sniper' (action 6)"});
+    CHECK(with_word(world.trace, "equip #707") == std::vector<std::string>{"0.050 equip #707 'officer' with pistol (action 1)", "0.150 unequip #707 'officer': pistol (action 3)"});
+    CHECK(with_word(world.trace, " failed: ") == std::vector<std::string>{"0.100 aim #707 'officer' failed: it holds no rifle", "0.250 draw a pistol #706 'sniper' failed: it holds rifle"});
+    CHECK(with_word(world.trace, "aiming #706") == std::vector<std::string>{"0.300 end aiming #706 'sniper' (action 6)"});
 }
 
-TEST_CASE("A van's role answers for its type, and a failed callback undoes the settings, roles and target it gave") {
-    const Root root("openem4-gangster-undo");
+TEST_CASE("A van's role answers for its type, nothing shoots from it, and a script gives a gangster settings, a role, a target and a behaviour") {
+    const Root root("openem4-gangster-settings");
     prepare(root);
     game::Session session({root.path}, street(), "street");
     session.load_commands();
     const game::World& world = session.world();
-    const std::string before = session.capture();
     issue_now(session, "Muddle", "crook", "cop2");
+    REQUIRE_FALSE(session.failed());
+    CHECK(entity_lines(session.capture(), "crook")
+              .ends_with("\n  armed reaction 41a00000 range 40400000 spread 42340000 power 42c80000 frequency 250 sight 42f00000 flee 00000000 behaviour 7 never resorts primary 3"));
     issue_now(session, "Steal", "crook", "van");
-    // Each fails at its last call: no behaviour but the gangsters' attacking and civil ones is
-    // carried out, and nothing shoots from a vehicle.
     CHECK(with_word(world.trace, "not implemented") == std::vector<std::string>{
-              "0.000 error mod:Scripts/Game/Command/street.script:107:17: BEHAVIOUR_GANGSTER_FISTFIGHT is not implemented in 'Person::SetBehaviour'",
               "0.000 error mod:Scripts/Game/Command/street.script:90:17: shooting from #708 'van' is not implemented in 'Vehicle::SetAutoShoot'",
           });
-    CHECK(with_word(world.trace, "rollback") == std::vector<std::string>{"0.000 rollback 7 changes", "0.000 rollback 1 changes"});
-    CHECK(game::compare_captures(before, session.capture()) == "");
     issue_now(session, "Getaway", "crook", "van");
     const std::string capture = session.capture();
     CHECK(global(capture, "gType") == "gType = int 28");
@@ -406,7 +411,7 @@ TEST_CASE("A van's role answers for its type, and a failed callback undoes the s
 // Written for these tests: a gangster's behaviour, the squad and the police among lists and near
 // an object, and persons by role.
 constexpr std::string_view survey_orders = R"(
-bool gGuarding;
+bool gCivil;
 bool gAttacking;
 bool gWalkersSquad;
 bool gWalkersNonSquad;
@@ -426,7 +431,7 @@ object Survey : CommandScript
 	void PushActions(GameObject *Caller, Actor *Target, int childID)
 	{
 		Person p(Caller);
-		gGuarding = p.GetBehaviour() == BEHAVIOUR_GANGSTER_GUARDPASSAGE;
+		gCivil = p.GetBehaviour() == BEHAVIOUR_GANGSTER_CIVILUNARMED;
 		GameObjectList walkers("walker");
 		GameObjectList shrinks("shrink");
 		GameObjectList cops("cop");
@@ -463,13 +468,12 @@ TEST_CASE("A gangster's behaviour is the map's until a script sets one, lists an
     game::Session session({root.path}, street(), "street");
     session.load_commands();
     const game::World& world = session.world();
-    // The crook's box holds the third item of Em4.exe's list, guarding a passage; the
-    // psychologist, 100 away, is of the squad but not the police; the cop, 300 away, is the
-    // police.
+    // The crook's box makes it an unarmed civilian; the psychologist, 100 away, is of the squad
+    // but not the police; the cop, 300 away, is the police.
     issue_now(session, "Survey", "crook", "crook");
     REQUIRE_FALSE(session.failed());
     const std::string capture = session.capture();
-    for (const char* kept : {"gGuarding = true", "gAttacking = true", "gWalkersSquad = false", "gWalkersNonSquad = true", "gShrinkSquad = true", "gShrinkPolice = false",
+    for (const char* kept : {"gCivil = true", "gAttacking = true", "gWalkersSquad = false", "gWalkersNonSquad = true", "gShrinkSquad = true", "gShrinkPolice = false",
                              "gCopsPolice = true", "gSquadNear = true", "gPoliceNear = false", "gPoliceFurther = true", "gSquads = int 4", "gGangsters = int 2"}) {
         CHECK(global(capture, std::string_view(kept).substr(0, std::string_view(kept).find(' '))) == kept);
     }
@@ -509,5 +513,57 @@ TEST_CASE("An attack gives the same trace and captures at any frame rate, game s
         CHECK(play(&scheduler, nanoseconds(0), 1) == reference);
         CHECK(play(&scheduler, nanoseconds(16'666'667), 1) == reference);
         CHECK(play(&scheduler, nanoseconds(6'944'444), 2) == reference);
+    }
+}
+
+namespace {
+constexpr std::string_view brawl_orders = R"(
+object Stone : CommandScript
+{
+	Stone() { SetValidTargets(ACTOR_PERSON); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID) { Person p(Caller); p.SetBehaviour(BEHAVIOUR_GANGSTER_THROWSTONES); }
+};
+object Brawl : CommandScript
+{
+	Brawl() { SetValidTargets(ACTOR_PERSON); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID) { Person p(Caller); p.SetBehaviour(BEHAVIOUR_GANGSTER_FISTFIGHT); }
+};
+)";
+}
+
+TEST_CASE("A gangster throws a stone every 210 ticks and a fist fighter goes to its target, who fights back until one is injured, the same from a save") {
+    const Root root("openem4-gangster-brawl");
+    prepare(root);
+    root.put("Scripts/Game/Command/brawl.script", brawl_orders);
+    content::E4mMap map = street();
+    for (content::E4mObject& object : map.objects) object.commands = {"Stone", "Brawl"};
+    game::Session session({root.path}, map, "street");
+    session.load_commands();
+    const game::World& world = session.world();
+
+    SECTION("stones") {
+        issue_now(session, "Stone", "crook", "crook");
+        session.run_until(1500);
+        check_resume(session, {root.path}, map, "street", 22000);
+        CHECK(with_word(world.trace, "hurt ") == std::vector<std::string>{
+                  "0.250 hurt #702 'cop' by 10.00 (a stone of #701 'crook'): health 990.00",
+                  "10.750 hurt #702 'cop' by 10.00 (a stone of #701 'crook'): health 980.00",
+                  "21.250 hurt #702 'cop' by 10.00 (a stone of #701 'crook'): health 970.00",
+              });
+    }
+    SECTION("fists") {
+        issue_now(session, "Brawl", "crook", "crook");
+        session.run_until(6000);
+        CHECK(with_word(world.trace, "attack ") == std::vector<std::string>{"2.800 attack #701 'crook': #702 'cop'"});
+        const std::string capture = session.capture();
+        CHECK(capture.find(" fight ") != std::string::npos);
+        check_resume(session, {root.path}, map, "street", 60000);
+        // With the first officer down it goes on to the second.
+        CHECK(with_word(world.trace, "stop fighting") == std::vector<std::string>{
+                  "27.350 stop fighting #702 'cop': it is injured",
+                  "27.400 stop fighting #701 'crook': #702 'cop' is injured",
+                  "33.550 stop fighting #701 'crook': it is injured",
+                  "33.550 stop fighting #703 'cop2': #701 'crook' is injured",
+              });
     }
 }

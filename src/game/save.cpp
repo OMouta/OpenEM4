@@ -182,9 +182,9 @@ void io(Archive& a, Traits& traits) {
 }
 
 void io(Archive& a, Armed& armed) {
-    auto& [reaction_range, shoot_range, spread, shoot_power, sight_angle, civils_flee_range, shoot_frequency_ms, map_behaviour, behaviour, never_resort,
+    auto& [reaction_range, shoot_range, spread, shoot_power, sight_angle, civils_flee_range, shoot_frequency_ms, behaviour, never_resort,
            shoot_at_psychologist, primary, aiming, resort_until_ms] = armed;
-    fields(a, reaction_range, shoot_range, spread, shoot_power, sight_angle, civils_flee_range, shoot_frequency_ms, map_behaviour, behaviour, never_resort,
+    fields(a, reaction_range, shoot_range, spread, shoot_power, sight_angle, civils_flee_range, shoot_frequency_ms, behaviour, never_resort,
            shoot_at_psychologist, primary, aiming, resort_until_ms);
 }
 

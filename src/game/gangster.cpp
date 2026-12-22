@@ -8,12 +8,8 @@
 // gangster.hpp states the rules. Distances are in double, one operation a statement, as fire's.
 namespace game {
 namespace {
-bool named(std::int32_t behaviour, std::string_view name) {
-    return behaviour >= 0 && behaviour < static_cast<std::int32_t>(std::size(behaviour_names)) && behaviour_names[behaviour] == name;
-}
-
-bool attacks(std::int32_t behaviour) {
-    return named(behaviour, "BEHAVIOUR_GANGSTER_ATTACKSQUAD") || named(behaviour, "BEHAVIOUR_GANGSTER_ATTACKSQUAD_SMART") || named(behaviour, "BEHAVIOUR_GANGSTER_ATTACKALL");
+bool shoots(std::int32_t behaviour) {
+    return behaviour == attack_all || behaviour == attack_squad || behaviour == attack_squad_smart || behaviour == guard_hostage || behaviour == guard_passage;
 }
 
 double distance2_xy(Vec3 a, Vec3 b) {
@@ -53,8 +49,14 @@ std::string amount(double value) {
 }
 }
 
-bool behaviour_supported(std::int32_t behaviour) {
-    return attacks(behaviour) || named(behaviour, "BEHAVIOUR_GANGSTER_CIVILARMED") || named(behaviour, "BEHAVIOUR_GANGSTER_CIVILUNARMED");
+bool behaviour_supported(std::int32_t behaviour) { return behaviour >= 0 && behaviour < gangster_behaviours; }
+
+std::optional<std::int32_t> behaviour_of(const World& world, Entity person) {
+    if (const Armed* armed = world.registry.try_get<Armed>(person); armed && armed->behaviour >= 0) return armed->behaviour;
+    const Traits* traits = world.registry.try_get<Traits>(person);
+    constexpr std::int32_t gangster = 3;
+    if (traits && traits->role == gangster) return attack_squad;
+    return std::nullopt;
 }
 
 Armed armed_of(const content::E4mGangster& block) {
@@ -65,19 +67,9 @@ Armed armed_of(const content::E4mGangster& block) {
     armed.shoot_power = block.shoot_power;
     armed.shoot_frequency_ms = static_cast<std::int32_t>(block.shoot_frequency_ms);
     armed.sight_angle = block.sight_angle;
-    armed.map_behaviour = block.behaviour;
+    armed.behaviour = static_cast<std::int32_t>(std::min<std::uint32_t>(block.behaviour, 0x7fffffff));
     armed.civils_flee_range = block.civils_flee_range;
     return armed;
-}
-
-std::optional<std::int32_t> behaviour_of_map_index(std::uint32_t index) {
-    constexpr std::string_view items[]{"ATTACKALL",   "ATTACKSQUAD", "GUARDHOSTAGE", "GUARDPASSAGE",        "CIVILARMED",
-                                       "CIVILUNARMED", "THROWSTONES", "FISTFIGHT",    "ATTACKSQUAD_SMART", "THROWMOLOTOV"};
-    if (index >= std::size(items)) return std::nullopt;
-    for (std::size_t i = 0; i < std::size(behaviour_names); ++i) {
-        if (behaviour_names[i] == "BEHAVIOUR_GANGSTER_" + std::string(items[index])) return static_cast<std::int32_t>(i);
-    }
-    return std::nullopt;
 }
 
 Armed& arm(World& world, Entity person) {
@@ -86,16 +78,23 @@ Armed& arm(World& world, Entity person) {
     return world.registry.get_or_emplace<Armed>(person);
 }
 
-std::string shoot_refusal(const World& world, Entity shooter) {
-    const Traits* traits = world.registry.try_get<Traits>(shooter);
+std::string attack_refusal(const World& world, Entity attacker) {
+    const Traits* traits = world.registry.try_get<Traits>(attacker);
     if (!traits) return "it is not a person";
     if (traits->dead) return "it is dead";
     if (traits->injured) return "it is injured";
     if (traits->arrested) return "it is arrested";
-    if (traits->tool != Tool::pistol && traits->tool != Tool::rifle) return std::string("it holds ") + tool_names[static_cast<int>(traits->tool)];
-    if (const Held* held = world.registry.try_get<Held>(shooter)) return "it is held by " + label(world, held->by);
-    if (const Inside* inside = world.registry.try_get<Inside>(shooter)) return "it is inside " + label(world, inside->vehicle);
-    if (world.registry.all_of<Hidden>(shooter)) return "it is hidden";
+    if (const Held* held = world.registry.try_get<Held>(attacker)) return "it is held by " + label(world, held->by);
+    if (const Inside* inside = world.registry.try_get<Inside>(attacker)) return "it is inside " + label(world, inside->vehicle);
+    if (world.registry.all_of<Hidden>(attacker)) return "it is hidden";
+    return {};
+}
+
+std::string shoot_refusal(const World& world, Entity shooter) {
+    std::string refused = attack_refusal(world, shooter);
+    if (!refused.empty()) return refused;
+    const Tool tool = world.registry.get<Traits>(shooter).tool;
+    if (tool != Tool::pistol && tool != Tool::rifle) return std::string("it holds ") + tool_names[static_cast<int>(tool)];
     return {};
 }
 
@@ -178,6 +177,34 @@ void handle_weapon(World& world, Entity person, const Action& action) {
     }
 }
 
+bool start_fight(World& world, Entity fighter, Action& action) {
+    std::string refused = attack_refusal(world, fighter);
+    if (refused.empty() && action.object == fighter) refused = "it is its own target";
+    if (refused.empty()) refused = target_refusal(world, action.object, action.object_label);
+    if (!refused.empty()) {
+        note(world, "fail " + label(world, fighter) + " action " + std::to_string(action.id) + " fight: " + refused);
+        return false;
+    }
+    return true;
+}
+
+bool fight_done(World& world, Entity fighter, Action& action) {
+    std::string refused = attack_refusal(world, fighter);
+    if (refused.empty()) refused = target_refusal(world, action.object, action.object_label);
+    constexpr double apart = 2 * fight_reach / range_unit;
+    if (refused.empty() && !within(world, fighter, action.object, static_cast<float>(apart))) refused = label(world, action.object) + " is out of reach";
+    if (!refused.empty()) {
+        note(world, "stop fighting " + label(world, fighter) + ": " + refused);
+        return true;
+    }
+    const Entity target = action.object;
+    if (!world.registry.all_of<Actions>(target) && attack_refusal(world, target).empty()) {
+        push(world, target, Insert::append, Action{.type = Action::Type::fight, .object = fighter, .object_label = label(world, fighter)});
+    }
+    if (const std::int64_t lost = draw_below(world, 5); lost > 0) hurt(world, target, static_cast<float>(lost), "a fight with " + label(world, fighter), Injury::other);
+    return false;
+}
+
 bool resorting(const World& world, Entity person) {
     const Armed* armed = world.registry.try_get<Armed>(person);
     return armed && world.now_ms < armed->resort_until_ms;
@@ -188,27 +215,40 @@ void gangster_step(World& world, const std::function<bool(Entity)>& psychologist
     const std::vector<Entity>& pass = world.spawned;
     std::vector<Entity> attackers;
     for (const Entity entity : pass) {
-        const Armed* armed = world.registry.try_get<Armed>(entity);
-        if (armed && alive(world, entity) && attacks(armed->behaviour) && shoot_refusal(world, entity).empty()) attackers.push_back(entity);
+        if (!alive(world, entity)) continue;
+        const std::int32_t behaviour = behaviour_of(world, entity).value_or(civil_unarmed);
+        if ((shoots(behaviour) || behaviour == throw_stones || behaviour == fist_fight) && attack_refusal(world, entity).empty()) attackers.push_back(entity);
     }
-    if (attackers.empty()) return;
-    bool pushed = false;
+    const auto fight = [&](Entity entity, Entity target) {
+        note(world, "attack " + label(world, entity) + ": " + label(world, target));
+        push(world, entity, Insert::newlist, Action{.type = Action::Type::fight, .object = target, .object_label = label(world, target)});
+    };
+    // One going to its target fights it as soon as it is near.
     for (const Entity entity : attackers) {
-        if (world.registry.all_of<Actions>(entity)) continue;
-        const Armed* armed = &world.registry.get<Armed>(entity);
-        const bool all = named(armed->behaviour, "BEHAVIOUR_GANGSTER_ATTACKALL");
+        const Actions* actions = world.registry.try_get<Actions>(entity);
+        if (!actions || behaviour_of(world, entity) != fist_fight) continue;
+        const Action& going = actions->queue.front();
+        if (going.type != Action::Type::move || going.door || going.object == Entity{} || !target_refusal(world, going.object, going.object_label).empty()) continue;
+        if (within(world, entity, going.object, static_cast<float>(fight_reach / range_unit))) fight(entity, going.object);
+    }
+    const bool deciding = world.now_ms % (5 * world.step_ms) == 0;
+    for (const Entity entity : attackers) {
+        if (!deciding || world.registry.all_of<Actions>(entity)) continue;
+        const Armed armed = armed_or_defaults(world, entity);
+        const std::int32_t behaviour = *behaviour_of(world, entity);
+        const float reach = shoots(behaviour) ? armed.shoot_range : armed.reaction_range;
         const auto can_attack = [&](Entity target) {
-            if (target == entity || !alive(world, target) || !target_refusal(world, target, "").empty() || !within(world, entity, target, armed->shoot_range)) return false;
-            return !psychologist(target) || armed->shoot_at_psychologist;
+            if (target == entity || !alive(world, target) || !target_refusal(world, target, "").empty() || !within(world, entity, target, reach)) return false;
+            return !psychologist(target) || armed.shoot_at_psychologist;
         };
         std::optional<Entity> chosen;
-        if (armed->primary && can_attack(*armed->primary)) chosen = armed->primary;
+        if (armed.primary && can_attack(*armed.primary)) chosen = armed.primary;
         const bool primary = chosen.has_value();
         double nearest = 0;
         for (std::size_t i = 0; !primary && i < pass.size(); ++i) {
             const Entity other = pass[i];
             const Traits* traits = world.registry.try_get<Traits>(other);
-            if (!traits || !(traits->role == 2 || (all && traits->role == 1)) || !can_attack(other)) continue;
+            if (!traits || !(traits->role == 2 || (behaviour == attack_all && traits->role == 1)) || !can_attack(other)) continue;
             const double d2 = distance2_xy(world.registry.get<Position>(entity).value, world.registry.get<Position>(other).value);
             if (!chosen || d2 < nearest) {
                 chosen = other;
@@ -216,16 +256,32 @@ void gangster_step(World& world, const std::function<bool(Entity)>& psychologist
             }
         }
         if (!chosen) continue;
-        note(world, "attack " + label(world, entity) + ": " + label(world, *chosen));
-        push(world, entity, Insert::append, Action{.type = Action::Type::shoot, .object = *chosen, .object_label = label(world, *chosen)});
-        pushed = true;
+        const std::string shown = label(world, *chosen);
+        const Vec3 there = world.registry.get<Position>(*chosen).value;
+        if (behaviour == fist_fight) {
+            if (within(world, entity, *chosen, static_cast<float>(fight_reach / range_unit))) fight(entity, *chosen);
+            else push(world, entity, Insert::append, Action{.type = Action::Type::move, .target = there, .object = *chosen, .object_label = shown});
+            continue;
+        }
+        note(world, "attack " + label(world, entity) + ": " + shown);
+        if (behaviour == throw_stones) {
+            constexpr std::int64_t throw_ms = 3400, rest_ms = 6950;
+            constexpr float stone = 10;
+            push(world, entity, Insert::append, Action{.type = Action::Type::turn, .target = there, .to_point = true});
+            push(world, entity, Insert::append, Action{.type = Action::Type::throw_stone, .remaining_ms = throw_ms, .object = *chosen, .object_label = shown});
+            push(world, entity, Insert::append, Action{.type = Action::Type::wait, .remaining_ms = rest_ms});
+            hurt(world, *chosen, stone, "a stone of " + label(world, entity), Injury::other);
+            continue;
+        }
+        if (world.registry.get<Traits>(entity).tool == Tool::none) push(world, entity, Insert::append, Action{.type = Action::Type::draw, .flag = true});
+        push(world, entity, Insert::append, Action{.type = Action::Type::shoot, .object = *chosen, .object_label = shown});
     }
     for (const Entity entity : pass) {
         if (!alive(world, entity)) continue;
         const Traits* traits = world.registry.try_get<Traits>(entity);
         if (!traits || traits->role != 1 || traits->injured || world.registry.any_of<Inside, Held>(entity)) continue;
         const bool near = std::ranges::any_of(attackers, [&](Entity attacker) {
-            const float range = world.registry.get<Armed>(attacker).civils_flee_range;
+            const float range = armed_or_defaults(world, attacker).civils_flee_range;
             return attacker != entity && range > 0 && within(world, attacker, entity, range);
         });
         if (near) resort(world, entity);

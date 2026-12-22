@@ -229,13 +229,15 @@ std::string describe(const Action& action) {
         std::snprintf(speed, sizeof speed, "%.2f", action.path_speed);
         return "move to " + action.object_label + " at " + text(action.target) + " speed " + speed + (action.remaining_ms > 0 ? " in " + seconds(action.remaining_ms) + " s" : "");
     }
+    case Action::Type::fight: return "fight " + action.object_label;
+    case Action::Type::throw_stone: return "throw a stone at " + action.object_label;
     case Action::Type::delete_owner: break;
     }
     return "delete owner";
 }
 
 constexpr const char* type_names[]{"move", "wait", "execute", "delete owner", "enter", "leave", "turn", "equip", "unequip", "heal", "lift", "load", "arrest", "use", "extinguish", "cool",
-                                   "show or hide", "put in base", "pick up", "drop", "unload", "check connector", "pull", "stop pull", "use path", "nop", "interrupt anim", "shoot", "aim", "end aim", "draw", "move to point", "switch anim"};
+                                   "show or hide", "put in base", "pick up", "drop", "unload", "check connector", "pull", "stop pull", "use path", "nop", "interrupt anim", "shoot", "aim", "end aim", "draw", "move to point", "switch anim", "fight", "throw stone"};
 static_assert(std::size(type_names) == static_cast<std::size_t>(Action::last_type) + 1);
 
 std::string queue(const std::deque<Action>& actions) {
@@ -2400,6 +2402,10 @@ void start_action(World& world, Entity entity) {
     case Action::Type::shoot:
         if (!start_shooting(world, entity, action)) end();
         return;
+    case Action::Type::fight:
+        if (!start_fight(world, entity, action)) end();
+        return;
+    case Action::Type::throw_stone: return;
     case Action::Type::arrest:
         action.remaining_ms = lengths::arrest;
         if (const std::string refused = arrest_refusal(world, entity, action); !refused.empty()) {
@@ -2639,6 +2645,8 @@ bool progress(World& world, Entity entity, bool& tried) {
         done = spray_done(world, entity, action);
     } else if (action.type == Action::Type::shoot) {
         done = shooting_done(world, entity, action);
+    } else if (action.type == Action::Type::fight) {
+        done = fight_done(world, entity, action);
     } else if (action.type == Action::Type::enter || action.type == Action::Type::leave || action.type == Action::Type::lift || action.type == Action::Type::equip ||
                action.type == Action::Type::pull) {
         done = act(world, entity, action, ended);

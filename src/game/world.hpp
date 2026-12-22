@@ -172,8 +172,8 @@ struct Action {
     // from the tick it starts. Its speed goes from the one its owner has (OwnSpeed) to its own
     // (path_speed), in map units a tick: evenly over the way, or given a time (remaining_ms)
     // evenly over that, at the end of which it stops wherever it is. As in the third probe run.
-    enum class Type : std::uint8_t { move, wait, execute, delete_owner, enter, leave, turn, equip, unequip, heal, lift, load, arrest, use, extinguish, cool, show_hide, put_in_base, pick_up, drop, unload, check_connector, pull, stop_pull, use_path, nop, interrupt_anim, shoot, aim, end_aim, draw, move_to_point, switch_anim };
-    static constexpr Type last_type = Type::switch_anim;
+    enum class Type : std::uint8_t { move, wait, execute, delete_owner, enter, leave, turn, equip, unequip, heal, lift, load, arrest, use, extinguish, cool, show_hide, put_in_base, pick_up, drop, unload, check_connector, pull, stop_pull, use_path, nop, interrupt_anim, shoot, aim, end_aim, draw, move_to_point, switch_anim, fight, throw_stone };
+    static constexpr Type last_type = Type::throw_stone;
     std::uint32_t id = 0;  // In push order, from 1.
     Type type = Type::wait;
     Vec3 target{};                 // A move's destination, or the point a move_to_point makes for.
@@ -400,13 +400,10 @@ inline constexpr std::int32_t injure_shot = 2;
 // person, changed by scripts. Ranges are in the scripts' unit of 50 map units (range_unit).
 // Persons without one have the defaults.
 struct Armed {
-    float reaction_range = 20, shoot_range = 15, spread = 45, shoot_power = 100, sight_angle = 120, civils_flee_range = 30;
+    float reaction_range = 15, shoot_range = 18, spread = 45, shoot_power = 200, sight_angle = 120, civils_flee_range = 30;
     std::int32_t shoot_frequency_ms = 1000;
-    // The map's behaviour index, the box's Behaviour, which GetBehaviour answers through
-    // behaviour_of_map_index and the attacks do not read (probe 49). None for a person the map
-    // gives no gangster box.
-    std::optional<std::uint32_t> map_behaviour;
-    // The BEHAVIOUR_ value a script set, an index into behaviour_names; -1 for none.
+    // The BEHAVIOUR_ value a script set or the map's gangster box gives, an index into
+    // behaviour_names; -1 for none (behaviour_of).
     std::int32_t behaviour = -1;
     bool never_resort = false, shoot_at_psychologist = false;
     // Who it attacks first (SetPrimaryTarget), when that is a person.

@@ -360,7 +360,7 @@ Tool tool_of(std::int32_t value) {
 // order of Action::Type. Execute and delete owner end as they start; no script names them.
 // Put in base and ending an aim have no name in the installed scripts or the recordings.
 constexpr std::string_view action_names[]{"EActionMove", "EActionWait", "", "", "EActionEnterCar", "EActionLeaveCar", "EActionTurnTo", "EActionGetEquipment", "EActionRemoveEquipment", "EActionTreatPerson", "EActionLiftPerson", "EActionPutInCar", "EActionArrestPerson", "EActionUseEquipment", "EActionExtinguish", "EActionCool",
-                                          "EActionShowHide", "", "EActionPickUp", "EActionDrop", "EActionUnloadPerson", "", "EActionPull", "EActionStopPulling", "EActionUsePath", "EActionNOP", "EActionInterruptAnim", "EActionShoot", "EActionPrepareAim", "", "EActionEquipWeapon", "EActionMoveToPoint", "EActionSwitchAnim"};
+                                          "EActionShowHide", "", "EActionPickUp", "EActionDrop", "EActionUnloadPerson", "", "EActionPull", "EActionStopPulling", "EActionUsePath", "EActionNOP", "EActionInterruptAnim", "EActionShoot", "EActionPrepareAim", "", "EActionEquipWeapon", "EActionMoveToPoint", "EActionSwitchAnim", "EActionFightPerson", "EActionThrowStone"};
 static_assert(std::size(action_names) == static_cast<std::size_t>(Action::last_type) + 1);
 
 // The names a mission's OnPreAction, OnPostAction and OnAbortAction receive, in the order of
@@ -370,7 +370,7 @@ static_assert(std::size(action_names) == static_cast<std::size_t>(Action::last_t
 // checking a connector and ending an aim are not known. Mission 11's OnPostAction names
 // EActionMoveToPoint and reads its speed.
 constexpr std::string_view callback_names[]{"EActionFindPath", "EActionWait", "EActionExecuteCommand", "", "EActionEnterCar", "EActionLeaveCar", "EActionTurnTo", "EActionGetEquipment", "EActionRemoveEquipment", "EActionTreatPerson", "EActionLiftPerson", "EActionPutInCar", "EActionArrestPerson", "EActionUseEquipment", "EActionExtinguish", "EActionCool",
-                                            "EActionShowHide", "", "EActionPickUp", "EActionDrop", "EActionUnloadPerson", "", "EActionPull", "EActionStopPulling", "EActionUsePath", "EActionNOP", "EActionInterruptAnim", "EActionShoot", "EActionPrepareAim", "", "EActionEquipWeapon", "EActionMoveToPoint", "EActionSwitchAnim"};
+                                            "EActionShowHide", "", "EActionPickUp", "EActionDrop", "EActionUnloadPerson", "", "EActionPull", "EActionStopPulling", "EActionUsePath", "EActionNOP", "EActionInterruptAnim", "EActionShoot", "EActionPrepareAim", "", "EActionEquipWeapon", "EActionMoveToPoint", "EActionSwitchAnim", "EActionFightPerson", "EActionThrowStone"};
 static_assert(std::size(callback_names) == std::size(action_names));
 
 // Lists of persons a script holds, as GetPassengers returns them, are kept per world and shared
@@ -1828,6 +1828,7 @@ struct Session::State {
             case Action::Type::pick_up:
             case Action::Type::cool:
             case Action::Type::shoot:
+            case Action::Type::fight:
             case Action::Type::pull: set(0, id); break;
             case Action::Type::extinguish:
                 set(0, id);
@@ -2925,6 +2926,7 @@ void Session::State::register_host() {
         if (!person_types[i].second.empty()) host.add_constant(person_types[i].second, static_cast<std::int32_t>(i));
     }
     for (std::size_t i = 0; i < std::size(injure_reasons); ++i) host.add_constant(injure_reasons[i], static_cast<std::int32_t>(i));
+    host.add_enum("PersonBehaviour");
     for (std::size_t i = 0; i < std::size(behaviour_names); ++i) host.add_constant(behaviour_names[i], static_cast<std::int32_t>(i));
     // What OnCheckMoveCollision returns, this host's own values: scripts use only the names.
     host.add_enum("MoveCollCheck");
@@ -5574,18 +5576,12 @@ void Session::State::register_mission_host() {
         return false;
     });
 
-    // The behaviour a script set, else the one the map's gangster box gives
-    // (behaviour_of_map_index). The civilians' and the squad's boxes are not read, so a person
-    // with neither fails.
+    // behaviour_of. The civilians' and the squad's boxes are not read, so one of theirs whom no
+    // script gave a behaviour fails.
     add("int Person::GetBehaviour()", [this](HostCall& call) -> Value {
         const Entity entity = placed_at(std::get<script::Object>(call.self).handle, "the person");
         if (kind(entity) != Kind::person) throw HostError(label(world, entity) + " is not a person");
-        const Armed* armed = world.registry.try_get<Armed>(entity);
-        if (armed && armed->behaviour >= 0) return armed->behaviour;
-        if (armed && armed->map_behaviour) {
-            if (const std::optional<std::int32_t> behaviour = behaviour_of_map_index(*armed->map_behaviour)) return *behaviour;
-            throw HostError("the map's behaviour " + std::to_string(*armed->map_behaviour) + " of " + label(world, entity) + " is no item of the gangster box");
-        }
+        if (const std::optional<std::int32_t> behaviour = behaviour_of(world, entity)) return *behaviour;
         throw HostError("the behaviour of " + label(world, entity) + " is not known: no script set one and the map gives it no gangster box");
     });
 
@@ -6141,8 +6137,7 @@ void Session::State::run(const Order& order) {
 //      pass is told to the mission's OnHit, in the order fired (tell_hits).
 //      Vehicles that reached their exit on a return to base then leave the map, in the order
 //      they reached it, each with the mission's OnMissionLeft for it and its occupants.
-//      Armed persons then open fire and civilians near them resort (gangster_step, chosen
-//      without evidence, probe 49).
+//      Armed persons then attack and civilians near them resort (gangster_step).
 //      Then the mission hears of the actions that started, ended or were removed since it last
 //      did, in the order they did (tell_actions).
 //   3. Timers due by t fire, earliest due first, then in the order of their names, as the
@@ -6578,8 +6573,7 @@ std::string Session::capture() const {
         }
         if (const auto* armed = registry.try_get<Armed>(entity)) {
             out += "  armed reaction " + bits(armed->reaction_range) + " range " + bits(armed->shoot_range) + " spread " + bits(armed->spread) + " power " + bits(armed->shoot_power) +
-                   " frequency " + std::to_string(armed->shoot_frequency_ms) + " sight " + bits(armed->sight_angle) + " flee " + bits(armed->civils_flee_range) + " map behaviour " +
-                   (armed->map_behaviour ? std::to_string(*armed->map_behaviour) : "none") + " behaviour " + std::to_string(armed->behaviour);
+                   " frequency " + std::to_string(armed->shoot_frequency_ms) + " sight " + bits(armed->sight_angle) + " flee " + bits(armed->civils_flee_range) + " behaviour " + std::to_string(armed->behaviour);
             if (armed->never_resort) out += " never resorts";
             if (armed->shoot_at_psychologist) out += " shoots psychologists";
             if (armed->primary) out += " primary " + spawn_of(*armed->primary);
@@ -6665,6 +6659,8 @@ std::string Session::capture() const {
                 case Action::Type::interrupt_anim: out += " play '" + action.command + "' " + std::to_string(action.remaining_ms); break;
                 case Action::Type::switch_anim: out += " switch to '" + action.command + "'"; break;
                 case Action::Type::shoot: out += " shoot " + spawn_of(action.object) + " next " + std::to_string(action.remaining_ms); break;
+                case Action::Type::fight: out += " fight " + spawn_of(action.object); break;
+                case Action::Type::throw_stone: out += " throw a stone at " + spawn_of(action.object) + " " + std::to_string(action.remaining_ms); break;
                 case Action::Type::aim: out += " aim"; break;
                 case Action::Type::end_aim: out += " end aim"; break;
                 case Action::Type::draw: out += action.flag ? " draw" : " put away"; break;
