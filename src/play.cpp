@@ -1953,8 +1953,8 @@ struct Play {
         for (std::size_t i = 0; i < lines.size(); ++i) UiPainter::draw_text(list, *font, lines[i], {x, y + font->height * static_cast<float>(i)}, IM_COL32_WHITE, spacing);
     }
 
-    // The session's black bars, under the HUD: the missions call ScriptInterface::HideInterface
-    // before CloseBlackBars. em4.cfg's e4_blackbar_height of 128 units at the top and the bottom,
+    // The session's black bars, over the HUD, which shows again before they have slid out.
+    // em4.cfg's e4_blackbar_height of 128 units at the top and the bottom,
     // sliding in or out over their time; closing, they meet in the middle, hold for their black
     // time, then clear at once (chosen without evidence, probe 56).
     void black_bars(ImDrawList& list) {
@@ -1973,7 +1973,8 @@ struct Play {
     }
 
     // The HUD from the game's UI files, and over it the frame being dragged. Drawn every frame inside
-    // the overlay's Dear ImGui frame.
+    // the overlay's Dear ImGui frame. A cutscene hides it with the pointer, and clicks do nothing
+    // then (chosen without evidence of what the original lets a player do).
     void hud() {
         hud_buttons.clear();
         hud_areas.clear();
@@ -1984,14 +1985,20 @@ struct Play {
         const float across = width / hud_width, down = height / hud_height;
         painter.stretch_text(down / across);
         const int first = list.VtxBuffer.Size;
+        const bool cutscene = world().level.cutscene;
+        if (cutscene) {
+            press.reset();
+            hud_areas.push_back({.element = nullptr, .x = 0, .y = 0, .width = hud_width, .height = hud_height});
+        } else {
+            navigator(list);
+            infobar(list);
+            minimap(list);
+            vehicle_browser(list);
+            crew_screen(list);
+            help_text(list);
+            objectives_window(list);
+        }
         black_bars(list);
-        navigator(list);
-        infobar(list);
-        minimap(list);
-        vehicle_browser(list);
-        crew_screen(list);
-        help_text(list);
-        objectives_window(list);
         if (session.outcome() != game::Outcome::running) outcome(list);
         tooltip(list);
         for (int i = first; i < list.VtxBuffer.Size; ++i) {
@@ -1999,7 +2006,8 @@ struct Play {
             at = {at.x * across, at.y * down};
         }
         if (press && press->button == SDL_BUTTON_LEFT && press->dragged) list.AddRect({press->x, press->y}, {mouse_x, mouse_y}, IM_COL32(255, 255, 255, 255));
-        pointer(list);
+        if (cutscene && session.outcome() == game::Outcome::running) ImGui::SetMouseCursor(ImGuiMouseCursor_None);
+        else pointer(list);
     }
 
     // The ring under each unit selected, Textures/selector.dds, laid over the ground around the
@@ -2046,7 +2054,7 @@ struct Play {
     void record(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, Uint32 pixels_wide, Uint32 pixels_high) {
         const game::World& state = world();
         const float seconds = static_cast<float>(static_cast<double>(state.now_ms) / 1000 + between() * static_cast<double>(state.step_ms) / 1000);
-        view.draw(commands, color, pixels_wide, pixels_high, camera, seconds, {}, map_loaded ? rings() : std::vector<ModelView::Decal>());
+        view.draw(commands, color, pixels_wide, pixels_high, camera, seconds, {}, map_loaded && !world().level.cutscene ? rings() : std::vector<ModelView::Decal>());
         const LoadFigures figures{.loaded = map_loaded && !busy_loading(), .nanoseconds = 0, .uploads = view.upload_stats()};
         overlay.draw(commands, color, pixels_wide, pixels_high, figures, view.draw_stats(), view.frame_times(), [&] {
             if (map_loaded) hud();

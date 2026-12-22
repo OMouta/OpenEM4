@@ -288,6 +288,18 @@ TEST_CASE("A UI dialog reads with its stylesheets and defines, its calls resolve
     const content::UiPlaced* pause = content::find(placed, "btnSpeed0");
     REQUIRE(*pause->element->child("normal")->attribute("font") == "base:Fonts/a");
     REQUIRE(content::find(placed, "btnSelect") == nullptr);
+    // A picture ends where its parent does, if the parent has a size, and other elements do not.
+    const content::UiFile window = content::read_ui(utf16(u"<dialog x=\"164\" width=\"610\" height=\"512\">"
+                                                         u"<staticbitmap id=\"background\" width=\"1024\" height=\"768\"/>"
+                                                         u"<staticbitmap id=\"away\" x=\"9999\" width=\"16\" height=\"16\"/>"
+                                                         u"<statictext id=\"label\" y=\"500\" width=\"100\" height=\"30\"/>"
+                                                         u"<box><staticbitmap id=\"free\" width=\"1024\" height=\"768\"/></box></dialog>"));
+    const std::vector<content::UiPlaced> pictures = content::place(window.root, 0, -499);
+    REQUIRE(content::find(pictures, "background")->width == 610);
+    REQUIRE(content::find(pictures, "background")->height == 512);
+    REQUIRE(content::find(pictures, "away")->width == 16);
+    REQUIRE(content::find(pictures, "label")->height == 30);
+    REQUIRE(content::find(pictures, "free")->height == 768);
 
     const auto error = [](std::u16string_view text, const content::UiDefines& defines = {}) {
         return error_from([&] { content::resolve(content::read_ui(utf16(text)).root, defines); });

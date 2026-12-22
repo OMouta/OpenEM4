@@ -56,8 +56,9 @@ struct UiPlaced {
 
 // The element and those under it placed from (x, y), in the order they are drawn: a parent
 // before its children and a later sibling before an earlier one, as the files put a dialog's
-// background last (chosen, probe 52). Neither the state children of buttons nor the element an
-// em3vehiclelist or em3missionlist repeats are placed: the HUD places those itself.
+// background last (chosen, probe 52). A staticbitmap ends where its parent does: the files give
+// many the whole screen's 1024 by 768 in a small box. Neither the state children of buttons nor
+// the element an em3vehiclelist or em3missionlist repeats are placed: the HUD places those itself.
 std::vector<UiPlaced> place(const UiElement& root, float x, float y);
 // The first placed element with this id, or null.
 const UiPlaced* find(std::span<const UiPlaced> placed, std::string_view id);

@@ -1,5 +1,6 @@
 #include "content/dialog.hpp"
 #include "content/error.hpp"
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
@@ -67,17 +68,22 @@ void called(std::vector<std::pair<std::string, std::string>>& out, std::string_v
     }
 }
 
-void place_into(std::vector<UiPlaced>& out, const UiElement& element, float x, float y) {
-    const UiPlaced placed{.element = &element,
-                          .x = x + element.number("x"),
-                          .y = y + element.number("y"),
-                          .width = element.number("width"),
-                          .height = element.number("height")};
+void place_into(std::vector<UiPlaced>& out, const UiElement& element, float x, float y, const UiPlaced* parent = nullptr) {
+    UiPlaced placed{.element = &element,
+                    .x = x + element.number("x"),
+                    .y = y + element.number("y"),
+                    .width = element.number("width"),
+                    .height = element.number("height")};
+    if (parent && element.kind == "staticbitmap") {
+        const float right = parent->x + parent->width - placed.x, below = parent->y + parent->height - placed.y;
+        if (parent->width > 0 && right > 0) placed.width = std::min(placed.width, right);
+        if (parent->height > 0 && below > 0) placed.height = std::min(placed.height, below);
+    }
     out.push_back(placed);
     if (element.kind == "button" || element.kind == "togglebutton" || element.kind == "prev" || element.kind == "next") return;
     for (auto child = element.children.rbegin(); child != element.children.rend(); ++child) {
         if ((element.kind == "em3vehiclelist" || element.kind == "em3missionlist") && child->kind == "element") continue;
-        place_into(out, *child, placed.x, placed.y);
+        place_into(out, *child, placed.x, placed.y, &placed);
     }
 }
 }
