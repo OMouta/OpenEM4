@@ -242,8 +242,8 @@ void io(Archive& a, Hose& hose) {
 }
 
 void io(Archive& a, PathFollow& path) {
-    auto& [index, reverse, next, speed, within] = path;
-    fields(a, index, reverse, next, speed, within);
+    auto& [index, reverse, next, speed, within, tried, tries] = path;
+    fields(a, index, reverse, next, speed, within, tried, tries);
 }
 
 void io(Archive& a, Waggon& waggon) {

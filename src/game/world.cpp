@@ -2779,6 +2779,21 @@ void answer_contact(World& world, Entity mover, Entity other, ContactAnswer answ
     world.registry.remove<PathFollow>(mover);
 }
 
+void go_round(World& world, Entity person) {
+    auto* following = world.registry.try_get<PathFollow>(person);
+    if (!following || world.registry.get<Identity>(person).kind != Kind::person || world.registry.any_of<Actions, Inside, Held>(person)) return;
+    const Vec3 at = world.registry.get<Position>(person).value;
+    following->tries = at == following->tried ? following->tries + 1 : 1;
+    following->tried = at;
+    if (following->tries > 2) {
+        following->tries = 0;
+        push(world, person, Insert::append, Action{.type = Action::Type::wait, .remaining_ms = 3000});
+        return;
+    }
+    const PathLine& line = world.navigation->paths[following->path];
+    const Vec3 target = line.lane[following->reverse][following->next];
+    push(world, person, Insert::append, Action{.type = Action::Type::move, .target = target, .path_speed = following->speed > 0 ? following->speed : static_cast<float>(line.speed)});
+}
 
 bool in_trigger(const World& world, const Trigger& trigger, Entity entity) {
     const Vec3 position = world.registry.get<Position>(entity).value;

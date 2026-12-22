@@ -1564,23 +1564,31 @@ struct Session::State {
     // Each mover that came to halt behind another in this tick's movement pass, in the pass's
     // order, asks the mission's OnCheckMoveCollision(mover, other), as the installed missions
     // define it; its answer applies from the next tick (chosen without evidence, probe 27). A
-    // value that is no MCC_ constant is traced as an error and taken as MCC_HALT_CONTINUE.
+    // value that is no MCC_ constant is traced as an error and taken as MCC_HALT_CONTINUE, with
+    // which a person looks for a way round, as it does where the mission has no such function.
     void ask_contacts() {
         std::vector<std::pair<Entity, Entity>> contacts;
         contacts.swap(world.contacts);
-        if (!mission || !loads[*mission].module->defines(mission_object, "OnCheckMoveCollision")) return;
+        const bool asks = mission && loads[*mission].module->defines(mission_object, "OnCheckMoveCollision");
         for (const auto& [mover, other] : contacts) {
             if (!alive(world, mover) || !alive(world, other)) continue;
-            const std::optional<Value> result =
-                callback(*mission, mission_object, "OnCheckMoveCollision", {handle_of(mover), handle_of(other)}, label(world, mover) + ", " + label(world, other));
-            if (!result || !alive(world, mover) || !alive(world, other)) continue;
+            std::optional<Value> result;
+            if (asks) result = callback(*mission, mission_object, "OnCheckMoveCollision", {handle_of(mover), handle_of(other)}, label(world, mover) + ", " + label(world, other));
+            if (!alive(world, mover) || !alive(world, other)) continue;
+            if (!result) {
+                go_round(world, mover);
+                continue;
+            }
             const auto* answer = std::get_if<std::int32_t>(&*result);
             if (!answer || *answer < 0 || *answer > static_cast<std::int32_t>(ContactAnswer::halt_done)) {
                 note(world, "error OnCheckMoveCollision for " + label(world, mover) + " returned no MCC_ constant; it halts");
                 failed = true;
+                go_round(world, mover);
                 continue;
             }
-            answer_contact(world, mover, other, static_cast<ContactAnswer>(*answer));
+            const auto what = static_cast<ContactAnswer>(*answer);
+            if (what == ContactAnswer::halt_continue) go_round(world, mover);
+            else answer_contact(world, mover, other, what);
         }
     }
 
@@ -2643,6 +2651,10 @@ void Session::State::build_collision(const std::vector<std::pair<Entity, const c
     std::size_t objects = 0, movers = 0;
     for (const auto& [entity, object] : placed) {
         const Kind of = kind(entity);
+        // The birds the maps have fly 800 units above the ground meet no one, not even each other,
+        // as in the third probe run.
+        constexpr std::uint32_t animal = 5;
+        if (object->role == animal && object->position[2] - ground(object->position[0], object->position[1]) > 50) continue;
         const std::optional<std::uint32_t> shape = shape_for(object->prototype, of);
         if (!shape) continue;
         embody(world, entity, *shape, object->rotation);
@@ -6458,7 +6470,8 @@ std::string Session::capture() const {
             out += "\n";
         }
         if (const auto* following = registry.try_get<PathFollow>(entity)) {
-            out += "  path '" + world.navigation->paths[following->path].name + "'" + (following->reverse ? " reverse" : " forward") + " next " + std::to_string(following->next) + (following->speed > 0 ? " speed " + bits(following->speed) : "") + "\n";
+            out += "  path '" + world.navigation->paths[following->path].name + "'" + (following->reverse ? " reverse" : " forward") + " next " + std::to_string(following->next) + (following->speed > 0 ? " speed " + bits(following->speed) : "") + (following->within >= 0 ? " within " + std::to_string(following->within) : "") +
+                   (following->tries > 0 ? " tried " + std::to_string(following->tries) + " at " + bits(following->tried) : "") + "\n";
         }
         if (const auto* actions = registry.try_get<Actions>(entity)) {
             for (const Action& action : actions->queue) {

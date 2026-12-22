@@ -214,7 +214,8 @@ struct Action {
     std::shared_ptr<const Route> route;
     std::uint32_t next = 0;  // On a route over streets, the point of its via it drives toward.
     // A use_path's path (Navigation::paths), the speed it was given in the path's units, 0 for the
-    // path's own, and once started where along it the object is. A move_to_point's speed.
+    // path's own, and once started where along it the object is. A move_to_point's speed. The speed
+    // of a move that goes round something on a path (go_round), in the path's units.
     std::uint32_t path = 0;
     float path_speed = 0;
     std::uint32_t path_next = 0;
@@ -509,6 +510,9 @@ struct PathFollow {
     float speed = 0;         // In the path's units as SetSpeed gave it; 0 for the path's own.
     // The waiting point it last stopped at or passed, by index, while it is still within it.
     std::int32_t within = -1;
+    // Where it last looked for a way round something, and how often it has there (go_round).
+    Vec3 tried{};
+    std::uint32_t tries = 0;
 };
 
 // A train's waggons (Vehicle::AddTrainWaggon, trains.cpp), in the order coupled, each drawn after
@@ -1235,6 +1239,11 @@ std::size_t set_trigger_active(World& world, std::string_view name, bool active)
 // the move, a path follower then leaving its path (chosen without evidence, probe 27).
 enum class ContactAnswer : std::uint8_t { halt_continue, ignore_continue, halt_done };
 void answer_contact(World& world, Entity mover, Entity other, ContactAnswer answer);
+
+// Sends a person on a path that is held by a mover on to the point it makes for by a route of its
+// own, at the path's speed; then it follows the path again. One that finds none stands 3 s after
+// its second try and then tries again. As in the third probe run, where a vehicle waits instead.
+void go_round(World& world, Entity person);
 // Whether an object counts as inside a trigger. Its origin's z must lie between the trigger's bottom
 // and top. With World::trigger_shapes, the default, on a map with a collision world, its shape
 // seen from above is tested: it is inside when that overlaps the outline. A person is a circle of
