@@ -106,6 +106,23 @@ Vec3 right_of(Vec3 point, Vec3 a, Vec3 b, float offset) {
     return {static_cast<float>(point[0] + nx), static_cast<float>(point[1] + ny), point[2]};
 }
 
+// Where the lanes of two segments that meet at a point cross, given the nearest point of each lane
+// to it. Where the segments run nearly in one line, or back, so that the lanes cross far off or
+// nowhere, halfway between the two (chosen).
+Vec3 lanes_cross(Vec3 at, Vec3 in, Vec3 out) {
+    const double ax = static_cast<double>(in[0]) - at[0], ay = static_cast<double>(in[1]) - at[1];
+    const double bx = static_cast<double>(out[0]) - at[0], by = static_cast<double>(out[1]) - at[1];
+    const double axx = ax * ax, ayy = ay * ay, bxx = bx * bx, byy = by * by;
+    const double a2 = axx + ayy, b2 = bxx + byy;
+    const double axby = ax * by, aybx = ay * bx;
+    const double turned = axby - aybx;
+    if (std::abs(turned) <= 0.05 * std::sqrt(a2) * std::sqrt(b2) || a2 == 0 || b2 == 0) {
+        return {static_cast<float>(at[0] + (ax + bx) / 2), static_cast<float>(at[1] + (ay + by) / 2), at[2]};
+    }
+    const double xa = a2 * by, xb = b2 * ay, ya = b2 * ax, yb = a2 * bx;
+    return {static_cast<float>(at[0] + (xa - xb) / turned), static_cast<float>(at[1] + (ya - yb) / turned), at[2]};
+}
+
 // Union-find over network nodes. A joined end takes the position of the point it joins.
 struct Joins {
     std::vector<std::uint32_t> parent;
@@ -165,8 +182,8 @@ NearestSegment nearest_segment(const std::vector<Vec3>& points, bool closed, Vec
     const std::size_t segments = closed ? points.size() : points.size() - 1;
     for (std::size_t k = 0; k < segments; ++k) {
         const std::uint32_t end = static_cast<std::uint32_t>((k + 1) % points.size());
-        const double distance2 = nearest(point, points[k], points[end]).distance2;
-        if (distance2 < best.distance2) best = {distance2, end};
+        const Nearest found = nearest(point, points[k], points[end]);
+        if (found.distance2 < best.distance2) best = {found.distance2, !closed && k == 0 && found.t == 0 ? 0 : end};
     }
     return best;
 }
@@ -384,21 +401,22 @@ Navigation build_navigation(const content::E4mMap& map, std::vector<content::Ter
 
     for (const content::E4mPath& path : map.paths) {
         if (path.points.size() < 2) continue;
-        PathLine line{path.name, path.mode, path.speed, path.delete_at_end, {}, {}};
+        PathLine line{path.name, path.mode, path.speed, path.delete_at_end, path.points, {}};
         const std::vector<Vec3>& points = path.points;
-        const std::size_t segments = path.closed ? points.size() : points.size() - 1;
-        line.centre[0] = points;
-        line.centre[1].assign(points.rbegin(), points.rend());
-        for (std::size_t k = 0; k < segments; ++k) {
-            const Vec3 a = points[k], b = points[(k + 1) % points.size()];
-            line.lane[0].push_back(right_of(a, a, b, path.lane_offsets[k]));
-            line.lane[0].push_back(right_of(b, a, b, path.lane_offsets[k]));
-        }
-        for (std::size_t k = segments; k-- > 0;) {
-            const Vec3 a = points[k], b = points[(k + 1) % points.size()];
-            line.lane[1].push_back(right_of(b, b, a, path.lane_offsets[k]));
-            line.lane[1].push_back(right_of(a, b, a, path.lane_offsets[k]));
-        }
+        const std::size_t count = points.size();
+        // The segment that leaves point k ends at the next one; the last point of an open path has
+        // none, nor has its first one that comes to it.
+        const auto lane_point = [&](std::size_t k, bool reversed) {
+            const std::size_t after = (k + 1) % count, before = (k + count - 1) % count;
+            const Vec3 at = points[k];
+            const bool leaves = path.closed || k + 1 < count, comes = path.closed || k > 0;
+            const Vec3 out = right_of(at, reversed ? points[after] : at, reversed ? at : points[after], leaves ? path.lane_offsets[k] : 0);
+            const Vec3 in = right_of(at, reversed ? at : points[before], reversed ? points[before] : at, comes ? path.lane_offsets[before] : 0);
+            if (!leaves) return in;
+            return comes ? lanes_cross(at, in, out) : out;
+        };
+        for (std::size_t k = 0; k < count; ++k) line.lane[0].push_back(lane_point(k, false));
+        for (std::size_t k = count; k-- > 0;) line.lane[1].push_back(lane_point(k, true));
         navigation.paths.push_back(std::move(line));
     }
     return navigation;

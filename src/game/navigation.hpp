@@ -88,15 +88,17 @@ struct Network {
     std::vector<std::uint32_t> covers;  // Area indices.
 };
 
-// A path as placed objects follow it, with the points they make for in each direction: [0] in the
-// stored order, [1] reversed. A vehicle keeps to the right of each segment at its lane offset; a
-// person walks the path's own points (persons stand on both sides of their paths).
+// A path as placed objects follow it: its own points in the stored order, and the points persons,
+// vehicles and objects make for in each direction, [0] in the stored order, [1] reversed. They keep
+// to the right of each segment at its lane offset and turn where two segments' lanes cross, as
+// persons did on mission 01's paths in the third probe run.
 struct PathLine {
     std::string name;
     content::PathMode mode = content::PathMode::forward;
     float speed = 0;  // As stored, around 2 for persons and 7 for vehicles.
     bool delete_at_end = false;
-    std::array<std::vector<Vec3>, 2> lane, centre;
+    std::vector<Vec3> points;
+    std::array<std::vector<Vec3>, 2> lane;
 };
 
 struct Navigation {
@@ -130,7 +132,8 @@ float area_factor(const Navigation& navigation, const std::vector<std::int32_t>&
 float factor_at(const Navigation& navigation, const std::vector<std::int32_t>& terrains, content::MoverClass mover, Vec3 point);
 
 // The segment of a line of points nearest a point in x and y, the first of equals: the squared
-// distance and the index of its last point. A closed line joins its last point to the first.
+// distance and the index of its last point, or of the first of all for a point before the start of
+// an open line. A closed line joins its last point to the first.
 struct NearestSegment {
     double distance2 = 0;
     std::uint32_t end = 0;

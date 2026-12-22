@@ -5554,8 +5554,7 @@ void Session::State::register_mission_host() {
     };
     add("Vector Path::GetStartPosition()", [this, path_of](HostCall& call) -> Value {
         const PathLine& line = path_of(call);
-        if (line.centre[0].empty()) throw HostError("path '" + line.name + "' has no points");
-        return make_vector(call, line.centre[0].front());
+        return make_vector(call, line.points.front());
     });
     add("float Path::GetPathSpeed()", [path_of](HostCall& call) -> Value { return path_of(call).speed; });
     // SetObjectPath with a Path a script holds, as with its name.

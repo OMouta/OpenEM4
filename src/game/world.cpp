@@ -746,12 +746,13 @@ bool drive(World& world, Entity entity, Action& action, bool& tried) {
 }
 
 // A tick along a path at speed, in the path's units. A vehicle drives its lane as traffic does,
-// at the terrain's factor, and stops short of an area closed to its class; a person walks the
-// path's points and ignores terrain. Either goes no nearer to a mover in its way than the contact
+// at the terrain's factor, and stops short of an area closed to its class; a person walks its lane
+// too and ignores terrain. Either goes no nearer to a mover in its way than the contact
 // rule lets it; tried is set when the rule was applied. Any other object, as mission 17's ice
-// floes, moves along the points as a person does and goes through movers (chosen without
-// evidence, probe 50). A loop goes round, a ping-pong path turns back; returns whether the object
-// reached the open end of a forward or backward path.
+// floes, moves along its lane as a person does and goes through movers (chosen without
+// evidence, probe 50). A loop goes round and a ping-pong path turns back, which the mission hears of
+// as of an end (path_events); returns whether the object reached the open end of a forward or
+// backward path.
 bool follow(World& world, Entity entity, PathFollow& following, double path_speed, bool& tried) {
     const PathLine& line = world.navigation->paths[following.path];
     const Identity& identity = world.registry.get<Identity>(entity);
@@ -770,8 +771,7 @@ bool follow(World& world, Entity entity, PathFollow& following, double path_spee
         Walked walked{position, following, false, distance};
         // A path whose points all coincide would turn forever; three passes a tick are enough.
         for (int pass = 0; pass < 3 && !walked.ended; ++pass) {
-            const std::vector<Vec3>& points = vehicle ? line.lane[walked.state.reverse] : line.centre[walked.state.reverse];
-            if (!chase(walked.at, walked.state.next, points, walked.distance)) break;
+            if (!chase(walked.at, walked.state.next, line.lane[walked.state.reverse], walked.distance)) break;
             switch (line.mode) {
             case content::PathMode::loop: walked.state.next = 0; break;
             case content::PathMode::ping_pong:
@@ -2892,13 +2892,13 @@ bool door_open(const World& world, Entity house, std::int32_t door) {
     return doors && std::ranges::contains(doors->open, door);
 }
 
-PathFollow join_path(const Navigation& navigation, std::uint32_t path, bool vehicle, Vec3 position) {
+PathFollow join_path(const Navigation& navigation, std::uint32_t path, bool vehicle, Vec3 position, std::optional<bool> reversed) {
     const PathLine& line = navigation.paths[path];
     const bool closed = line.mode == content::PathMode::loop;
-    const std::array<std::vector<Vec3>, 2>& lines = vehicle ? line.lane : line.centre;
     bool reverse = line.mode == content::PathMode::backward;
-    if (line.mode == content::PathMode::ping_pong && vehicle) reverse = nearest_segment(lines[1], false, position).distance2 < nearest_segment(lines[0], false, position).distance2;
-    return {path, reverse, nearest_segment(lines[reverse], closed, position).end};
+    if (line.mode == content::PathMode::ping_pong && vehicle) reverse = nearest_segment(line.lane[1], false, position).distance2 < nearest_segment(line.lane[0], false, position).distance2;
+    if (reversed) reverse = *reversed;
+    return {path, reverse, nearest_segment(line.lane[reverse], closed, position).end};
 }
 
 void begin(World& world) {

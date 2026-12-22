@@ -1182,9 +1182,10 @@ void set_door(World& world, Entity house, std::int32_t door, bool open);
 bool door_open(const World& world, Entity house, std::int32_t door);
 
 // How an object placed at position starts along a path: making for the end of the segment of its
-// line nearest it, in the stored direction, a backward path's reverse, or for a ping-pong vehicle
-// whichever direction's lane passes nearer.
-PathFollow join_path(const Navigation& navigation, std::uint32_t path, bool vehicle, Vec3 position);
+// line nearest it, or for the first point from before an open path's start, as the persons of the
+// third probe run did; in the direction given, else the stored one, a backward path's reverse, or for a
+// ping-pong vehicle whichever direction's lane passes nearer.
+PathFollow join_path(const Navigation& navigation, std::uint32_t path, bool vehicle, Vec3 position, std::optional<bool> reversed = std::nullopt);
 
 // Whether a point lies inside a trigger's outline (inside() in navigation.hpp). z is not looked at.
 bool inside(const Trigger& trigger, Vec3 point);
