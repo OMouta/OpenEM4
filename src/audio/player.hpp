@@ -62,6 +62,9 @@ public:
     void follow(const game::World& world);
     // Applies one presentation call now; calls that are not about sound are ignored.
     void apply(const game::Presented& call);
+    // Plays the sound of one of the game's videos, as "base:Video/Intro.mpg", in place of the
+    // last one's. Empty stops it.
+    void play_video(const std::string& logical, bool repeat);
     // Where the listener is and the way it faces, in map coordinates with z up: the camera.
     void set_listener(game::Vec3 position, game::Vec3 forward);
     void set_volume(Bus bus, float volume);

@@ -142,6 +142,7 @@ struct Player::State {
     std::vector<Ambient> ambients;
     std::deque<std::string> comments;  // Waiting for the one playing to end.
     std::unique_ptr<Voice> comment;
+    std::unique_ptr<Voice> video;
 
     std::optional<std::vector<Soundtrack>> soundtracks;
     const Soundtrack* soundtrack = nullptr;
@@ -164,6 +165,7 @@ struct Player::State {
         samples.clear();
         ambients.clear();
         comment.reset();
+        video.reset();
         music.reset();
         fading.reset();
         device.closing = true;
@@ -571,6 +573,16 @@ void Player::apply(const game::Presented& call) {
     } catch (const std::invalid_argument& error) {
         state_->diagnose(call.call + ": " + error.what());
     }
+}
+
+void Player::play_video(const std::string& logical, bool repeat) {
+    State& state = *state_;
+    state.video.reset();
+    if (logical.empty()) return;
+    state.video = state.open(logical, Bus::speech, false);
+    if (!state.video) return;
+    ma_sound_set_looping(&state.video->sound, repeat);
+    state.start(*state.video);
 }
 
 void Player::set_listener(game::Vec3 position, game::Vec3 forward) {
