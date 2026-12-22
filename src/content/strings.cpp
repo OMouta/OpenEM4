@@ -1,5 +1,6 @@
 #include "content/strings.hpp"
 #include "content/error.hpp"
+#include "content/xml.hpp"
 #include <cstdint>
 
 namespace content {
@@ -165,13 +166,20 @@ const std::string* GameStrings::find(std::string_view name) const {
 
 GameStrings load_game_strings(Roots roots, std::string_view language) {
     GameStrings strings;
-    for (const std::string_view file : language_files) {
-        const std::string logical = "mod:Lang/" + std::string(language) + "/" + std::string(file);
-        if (trace_logical(roots, logical).selected.empty()) continue;
-        for (auto& [name, text] : read_logical(roots, logical, [](const std::vector<std::byte>& data) { return read_strings(data); })) {
+    constexpr std::string_view list = "mod:Specs/metastrings.xml", installed = "lang:";
+    if (trace_logical(roots, list).selected.empty()) return strings;
+    const XmlElement meta = read_logical(roots, list, [](const std::vector<std::byte>& data) { return read_xml(data); });
+    for (const XmlElement& file : meta.children) {
+        const std::string* listed = file.attribute("name");
+        if (!listed) throw Error(std::string(list) + " lists a file without a name");
+        const bool from_installation = listed->starts_with(installed);
+        const Roots from = from_installation ? roots.last(1) : roots;
+        const std::string logical = from_installation ? "mod:Lang/" + std::string(language) + "/" + listed->substr(installed.size()) : *listed;
+        if (trace_logical(from, logical).selected.empty()) continue;
+        for (auto& [name, text] : read_logical(from, logical, [](const std::vector<std::byte>& data) { return read_strings(data); })) {
             strings.texts.insert_or_assign(std::move(name), std::move(text));
         }
-        strings.files.push_back(logical);
+        strings.files.push_back(*listed);
     }
     return strings;
 }

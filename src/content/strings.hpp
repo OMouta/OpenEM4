@@ -21,14 +21,6 @@ namespace content {
 // the root, a lone surrogate or a control character other than tab, return and line feed.
 std::vector<std::pair<std::string, std::string>> read_strings(std::span<const std::byte> data);
 
-// The language files the original loads, in its order, as its logfile.txt lists them after
-// "Loading strings meta list...": supervobj.xml twice, and credits.xml, which no root holds.
-inline constexpr std::string_view language_files[]{
-    "infotexts.xml", "poi.xml", "portraits.xml", "fail.xml", "ingamehelp.xml", "objectives.xml", "hints.xml", "missiontitles.xml",
-    "missiontips.xml", "mission.xml", "talk.xml", "supervobj.xml", "supervfail.xml", "supervresult.xml", "supervtut.xml", "tutorial.xml",
-    "command.xml", "supervobj.xml", "credits.xml", "supervquest.xml", "quest.xml", "supervaward.xml", "events.xml", "supervevents.xml",
-    "superveventsobj.xml", "mainmenu.xml", "gui.xml", "score.xml", "strings.xml", "voices.xml"};
-
 struct GameStrings {
     std::map<std::string, std::string, std::less<>> texts;  // By name, compared with case.
     std::vector<std::string> files;                         // The logical files read, in order.
@@ -37,9 +29,12 @@ struct GameStrings {
     const std::string* find(std::string_view name) const;
 };
 
-// Reads each of language_files as "mod:Lang/<language>/<file>" through the roots, so that a mod's
-// file replaces the base file of that name whole, and skips a name no root holds. A name defined
-// again, in the same file or a later one, takes the later text. Both are chosen without evidence
-// (probe 52). Throws Error naming the file for one that does not read.
+// Reads the language files Specs/metastrings.xml lists, in its order, a mod's list in place of
+// Data's. Data names each of its 30 "lang:<file>", which is Lang/<language>/<file> of the last root,
+// the installation; the installed mods name theirs "mod:Lang/en/<file>". So a language file in a mod
+// without a list of its own is not read, as the original read none of such a mod's in the third probe
+// run (inventory section 8). A name no root holds is skipped, as credits.xml. A string defined again,
+// in the same file or a later one, takes the later text (chosen without evidence, probe 52). Without
+// a list there are no strings. Throws Error naming the file for one that does not read.
 GameStrings load_game_strings(Roots roots, std::string_view language);
 }

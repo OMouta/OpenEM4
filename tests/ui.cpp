@@ -102,7 +102,7 @@ TEST_CASE("A language file reads as named strings in UTF-8, with its markup and 
     REQUIRE(sweep(fixture, heap_for(fixture, 64), [](std::span<const std::byte> data) { content::read_strings(data); }) == "");
 }
 
-TEST_CASE("Game strings come from the original's list of language files, a mod's file replacing the base file whole") {
+TEST_CASE("Game strings come from the files metastrings.xml lists: Data's from the installation, a mod's own only where it brings a list") {
     const std::filesystem::path top = std::filesystem::temp_directory_path() / "openem4-tests-strings";
     std::filesystem::remove_all(top);
     write(top / "base/Lang/en/command.xml", utf16(u"<strings><string name=\"Heal\">Treat casualty</string><string name=\"Arrest\">Arrest person</string></strings>"));
@@ -110,19 +110,28 @@ TEST_CASE("Game strings come from the original's list of language files, a mod's
     write(top / "base/Lang/en/mainmenu.xml", utf16(u"<strings><string name=\"ID_STATIC_OK\">OK</string></strings>"));
     write(top / "base/Lang/en/unlisted.xml", utf16(u"<strings><string name=\"Unlisted\">x</string></strings>"));
     write(top / "base/Lang/de/command.xml", utf16(u"<strings><string name=\"Heal\">Behandeln</string></strings>"));
+    write(top / "base/Specs/metastrings.xml",
+          utf16(u"<meta><file name=\"lang:command.xml\" /><file name=\"lang:credits.xml\" /><file name=\"lang:mainmenu.xml\" /><file name=\"lang:gui.xml\" /></meta>"));
     write(top / "mod/Lang/en/command.xml", utf16(u"<strings><string name=\"Heal\">Treat patient</string></strings>"));
 
     const std::array<std::filesystem::path, 2> roots{top / "mod", top / "base"};
     const content::GameStrings strings = content::load_game_strings(roots, "en");
-    // The mod's command.xml replaces the base's, which leaves Arrest undefined.
-    REQUIRE(*strings.find("Heal") == "Treat patient");
-    REQUIRE(strings.find("Arrest") == nullptr);
+    // Without a list of its own, the mod's command.xml is not read.
+    REQUIRE(*strings.find("Heal") == "Treat casualty");
     // gui.xml is read after mainmenu.xml, so its text is kept.
     REQUIRE(*strings.find("ID_STATIC_OK") == "Continue");
     REQUIRE(strings.find("Unlisted") == nullptr);
     REQUIRE(strings.find("heal") == nullptr);
-    REQUIRE(strings.files == std::vector<std::string>{"mod:Lang/en/command.xml", "mod:Lang/en/mainmenu.xml", "mod:Lang/en/gui.xml"});
+    REQUIRE(strings.files == std::vector<std::string>{"lang:command.xml", "lang:mainmenu.xml", "lang:gui.xml"});
     REQUIRE(*content::load_game_strings(std::span(roots).subspan(1), "de").find("Heal") == "Behandeln");
+
+    // The mod's list stands in for the base's; a name the mod lacks is the base's file.
+    write(top / "mod/Specs/metastrings.xml", utf16(u"<meta><file name=\"mod:Lang/en/command.xml\" /><file name=\"mod:Lang/en/gui.xml\" /></meta>"));
+    const content::GameStrings listed = content::load_game_strings(roots, "en");
+    REQUIRE(*listed.find("Heal") == "Treat patient");
+    REQUIRE(listed.find("Arrest") == nullptr);
+    REQUIRE(*listed.find("ID_STATIC_OK") == "Continue");
+    REQUIRE(listed.files == std::vector<std::string>{"mod:Lang/en/command.xml", "mod:Lang/en/gui.xml"});
 
     // A file that does not read names itself and its root.
     write(top / "mod/Lang/en/gui.xml", utf16(u"<strings><string>"));
