@@ -301,6 +301,7 @@ struct Play {
     // were last moved.
     std::map<std::pair<std::uint64_t, std::size_t>, DoorDrawn> doors;
     float doors_at = 0;
+    std::vector<scene::Vec3> doors_shut;  // The vehicles with a door that fell shut in this frame.
 
     // The view and input, in window units.
     scene::OrbitCamera camera;
@@ -716,14 +717,20 @@ struct Play {
         }
         const float now = seconds_drawn(), step = std::max(now - doors_at, 0.0f) / door_seconds;
         doors_at = now;
+        std::set<std::uint64_t> shut;
         std::erase_if(doors, [&](auto& drawn_door) {
             auto& [of, door] = drawn_door;
             const Drawn& entry = drawn[of.first];
             if (entry.seen != frame_number || entry.instance == load::none) return true;
             door.open = std::clamp(door.open + (now <= door.until ? step : -step), 0.0f, 1.0f);
-            view.pose_part(entry.instance, of.second, opened(view.model(entry.instance).parts[of.second], door.open), true);
-            return door.open == 0 && now > door.until;
+            const load::Part& part = view.model(entry.instance).parts[of.second];
+            view.pose_part(entry.instance, of.second, opened(part, door.open), true);
+            if (door.open > 0 || now <= door.until) return false;
+            if (part.child->door->type != 1) shut.insert(of.first);
+            return true;
         });
+        doors_shut.clear();
+        for (const std::uint64_t spawn : shut) doors_shut.push_back(drawn[spawn].posed.transform_point({0, 0, 0}));
     }
 
     // Draws what persons have in the hand, where it was as last drawn: a frame behind the body.
@@ -2857,7 +2864,10 @@ std::pair<MenuChoice, bool> play_started(const PlayOptions& options, Started& st
             state->width = static_cast<float>(std::max(wide, 1));
             state->height = static_cast<float>(std::max(high, 1));
             state->load_step(commands);
-            if (state->map_loaded && briefed && !state->bound) state->begin();
+            if (state->map_loaded && briefed && !state->bound) {
+                state->begin();
+                if (menu && sound) sound->end_briefing();
+            }
             const Uint64 now = SDL_GetTicksNS();
             if (state->bound) {
                 // Ticks start with the first frame after the map has loaded, and the player went on.
@@ -2871,7 +2881,12 @@ std::pair<MenuChoice, bool> play_started(const PlayOptions& options, Started& st
                     const scene::Vec3 eye = state->camera.eye(), target = state->camera.target;
                     sound->set_listener(eye, {target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]});
                     sound->pump(*session);
+                    // The one sound of a door Data has: none is of one that opens.
+                    for (const scene::Vec3& at : state->doors_shut) sound->play_at("mod:Audio/FX/Vehicles/CarDoorClose.wav", at);
                 }
+            } else if (menu && sound) {
+                // The briefing is spoken, and the mission's music plays, while the loading screen shows.
+                sound->pump(*session);
             }
             if (menu && !state->bound) menu->draw_loading(commands, surface, pixels_wide, pixels_high, state->progress());
             else state->record(commands, surface, pixels_wide, pixels_high);

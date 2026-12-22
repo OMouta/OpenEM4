@@ -65,6 +65,10 @@ public:
     // Plays the sound of one of the game's videos, as "base:Video/Intro.mpg", in place of the
     // last one's. Empty stops it.
     void play_video(const std::string& logical, bool repeat);
+    // Plays a sample once at a point, for what is drawn and the session does not present.
+    void play_at(const std::string& logical, game::Vec3 at);
+    // Ends the mission's spoken briefing if it still plays, as the player leaves the loading screen.
+    void end_briefing();
     // Where the listener is and the way it faces, in map coordinates with z up: the camera.
     void set_listener(game::Vec3 position, game::Vec3 forward);
     void set_volume(Bus bus, float volume);

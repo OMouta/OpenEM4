@@ -39,6 +39,7 @@ struct Voice {
     std::int32_t number = 0;
     std::optional<game::Entity> owner;  // The object it follows, as GameObject::AttachSound sets.
     bool siren = false;                 // Its owner's siren, which stops when its blue lights go off.
+    bool briefing = false;
 
     Voice() = default;
     Voice(const Voice&) = delete;
@@ -454,8 +455,9 @@ struct Player::State {
         } else if (name == "briefing") {
             const std::int32_t mission = integer_of(call, 0);
             const std::string file = std::string("Audio/FX/Voices/Mission/ID_") + (mission < 10 ? "0" : "") + std::to_string(mission) + ".wav";
-            if (const auto logical = voice_file(file)) play_sample(*logical, 0, {}, false);
-            else diagnose("'mod:" + file + "' not found, nor in Lang/" + options.language);
+            if (const auto logical = voice_file(file)) {
+                if (Voice* voice = play_sample(*logical, 0, {}, false)) voice->briefing = true;
+            } else diagnose("'mod:" + file + "' not found, nor in Lang/" + options.language);
         }
     }
 
@@ -583,6 +585,12 @@ void Player::play_video(const std::string& logical, bool repeat) {
     if (!state.video) return;
     ma_sound_set_looping(&state.video->sound, repeat);
     state.start(*state.video);
+}
+
+void Player::play_at(const std::string& logical, game::Vec3 at) { state_->play_sample(logical, 0, at, false); }
+
+void Player::end_briefing() {
+    std::erase_if(state_->samples, [](const auto& voice) { return voice->briefing; });
 }
 
 void Player::set_listener(game::Vec3 position, game::Vec3 forward) {

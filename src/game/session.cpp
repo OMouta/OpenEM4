@@ -6477,8 +6477,7 @@ void Session::load_mission(std::string_view logical) {
         if (!unused.empty()) note(state.world, "not called by this world: " + found->name + "::" + unused);
         state.world.tell_actions = std::ranges::any_of(std::initializer_list<std::string_view>{"OnPreAction", "OnPostAction", "OnAbortAction"},
                                                        [&](std::string_view method) { return loaded.module->defines(found->name, method); });
-        // A campaign mission's spoken briefing is heard as it starts, there being no briefing
-        // screen here (chosen without evidence, probe 51).
+        // A campaign mission's spoken briefing, which the window plays over its loading screen.
         if (!state.freeplay) state.presented.push_back(Presented{.ms = state.world.now_ms, .call = "briefing", .arguments = {static_cast<std::int32_t>(state.mission_index)}});
         state.updates = true;
         if (loaded.module->defines(found->name, "Start") && !state.callback(*state.mission, found->name, "Start", {}, "")) {
