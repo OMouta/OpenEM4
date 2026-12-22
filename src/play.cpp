@@ -303,6 +303,14 @@ struct Play {
     float doors_at = 0;
     std::vector<scene::Vec3> doors_shut;  // The vehicles with a door that fell shut in this frame.
 
+    // The patient on the infobar, who treats it, and since when it shows, in the world's seconds.
+    struct Watched {
+        Entity patient{}, by{};
+        float since = 0;
+        bool dead = false;
+    };
+    std::optional<Watched> watched;
+
     // The view and input, in window units.
     scene::OrbitCamera camera;
     float width = 1, height = 1;
@@ -733,6 +741,23 @@ struct Play {
         for (const std::uint64_t spawn : shut) doors_shut.push_back(drawn[spawn].posed.transform_point({0, 0, 0}));
     }
 
+    // Follows the patient the first unit selected treats. One that dies meanwhile stays, dead, until
+    // the unit has something else to do.
+    void watch_patient() {
+        const game::Registry& registry = world().registry;
+        const std::vector<Entity> units = selected();
+        const game::Actions* actions = units.empty() ? nullptr : registry.try_get<game::Actions>(units.front());
+        const game::Action* action = actions && !actions->queue.empty() ? &actions->queue.front() : nullptr;
+        if (action && action->type == game::Action::Type::heal && action->started && game::alive(world(), action->object)) {
+            if (!watched || watched->patient != action->object || watched->by != units.front()) watched = {.patient = action->object, .by = units.front(), .since = seconds_drawn()};
+            return;
+        }
+        if (watched && (action || units.empty() || units.front() != watched->by || !game::alive(world(), watched->patient))) watched.reset();
+        if (!watched) return;
+        watched->dead = registry.get<game::Traits>(watched->patient).dead;
+        if (!watched->dead) watched.reset();
+    }
+
     // Draws what persons have in the hand, where it was as last drawn: a frame behind the body.
     void draw_hands() {
         for (const std::uint64_t spawn : bound_spawns) {
@@ -858,6 +883,7 @@ struct Play {
             entry.posed_once = true;
         }
         draw_doors();
+        watch_patient();
         draw_flames();
         draw_hands();
         draw_sprays();
@@ -1768,12 +1794,15 @@ struct Play {
         if (at && image) UiPainter::draw_image(list, *image, {at->x, at->y}, {at->x + at->width, at->y + at->height});
     }
 
-    // How much of its health a unit has, from 0 to 1.
+    // How much of its health a unit has, from 0 to 1: of an injured person its life, as its health is
+    // gone.
     float health_of(Entity entity) {
         const game::Registry& registry = world().registry;
         float share = 1;
         if (const game::Cabin* cabin = registry.try_get<game::Cabin>(entity); cabin && cabin->max_energy > 0) share = cabin->energy / cabin->max_energy;
-        if (const game::Traits* traits = registry.try_get<game::Traits>(entity)) share = std::min(traits->health, traits->life) / world().max_life;
+        if (const game::Traits* traits = registry.try_get<game::Traits>(entity)) {
+            share = (traits->injured ? traits->life : std::min(traits->health, traits->life)) / world().max_life;
+        }
         return std::clamp(share, 0.0f, 1.0f);
     }
 
@@ -1781,8 +1810,9 @@ struct Play {
     // right of the place infobar.xml gives. It shows the first unit selected, its picture with its
     // health beside it, who sits in it and whom it transports, and under them its name and the
     // command a right click gives, "Rescue ambulance - Move"; or why the last order was refused.
-    // Which of several units the original shows is not known. Left out: the pulse, the repair
-    // picture, the transport marks and the window's close button.
+    // Which of several units the original shows is not known. While a doctor treats someone the right
+    // panel shows the patient: its pulse, its health and whether the ambulance and the helicopter may
+    // take it (POI_DOCTOR_02). Left out: the repair picture and the window's close button.
     void infobar(ImDrawList& list) {
         const content::UiElement* dialog = painter.dialog("base:UI/Game/InfoBar/infobar.xml");
         if (!dialog) return;
@@ -1805,12 +1835,13 @@ struct Play {
             const game::Registry& registry = world().registry;
             const auto fill = [&](const content::UiPlaced* at, const UiPainter::Image* image) { put(list, at, image); };
             // A bar of health, full from the bottom up.
-            const auto bar = [&](const content::UiPlaced* at, float share) {
-                if (!at) return;
-                content::UiPlaced left = *at;
-                left.height = std::round(at->height * share);
-                left.y += at->height - left.height;
-                draw(list, left);
+            const auto bar = [&](const content::UiPlaced* at, Entity whose) {
+                const UiPainter::Image* white = at ? painter.image("base:UI/Game/white4x4.dds") : nullptr;
+                if (!white) return;
+                const game::Traits* traits = registry.try_get<game::Traits>(whose);
+                const float bottom = at->y + at->height, top = bottom - std::round(at->height * health_of(whose));
+                // The injured have a red one (SUPERV_TUT08), the others the green infobar.xml gives.
+                if (top < bottom) UiPainter::draw_image(list, *white, {at->x, top}, {at->x + at->width, bottom}, traits && traits->injured ? IM_COL32(0xFF, 0, 0, 0xFF) : IM_COL32(0, 0xFF, 0, 0xFF));
             };
             // The panels repeat each other's IDs, so an element is looked for in its own.
             const auto panel = [&](std::string_view box) {
@@ -1819,18 +1850,52 @@ struct Play {
             };
             const std::vector<content::UiPlaced> selection = panel("selection");
             fill(content::find(selection, "selected"), picture(registry.get<game::Identity>(unit).prototype, "big"));
-            bar(content::find(selection, "selstate"), health_of(unit));
+            bar(content::find(selection, "selstate"), unit);
             const auto seats = [&](std::string_view box, const std::vector<Entity>& people) {
                 const std::vector<content::UiPlaced> parts = panel(box);
                 for (std::size_t i = 0; i < people.size(); ++i) {
                     const UiPainter::Image* icon = picture(registry.get<game::Identity>(people[i]).prototype, "portr", "on");
                     fill(content::find(parts, "seat" + std::to_string(i)), icon ? icon : painter.image("base:UI/Game/InfoBar/icon_civil_on.dds"));
-                    bar(content::find(parts, "seat" + std::to_string(i) + "state"), health_of(people[i]));
+                    bar(content::find(parts, "seat" + std::to_string(i) + "state"), people[i]);
                 }
             };
             if (const game::Cabin* cabin = registry.try_get<game::Cabin>(unit)) {
                 seats("passengers", cabin->passengers);
                 seats("transports", cabin->transports);
+            }
+            if (watched) {
+                const std::vector<content::UiPlaced> info = panel("info");
+                const Entity patient = watched->patient;
+                const std::string& prototype = registry.get<game::Identity>(patient).prototype;
+                const UiPainter::Image* portrait = picture(prototype, "big");
+                if (!portrait) {
+                    const std::int32_t gender = session.gender(patient);
+                    portrait = painter.image("base:UI/Game/InfoBar/civil_" + std::string(gender == 1 ? "female" : gender == 2 ? "child" : "male") + ".dds");
+                }
+                fill(content::find(info, "selectedinfo"), portrait);
+                // The strip holds four heartbeats, 128 texels each, and runs to the left, one beat a
+                // sound of the heartbeat. Which way and how fast is chosen without evidence.
+                const content::UiPlaced* box = content::find(info, "ekg");
+                const UiPainter::Image* strip = box ? painter.image(watched->dead ? "base:UI/Game/infobar/puls0.dds" : "base:UI/Game/infobar/puls1.dds") : nullptr;
+                if (strip) {
+                    constexpr float beat = 128, beat_seconds = 0.99f;
+                    const float from = std::fmod((seconds_drawn() - watched->since) / beat_seconds * beat, beat) / strip->width;
+                    list.AddImage(ImTextureRef(static_cast<ImTextureID>(reinterpret_cast<intptr_t>(strip->texture))), {box->x, box->y}, {box->x + box->width, box->y + box->height},
+                                  {from, 0}, {from + box->width / strip->width, 1});
+                }
+                bar(content::find(info, "selstate"), patient);
+                // Mission 1 takes a patient for ready to go by ambulance from nine tenths of its life
+                // on (1.script). The helicopter takes one worse off; from where on is chosen without
+                // evidence.
+                const float life = health_of(patient);
+                const auto mark = [&](const std::string& vehicle, bool may) {
+                    const content::UiPlaced* entry = content::find(info, "transp" + vehicle + (may ? "on" : "off"));
+                    if (!entry) return;
+                    draw(list, *entry);
+                    name(*entry, std::string("ID_TOOLTIP_") + (may ? "TRANSP" : "NO_TRANSP") + (vehicle == "rtw" ? "RTW" : "RHC"));
+                };
+                mark("rtw", life >= 0.9f);
+                mark("rhc", life >= 0.5f);
             }
             if (line.empty()) {
                 const game::Identity& identity = registry.get<game::Identity>(unit);
@@ -2883,6 +2948,7 @@ std::pair<MenuChoice, bool> play_started(const PlayOptions& options, Started& st
                     sound->pump(*session);
                     // The one sound of a door Data has: none is of one that opens.
                     for (const scene::Vec3& at : state->doors_shut) sound->play_at("mod:Audio/FX/Vehicles/CarDoorClose.wav", at);
+                    sound->set_pulse(!state->watched ? audio::Pulse::silent : state->watched->dead ? audio::Pulse::flat : audio::Pulse::beating);
                 }
             } else if (menu && sound) {
                 // The briefing is spoken, and the mission's music plays, while the loading screen shows.

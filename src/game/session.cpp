@@ -7075,6 +7075,7 @@ Animation Session::animation(Entity person, float speed) const {
     const bool doctor = person_types[static_cast<std::size_t>(state_->person_type(person))].second == "PT_DOCTOR";
     return animation_of(state_->world, person, state_->prototype_of(state_->world.registry.get<Identity>(person).prototype).gender, speed, doctor ? "emcase" : "");
 }
+std::int32_t Session::gender(Entity person) const { return state_->prototype_of(state_->world.registry.get<Identity>(person).prototype).gender; }
 const content::GameStrings& Session::strings() const { return state_->strings; }
 const std::map<std::string, std::size_t>& Session::executed() const { return state_->executed; }
 const std::vector<Presented>& Session::presented() const { return state_->presented; }

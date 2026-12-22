@@ -829,6 +829,33 @@ object Street : MissionScript
     CHECK(player.started()[4].bus == audio::Bus::spatial);
 }
 
+TEST_CASE("The patient's heartbeat repeats until it stops or falls to one flatline, and the briefing ends as the player goes on") {
+    const Root root("openem4-audio-pulse");
+    root.write("Audio/FX/misc/72_ecg_heartbeat.wav", wav(rate, rate / 10, 0.5f));
+    root.write("Audio/FX/misc/73_ecg_flatline.wav", wav(rate, rate / 10, 0.5f));
+    root.write("Lang/en/Audio/FX/voices/Mission/ID_07.wav", wav(rate, 2 * rate, 0.5f));
+    audio::Player player({root.path});
+    const auto heard = [&] { return rms(mix(player, 10), 0, 10 * frames_per_tick) > 0; };
+    player.set_pulse(audio::Pulse::beating);
+    CHECK(heard());
+    player.set_pulse(audio::Pulse::beating);
+    CHECK(heard());
+    CHECK(player.started().size() == 1);
+    player.set_pulse(audio::Pulse::flat);
+    CHECK(heard());
+    CHECK_FALSE(heard());
+    CHECK(player.started().back().file == "mod:Audio/FX/misc/73_ecg_flatline.wav");
+    player.set_pulse(audio::Pulse::beating);
+    player.set_pulse(audio::Pulse::silent);
+    CHECK_FALSE(heard());
+
+    player.apply(called("briefing", {std::int32_t{7}}));
+    CHECK(heard());
+    player.end_briefing();
+    CHECK_FALSE(heard());
+    CHECK(player.diagnostics().empty());
+}
+
 TEST_CASE("Sounds with a position fall with distance and pan to their side; the volume controls and a script's volume scale them") {
     const Root root("openem4-audio-space");
     prepare_sounds(root);

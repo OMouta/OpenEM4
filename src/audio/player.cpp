@@ -144,6 +144,8 @@ struct Player::State {
     std::deque<std::string> comments;  // Waiting for the one playing to end.
     std::unique_ptr<Voice> comment;
     std::unique_ptr<Voice> video;
+    std::unique_ptr<Voice> heart;
+    Pulse pulse = Pulse::silent;
 
     std::optional<std::vector<Soundtrack>> soundtracks;
     const Soundtrack* soundtrack = nullptr;
@@ -167,6 +169,7 @@ struct Player::State {
         ambients.clear();
         comment.reset();
         video.reset();
+        heart.reset();
         music.reset();
         fading.reset();
         device.closing = true;
@@ -539,6 +542,7 @@ void Player::pump(game::Session& session) {
         state.samples.clear();
         state.comments.clear();
         state.comment.reset();
+        set_pulse(Pulse::silent);
         state.stop_music();
     }
     // Everything pauses with the game, music and comments too (chosen without evidence, probe 51).
@@ -588,6 +592,19 @@ void Player::play_video(const std::string& logical, bool repeat) {
 }
 
 void Player::play_at(const std::string& logical, game::Vec3 at) { state_->play_sample(logical, 0, at, false); }
+
+void Player::set_pulse(Pulse pulse) {
+    State& state = *state_;
+    if (pulse == state.pulse) return;
+    state.pulse = pulse;
+    state.heart.reset();
+    if (pulse == Pulse::silent) return;
+    const bool beating = pulse == Pulse::beating;
+    state.heart = state.open(beating ? "mod:Audio/FX/misc/72_ecg_heartbeat.wav" : "mod:Audio/FX/misc/73_ecg_flatline.wav", Bus::sound, false);
+    if (!state.heart) return;
+    ma_sound_set_looping(&state.heart->sound, beating);
+    state.start(*state.heart);
+}
 
 void Player::end_briefing() {
     std::erase_if(state_->samples, [](const auto& voice) { return voice->briefing; });

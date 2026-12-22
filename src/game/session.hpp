@@ -253,6 +253,8 @@ public:
     // What a person's model shows as it moves at a speed, in map units a second (animation_of). A
     // doctor carries an emergency case.
     Animation animation(Entity person, float speed) const;
+    // A person's prototype's Gender: 0 man, 1 woman, 2 child, 3 animal.
+    std::int32_t gender(Entity person) const;
     // The game strings of the world's roots, which GetGameString and the HUD read.
     const content::GameStrings& strings() const;
     // Host functions run so far, by signature, with how many times.

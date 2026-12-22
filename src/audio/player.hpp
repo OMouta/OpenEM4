@@ -27,6 +27,9 @@ struct Options {
     std::uint32_t sample_rate = 44100;
 };
 
+// What the pulse of the patient on the infobar sounds like.
+enum class Pulse { silent, beating, flat };
+
 // A sound that started, for tests and diagnostics.
 struct Started {
     std::uint64_t frame = 0;  // The mix's frame it started at.
@@ -67,6 +70,8 @@ public:
     void play_video(const std::string& logical, bool repeat);
     // Plays a sample once at a point, for what is drawn and the session does not present.
     void play_at(const std::string& logical, game::Vec3 at);
+    // The heartbeat, repeating until told otherwise, or the flatline, once.
+    void set_pulse(Pulse pulse);
     // Ends the mission's spoken briefing if it still plays, as the player leaves the loading screen.
     void end_briefing();
     // Where the listener is and the way it faces, in map coordinates with z up: the camera.
