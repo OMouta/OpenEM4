@@ -2479,9 +2479,15 @@ void Session::State::load_world(std::vector<std::filesystem::path> search, const
         if (named.size() == 1) world.registry.emplace<Blocking>(entity, named[0]);
         else note(world, label(world, entity) + " lies on no one: " + std::to_string(named.size()) + " persons are named '" + placed->blocks + "'");
     }
-    // Fire objects the map sets burning burn from the start, at temperature 0, and the mission is
-    // not told they start (chosen without evidence, probe 35). The map's own fire objects follow
-    // every object's; none is set burning in the files (T08 item 4).
+    // The maps give every person an animation, "none" for some; a person made without a map file
+    // may have an empty one, and sets out at once.
+    for (const auto& [entity, placed] : placed_all) {
+        if (kind(entity) == Kind::person && !placed->injured && !placed->dead && !placed->animation.empty()) hold_back(world, entity);
+    }
+    // Fire objects the map sets burning burn from the start, at temperature 0. The original tells
+    // the mission of each before its Start, with an object whose GetID is 0 (third probe run); no
+    // installed mission does anything with that, and here it is not told. The map's own fire
+    // objects follow every object's; none is set burning in the files (T08 item 4).
     std::size_t fire_objects = 0, objects_with_fire = 0, set_burning = 0;
     for (const auto& [entity, placed] : placed_all) {
         Fire* fire = world.registry.try_get<Fire>(entity);
@@ -2568,6 +2574,10 @@ void Session::State::build_navigation(const content::E4mMap& map, const std::vec
     if (!missing.empty() && !navigation->areas.empty()) note(world, "no terrain rules, so areas restrict nothing: " + missing);
     for (std::size_t i = 0; i < navigation->areas.size(); ++i) {
         if (navigation->terrains[i] < 0 && missing.empty()) note(world, "area " + std::to_string(i) + " '" + navigation->areas[i].name + "' names a terrain the rules lack");
+    }
+
+    for (const content::E4mWaitingPoint& point : map.waiting_points) {
+        world.level.waiting_points.push_back({point.name, point.position, point.direction, point.size, point.type, point.active, point.probability, point.duration, point.variance});
     }
 
     // A vehicle placed on a path moves as traffic while it follows it. Nothing in the files gives
@@ -6558,6 +6568,11 @@ std::string Session::capture() const {
     for (const auto& [name, value] : level.counters) out += "counter '" + name + "' " + std::to_string(value) + "\n";
     if (level.countdown_end_ms >= 0) out += "countdown ends " + std::to_string(level.countdown_end_ms) + "\n";
     if (level.rand_state != 1) out += "rand state " + std::to_string(level.rand_state) + "\n";
+    if (level.path_rand_state != 1) out += "path rand state " + std::to_string(level.path_rand_state) + "\n";
+    for (std::size_t i = 0; i < level.waiting_points.size(); ++i) {
+        const WaitingPoint& point = level.waiting_points[i];
+        if (!point.active || point.taken_until_ms > 0) out += "waiting point " + std::to_string(i) + (point.active ? "" : " inactive") + " taken until " + std::to_string(point.taken_until_ms) + "\n";
+    }
     for (const auto& [path, deletes] : level.path_deletes) out += "path " + std::to_string(path) + (deletes ? " deletes at end\n" : " keeps at end\n");
     for (std::size_t i = 0; i < level.injuries.size(); ++i) {
         if (level.injuries[i] != 0 || level.deaths[i] != 0) out += "harm role " + std::to_string(i) + " injuries " + std::to_string(level.injuries[i]) + " deaths " + std::to_string(level.deaths[i]) + "\n";

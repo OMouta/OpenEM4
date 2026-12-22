@@ -2155,11 +2155,23 @@ void count_harm(World& world, Entity person, bool death) {
     ++(death ? world.level.deaths : world.level.injuries)[index];
 }
 
+namespace {
+// The next number, 0 to 32767, of C's rand as Microsoft's runtime computes it.
+std::int32_t draw(std::uint32_t& state) {
+    state = state * 214013u + 2531011u;
+    return static_cast<std::int32_t>((state >> 16) & 0x7fff);
+}
+
+}
+
+std::int64_t draw_below(World& world, std::int64_t most) { return draw(world.level.path_rand_state) * most / 0x8000; }
+
 std::int32_t next_rand(World& world) {
     touch_level(world);
-    world.level.rand_state = world.level.rand_state * 214013u + 2531011u;
-    return static_cast<std::int32_t>((world.level.rand_state >> 16) & 0x7fff);
+    return draw(world.level.rand_state);
 }
+
+void hold_back(World& world, Entity person) { push(world, person, Insert::append, Action{.type = Action::Type::wait, .remaining_ms = draw_below(world, 4000)}); }
 
 void set_tool(World& world, Entity person, Tool tool, std::string_view how) {
     touch(world, person);
@@ -2613,11 +2625,58 @@ void skip_action(World& world, Entity entity, std::uint64_t id) {
     if (actions->queue.empty()) world.registry.erase<Actions>(entity);
 }
 
+namespace {
+struct Stop {
+    Entity person{};
+    std::size_t point = 0;
+    std::int64_t stay_ms = 0;
+};
+
+// The stop a person on a path makes where it now is, if any; the point is taken from then on.
+std::optional<Stop> stop_at(World& world, Entity person, PathFollow& following) {
+    const std::int32_t role = world.registry.get<Traits>(person).role;
+    constexpr std::int32_t gangster = 3, animal = 5;
+    if (role == animal) return std::nullopt;
+    const Vec3 at = world.registry.get<Position>(person).value;
+    const auto within = [&](const WaitingPoint& point) {
+        const double size = point.size;
+        const double size2 = size * size;
+        return distance2_xy(at, point.at) <= size2;
+    };
+    if (following.within >= 0 && within(world.level.waiting_points[static_cast<std::size_t>(following.within)])) return std::nullopt;
+    following.within = -1;
+    for (std::size_t i = 0; i < world.level.waiting_points.size(); ++i) {
+        WaitingPoint& point = world.level.waiting_points[i];
+        if (!point.active || point.type != (role == gangster ? 5u : 0u) || !within(point)) continue;
+        following.within = static_cast<std::int32_t>(i);
+        if (world.now_ms < point.taken_until_ms) continue;
+        if (draw(world.level.path_rand_state) >= static_cast<double>(point.probability) * 0x8000) continue;
+        const std::int64_t stay_ms = std::llround(static_cast<double>(point.duration_s) * 1000) + draw_below(world, std::llround(static_cast<double>(point.variance_s) * 1000));
+        point.taken_until_ms = world.now_ms + stay_ms;
+        return Stop{person, i, stay_ms};
+    }
+    return std::nullopt;
+}
+
+void stay(World& world, const Stop& stop) {
+    const WaitingPoint& point = world.level.waiting_points[stop.point];
+    note(world, "stop " + label(world, stop.person) + " at waiting point '" + point.name + "'");
+    Vec3 faced = point.at;
+    for (std::size_t i = 0; i < 3; ++i) {
+        const double ahead = static_cast<double>(point.way[i]) * 1000;
+        faced[i] = static_cast<float>(faced[i] + ahead);
+    }
+    push(world, stop.person, Insert::append, Action{.type = Action::Type::turn, .target = faced, .to_point = true});
+    push(world, stop.person, Insert::append, Action{.type = Action::Type::wait, .remaining_ms = stop.stay_ms});
+}
+}
+
 void advance(World& world) {
     // The end of a path and the start of an action can delete an object, so the passes run over a
     // copy of the list.
     const std::vector<Entity> pass = world.spawned;
     std::vector<Entity> ended;
+    std::vector<Stop> stops;
     for (const Entity entity : pass) {
         if (!alive(world, entity)) continue;
         if (auto* traits = world.registry.try_get<Traits>(entity); traits && traits->injured && !traits->dead && traits->drain > 0) drain(world, entity, *traits);
@@ -2630,6 +2689,9 @@ void advance(World& world) {
         const Vec3 at = world.registry.get<Position>(entity).value;
         if (at != from) {
             turn_along(world, entity, from, backing);
+            if (!world.level.waiting_points.empty() && !actions && world.registry.all_of<PathFollow, Traits>(entity)) {
+                if (const std::optional<Stop> stop = stop_at(world, entity, world.registry.get<PathFollow>(entity))) stops.push_back(*stop);
+            }
             // Occupants stand where their vehicle stands, from the same tick.
             if (const Cabin* cabin = world.registry.try_get<Cabin>(entity)) {
                 for (const std::vector<Entity>* seated : {&cabin->passengers, &cabin->transports, &cabin->squad}) {
@@ -2657,6 +2719,9 @@ void advance(World& world) {
     }
     for (const Entity entity : pass) {
         if (alive(world, entity) && !std::ranges::contains(ended, entity)) start_action(world, entity);
+    }
+    for (const Stop& stop : stops) {
+        if (alive(world, stop.person)) stay(world, stop);
     }
 }
 

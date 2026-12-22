@@ -242,8 +242,8 @@ void io(Archive& a, Hose& hose) {
 }
 
 void io(Archive& a, PathFollow& path) {
-    auto& [index, reverse, next, speed] = path;
-    fields(a, index, reverse, next, speed);
+    auto& [index, reverse, next, speed, within] = path;
+    fields(a, index, reverse, next, speed, within);
 }
 
 void io(Archive& a, Waggon& waggon) {
@@ -292,11 +292,16 @@ void io(Archive& a, SceneCamera& camera) {
     fields(a, view, from, to, start_ms, end_ms, start_smooth, stop_smooth, before_cutscene, bars, bars_ms, bars_s, black_s, moves, zooms, rotates, entry_point);
 }
 
+void io(Archive& a, WaitingPoint& point) {
+    auto& [name, at, way, size, type, active, probability, duration_s, variance_s, taken_until_ms] = point;
+    fields(a, name, at, way, size, type, active, probability, duration_s, variance_s, taken_until_ms);
+}
+
 void io(Archive& a, Level& level) {
     auto& [objectives, cutscene, camera, rain, rain_visible, update_on_pause, weather, weather_hidden, day_s, day_set_ms, time_speed, counters, countdown_end_ms,
-           rand_state, path_deletes, injuries, deaths] = level;
+           rand_state, path_rand_state, waiting_points, path_deletes, injuries, deaths] = level;
     fields(a, objectives, cutscene, camera, rain, rain_visible, update_on_pause, weather, weather_hidden, day_s, day_set_ms, time_speed, counters, countdown_end_ms,
-           rand_state, path_deletes, injuries, deaths);
+           rand_state, path_rand_state, waiting_points, path_deletes, injuries, deaths);
 }
 
 void io(Archive& a, Timer& timer) {

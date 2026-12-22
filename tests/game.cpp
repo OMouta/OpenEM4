@@ -4,6 +4,7 @@
 #include "game/walk.hpp"
 #include "heap.hpp"
 #include "jobs/scheduler.hpp"
+#include "resume.hpp"
 #include <DetourNavMesh.h>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
@@ -9496,6 +9497,58 @@ TEST_CASE("Data's freeplay starts the events of its endless parameters this worl
     CHECK(play(1).second == capture);
     CHECK(with_word(play(2).first, " at #") != with_word(lines, " at #"));
 }
+TEST_CASE("A person on a path stops at a waiting point no one has taken, faces its way for its time and goes on; an animal passes it, and only a gangster stops at a gangster's") {
+    const Root root("openem4-game-waiting-point");
+    root.write("Game/Command/orders.script", orders);
+    for (const auto& [name, role] : {std::pair{"first", 1}, std::pair{"second", 1}, std::pair{"dog", 5}, std::pair{"crook", 3}}) {
+        put(root, std::string("Prototypes/") + name + ".e4p", unit_file(std::string("mod:Prototypes/") + name + ".e4p", {{"Role", role}}));
+    }
+    content::E4mMap map = yard();
+    map.objects.clear();
+    map.paths.clear();
+    std::uint32_t id = 970;
+    // Four paths side by side; the second starts 100 behind the others.
+    for (const auto& [name, start, y] : {std::tuple{"first", 0.0f, 0.0f}, std::tuple{"second", -100.0f, 60.0f}, std::tuple{"dog", 0.0f, 120.0f}, std::tuple{"crook", 0.0f, 180.0f}}) {
+        content::E4mPath path{};
+        path.name = std::string(name) + "'s way";
+        path.points = {{start, y, -782}, {1500, y, -782}};
+        path.lane_offsets = {0};
+        path.speed = 2;
+        map.paths.push_back(path);
+        map.objects.push_back(placed(16, id++, name, {start, y, -782}, path.name));
+    }
+    const auto point = [&](std::string name, float x, std::uint32_t type) {
+        content::E4mWaitingPoint made{};
+        made.name = std::move(name);
+        made.position = {x, 90, -782};
+        made.type = type;
+        made.probability = 1;
+        made.direction = {0, 1, 0};
+        made.size = 150;
+        made.active = true;
+        made.duration = 5;
+        map.waiting_points.push_back(made);
+    };
+    point("Shop", 500, 0);
+    point("Corner", 1000, 5);
+    game::Session session({root.path}, map, "walk");
+    session.load_commands();
+    const game::World& world = session.world();
+    session.run_until(1000);
+    check_resume(session, {root.path}, map, "walk", 6000);
+    session.run_until(30000);
+    CHECK(with_word(world.trace, " at waiting point ") == std::vector<std::string>{
+              "3.800 stop #970 'first' at waiting point 'Shop'",
+              "8.800 stop #973 'crook' at waiting point 'Corner'",
+          });
+    CHECK(with_word(world.trace, "path end") == std::vector<std::string>{
+              "15.000 path end #972 'dog' 'dog's way': stops",
+              "16.000 path end #971 'second' 'second's way': stops",
+              "20.100 path end #970 'first' 'first's way': stops",
+              "20.100 path end #973 'crook' 'crook's way': stops",
+          });
+}
+
 TEST_CASE("A person beside a vehicle goes round the end its way leads to, not through it") {
     const Root root("openem4-game-beside");
     prepare_walking(root);

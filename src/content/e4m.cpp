@@ -247,18 +247,20 @@ E4mDetailPolygon detail_polygon(ByteReader& reader) {
 
 // A direction, the position, the zone's size, a byte that is 1 in every map, the type, the
 // probability, two numbers and the catchment radius. The editor's dialog has Duration and
-// Variance; which of the two numbers is which is not established.
+// Variance.
 E4mWaitingPoint waiting_point(ByteReader& reader) {
     const E4mShape start = record_start(reader, 65536, 0x104, "waiting point");
-    reader.skip(12);
     E4mWaitingPoint result{};
+    result.direction = {reader.f32(), reader.f32(), reader.f32()};
     result.id = start.id;
     result.name = start.name;
     result.position = {reader.f32(), reader.f32(), reader.f32()};
-    reader.skip(5);
+    result.size = reader.f32();
+    result.active = reader.u8() != 0;
     result.type = reader.u32();
     result.probability = reader.f32();
-    reader.skip(8);
+    result.duration = reader.f32();
+    result.variance = reader.f32();
     result.catchment_radius = reader.f32();
     return result;
 }

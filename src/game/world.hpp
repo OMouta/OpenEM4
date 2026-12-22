@@ -507,6 +507,8 @@ struct PathFollow {
     bool reverse = false;    // Making for the path's points in reverse order.
     std::uint32_t next = 0;  // The point it makes for.
     float speed = 0;         // In the path's units as SetSpeed gave it; 0 for the path's own.
+    // The waiting point it last stopped at or passed, by index, while it is still within it.
+    std::int32_t within = -1;
 };
 
 // A train's waggons (Vehicle::AddTrainWaggon, trains.cpp), in the order coupled, each drawn after
@@ -633,6 +635,24 @@ struct SceneCamera {
 // Where the camera is at a time: along its transition, or at its view.
 View camera_at(const SceneCamera& camera, double ms);
 
+// A place on the map where a person on a path stops as it comes within size of it, or sets out from
+// there, by its probability, unless another person is staying there. It turns to face way and stays for the
+// duration and at most the variance longer, then goes on. All as in the third probe run, where
+// animals did not stop, nor civilians at a point of type 5, the maps' gangster points; that
+// gangsters stop at those alone is chosen without evidence, and nobody stops at a point of any
+// other type.
+struct WaitingPoint {
+    std::string name;
+    Vec3 at{};
+    Vec3 way{};
+    float size = 0;
+    std::uint32_t type = 0;  // As the map stores it (content::E4mWaitingPoint).
+    bool active = true;
+    float probability = 0;
+    float duration_s = 0, variance_s = 0;
+    std::int64_t taken_until_ms = 0;
+};
+
 // What scripts and the run set that belongs to the level rather than to an object.
 struct Level {
     std::vector<Objective> objectives;  // In the order added.
@@ -662,8 +682,11 @@ struct Level {
     // The simulated time a countdown a script started ends at (Mission::StartCountDown), -1 with
     // none running. Its end calls the mission's OnCountDownEnded.
     std::int64_t countdown_end_ms = -1;
-    // The state of the scripts' Math::rand.
+    // The state of the scripts' Math::rand, and of the draws for persons on paths, which are apart
+    // so that what scripts draw does not depend on who walks where.
     std::uint32_t rand_state = 1;
+    std::uint32_t path_rand_state = 1;
+    std::vector<WaitingPoint> waiting_points;
     // Paths whose Delete at end a script changed (Path::SetOnFinishDeleteObject), by index.
     std::map<std::uint32_t, bool> path_deletes;
     // Persons injured and dead since the map loaded, by the scripts' ROLE_ value, 0 for a person
@@ -1099,6 +1122,11 @@ void count_harm(World& world, Entity person, bool death);
 // The scripts' Math::rand: C's rand as Microsoft's runtime computes it, on the level's state.
 // Inside a callback the level is kept as it was first (touch_level).
 std::int32_t next_rand(World& world);
+// A number from 0 up to but not including most, of a sequence scripts' draws do not move.
+std::int64_t draw_below(World& world, std::int64_t most);
+// Has a person the map places wait up to 4 s before it does anything else, as each uninjured one
+// did in the third probe run: 1 to 80 ticks, evenly spread. Called once, as the map loads.
+void hold_back(World& world, Entity person);
 // Inside a callback, keeps the level as it was before the callback first changed it, and counts a
 // change; outside one, does nothing.
 void touch_level(World& world);

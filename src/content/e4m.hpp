@@ -193,6 +193,12 @@ struct E4mWaitingPoint : E4mPoint {
     // "Bench", which the files do not explain further.
     std::uint32_t type;
     float probability;  // That a person stops, 0 to 1.
+    std::array<float, 3> direction;  // The way a person there faces, a unit vector.
+    float size;                      // The radius of the circle in which persons stop.
+    bool active;
+    // A stay lasts this many seconds, give or take the variance.
+    float duration;
+    float variance;
     // The radius within which a landing stage can be clicked. 100 on every other type.
     float catchment_radius;
 };
@@ -281,7 +287,7 @@ struct E4mMap {
     std::vector<E4mWaitingPoint> waiting_points;
     std::vector<E4mAmbientSound> ambient_sounds;
     std::vector<E4mCamera> cameras;
-    E4mCamera start_view;  // Unnamed.
+    E4mCamera start_view{};  // Unnamed.
     std::vector<E4mMessageGroup> message_groups;
     std::string default_message_group;  // Not always one of message_groups.
     std::vector<E4mPoint> bridge_points;    // Where a pontoon bridge can be laid.
