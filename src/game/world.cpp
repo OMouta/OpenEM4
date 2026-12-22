@@ -1185,6 +1185,7 @@ void clear(World& world) {
     std::vector<content::E4mCamera>().swap(world.camera_locations);
     world.placed_facings.clear();
     std::vector<Entity>().swap(world.leaving);
+    world.harmed.clear();
     std::vector<Timer>().swap(world.timers);
     world.next_action = 1;
     world.next_timer = 1;
@@ -2232,6 +2233,7 @@ void count_harm(World& world, Entity person, bool death) {
     const std::int32_t role = world.registry.get<Traits>(person).role;
     const std::size_t index = role >= 1 && role <= 5 ? static_cast<std::size_t>(role) : 0;
     ++(death ? world.level.deaths : world.level.injuries)[index];
+    world.harmed.emplace_back(person, death);
 }
 
 namespace {

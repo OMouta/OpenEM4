@@ -525,7 +525,7 @@ std::uint64_t slots_of(const Registry& registry) { return registry.storage<Entit
 // made; trace, which starts empty when a save is resumed; jobs, router and execute, which the
 // session sets.
 void io_world(Archive& a, World& world) {
-    [[maybe_unused]] auto& [registry, generation, spawned, names, next_spawn, next_id, triggers, contacts, hits, selection, objects_selectable, money, gates, start_view,
+    [[maybe_unused]] auto& [registry, generation, spawned, names, next_spawn, next_id, triggers, contacts, hits, harmed, selection, objects_selectable, money, gates, start_view,
                             camera_locations, placed_facings, leaving, campaign_travel_ms, now_ms, step_ms, person_speed, vehicle_speed, path_speed_unit, navigation,
                             terrains, collision, contact_gap, stand_ms, door_clearance, enter_reach, max_life, trigger_shapes, materials, material_names,
                             loose_fires, fire_idle, next_hose, extinguisher_reach, hose_reach, cannon_reach, injury_drain, routes, ticks, fires, timers, next_action,
@@ -568,7 +568,7 @@ void io_world(Archive& a, World& world) {
         if (body) registry.emplace<Body>(entity, *body);
         spawned.push_back(entity);
     }
-    fields(a, generation, next_spawn, next_id, triggers, contacts, hits, selection, objects_selectable, money, leaving, campaign_travel_ms, now_ms, step_ms, person_speed,
+    fields(a, generation, next_spawn, next_id, triggers, contacts, hits, harmed, selection, objects_selectable, money, leaving, campaign_travel_ms, now_ms, step_ms, person_speed,
            vehicle_speed, path_speed_unit, terrains, contact_gap, stand_ms, door_clearance, enter_reach, max_life, trigger_shapes, loose_fires, fire_idle,
            next_hose, extinguisher_reach, hose_reach, cannon_reach, injury_drain, timers, next_action, next_timer, level, tell_actions, action_events, path_events,
            topology);

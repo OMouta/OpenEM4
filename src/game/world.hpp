@@ -886,6 +886,9 @@ struct World {
         Vec3 point{};
     };
     std::vector<Hit> hits;
+    // Persons injured or killed (true) since the session last told the mission's OnPersonInjured and
+    // OnPersonKilled, in order.
+    std::vector<std::pair<Entity, bool>> harmed;
     // What the player has selected, in the order selected (select states the rules).
     std::vector<Entity> selection;
     // Whether anything can be selected: Game::SetObjectsSelectable, which the tutorial turns off

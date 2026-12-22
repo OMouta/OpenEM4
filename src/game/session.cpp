@@ -93,13 +93,13 @@ enum MoveMode : std::int32_t { MOVE_ABORT, MOVE_HOUSE_TO_HOUSE, MOVE_HOUSE_TO_PO
 // calls the constructor, Start, OnTimer, OnTrigger, OnSquadVehicleArrived, OnSquadArrived,
 // OnMissionLeft, OnStartBurning, OnStopBurning, OnExplode, OnObjectFullburned,
 // OnCheckMoveCollision, OnCollision, OnPreAction, OnPostAction, OnAbortAction, OnPathFinished,
-// OnCountDownEnded, OnCameraTransitionFinished, OnJumpToEntryPoint, Update, GetMissionState,
+// OnPersonInjured, OnPersonKilled, OnCountDownEnded, OnCameraTransitionFinished, OnJumpToEntryPoint, Update, GetMissionState,
 // GetFailReason, GetFailComment, GetRating and GetSuccessComment; a trace lists the others a
 // mission defines.
 constexpr std::string_view mission_callbacks[]{
     "SerializeTo", "SerializeFrom",
     "OnPostCommand", "OnCheckCommand", "OnPreCommand", "OnPhysicsEvent",
-    "OnHit", "OnPersonInjured", "OnPersonKilled", "OnHalt", "OnRedirectVehicle",
+    "OnHit", "OnHalt", "OnRedirectVehicle",
     "OnActionTag", "OnLoadSavegame", "OnUnitSelected", "OnVehicleBrowserOpened",
     "OnVehicleBrowserClicked", "OnHeliHasReachedFollowTarget", "OnDummyRifleShoot", "OnCheckSendToTarget",
     "OnClickedElement", "OnKey0", "OnKey8",
@@ -1651,6 +1651,14 @@ struct Session::State {
         }
     }
 
+    // The mission hears of the injured and the dead at once: of those a script's call harms inside
+    // the call, as in the third probe run, and of the others after the step that did it.
+    void tell_harmed() {
+        std::vector<std::pair<Entity, bool>> harmed;
+        harmed.swap(world.harmed);
+        for (const auto& [person, died] : harmed) tell(died ? "OnPersonKilled" : "OnPersonInjured", person);
+    }
+
     void fire(const Timer& timer) {
         if (!mission) {
             note(world, "timer '" + timer.name + "' has no mission to call");
@@ -1750,10 +1758,11 @@ struct Session::State {
         last.at_ms = world.now_ms;
     }
 
-    // Runs a mission callback taking one object, if the mission defines it.
+    // Runs a mission callback taking one object, if the mission defines it, inside the script that
+    // runs, if any (ask).
     void tell(std::string_view method, Entity entity) {
         if (!mission || !alive(world, entity) || !loads[*mission].module->defines(mission_object, method)) return;
-        callback(*mission, mission_object, std::string(method), {handle_of(entity)}, label(world, entity));
+        ask(std::string(method), {handle_of(entity)}, label(world, entity));
     }
 
     // The mission hears of actions once a tick, after vehicles leave the map, in the order they
@@ -3963,10 +3972,12 @@ void Session::State::register_host() {
     const auto injury_of = [](std::int32_t value) { return value == injure_shot ? Injury::shot : Injury::other; };
     add("void Person::Injure(int)", [this, reason_of, person_of_self, injury_of](HostCall& call) -> Value {
         injure(world, person_of_self(call), "Injure " + reason_of(call.integer(0)), injury_of(call.integer(0)));
+        tell_harmed();
         return {};
     });
     add("void Person::Injure(int, bool)", [this, reason_of, person_of_self, injury_of](HostCall& call) -> Value {
         injure(world, person_of_self(call), "Injure " + reason_of(call.integer(0)) + (call.boolean(1) ? ", true" : ", false"), injury_of(call.integer(0)));
+        tell_harmed();
         return {};
     });
     add("void Person::Injure(int, float)", [reason_of](HostCall& call) -> Value {
@@ -3980,14 +3991,17 @@ void Session::State::register_host() {
         const double amount = call.real(1);
         if (!(amount >= 0) || amount > 1e9) throw HostError("hurting by " + number(amount));
         hurt(world, entity, static_cast<float>(amount), "Hurt " + reason, injury_of(call.integer(0)));
+        tell_harmed();
         return {};
     });
     add("void Person::Kill()", [this, person_of_self](HostCall& call) -> Value {
         kill(world, person_of_self(call), "Kill");
+        tell_harmed();
         return {};
     });
     add("void Person::Kill(int)", [this, reason_of, person_of_self](HostCall& call) -> Value {
         kill(world, person_of_self(call), "Kill " + reason_of(call.integer(0)));
+        tell_harmed();
         return {};
     });
     // Kept per reason; fire's is read by the fire step (World's Traits).
@@ -6208,6 +6222,7 @@ void Session::State::tick() {
     checkpoint();
     ask_contacts();
     tell_hits();
+    tell_harmed();
     tell_collisions(collisions);
     leave();
     gangster_step(world, [this](Entity person) { return person_types[static_cast<std::size_t>(person_type(person))].second == "PT_PSYCHOLOGIST"; });
@@ -6225,11 +6240,13 @@ void Session::State::tick() {
         constexpr const char* callbacks[]{"OnStartBurning", "OnStopBurning", "OnExplode", "OnObjectFullburned"};
         tell(callbacks[static_cast<int>(event.what)], event.entity);
     }
+    tell_harmed();
     smoke();
     if (world.level.countdown_end_ms >= 0 && world.now_ms >= world.level.countdown_end_ms) count_down();
     if (world.level.camera.end_ms >= 0 && world.now_ms > world.level.camera.end_ms) finish_transition();
     run_commands();
     if (generator) freeplay_step(world, *generator, events);
+    tell_harmed();
     listen();
     if (!world.collision) return;
     // Measured only. A tick an unload ends early is not counted.
