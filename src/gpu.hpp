@@ -25,7 +25,7 @@ struct Gpu {
     SDL_Window* window{};
     bool claimed{};
 
-    explicit Gpu(bool hidden_window);
+    explicit Gpu(bool hidden_window, int width = 960, int height = 640);
     ~Gpu();
     Gpu(const Gpu&) = delete;
     Gpu& operator=(const Gpu&) = delete;
@@ -46,10 +46,10 @@ struct Gpu {
     // default and holds the frame rate to the display's. Frames may tear.
     void present_without_vsync();
 
-    // Presents frames until the window closes or Escape is pressed. on_event sees every other
-    // event. draw gets the swapchain texture and its size in pixels.
-    void present_loop(const std::function<void(const SDL_Event&)>& on_event,
-                      const std::function<void(SDL_GPUCommandBuffer*, SDL_GPUTexture*, Uint32, Uint32)>& draw);
+    // Presents frames until the window closes, or on_event or draw returns false. draw gets the
+    // swapchain texture and its size in pixels. Returns false if the window closed.
+    bool present_loop(const std::function<bool(const SDL_Event&)>& on_event,
+                      const std::function<bool(SDL_GPUCommandBuffer*, SDL_GPUTexture*, Uint32, Uint32)>& draw);
 
 private:
     std::deque<SDL_GPUFence*> fences_;  // Of submitted frames, oldest first.

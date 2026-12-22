@@ -274,7 +274,8 @@ void view_scene(const ViewerOptions& options) {
     Uint64 last_frame = shown;
     gpu.present_loop(
         [&](const SDL_Event& event) {
-            if (overlay->take(event)) return;
+            if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE) return false;
+            if (overlay->take(event)) return true;
             if (event.type == SDL_EVENT_MOUSE_MOTION && (event.motion.state & SDL_BUTTON_LMASK)) {
                 camera.orbit(-event.motion.xrel * 0.4f, event.motion.yrel * 0.4f);
                 moved = true;
@@ -298,6 +299,7 @@ void view_scene(const ViewerOptions& options) {
                 camera.zoom(1 / event.pinch.scale);
                 moved = true;
             }
+            return true;
         },
         [&](SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* surface, Uint32 width, Uint32 height) {
             log_first_frame();
@@ -310,5 +312,6 @@ void view_scene(const ViewerOptions& options) {
             viewport_height = static_cast<float>(height);
             view.draw(cmd, surface, width, height, camera, options.time + static_cast<float>(static_cast<double>(now - shown) / 1.0e9), options.lights);
             if (overlay->visible()) overlay->draw(cmd, surface, width, height, load_figures(), view.draw_stats(), view.frame_times());
+            return true;
         });
 }

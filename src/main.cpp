@@ -4,6 +4,7 @@
 #include "game/session.hpp"
 #include "install/installation.hpp"
 #include "jobs/scheduler.hpp"
+#include "menu.hpp"
 #include "play.hpp"
 #include "script/syntax.hpp"
 #include "viewer.hpp"
@@ -29,9 +30,9 @@ namespace {
 constexpr const char* overview = R"(Usage: openem4 [--game <folder>] [--profile <name>]
        openem4 <command> [options]
 
-On its own, openem4 plays the campaign from its first mission, as play does.
+On its own, openem4 starts the game: the intro, then the main menu.
 
-  play [map]           Play a map, the campaign's first mission by default
+  play [map]           Go straight to a map, the campaign's first mission by default
   view <file>          Look at a map (.e4m) or a prototype (.e4p)
   run <map>            Simulate a map without a window and print its trace
   resolve <path>       Print which file a logical path selects
@@ -47,7 +48,7 @@ openem4 <command> --help lists the command's options.
 )";
 
 constexpr const char* play_help = R"(Usage: openem4 play [map] [options]
-Plays a map such as mod:Maps/m01.e4m, or the campaign from its first mission.
+Goes straight to a map such as mod:Maps/m01.e4m, or to the campaign's first mission.
 
   --mission <script>       Mission script to load with the map
   --speed <n>              Game speed, 1 by default
@@ -827,6 +828,19 @@ PlayOptions parse_play_options(const std::vector<std::string_view>& args, const 
     return options;
 }
 
+int launch_game(const std::vector<std::string_view>& args, const Choice& choice) {
+    PlayOptions options;
+    for (std::size_t i = 0; i < args.size(); i += 2) {
+        if (args[i] != "--root") throw UsageError("Unknown option " + std::string(args[i]));
+        if (i + 1 >= args.size()) throw UsageError("--root needs a value");
+        options.roots.emplace_back(std::string(args[i + 1]));
+    }
+    if (options.roots.empty()) options.roots = profile_roots(choice);
+    options.quick_save = quick_save();
+    launch(options);
+    return 0;
+}
+
 struct Command {
     std::string_view name;
     const char* help;
@@ -849,7 +863,7 @@ constexpr Command commands[]{
 
 int main(int argc, char** argv) {
     std::vector<std::string_view> args(argv + 1, argv + argc);
-    const Command* command = nullptr;  // None plays.
+    const Command* command = nullptr;  // None starts the game.
     try {
         if (!args.empty() && !args[0].starts_with("-")) {
             const Command* found = std::ranges::find(commands, args[0], &Command::name);
@@ -872,7 +886,7 @@ int main(int argc, char** argv) {
             else choice.profile = args[i + 1];
             args.erase(args.begin() + static_cast<std::ptrdiff_t>(i), args.begin() + static_cast<std::ptrdiff_t>(i) + 2);
         }
-        return command ? command->run(args, choice) : play(parse_play_options(args, choice));
+        return command ? command->run(args, choice) : launch_game(args, choice);
     } catch (const UsageError& error) {
         const std::string help = command ? "openem4 " + std::string(command->name) + " --help" : "openem4 --help";
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "%s. See %s", error.what(), help.c_str());

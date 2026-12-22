@@ -36,8 +36,9 @@ std::vector<HudButton> browser_buttons(std::span<const content::UiPlaced> browse
 float objectives_top(const content::UiElement& window, bool open);
 // The objectives window's btnClose while it is open, else its btnOpen, under the key "objectives".
 std::vector<HudButton> objectives_buttons(std::span<const content::UiPlaced> window, bool open);
-// The success dialog's btnNextMission, which continues the campaign, under the key "next".
-std::vector<HudButton> result_buttons(std::span<const content::UiPlaced> result);
+// The result dialogs' btnNextMission, which continues the campaign, under the key "next", and, in a
+// game launched with the main menu, btnMainMenu, which goes back to it, under "main menu".
+std::vector<HudButton> result_buttons(std::span<const content::UiPlaced> result, bool from_menu);
 
 // The button a point falls on, of those given; the last given first, as the last is drawn on top.
 const HudButton* button_at(std::span<const HudButton> buttons, float x, float y);

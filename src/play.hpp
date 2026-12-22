@@ -32,6 +32,9 @@ struct PlayOptions {
     std::filesystem::path quick_save;
 };
 
+class Menu;
+enum class MenuChoice;
+
 // Plays a map in a window: the session's ticks run in the frame loop at game speed, the scene
 // draws persons and vehicles where the world has them, and the mouse gives orders. Left click
 // selects a person or vehicle, a left drag selects those in its frame, and a right click on the
@@ -51,3 +54,8 @@ struct PlayOptions {
 // Every order given is logged as the `openem4 run` option that gives it, and printed together at
 // the end, so that the run can be repeated headless. Returns 1 if a callback failed.
 int play(const PlayOptions& options);
+
+// Plays a mission from the main menu, in its window: Escape opens the menu over the paused game, the
+// results offer Main Menu, and a campaign mission that follows starts with its video and loading
+// screen. Returns the choice that ended the game, never MenuChoice::resume.
+MenuChoice play(const PlayOptions& options, Menu& menu);

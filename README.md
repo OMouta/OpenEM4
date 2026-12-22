@@ -41,6 +41,7 @@ What works:
 - Mods load on top of the base game. The Los Angeles Mod's freeplay map draws.
 - The script runtime parses the game's scripts and runs its commands and missions against a simulated world.
 - Persons and vehicles follow streets and paths, units can be called and sent home, and fires burn and spread. Loose objects fall and collide, trains pull their waggons, and gangsters shoot.
+- The game starts as the original does, with its intro, main menu, mission videos and loading screens.
 - Mission 1 plays in a window with the mouse. The HUD, its icons, fonts and English text come from the game's files, and you hear the game's music and voices.
 - Of the other 23 missions, 8 run their first minute without reaching an engine function OpenEM4 lacks.
 - On Windows, OpenEM4 finds the game in your Steam library and lists its mods as profiles.
@@ -50,7 +51,7 @@ What doesn't yet:
 - Only mission 1 has been played to its end. 15 missions stop in their first minute at an engine function OpenEM4 hasn't implemented.
 - In mission 1 the falling debris lands on the scaffolding. In the original it hits a barrel and starts a fire.
 - The HUD has no map or objectives window, and no keyboard shortcuts.
-- No menus, freeplay or saves.
+- The main menu only starts a new campaign. Freeplay, options, saved games and the rest are greyed out.
 - No installer or packaged builds. You build from source.
 
 ## Running it
@@ -111,7 +112,11 @@ openem4 view mod:Prototypes/Vehicles/Ambulance/itw.e4p --root "<game>/Data"
 openem4
 ```
 
-This finds your Steam installation and starts the campaign at its first mission. To play a mod, name its folder in `Mods`:
+This finds your Steam installation and starts the game: the intro, then the main menu. Escape, Space, Enter or a click skips a video. In a mission, Escape opens the menu.
+
+`openem4 play` goes straight to the campaign's first mission.
+
+To play a mod, name its folder in `Mods`:
 
 ```sh
 openem4 --profile "Los Angeles Mod v2.1"

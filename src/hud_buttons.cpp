@@ -54,9 +54,10 @@ std::vector<HudButton> objectives_buttons(std::span<const content::UiPlaced> win
     return out;
 }
 
-std::vector<HudButton> result_buttons(std::span<const content::UiPlaced> result) {
+std::vector<HudButton> result_buttons(std::span<const content::UiPlaced> result, bool from_menu) {
     std::vector<HudButton> out;
     if (const content::UiPlaced* button = content::find(result, "btnNextMission")) out.push_back({"next", *button});
+    if (const content::UiPlaced* button = from_menu ? content::find(result, "btnMainMenu") : nullptr) out.push_back({"main menu", *button});
     return out;
 }
 

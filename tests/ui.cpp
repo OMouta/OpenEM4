@@ -386,16 +386,20 @@ TEST_CASE("The objectives window opens down from above the view") {
 TEST_CASE("The success dialog's next mission button continues the campaign") {
     // Written for this test, as MissionSucceeded.xml lays these out.
     const content::UiElement result = content::resolve(
-        content::read_ui(utf16(u"<dialog><box id=\"content\" x=\"179\"><button id=\"btnRepeat\" x=\"143\" y=\"412\" width=\"90\" height=\"29\"/>"
+        content::read_ui(utf16(u"<dialog><box id=\"content\" x=\"179\"><button id=\"btnMainMenu\" x=\"24\" y=\"412\" width=\"90\" height=\"29\"/>"
+                               u"<button id=\"btnRepeat\" x=\"143\" y=\"412\" width=\"90\" height=\"29\"/>"
                                u"<button id=\"btnNextMission\" x=\"476\" y=\"412\" width=\"90\" height=\"29\" tooltip=\"ID_TOOLTIP_CONTINUE_GAME\"/></box></dialog>"))
             .root,
         {});
     const std::vector<content::UiPlaced> placed = content::place(result, 100, 50);
-    const std::vector<HudButton> next = result_buttons(placed);
+    const std::vector<HudButton> next = result_buttons(placed, false);
     REQUIRE(next.size() == 1);
     REQUIRE(button_at(next, 100 + 179 + 476 + 45, 50 + 412 + 14)->key == "next");
-    // The menu buttons are not built.
+    // Repeating the mission is not built.
     REQUIRE(button_at(next, 100 + 179 + 143 + 45, 50 + 412 + 14) == nullptr);
+    // A game launched with the main menu leads back to it.
+    REQUIRE(button_at(next, 100 + 179 + 24 + 45, 50 + 412 + 14) == nullptr);
+    REQUIRE(button_at(result_buttons(placed, true), 100 + 179 + 24 + 45, 50 + 412 + 14)->key == "main menu");
     REQUIRE(*tooltip_at(placed, 100 + 179 + 476 + 45, 50 + 412 + 14) == "ID_TOOLTIP_CONTINUE_GAME");
 }
 

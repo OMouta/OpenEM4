@@ -7,14 +7,14 @@ void require(bool ok, const char* operation) {
     if (!ok) throw std::runtime_error(std::string(operation) + ": " + SDL_GetError());
 }
 
-Gpu::Gpu(bool hidden_window) {
+Gpu::Gpu(bool hidden_window, int width, int height) {
     require(SDL_Init(SDL_INIT_VIDEO), "Initialize video");
     device = SDL_CreateGPUDevice(shader_format | overlay_shader_format, false, driver);
     // Offered DXBC, SDL also creates a Direct3D 12 device without shader model 6, which runs no DXIL.
     if (!device || !(SDL_GetGPUShaderFormats(device) & shader_format)) {
         throw std::runtime_error(std::string("Cannot initialize ") + driver + ". Check GPU and driver support. " + SDL_GetError());
     }
-    window = SDL_CreateWindow("OpenEM4", 960, 640, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
+    window = SDL_CreateWindow("OpenEM4", width, height, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
                               (hidden_window ? SDL_WINDOW_HIDDEN : 0));
     require(window, "Create window");
     claimed = SDL_ClaimWindowForGPUDevice(device, window);
@@ -117,22 +117,22 @@ void Gpu::present_without_vsync() {
     throw std::runtime_error(std::string(driver) + " cannot present to this window without vsync");
 }
 
-void Gpu::present_loop(const std::function<void(const SDL_Event&)>& on_event,
-                       const std::function<void(SDL_GPUCommandBuffer*, SDL_GPUTexture*, Uint32, Uint32)>& draw) {
-    for (;;) {
+bool Gpu::present_loop(const std::function<bool(const SDL_Event&)>& on_event,
+                       const std::function<bool(SDL_GPUCommandBuffer*, SDL_GPUTexture*, Uint32, Uint32)>& draw) {
+    for (bool going = true; going;) {
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
-            if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) return;
-            if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE) return;
-            on_event(event);
+            if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) return false;
+            if (!on_event(event)) return true;
         }
         SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(device);
         require(cmd, "Acquire frame command buffer");
         SDL_GPUTexture* surface{};
         Uint32 width{}, height{};
         require(SDL_WaitAndAcquireGPUSwapchainTexture(cmd, window, &surface, &width, &height), "Acquire swapchain");
-        if (surface) draw(cmd, surface, width, height);
+        if (surface) going = draw(cmd, surface, width, height);
         submit_frame(cmd);
         if (!surface) SDL_Delay(16);
     }
+    return true;
 }

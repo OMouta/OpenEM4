@@ -13,6 +13,7 @@
 #include "imgui.h"
 #include "jobs/scheduler.hpp"
 #include "loader.hpp"
+#include "menu.hpp"
 #include "model_view.hpp"
 #include "overlay.hpp"
 #include "scene/pick.hpp"
@@ -193,6 +194,7 @@ struct Play {
     std::optional<load::SceneLoad> loader;
     std::vector<SDL_GPUTextureFormat> sampled;
     bool map_loaded = false, bound = false;
+    std::size_t objects_placed = 0;
     std::vector<std::size_t> map_instances;  // By map object; load::none where nothing is placed.
     std::map<std::string, std::size_t> models;  // By lower-case prototype, '|' and animation.
     std::vector<std::string> loading, wanted;  // Prototypes of the load running, and of the next.
@@ -248,6 +250,8 @@ struct Play {
     // and whether the session said none follows.
     std::optional<content::CampaignMission> next_up;
     bool no_next = false;
+    bool from_menu = false;  // The game was launched with the main menu, which its results lead back to.
+    bool to_menu = false;    // The player chose to go back to it.
     // A session resumed from the quick save, with the map it was made on, which play() plays next.
     struct Loaded {
         std::unique_ptr<game::Session> session;
@@ -293,6 +297,9 @@ struct Play {
 
     bool busy_loading() const { return loader.has_value() || !wanted.empty(); }
 
+    // The share of the map loaded: of its objects placed, 1 only once it is all loaded.
+    float progress() const { return map_loaded ? 1 : std::min(static_cast<float>(objects_placed) / static_cast<float>(std::max<std::size_t>(map.objects.size(), 1)), 0.99f); }
+
     // One frame's share of loading, recorded on commands before anything else.
     void load_step(SDL_GPUCommandBuffer* commands) {
         if (!loader && !wanted.empty()) {
@@ -306,6 +313,7 @@ struct Play {
                 const std::size_t object = place->object, model = place->model;
                 const std::size_t instance = view.apply(std::move(item));
                 if (object == load::none) return;
+                ++objects_placed;
                 map_instances[object] = instance;
                 const content::E4mObject& placed = map.objects[object];
                 models.try_emplace(game::lower(placed.prototype) + '|' + (placed.animation == "none" ? std::string() : placed.animation), model);
@@ -688,7 +696,16 @@ struct Play {
         } else if (key == "next" && !next_up && !no_next) {
             next_up = session.next_mission();
             no_next = !next_up;
+        } else if (key == "main menu") {
+            to_menu = true;
         }
+    }
+
+    // Forgets the keys and buttons held, whose release something else took.
+    void let_go() {
+        keys_held.clear();
+        press.reset();
+        hud_down.reset();
     }
 
     // The keyboard's bindings from Specs/keys.xml, the first root's that has one. Bindings of the
@@ -1123,9 +1140,10 @@ struct Play {
     // the title, the fail reason and the time; on success also the budget spent, the scales of the
     // time, budget, persons and property ratings the session scored, the efficiency as its score,
     // whose percent sign MissionResult/background.dds carries, and the button that continues the
-    // campaign into the mission the session names, disabled once it has said none follows. Left
-    // out: the images grading each rating and the medal, as no file says how a rating grades into
-    // bad, medium and good, and the buttons that lead to menus, which are not built.
+    // campaign into the mission the session names, disabled once it has said none follows; and the
+    // main menu's, in a game launched with it. Left out: the images grading each rating and the
+    // medal, as no file says how a rating grades into bad, medium and good, and the button that
+    // repeats the mission, which is not built.
     // MissionSucceeded.xml names a white image for its background, which the original must
     // replace; MissionResult/background.dds is drawn. The place, the image and how a rating fills
     // its scale are chosen (probe 52).
@@ -1167,6 +1185,10 @@ struct Play {
                 draw(list, entry, no_next ? "disabled" : state_of("next", false));
                 continue;
             }
+            if (id == "btnMainMenu" && from_menu) {
+                draw(list, entry, state_of("main menu", false));
+                continue;
+            }
             if (kind == "button" || (id.starts_with("bmp") && id != "bmpBackground") || id == "textMedal" || id == "messagetext") continue;
             if (id == "bmpBackground" && succeeded) {
                 if (const UiPainter::Image* image = painter.image("base:UI/Game/MissionResult/background.dds")) {
@@ -1184,7 +1206,7 @@ struct Play {
                 draw(list, entry);
             }
         }
-        if (succeeded) add_buttons(result_buttons(placed));
+        add_buttons(result_buttons(placed, from_menu));
     }
 
     // The tooltip of the HUD element under the mouse: its game string in arial_8_bold, on a dark
@@ -1624,33 +1646,40 @@ std::vector<Line> play_script(Play& play, std::vector<Line> lines) {
     if (script.next < script.lines.size()) SDL_Log("%zu script lines not run: time stood at %s s", script.lines.size() - script.next, seconds_text(play.world().now_ms).c_str());
     return {};
 }
+
+std::size_t workers_of(const PlayOptions& options) {
+    const unsigned threads = std::thread::hardware_concurrency();
+    return options.workers > 0 ? options.workers : threads > 1 ? threads - 1 : 1;
 }
 
-int play(const PlayOptions& options) {
-    const bool scripted = !options.script.empty();
-    const auto read_map = [&](const std::string& name) {
-        return content::reading(name, [&] { return content::read_e4m(content::read_file(content::find_logical(options.roots, name))); });
-    };
-    content::E4mMap map = read_map(options.map);
-    const unsigned threads = std::thread::hardware_concurrency();
-    const std::size_t workers = options.workers > 0 ? options.workers : threads > 1 ? threads - 1 : 1;
+content::E4mMap read_map(const PlayOptions& options, const std::string& name) {
+    return content::reading(name, [&] { return content::read_e4m(content::read_file(content::find_logical(options.roots, name))); });
+}
+
+// A game set up and not yet drawn.
+struct Started {
     // Route jobs run apart from loading, whose jobs wait for frames: a tick waiting for its routes
     // must not wait behind them.
-    jobs::Scheduler routes(workers);
+    jobs::Scheduler routes;
+    content::E4mMap map;
     // Replaced by the session a quick load resumes.
-    std::unique_ptr<game::Session> session = std::make_unique<game::Session>(options.roots, map, options.map, &routes);
-    session->load_commands();
-    if (!options.mission.empty()) session->load_mission(options.mission);
-    session->set_speed(options.speed);
+    std::unique_ptr<game::Session> session;
 
-    Gpu gpu(scripted);
-    if (!scripted && !options.vsync) gpu.present_without_vsync();
+    explicit Started(const PlayOptions& options) : routes(workers_of(options)), map(read_map(options, options.map)) {
+        session = std::make_unique<game::Session>(options.roots, map, options.map, &routes);
+        session->load_commands();
+        if (!options.mission.empty()) session->load_mission(options.mission);
+        session->set_speed(options.speed);
+    }
+};
+
+// Plays a started game until it is left, in the window or as its script says. menu is the main menu
+// it was launched with, or null. Returns the choice that ended it, and whether a callback failed.
+std::pair<MenuChoice, bool> play_started(const PlayOptions& options, Started& started, Gpu& gpu, Overlay& overlay, UiPainter& painter, Menu* menu) {
+    const bool scripted = !options.script.empty();
+    auto& [routes, map, session] = started;
     const SDL_GPUTextureFormat color_format = scripted ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM : SDL_GetGPUSwapchainTextureFormat(gpu.device, gpu.window);
-    jobs::Scheduler scheduler(workers);
-    // Its figures show on F1. Without a window it takes the script's input itself.
-    Overlay overlay(gpu, color_format, scripted ? nullptr : gpu.window);
-    overlay.set_visible(false);
-    UiPainter painter(gpu.device, options.roots);
+    jobs::Scheduler scheduler(workers_of(options));
     // The mission played: after a continuation, the next campaign mission's map and script, the
     // camera at its start view; after a quick load, the save's map and the view it holds, looking
     // at where that view meets the ground (chosen without evidence, probe 57).
@@ -1659,6 +1688,7 @@ int play(const PlayOptions& options) {
     std::optional<Play> state;
     view.emplace(gpu, color_format, scheduler);
     state.emplace(current, gpu, *view, scheduler, routes, *session, map, overlay, painter);
+    state->from_menu = menu != nullptr;
 
     // What a mission did, printed as it is left, as `run --campaign` prints each mission: without
     // a window its trace, the host functions it executed and its digest; its orders as `run` options.
@@ -1673,7 +1703,7 @@ int play(const PlayOptions& options) {
                             static_cast<double>(session->world().now_ms) / 1000);
             }
         }
-        std::printf("replay:%s\n", state->replay.c_str());
+        if (!menu) std::printf("replay:%s\n", state->replay.c_str());
         std::fflush(stdout);  // Before the next mission's loading logs.
         failed = failed || session->failed();
     };
@@ -1697,7 +1727,7 @@ int play(const PlayOptions& options) {
             current.map = loaded->map_name;
             current.mission.clear();
         } else {
-            map = read_map(next->map);
+            map = read_map(options, next->map);
             session->load_world(options.roots, map, next->map);
             session->load_commands();
             if (!next->script.empty()) session->load_mission(next->script);
@@ -1710,9 +1740,11 @@ int play(const PlayOptions& options) {
         current.distance.reset();
         view.emplace(gpu, color_format, scheduler);
         state.emplace(current, gpu, *view, scheduler, routes, *session, map, overlay, painter);
+        state->from_menu = menu != nullptr;
         if (loaded) state->replay = " --resume " + path_text(options.quick_save.filename());
     };
 
+    MenuChoice ended = MenuChoice::close;
     if (scripted) {
         for (std::vector<Line> lines = read_script(options.script, state->key_actions);;) {
             lines = play_script(*state, std::move(lines));
@@ -1720,7 +1752,8 @@ int play(const PlayOptions& options) {
             go_on();
         }
     } else {
-        SDL_SetWindowTitle(gpu.window, ("OpenEM4 - " + options.map).c_str());
+        const auto name_window = [&] { SDL_SetWindowTitle(gpu.window, menu ? "OpenEM4" : ("OpenEM4 - " + current.map).c_str()); };
+        name_window();
         // Only a window is heard. A machine with no output to open plays without sound.
         std::optional<audio::Player> sound;
         try {
@@ -1730,38 +1763,98 @@ int play(const PlayOptions& options) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Playing without sound: %s", error.what());
         }
         Uint64 last_frame = 0;
-        gpu.present_loop([&](const SDL_Event& event) { state->handle(event); },
-                         [&](SDL_GPUCommandBuffer* commands, SDL_GPUTexture* surface, Uint32 pixels_wide, Uint32 pixels_high) {
-                             if (state->next_up || state->loaded) {
-                                 go_on();
-                                 SDL_SetWindowTitle(gpu.window, ("OpenEM4 - " + current.map).c_str());
-                                 if (sound) sound->load_map(map);
-                                 last_frame = 0;
-                             }
-                             int wide = 0, high = 0;
-                             SDL_GetWindowSize(gpu.window, &wide, &high);
-                             state->width = static_cast<float>(std::max(wide, 1));
-                             state->height = static_cast<float>(std::max(high, 1));
-                             state->load_step(commands);
-                             if (state->map_loaded && !state->bound) state->begin();
-                             const Uint64 now = SDL_GetTicksNS();
-                             if (state->bound) {
-                                 // Ticks start with the first frame after the map has loaded.
-                                 state->advance(std::chrono::nanoseconds(last_frame ? now - last_frame : 0), std::numeric_limits<std::int64_t>::max());
-                                 state->sync();
-                                 // A long stall, such as a window drag, must not turn into one huge step.
-                                 if (!overlay.wants_keyboard()) state->move_camera(std::min(static_cast<float>(last_frame ? now - last_frame : 0) / 1.0e9f, 0.1f));
-                                 state->follow_camera();
-                                 last_frame = now;
-                                 if (sound) {
-                                     const scene::Vec3 eye = state->camera.eye(), target = state->camera.target;
-                                     sound->set_listener(eye, {target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]});
-                                     sound->pump(*session);
-                                 }
-                             }
-                             state->record(commands, surface, pixels_wide, pixels_high);
-                         });
+        bool briefed = !menu;  // The player went on from the loading screen, where the briefing is.
+        const auto staying = [&] { return !state->next_up && !state->loaded && !state->to_menu; };
+        const auto on_event = [&](const SDL_Event& event) {
+            if (!briefed) {
+                briefed = state->map_loaded && menu->continues(event);
+                return true;
+            }
+            if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE && !event.key.repeat) {
+                if (!menu) return false;
+                const bool paused = session->paused();
+                session->set_paused(true);
+                if (sound) sound->pump(*session);
+                ended = menu->choose(true);
+                if (ended != MenuChoice::resume) return false;
+                session->set_paused(paused);
+                state->let_go();
+                last_frame = 0;
+                return true;
+            }
+            state->handle(event);
+            return staying();
+        };
+        const auto draw = [&](SDL_GPUCommandBuffer* commands, SDL_GPUTexture* surface, Uint32 pixels_wide, Uint32 pixels_high) {
+            int wide = 0, high = 0;
+            SDL_GetWindowSize(gpu.window, &wide, &high);
+            state->width = static_cast<float>(std::max(wide, 1));
+            state->height = static_cast<float>(std::max(high, 1));
+            state->load_step(commands);
+            if (state->map_loaded && briefed && !state->bound) state->begin();
+            const Uint64 now = SDL_GetTicksNS();
+            if (state->bound) {
+                // Ticks start with the first frame after the map has loaded, and the player went on.
+                state->advance(std::chrono::nanoseconds(last_frame ? now - last_frame : 0), std::numeric_limits<std::int64_t>::max());
+                state->sync();
+                // A long stall, such as a window drag, must not turn into one huge step.
+                if (!overlay.wants_keyboard()) state->move_camera(std::min(static_cast<float>(last_frame ? now - last_frame : 0) / 1.0e9f, 0.1f));
+                state->follow_camera();
+                last_frame = now;
+                if (sound) {
+                    const scene::Vec3 eye = state->camera.eye(), target = state->camera.target;
+                    sound->set_listener(eye, {target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]});
+                    sound->pump(*session);
+                }
+            }
+            if (menu && !state->bound) menu->draw_loading(commands, surface, pixels_wide, pixels_high, state->progress());
+            else state->record(commands, surface, pixels_wide, pixels_high);
+            return staying();
+        };
+        for (;;) {
+            if (!gpu.present_loop(on_event, draw)) {
+                ended = MenuChoice::close;
+                break;
+            }
+            if (!state->next_up && !state->loaded) {
+                if (state->to_menu) ended = MenuChoice::main_menu;
+                break;
+            }
+            if (menu && state->next_up) {
+                // The mission left is silent while the next one's video plays.
+                session->set_paused(true);
+                if (sound) sound->pump(*session);
+                if (!menu->introduce(*state->next_up)) break;
+                briefed = false;
+            }
+            go_on();
+            name_window();
+            if (sound) sound->load_map(map);
+            last_frame = 0;
+        }
     }
     report();
-    return failed ? 1 : 0;
+    // What the next screen draws must not wait on what this one drew.
+    SDL_WaitForGPUIdle(gpu.device);
+    return {ended, failed};
+}
+}
+
+int play(const PlayOptions& options) {
+    const bool scripted = !options.script.empty();
+    Started started(options);
+    Gpu gpu(scripted);
+    if (!scripted && !options.vsync) gpu.present_without_vsync();
+    // Its figures show on F1. Without a window it takes the script's input itself.
+    Overlay overlay(gpu, scripted ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM : SDL_GetGPUSwapchainTextureFormat(gpu.device, gpu.window), scripted ? nullptr : gpu.window);
+    overlay.set_visible(false);
+    UiPainter painter(gpu.device, options.roots);
+    return play_started(options, started, gpu, overlay, painter, nullptr).second ? 1 : 0;
+}
+
+MenuChoice play(const PlayOptions& options, Menu& menu) {
+    Started started(options);
+    const auto [ended, failed] = play_started(options, started, menu.gpu, menu.overlay, menu.painter, &menu);
+    if (failed) SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "A script failed. `openem4 run` prints where");
+    return ended;
 }
