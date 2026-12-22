@@ -3,6 +3,8 @@
 #include "content/xml.hpp"
 #include <algorithm>
 #include <charconv>
+#include <cmath>
+#include <cstdlib>
 #include <string_view>
 
 namespace content {
@@ -137,12 +139,13 @@ std::int32_t read_start_budget(std::span<const std::byte> data) {
 }
 
 namespace {
-std::optional<double> number(std::string_view text) {
-    while (!text.empty() && text.front() == ' ') text.remove_prefix(1);
-    while (!text.empty() && text.back() == ' ') text.remove_suffix(1);
-    double value = 0;
-    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
-    if (text.empty() || error != std::errc{} || end != text.data() + text.size()) return std::nullopt;
+// std::from_chars for double is missing from Apple's libc++. strtod skips the spaces before the
+// number.
+std::optional<double> number(std::string text) {
+    while (!text.empty() && text.back() == ' ') text.pop_back();
+    char* end = nullptr;
+    const double value = std::strtod(text.c_str(), &end);
+    if (text.empty() || end != text.c_str() + text.size() || !std::isfinite(value)) return std::nullopt;
     return value;
 }
 

@@ -143,11 +143,11 @@ std::optional<std::array<float, 9>> rotation_of(const content::E4pElement& child
     if (!text) return std::nullopt;
     std::array<float, 9> rotation{};
     const char* at = text->data();
-    const char* const end = at + text->size();
     for (float& number : rotation) {
-        while (at != end && *at == ' ') ++at;
-        const auto [next, error] = std::from_chars(at, end, number);
-        if (error != std::errc{}) return std::nullopt;
+        // std::from_chars for float is missing from Apple's libc++. strtof skips the spaces.
+        char* next = nullptr;
+        number = std::strtof(at, &next);
+        if (next == at || !std::isfinite(number)) return std::nullopt;
         at = next;
     }
     return rotation;

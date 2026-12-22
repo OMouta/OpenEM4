@@ -1,7 +1,8 @@
 #include "content/dialog.hpp"
 #include "content/error.hpp"
 #include <cctype>
-#include <charconv>
+#include <cmath>
+#include <cstdlib>
 
 namespace content {
 namespace {
@@ -86,12 +87,13 @@ const std::string* UiElement::attribute(std::string_view name) const { return fi
 float UiElement::number(std::string_view name, float fallback) const {
     const std::string* text = attribute(name);
     if (!text) return fallback;
-    std::string_view value = *text;
-    while (!value.empty() && value.front() == ' ') value.remove_prefix(1);
-    while (!value.empty() && value.back() == ' ') value.remove_suffix(1);
-    float out = 0;
-    const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), out);
-    if (value.empty() || error != std::errc{} || end != value.data() + value.size()) throw Error("<" + kind + "> " + std::string(name) + " '" + *text + "' is not a number");
+    std::string value = *text;
+    while (!value.empty() && value.back() == ' ') value.pop_back();
+    // std::from_chars for float is missing from Apple's libc++. strtof skips the spaces before the
+    // number.
+    char* end = nullptr;
+    const float out = std::strtof(value.c_str(), &end);
+    if (value.empty() || end != value.c_str() + value.size() || !std::isfinite(out)) throw Error("<" + kind + "> " + std::string(name) + " '" + *text + "' is not a number");
     return out;
 }
 
