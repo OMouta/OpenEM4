@@ -108,8 +108,8 @@ void io(Archive& a, Door& door) {
 }
 
 void io(Archive& a, Route& route) {
-    auto& [from, to, offset, length, via, failure, took, by_street, backing, terrains, onto] = route;
-    fields(a, from, to, offset, length, via, failure, took, by_street, backing, terrains, onto);
+    auto& [from, to, offset, length, via, failure, took, by_street, backing, terrains, onto, tight] = route;
+    fields(a, from, to, offset, length, via, failure, took, by_street, backing, terrains, onto, tight);
 }
 
 // The route a job found, which the session waited for before saving (world_refusal). The job is
@@ -122,9 +122,9 @@ void io(Archive& a, RouteRequest& request) {
 }
 
 void io(Archive& a, Action& action) {
-    auto& [id, type, target, flag, remaining_ms, command, object, object_label, child, door, tool, energy, to_point, straight, home, speed, pace, rounded, applied, quiet, started, started_ms, from,
+    auto& [id, type, target, flag, remaining_ms, command, object, object_label, child, door, tool, energy, to_point, straight, home, speed, pace, applied, quiet, started, started_ms, from,
            requested, route, next, path, path_speed, path_next, path_reverse] = action;
-    fields(a, id, type, target, flag, remaining_ms, command, object, object_label, child, door, tool, energy, to_point, straight, home, speed, pace, rounded, applied, quiet, started, started_ms, from,
+    fields(a, id, type, target, flag, remaining_ms, command, object, object_label, child, door, tool, energy, to_point, straight, home, speed, pace, applied, quiet, started, started_ms, from,
            requested, route, next, path, path_speed, path_next, path_reverse);
 }
 

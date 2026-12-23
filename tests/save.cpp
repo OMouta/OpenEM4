@@ -243,8 +243,8 @@ TEST_CASE("A save names the map it was made on, its version and its digest") {
     CHECK_THROWS_WITH(game::Session::resume({root.path}, lot(), "other", save, "a"), "save a was made on lot, not other");
     CHECK_THROWS_WITH(game::Session::check_save("OPENEM4", "a"), "save a: not an OpenEM4 save");
     std::string later = save;
-    later[8] = 9;
-    CHECK_THROWS_WITH(game::Session::check_save(later, "a"), "save a: version 9, which this build does not read; it reads version 8");
+    later[8] = 10;
+    CHECK_THROWS_WITH(game::Session::check_save(later, "a"), "save a: version 10, which this build does not read; it reads version 9");
     std::string damaged = save;
     damaged[damaged.size() / 2] ^= 1;
     CHECK_THROWS_WITH(game::Session::check_save(damaged, "a"), "save a: its bytes do not match its digest: it is damaged");
@@ -374,7 +374,7 @@ TEST_CASE("Installed mission 01's success run resumes from saves mid-action to t
     order_mission_01(session);
     check_saves(session, roots, map, "mod:Maps/m01.e4m", {38500, 53000, 55000, 57000, 58600, 73000, 100000}, 300000, &scheduler);
     CHECK(session.outcome() == game::Outcome::succeeded);
-    CHECK(session.world().now_ms == 120600);
+    CHECK(session.world().now_ms == 120250);
 }
 
 // Needs a lawful installation, as above. Freeplay's seed 1 sets two houses burning by 54 s and an

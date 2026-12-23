@@ -45,11 +45,25 @@ struct RouteQuery {
     content::MoverClass mover = content::MoverClass::anything;
     // The target lies behind a vehicle, near enough for it to back up to it (back_up).
     bool behind = false;
-    // The shapes, seen from above, of the movers that stood when it was asked, which the way goes
-    // round where the ground lets it, room from their sides (person_room), if the mover,
-    // half_width to each side, would touch them.
-    std::vector<std::vector<std::array<double, 2>>> standing;
-    double room = 0, half_width = 0;
+    // The movers that stood when it was asked, which the way goes round, room from their sides
+    // (person_room) where there is as much: the outline of each seen from above, and its z. For a
+    // vehicle also the places others are on their way to, as long as there is a way round those. One
+    // that yields does not count if there is no way round it: it steps aside, or a person goes
+    // through it.
+    struct Standing {
+        std::vector<std::array<double, 2>> outline;
+        float z = 0;
+        bool comes = false, yields = false;
+    };
+    std::vector<Standing> standing;
+    double room = 0;
+    // The mover's own outline about its origin, facing x; whether it turns to the way it goes, as
+    // all but a circle does; and the way it faces.
+    std::vector<std::array<double, 2>> shape;
+    bool turns = false;
+    std::array<double, 2> facing{1, 0};
+    // How far it brushes into the others where no way keeps clear of them (person_squeeze).
+    double squeeze = 0;
 };
 
 // The path a move follows: the straight line, with the offset and length a move needs, or the
@@ -62,10 +76,13 @@ struct Route {
     std::string failure;    // Why no route was found. The move then ends where the mover stands.
     std::chrono::nanoseconds took{};  // How long the job took, for measuring only.
     bool by_street = false;  // Over the streets, rather than over the ground alone.
-    bool backing = false;    // Straight back, the vehicle facing away from its way, at half speed.
+    bool backing = false;    // Back to the first point, the vehicle facing away from it, at half speed.
     // The terrain each area was set to when the route was found; none for the straight line.
     std::shared_ptr<const std::vector<std::int32_t>> terrains;
     double onto = 0;  // From the start to the street it joins, straight.
+    // No way keeps clear of those that stand: a person brushes past them (RouteQuery::squeeze), a
+    // vehicle turns into them from beside them, and those of them that yield do not count.
+    bool tight = false;
 };
 
 Route straight_route(const RouteQuery& query);
@@ -212,10 +229,8 @@ struct Action {
     // The speed a move_to_point started with, in map units a tick. A started move's speed at its
     // best, in map units a second, and how many ticks it has moved:
     // a vehicle gathers speed over them (accelerate_ms), again from rest once it was held.
-    // The standing movers its route was planned round.
     float speed = 0;
     std::uint32_t pace = 0;
-    std::vector<Entity> rounded;
     // An enter, leave, lift, equip or pull that has done its work and runs to its end.
     bool applied = false;
     // Pushed with ACTION_REPLACEFIRST in place of a running action: its start is not traced, as
@@ -845,10 +860,15 @@ inline constexpr std::int64_t ask_ms = 2000;
 // How long a mover under orders waits behind one that does not move before it plans its way again
 // round it: 16 ticks, as one of two persons who met head-on.
 inline constexpr std::int64_t replan_ms = 800;
+// How long it goes on so behind one that stands before its move ends where it is (chosen).
+inline constexpr std::int64_t give_up_ms = 3 * replan_ms;
 // How far from the side of a standing mover's shape an order's way passes it, for a person and a
 // vehicle: a person passed 45 units from another's middle, and a car 146 from a person's middle and
 // 165 from a parked car's.
 inline constexpr float person_room = 25, vehicle_room = 120;
+// How far into another's shape a person brushes where it finds no other way past, so that a vehicle
+// parked close to a wall locks no one in: its shoulders reach farther than it is deep (chosen).
+inline constexpr float person_squeeze = 8;
 // How far from a person or object a person stands to treat it, lift it, arrest or follow it, and
 // pull it; and from any other object, as a hydrant, a person's radius and the contact gap (chosen).
 inline constexpr float treat_distance = 51, lift_distance = 107, arrest_distance = 80, pull_distance = 105, object_clearance = 40;
@@ -1075,27 +1095,31 @@ std::size_t apply_routes(World& world);
 // turn faces its object (Faces).
 //
 // Contact, on a map with a collision world, for a mover on a route over streets or ground or on a
-// path (a straight move, as a helicopter's, goes through): its shape, a vehicle's turned to the way
-// it goes, sweeps that way. A mover it overlaps already is not in its way, nor is the vehicle
-// whose door it makes for, which the walkable meshes leave out of its route.
+// path, or on the way in of a called vehicle (any other straight move, as a helicopter's, goes
+// through): its shape, turned to the way it goes unless it is a cylinder, sweeps that way. One it
+// overlaps already is not in its way out, but holds a mover under orders that would go or turn
+// farther into it.
 //
-// It sweeps as far as its step this tick plus contact_gap unless the step ends its way. The first
+// It sweeps as far as its step this tick plus contact_gap, but no farther than its way's next
+// corner or end. The first
 // person or vehicle it would touch, by distance and then spawn order, holds it contact_gap short
 // of touching, measured along the sweep, and it waits there (Waiting), traced as "halt".
 //
 // A mover under orders does not ask the mission, as on the original. Its route already goes round
-// the movers that stood when it was asked for (RouteQuery::standing), and it goes through one of
-// those that is in its way all the same, traced as "pass". Once it has waited replan_ms behind
-// another that does not move, it asks for its route again, traced as "replan"; of two that wait
-// for each other the one made first gives the other as long again to do so.
+// the movers that stood when it was asked for (RouteQuery::standing). Once it has waited replan_ms
+// behind another that does not move, it asks for its route again, traced as "replan"; of two that
+// wait for each other the one made first gives the other as long again to do so. On a tight route
+// (Route::tight) it has the player's persons who have nothing to do step aside, traced, and a
+// person goes through one who does not after two replan_ms, traced as "pass". After give_up_ms
+// behind one that stands its move ends where it is, traced as "give up", unless it leaves the map.
+// Two that still wait for each other after stand_ms go through each other, as below (all chosen).
 //
 // A mover on a path asks the mission's OnCheckMoveCollision, again every ask_ms while it is held.
-// It goes through the one in its way,
-// traced as "pass", until its step no longer leads into that one: when that one waits and
-// following who waits for whom leads back to it, so that no
-// movers wait on each other forever, if it is the first of that ring in spawn order; and when that
-// one stands, with no orders and no path, and has held it for stand_ms, so that a parked car or a
-// person standing in a lane holds traffic for a while and not for good. When nothing holds it and
+// It goes through the one in its way, traced as "pass", once that one has held it for stand_ms and
+// until its shape is clear of that one: when following who waits for whom leads back to
+// it, so that no movers wait on each other forever, if it is the first of that ring in spawn
+// order; and when that one stands, with no orders and no path, so that a parked car or a person
+// standing in a lane holds traffic for a while and not for good. When nothing holds it and
 // it goes through nothing, it goes on, traced as "go on". A mover that does not try to move in a
 // tick stops waiting without a line. The movers that took their step this tick stand
 // where they went, the others where they stood. The shapes, the sweep, the gap, the ring and the
@@ -1273,6 +1297,12 @@ void set_door(World& world, Entity house, std::int32_t door, bool open);
 bool door_open(const World& world, Entity house, std::int32_t door);
 // Takes the ceiling off an open house or puts it back, traced when it changes.
 void show_ceiling(World& world, Entity house, bool shown);
+// How deep the shapes of two persons or vehicles with bodies stand in each other, seen from above:
+// the least distance that would part them, 0 if they do not overlap.
+double overlap(const World& world, Entity a, Entity b);
+// The first person or vehicle, in spawn order, that contact counts and that would stand nearer than
+// the contact gap to a body of a shape (Collision::shape) at a point, turned to a facing.
+std::optional<Entity> crowded(const World& world, std::uint32_t shape, Vec3 at, Facing facing);
 // Whether an open house shows what is inside: its ceiling is off, or squad members are in it.
 bool ceiling_open(const World& world, Entity house);
 

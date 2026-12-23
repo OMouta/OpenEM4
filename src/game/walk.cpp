@@ -471,17 +471,45 @@ std::optional<Vec3> nearest_walkable(const Heights& heights, const WalkMesh& mes
     query.findNearestPoly(at, reach, &filter, &found, on);
     if (!found) return std::nullopt;
     Vec3 result = from_recast(on);
+    // Detour goes by the bounds of polygons, which reach farther than the polygons.
+    if (std::abs(result[0] - point[0]) > across || std::abs(result[1] - point[1]) > across) return std::nullopt;
     result[2] = ground_height(heights, result[0], result[1]);
     return result;
 }
 
-WalkRoute walk(const Navigation& navigation, const WalkMesh& mesh, const std::vector<std::int32_t>& terrains, content::MoverClass mover, Vec3 from, Vec3 to) {
-    WalkRoute route;
-    // Areas closed to the mover that it stands in do not hold it, as on the streets.
+namespace {
+// The areas closed to a mover that it stands in, which do not hold it, as on the streets.
+std::vector<std::uint32_t> standing_in(const Navigation& navigation, const std::vector<std::int32_t>& terrains, content::MoverClass mover, Vec3 from) {
     std::vector<std::uint32_t> ignored;
     for (std::uint32_t i = 0; i < navigation.areas.size(); ++i) {
         if (covers(navigation.areas[i], from) && area_factor(navigation, terrains, mover, i) == 0) ignored.push_back(i);
     }
+    return ignored;
+}
+}
+
+bool walks_straight(const Navigation& navigation, const WalkMesh& mesh, const std::vector<std::int32_t>& terrains, content::MoverClass mover, Vec3 from, Vec3 to) {
+    const std::vector<std::uint32_t> ignored = standing_in(navigation, terrains, mover, from);
+    const TerrainFilter filter(navigation, mesh, terrains, mover, ignored, true);
+    Query held;
+    dtNavMeshQuery& query = *held.query;
+    if (dtStatusFailed(query.init(mesh.mesh.get(), 512))) throw std::runtime_error("dtNavMeshQuery::init failed");
+    float start[3], end[3], start_on[3];
+    to_recast(from, start);
+    to_recast(to, end);
+    const float reach[3]{1, snap_up, 1};
+    dtPolyRef first = 0;
+    query.findNearestPoly(start, reach, &filter, &first, start_on);
+    if (!first) return false;
+    dtRaycastHit hit{};
+    if (dtStatusFailed(query.raycast(first, start_on, end, &filter, 0, &hit))) return false;
+    // Detour leaves it at the greatest float when it met no edge.
+    return hit.t > 1;
+}
+
+WalkRoute walk(const Navigation& navigation, const WalkMesh& mesh, const std::vector<std::int32_t>& terrains, content::MoverClass mover, Vec3 from, Vec3 to) {
+    WalkRoute route;
+    const std::vector<std::uint32_t> ignored = standing_in(navigation, terrains, mover, from);
     const TerrainFilter open(navigation, mesh, terrains, mover, ignored, false);
     const TerrainFilter closing(navigation, mesh, terrains, mover, ignored, true);
     Query held;

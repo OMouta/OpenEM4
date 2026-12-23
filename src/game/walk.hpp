@@ -87,4 +87,8 @@ std::optional<Vec3> nearest_walkable(const Heights& heights, const WalkMesh& mes
 // onto the mesh within 200 units across and 400 up or down. Corners lie on the ground (ground_height);
 // the end is the target where it lies on the mesh.
 WalkRoute walk(const Navigation& navigation, const WalkMesh& mesh, const std::vector<std::int32_t>& terrains, content::MoverClass mover, Vec3 from, Vec3 to);
+
+// Whether the straight line from a point of the mesh to another stays on it, and out of the areas
+// closed to the class but those the mover stands in. walk goes round slow ground on such a line.
+bool walks_straight(const Navigation& navigation, const WalkMesh& mesh, const std::vector<std::int32_t>& terrains, content::MoverClass mover, Vec3 from, Vec3 to);
 }

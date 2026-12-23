@@ -1900,12 +1900,23 @@ struct Session::State {
 
     // The shape of the body an object of a prototype gets, if any. A person is an upright cylinder
     // with the persons' walking radius and height: persons' physics is kept in another file or is
-    // a ragdoll. A vehicle is its physics boxes, or without any a cylinder with the vehicles'
-    // walking radius and height. Any other object is its physics boxes, or has no body (both
-    // chosen without evidence, probe 27).
+    // a ragdoll. A stretcher team, one person 140 units long, is a box as long and high as its model
+    // and as wide as that cylinder. A vehicle is its physics boxes, or without any a cylinder with
+    // the vehicles' walking radius and height. Any other object is its physics boxes, or has no
+    // body (both chosen without evidence, probe 27).
     std::optional<std::uint32_t> person_shape, vehicle_shape;
     std::optional<std::uint32_t> shape_for(const std::string& logical, Kind kind) {
         if (kind == Kind::person) {
+            if (const auto unit = kinds.find(lower(logical)); unit != kinds.end() && lower(unit->second) == "paramedics") {
+                Prototype& team = prototype_of(logical);
+                if (!team.shape) {
+                    if (std::optional<content::RouterBox> box = box_of(team)) {
+                        box->half[1] = person_agent.radius;
+                        team.shape = world.collision->shape({{*box}, 0, 0});
+                    }
+                }
+                if (team.shape) return team.shape;
+            }
             if (!person_shape) person_shape = world.collision->shape({{}, person_agent.radius, person_agent.height});
             return person_shape;
         }
@@ -2773,14 +2784,17 @@ struct Session::State {
                         " entry " + text(entry->position));
         // The crew answers: Spawn, or SpawnBase for a vehicle the freeplay base holds (chosen, probe 51).
         acknowledge(freeplay && base.contains(lower(offer->prototype)) ? "SpawnBase" : "Spawn", call.crew.empty() ? offer->prototype : call.crew.front().first, {});
-        queue({.due_ms = call.arrives_ms, .number = 0, .command = {}, .caller = floor, .caller_label = "floor", .target = floor, .target_label = "floor", .point = {},
+        queue_arrival(call, call.arrives_ms);
+    }
+
+    void queue_arrival(const Call& call, std::int64_t due_ms) {
+        queue({.due_ms = due_ms, .number = 0, .command = {}, .caller = floor, .caller_label = "floor", .target = floor, .target_label = "floor", .point = {},
                .child = 0, .scripted = false, .selects = false, .to_selection = false, .names = {}, .call = call.number, .arrives = true});
     }
 
     // Where the next vehicle sent to the meeting point stops: at the end of its way in, or behind
-    // those sent there before that stand there or are on their way, 600 units apart, as nothing else
-    // keeps vehicles from standing in each other. With the way in full, at its end (chosen without
-    // evidence).
+    // those sent there before that stand there or are on their way, 600 units apart. With the way in
+    // full it makes for the end (chosen without evidence).
     Vec3 meeting_place(const content::E4mEntryExit& entry) {
         const auto along = [&](float length) {
             Vec3 point = entry.position;
@@ -2794,23 +2808,35 @@ struct Session::State {
                 return world.registry.all_of<Actions>(other.vehicle) || near(world.registry.get<Position>(other.vehicle).value, place);
             });
         };
+        std::optional<Vec3> free;
         for (float length = entry.length; length > 0; length -= 600) {
-            if (const Vec3 place = along(length); !taken(place)) return place;
+            const Vec3 place = along(length);
+            if (taken(place)) free.reset();
+            else if (!free) free = place;
         }
-        return along(entry.length);
+        return free.value_or(along(entry.length));
     }
 
     // A called unit comes onto the map: its vehicle at the entry point facing the entry's way,
     // the seats its unit gives, its crew seated as passengers; it drives in a straight line the
     // entry's length along its way, then to its target by the usual route. The mission hears of
-    // the vehicle, then each crew member, at once, both moves pushed, as in the third probe run.
+    // the vehicle, then each crew member, at once, both moves pushed, as in the third probe run. It
+    // waits while another is in the entry, for one that stands there no longer than 10 s (chosen).
     void arrive(Call& call) {
         const std::string name = "call " + std::to_string(call.number) + " '" + call.unit + "'";
-        note(world, name + " arrives");
         const Vec3 at = call.entry.position;
         const auto& way = call.entry.direction;
+        const std::optional<Facing> facing = facing_along({way[0], way[1], 0});
+        const std::optional<std::uint32_t> shape = world.collision ? shape_for(call.prototype, Kind::vehicle) : std::nullopt;
+        if (const std::optional<Entity> other = shape ? crowded(world, *shape, at, facing.value_or(Facing{1, 0})) : std::nullopt;
+            other && (world.registry.all_of<Actions>(*other) || world.now_ms - call.arrives_ms < 10000)) {
+            if (world.now_ms == call.arrives_ms) note(world, name + " waits: " + label(world, *other) + " is in the entry");
+            queue_arrival(call, world.now_ms + world.step_ms);
+            return;
+        }
+        note(world, name + " arrives");
         std::array<float, 9> rotation{1, 0, 0, 0, 1, 0, 0, 0, 1};
-        if (const std::optional<Facing> facing = facing_along({way[0], way[1], 0})) rotation = {(*facing)[0], -(*facing)[1], 0, (*facing)[1], (*facing)[0], 0, 0, 0, 1};
+        if (facing) rotation = {(*facing)[0], -(*facing)[1], 0, (*facing)[1], (*facing)[0], 0, 0, 0, 1};
         const Entity vehicle = create(Kind::vehicle, call.prototype, call.id, at, rotation);
         Cabin& cabin = world.registry.get<Cabin>(vehicle);
         cabin.passenger_seats = call.space;

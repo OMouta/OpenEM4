@@ -438,7 +438,11 @@ std::vector<Collision::Hit> Collision::sweep(std::uint32_t body, Facing facing, 
     const JPH::Vec3 direction = metres(static_cast<float>(way[0]), static_cast<float>(way[1]), static_cast<float>(way[2]));
     const JPH::RShapeCast cast = JPH::RShapeCast::sFromWorldTransform(bodies.GetShape(id), JPH::Vec3::sOne(), start, direction);
     JPH::AllHitCollisionCollector<JPH::CastShapeCollector> collector;
-    state_->system.GetNarrowPhaseQueryNoLock().CastShape(cast, JPH::ShapeCastSettings(), JPH::RVec3::sZero(), collector, JPH::SpecifiedBroadPhaseLayerFilter(mover_broad),
+    // Jolt leaves out a shape overlapped at the start that the way leads out of, unless told to
+    // count back faces.
+    JPH::ShapeCastSettings settings;
+    settings.mBackFaceModeConvex = JPH::EBackFaceMode::CollideWithBackFaces;
+    state_->system.GetNarrowPhaseQueryNoLock().CastShape(cast, settings, JPH::RVec3::sZero(), collector, JPH::SpecifiedBroadPhaseLayerFilter(mover_broad),
                                                           JPH::SpecifiedObjectLayerFilter(mover_layer), JPH::IgnoreSingleBodyFilter(id));
     double length = 0;
     for (const double part : way) {

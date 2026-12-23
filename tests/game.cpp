@@ -3624,13 +3624,13 @@ TEST_CASE("A mission's OnCheckMoveCollision hears whom a person on a path meets 
         CHECK(capture.find("  gOther = int 602\n") != std::string::npos);
         if (answer == "MCC_HALT_CONTINUE") {
             CHECK(contact_lines(world) == std::vector<std::string>{"4.400 halt #601 'walker' behind #602 'guard' at (440.00, 0.00, -782.00)"});
-            CHECK(with_word(world.trace, " route ") == std::vector<std::string>{"4.500 route #601 'walker' action 1 over the ground: 3 points, 582.31 units"});
+            CHECK(with_word(world.trace, " route ") == std::vector<std::string>{"4.500 route #601 'walker' action 1 over the ground: 3 points, 580.91 units"});
             CHECK(with_word(world.trace, "10.350 path end #601 'walker' 'Promenade': stops").size() == 1);
         } else if (answer == "MCC_IGNORE_CONTINUE") {
             CHECK(contact_lines(world) == std::vector<std::string>{
                       "4.400 halt #601 'walker' behind #602 'guard' at (440.00, 0.00, -782.00)",
                       "4.400 pass #601 'walker' through #602 'guard': the mission lets it",
-                      "5.100 go on #601 'walker'",
+                      "5.500 go on #601 'walker'",
                   });
             CHECK(with_word(world.trace, "10.000 path end #601 'walker' 'Promenade': stops").size() == 1);
         } else {
@@ -3646,16 +3646,17 @@ TEST_CASE("A car stops the gap short of a parked truck's box, measured along the
     put(root, "Prototypes/car.e4p", wall_file("mod:Prototypes/car.e4p", 200, 80, 60, 1));
     put(root, "Prototypes/truck.e4p", wall_file("mod:Prototypes/truck.e4p", 300, 100, 120, 2));
     content::E4mMap map = ladder();
-    map.objects[1].position = {-3000, -100, -782};
+    map.objects[1].position = {0, -3000, -782};
     game::Session session({root.path}, map, "queue");
     session.load_commands();
     game::World& world = session.world();
-    session.move("truck", 0, -100);
-    session.run_until(1000);
     session.move("car", 4000, -100);
+    session.run_until(1000);
+    // Only once the car's way is planned, which else goes round where the truck will stand.
+    session.move("truck", 0, -100);
     session.run_until(25000);
-    // The car's front, 100 units ahead of it, stops 20 short of the truck's rear, 150 behind it.
-    // Then it plans its way round the truck.
+    // The car's front, 100 units ahead of it, stops 20 short of the truck's end, 150 from its
+    // middle. Then it plans its way round the truck.
     REQUIRE(contact_lines(world).size() == 2);
     REQUIRE(contact_lines(world)[0].ends_with(" halt #301 'car' behind #302 'truck' at (-270.00, -100.00, -782.00)"));
     REQUIRE(contact_lines(world)[1].ends_with(" go on #301 'car'"));
@@ -3693,13 +3694,13 @@ TEST_CASE("Two persons meeting head-on and two crossing resolve the same way on 
         return std::pair(contact_lines(session.world()), session.capture());
     };
     const auto meet = head_on(nullptr);
-    // The walker steps first in each tick, so the guard is the first held; the walker then meets it,
-    // finds no way round and goes through until it is past the guard.
+    // The walker steps first in each tick, so the guard is the first held. The walker starts round it,
+    // is held in turn, and each then goes on once the way it planned again leads past the other.
     REQUIRE(meet.first == std::vector<std::string>{
-                "4.850 halt #602 'guard' behind #601 'walker' at (533.15, 0.00, -782.00)",
-                "4.900 pass #601 'walker' through #602 'guard': there is no way round it",
-                "5.100 go on #602 'guard'",
-                "5.300 go on #601 'walker'",
+                "4.850 halt #602 'guard' behind #601 'walker' at (535.00, 0.00, -782.00)",
+                "4.900 halt #601 'walker' behind #602 'guard' at (480.08, 18.70, -782.00)",
+                "5.700 go on #602 'guard'",
+                "6.150 go on #601 'walker'",
             });
     const auto cross = crossing(nullptr);
     // The guard is held short of the walker's way until the walker is past it.
@@ -4440,11 +4441,12 @@ TEST_CASE("Units sent to the meeting point stop behind each other, and one that 
     CHECK(position(session, "#802") == game::Vec3{-500, 0, -782});
     CHECK(position(session, "#803") == game::Vec3{-1100, 0, -782});
     CHECK(position(session, "#804") == game::Vec3{-1700, 0, -782});
-    session.move("#803", 0, 1000);
+    // Only the last: the others would stand in the way of one that made for their places.
+    session.move("#804", 0, 1000);
     session.run_until(60000);
     session.call({.unit = "CAB", .to = {}, .crew = {}});
     session.run_until(80000);
-    CHECK(position(session, "#805") == game::Vec3{-1100, 0, -782});
+    CHECK(position(session, "#805") == game::Vec3{-1700, 0, -782});
 }
 
 TEST_CASE("A called vehicle with blue lights drives in with them on and its siren sounding, stands with the lights alone, and returns with neither") {
@@ -4892,7 +4894,8 @@ TEST_CASE("Each person who gets out stands clear of those who got out before it"
     for (std::size_t i = 0; i < crew.size(); ++i) {
         for (std::size_t j = 0; j < i; ++j) {
             const game::Vec3 a = world.registry.get<game::Position>(crew[i]).value, b = world.registry.get<game::Position>(crew[j]).value;
-            CHECK(std::hypot(a[0] - b[0], a[1] - b[1]) >= 75);
+            // Two cylinders of radius 20, and room to get past.
+            CHECK(std::hypot(a[0] - b[0], a[1] - b[1]) >= 45);
         }
     }
 }
@@ -5080,7 +5083,7 @@ TEST_CASE("A person walking to a vehicle's door is not held by that vehicle when
     session.run_until(12000);
     const game::World& world = session.world();
     CHECK(contact_lines(world).empty());
-    CHECK(with_word(world.trace, " enter #601") == std::vector<std::string>{"5.850 enter #601 'walker' into #704 'van' (action 3): passenger 1 of 2"});
+    CHECK(with_word(world.trace, " enter #601") == std::vector<std::string>{"5.900 enter #601 'walker' into #704 'van' (action 3): passenger 1 of 2"});
 }
 
 namespace {
@@ -5230,22 +5233,22 @@ TEST_CASE("Installed mission 01 succeeds once its fire is out and its three vict
     session.run_until(300000);
     const game::World& world = session.world();
     for (const std::string_view line : {
-             "33.300 free #1551 'Injured' from under #79668 'Plank' (action 122)",
-             "34.300 enter Mission01::OnPostAction('EActionPull', #96309 'FIREFIGHTER' action 122) [load 104]",
-             "40.850 equip #96309 'FIREFIGHTER' with fire extinguisher (from #96308 'RW', action 135)",
-             "54.350 cutscene starts",
-             "55.350 unfreeze #49332 'Debris'",
-             "55.350 unfreeze #49334 'Debris'",
-             "58.100 enter Mission01::OnCollision(#49332 'Debris', #96307 'Barrel') [load 104]",
-             "58.100 unfreeze #96307 'Barrel'",
-             "58.100 ignite #70274 'Heap' fire 1807 (heapm01): Burn",
-             "58.100 cutscene ends",
-             "58.350 flee #1711 'worker01' along 'run_worker01' from (-1500.99, 1259.85, -782.00)",
-             "58.350 injure #1550 'worker02' (Injure INJUREREASON_UNKNOWN, true), losing 1.50 life a second",
-             "76.000 extinguish #70274 'Heap' fire 1807 (heapm01) by water, with 98.70% left to burn",
-             "91.200 leave map #96310 'RTW' at (-6265.71, -114.98, -782.00), occupants 3",
-             "92.050 leave map #96313 'RTW' at (-6265.71, -114.98, -782.00), occupants 3",
-             "120.550 leave map #96316 'RTW' at (-6265.71, -114.98, -782.00), occupants 3",
+             "32.500 free #1551 'Injured' from under #79668 'Plank' (action 122)",
+             "33.500 enter Mission01::OnPostAction('EActionPull', #96309 'FIREFIGHTER' action 122) [load 104]",
+             "39.400 equip #96309 'FIREFIGHTER' with fire extinguisher (from #96308 'RW', action 135)",
+             "53.550 cutscene starts",
+             "54.550 unfreeze #49332 'Debris'",
+             "54.550 unfreeze #49334 'Debris'",
+             "57.300 enter Mission01::OnCollision(#49332 'Debris', #96307 'Barrel') [load 104]",
+             "57.300 unfreeze #96307 'Barrel'",
+             "57.300 ignite #70274 'Heap' fire 1807 (heapm01): Burn",
+             "57.300 cutscene ends",
+             "57.550 flee #1711 'worker01' along 'run_worker01' from (-1500.99, 1259.85, -782.00)",
+             "57.600 injure #1550 'worker02' (Injure INJUREREASON_UNKNOWN, true), losing 1.50 life a second",
+             "75.700 extinguish #70274 'Heap' fire 1807 (heapm01) by water, with 98.64% left to burn",
+             "90.750 leave map #96313 'RTW' at (-6265.71, -114.98, -782.00), occupants 3",
+             "96.650 leave map #96310 'RTW' at (-6265.71, -114.98, -782.00), occupants 3",
+             "120.200 leave map #96316 'RTW' at (-6265.71, -114.98, -782.00), occupants 3",
          }) {
         INFO(line);
         CHECK(std::ranges::count(world.trace, line) == 1);
@@ -5254,19 +5257,19 @@ TEST_CASE("Installed mission 01 succeeds once its fire is out and its three vict
     // The 3,175 spent is over the table's budget min of 2,950; every other row rates 1.
     CHECK(lines_from(world, world.trace.size() - 9) ==
           std::vector<std::string>{
-              "120.600 enter Mission01::GetMissionState() [load 104]",
-              "120.600 objective 'TRANSPORT_INJURED' accomplished",
-              "120.600 present Audio::SetMusicLevel(0.700)",
-              "120.600 return Mission01::GetMissionState = 1",
-              "120.600 mission succeeded at 120.600 s; no tick runs after it",
-              "120.600 score: injuries 2.000 in 2..6 factor 25 rates 1.000, deaths 0.000 in 0..2 factor 35 rates 1.000, burnt houses 0.000 in 0..0 factor 0 rates 1.000, "
-              "burnt vehicles 0.000 in 0..3 factor 10 rates 1.000, burnt objects 0.000 in 3..40 factor 15 rates 1.000, minutes 2.010 in 5..15 factor 10 rates 1.000, "
+              "120.250 enter Mission01::GetMissionState() [load 104]",
+              "120.250 objective 'TRANSPORT_INJURED' accomplished",
+              "120.250 present Audio::SetMusicLevel(0.700)",
+              "120.250 return Mission01::GetMissionState = 1",
+              "120.250 mission succeeded at 120.250 s; no tick runs after it",
+              "120.250 score: injuries 1.000 in 2..6 factor 25 rates 1.000, deaths 0.000 in 0..2 factor 35 rates 1.000, burnt houses 0.000 in 0..0 factor 0 rates 1.000, "
+              "burnt vehicles 0.000 in 0..3 factor 10 rates 1.000, burnt objects 0.000 in 3..40 factor 15 rates 1.000, minutes 2.004 in 5..15 factor 10 rates 1.000, "
               "budget 3175.000 in 2950..7500 factor 5 rates 0.951",
-              "120.600 score 99: efficiency 0.998, time 1.000, budget 0.951, things 1.000, persons 1.000",
-              "120.600 enter Mission01::GetSuccessComment(efficiency 0.998) [load 104]",
-              "120.600 return Mission01::GetSuccessComment = 'SUPERV_M01_RES01'",
+              "120.250 score 99: efficiency 0.998, time 1.000, budget 0.951, things 1.000, persons 1.000",
+              "120.250 enter Mission01::GetSuccessComment(efficiency 0.998) [load 104]",
+              "120.250 return Mission01::GetSuccessComment = 'SUPERV_M01_RES01'",
           });
-    CHECK(world.now_ms == 120600);
+    CHECK(world.now_ms == 120250);
     CHECK(session.outcome() == game::Outcome::succeeded);
     CHECK(session.score() == 99);
     CHECK_FALSE(session.failed());
@@ -5276,8 +5279,8 @@ TEST_CASE("Installed mission 01 succeeds once its fire is out and its three vict
     REQUIRE(next.has_value());
     CHECK((next->index == 2 && next->map == "mod:Maps/m02.e4m" && next->script == "mod:Scripts/Game/Mission/2.script"));
     CHECK(lines_from(world, world.trace.size() - 2) == std::vector<std::string>{
-              "120.600 campaign: mission 2 follows mission 1, which scored 99",
-              "120.600 campaign: the part of the campaign before mission 2 (Specs/campaign_params.xml) is not played",
+              "120.250 campaign: mission 2 follows mission 1, which scored 99",
+              "120.250 campaign: the part of the campaign before mission 2 (Specs/campaign_params.xml) is not played",
           });
     session.load_world(roots, content::read_e4m(content::read_file(content::find_logical(roots, next->map))), next->map);
     session.load_commands();
@@ -5431,11 +5434,11 @@ TEST_CASE("Installed EnterCar, MoveTo and EmptyCar take the tutorial's engineer 
     const game::World& world = session.world();
     const auto has = [&](std::string_view line) { return std::ranges::find(world.trace, line) != world.trace.end(); };
     CHECK(has("1.000 issue EnterCar [load 10 mod:Scripts/Game/Command/entercar.script from root 0] to #16272 'engineer' at #2440 'engineer_vehicle'"));
-    CHECK(has("1.050 start #16272 'engineer' action 47 move from (363.49, 2636.53, -782.00) to (543.95, 2645.84, -782.00)"));
-    // The FGRI does not hold him on his way to its door.
-    CHECK(has("2.650 enter #16272 'engineer' into #2440 'engineer_vehicle' (action 49): passenger 1 of 1"));
-    CHECK(has("12.100 route #2440 'engineer_vehicle' action 57 by street: 16 points, 6584.99 units"));
-    CHECK(has("21.350 finish #2440 'engineer_vehicle' action 57 move at (-640.00, -980.00, -782.00)"));
+    // Beside the FGRI's end, not halfway into it.
+    CHECK(has("1.050 start #16272 'engineer' action 47 move from (363.49, 2636.53, -782.00) to (506.45, 2683.34, -782.00)"));
+    CHECK(has("2.550 enter #16272 'engineer' into #2440 'engineer_vehicle' (action 49): passenger 1 of 1"));
+    CHECK(has("12.100 route #2440 'engineer_vehicle' action 57 by street: 15 points, 6573.25 units"));
+    CHECK(has("21.300 finish #2440 'engineer_vehicle' action 57 move at (-640.00, -980.00, -782.00)"));
     CHECK(has("45.600 leave #16272 'engineer' from #2440 'engineer_vehicle' (action 61) at (-736.28, -1031.20, -782.00)"));
     CHECK(std::abs(position(session, "engineer")[0] + 736.28f) < 0.01f);
     CHECK(std::abs(position(session, "engineer")[1] + 1031.20f) < 0.01f);
@@ -5517,8 +5520,8 @@ TEST_CASE("Installed maps join their streets into one network, and a vehicle dri
                 "1.000 push #15434 'Unnamed' action 79 move to (2600.00, -2700.00, -782.00) flag false newlist queue [79]",
                 "1.050 start #15434 'Unnamed' action 79 move from (-503.32, 3679.84, -782.00) to (2600.00, -2700.00, -782.00)",
                 // On the lanes that go its way, which is 3,033 units longer than the shortest.
-                "1.100 route #15434 'Unnamed' action 79 by street: 34 points, 12632.94 units",
-                "62.500 finish #15434 'Unnamed' action 79 move at (2600.00, -2700.00, -782.00)",
+                "1.100 route #15434 'Unnamed' action 79 by street: 39 points, 13021.48 units",
+                "68.600 finish #15434 'Unnamed' action 79 move at (2600.00, -2700.00, -782.00)",
             });
 }
 
@@ -6334,11 +6337,11 @@ TEST_CASE("Installed commands hand a patient to an RTW that leaves, put an arres
         session.issue("GoHome", "#121018", "#121018", 160000);
     }, 200000);
     const std::vector<std::string>& m = medical->world().trace;
-    CHECK(with_word(m, "treat #93573 'Unnamed' by #121022 'DOCTOR' (action 177): life 621.17, gain 6.00 a second").size() == 1);
-    CHECK(with_word(m, "117.200 carry #93573 'Unnamed' by #121020 'PARAMEDICS' (action 209)").size() == 1);
-    CHECK(with_word(m, "127.750 enter #93573 'Unnamed' into #121018 'RTW' (action 222 by #121020 'PARAMEDICS'): transport 1 of 1").size() == 1);
-    CHECK(with_word(m, "180.700 leave map #121018 'RTW'").size() == 1);
-    CHECK(with_word(m, "180.700 return Mission15::OnMissionLeft").size() == 4);
+    CHECK(with_word(m, "treat #93573 'Unnamed' by #121022 'DOCTOR' (action 177): life 618.12, gain 6.00 a second").size() == 1);
+    CHECK(with_word(m, "118.050 carry #93573 'Unnamed' by #121020 'PARAMEDICS' (action 209)").size() == 1);
+    CHECK(with_word(m, "129.800 enter #93573 'Unnamed' into #121018 'RTW' (action 222 by #121020 'PARAMEDICS'): transport 1 of 1").size() == 1);
+    CHECK(with_word(m, "180.900 leave map #121018 'RTW'").size() == 1);
+    CHECK(with_word(m, "180.900 return Mission15::OnMissionLeft").size() == 4);
 
     const auto police = play("mod:Maps/m03.e4m", [](game::Session& session) {
         session.call("STW", -1200, -1500, 1000);
@@ -6349,9 +6352,9 @@ TEST_CASE("Installed commands hand a patient to an RTW that leaves, put an arres
         session.issue("GoHome", "STW", "STW", 110000);
     }, 140000);
     const std::vector<std::string>& p = police->world().trace;
-    CHECK(with_word(p, "63.100 start #137909 'POLICEMAN' action 394 arrest #27362 'dealer1' fight true").size() == 1);
-    CHECK(with_word(p, "84.550 enter #27362 'dealer1' into #137908 'STW' (action 490 by #137909 'POLICEMAN'): transport 1 of 2").size() == 1);
-    CHECK(with_word(p, "128.300 leave map #137908 'STW' at (-12348.62, -1607.56, -782.00), occupants 2").size() == 1);
+    CHECK(with_word(p, "63.150 start #137909 'POLICEMAN' action 387 arrest #27362 'dealer1' fight true").size() == 1);
+    CHECK(with_word(p, "82.100 enter #27362 'dealer1' into #137908 'STW' (action 464 by #137909 'POLICEMAN'): transport 1 of 2").size() == 1);
+    CHECK(with_word(p, "128.350 leave map #137908 'STW' at (-12348.62, -1607.56, -782.00), occupants 2").size() == 1);
     CHECK_FALSE(police->failed());
 
     const auto rescue = play("mod:Maps/freeplay.e4m", [](game::Session& session) {
@@ -6362,9 +6365,9 @@ TEST_CASE("Installed commands hand a patient to an RTW that leaves, put an arres
         session.issue("RemoveEquipment", "FIREFIGHTER", "FIREFIGHTER", 100000);
     }, 101000);
     const std::vector<std::string>& r = rescue->world().trace;
-    CHECK(with_word(r, "74.200 equip #642985 'FIREFIGHTER' with shears (from #642984 'RW', action 224)").size() == 1);
-    CHECK(with_word(r, "94.800 free #294875 'ccarp_12' from #294872 'ccar_12' (action 236)").size() == 1);
-    CHECK(with_word(r, "100.050 unequip #642985 'FIREFIGHTER': shears (action 244)").size() == 1);
+    CHECK(with_word(r, "74.200 equip #642985 'FIREFIGHTER' with shears (from #642984 'RW', action 227)").size() == 1);
+    CHECK(with_word(r, "91.500 free #294875 'ccarp_12' from #294872 'ccar_12' (action 240)").size() == 1);
+    CHECK(with_word(r, "100.050 unequip #642985 'FIREFIGHTER': shears (action 250)").size() == 1);
     CHECK_FALSE(rescue->failed());
 }
 
@@ -7790,11 +7793,11 @@ TEST_CASE("Installed commands put out mission 01's heap with an extinguisher and
     };
     const auto extinguisher = play(false);
     const std::vector<std::string>& e = extinguisher->world().trace;
-    CHECK(with_word(e, "46.250 equip #96309 'FIREFIGHTER' with fire extinguisher (from #96308 'RW', action 114)").size() == 1);
-    CHECK(with_word(e, "78.800 extinguish #70274 'Heap' fire 1807 (heapm01) by water, with 75.94% left to burn").size() == 1);
+    CHECK(with_word(e, "46.300 equip #96309 'FIREFIGHTER' with fire extinguisher (from #96308 'RW', action 114)").size() == 1);
+    CHECK(with_word(e, "75.300 extinguish #70274 'Heap' fire 1807 (heapm01) by water, with 77.89% left to burn").size() == 1);
     const auto with_hose = play(true);
     const std::vector<std::string>& h = with_hose->world().trace;
-    CHECK(with_word(h, "63.400 hose 1 joins #96309 'FIREFIGHTER' to #3475 'hydrant01' (action 118)").size() == 1);
+    CHECK(with_word(h, "61.600 hose 1 joins #96309 'FIREFIGHTER' to #3475 'hydrant01' (action 118)").size() == 1);
     CHECK(with_word(h, "62.700 ignite #562 'Unnamed' fire 1293 (TreeSmall): heat").size() == 1);
     CHECK(with_word(h, "98.850 extinguish #70274 'Heap' fire 1807 (heapm01) by water, with 62.31% left to burn").size() == 1);
 }
@@ -9876,6 +9879,86 @@ TEST_CASE("A person on a path stops at a waiting point no one has taken, faces i
               "20.100 path end #970 'first' 'first's way': stops",
               "20.100 path end #973 'crook' 'crook's way': stops",
           });
+}
+
+TEST_CASE("Someone standing in the only way through steps aside if it is idle crew, is passed after a while if not, and stops a vehicle") {
+    const Root root("openem4-game-gap");
+    prepare_walking(root);
+    put(root, "Prototypes/car.e4p", wall_file("mod:Prototypes/car.e4p", 200, 80, 60, 1));
+    put(root, "Prototypes/hedge.e4p", wall_file("mod:Prototypes/hedge.e4p", 5000, 100, 200));
+    const auto through = [&](float gap, bool crew, std::string_view mover) {
+        if (crew) put(root, "Prototypes/guard.e4p", unit_file("mod:Prototypes/guard.e4p", {{"Role", 2}, {"TerrainClass", 10}}));
+        // A lane whose only way out is the gap where the guard stands.
+        content::E4mMap map = walking_map({
+            placed(8, 603, "barrier", {0, 2500 + gap / 2, -782}),
+            placed(8, 604, "barrier", {0, -2500 - gap / 2, -782}),
+            placed(8, 605, "barrier", {-5000, 0, -782}),
+            placed(8, 606, "hedge", {-2500, 300, -782}),
+            placed(8, 607, "hedge", {-2500, -300, -782}),
+        });
+        map.objects[0] = placed(mover == "car" ? 8 : 16, 601, std::string(mover), {-400, 0, -782});
+        map.objects[1].position = {0, 0, -782};
+        game::Session session({root.path}, map, "gap");
+        session.load_commands();
+        session.move(mover, 400, 0);
+        session.run_until(50);
+        const game::Entity one = session.find_object(mover), other = session.find_object("guard");
+        double deepest = 0;
+        until_done(session, mover, [&](game::Vec3) { deepest = std::max(deepest, game::overlap(session.world(), one, other)); });
+        return std::tuple(position(session, mover)[0], deepest, session.world().trace);
+    };
+    {
+        const auto [x, deepest, trace] = through(64, false, "walker");
+        CHECK(x == 400);
+        CHECK(with_word(trace, " pass #601 'walker' through #602 'guard': there is no way round it").size() == 1);
+        CHECK(with_word(trace, " steps aside ").empty());
+    }
+    {
+        const auto [x, deepest, trace] = through(120, false, "car");
+        CHECK(x < -100);
+        CHECK(deepest == 0);
+        CHECK(with_word(trace, " give up #601 'car' action 1: there is no way round #602 'guard'").size() == 1);
+    }
+    {
+        const auto [x, deepest, trace] = through(64, true, "walker");
+        CHECK(x == 400);
+        CHECK(deepest <= game::person_squeeze + 1);
+        CHECK(with_word(trace, " #602 'guard' steps aside for #601 'walker'").size() == 1);
+        CHECK(with_word(trace, " pass ").empty());
+    }
+}
+
+TEST_CASE("Units called together come in one after the other and stop beside each other") {
+    const Root root("openem4-game-together");
+    prepare_dispatch(root);
+    content::E4mMap map = depot();
+    // A path gives the map navigation, and so vehicles bodies.
+    content::E4mPath road{};
+    road.name = "Road";
+    road.points = {{3000, 3000, -782}, {4000, 3000, -782}};
+    road.lane_offsets = {100};
+    road.speed = 8;
+    map.paths = {road};
+    game::Session session({root.path}, map, "mod:Maps/yard.e4m");
+    const game::World& world = session.world();
+    for (int i = 0; i < 3; ++i) session.call("CAB", 500, 0, 1000);
+    std::vector<game::Entity> cabs;
+    while (world.now_ms < 40000) {
+        session.run_until(world.now_ms + 50);
+        cabs.clear();
+        for (const game::Entity entity : world.spawned) {
+            if (world.registry.get<game::Identity>(entity).kind == game::Kind::vehicle) cabs.push_back(entity);
+        }
+        for (std::size_t i = 0; i < cabs.size(); ++i) {
+            for (std::size_t j = 0; j < i; ++j) REQUIRE(game::overlap(world, cabs[i], cabs[j]) == 0);
+        }
+    }
+    REQUIRE(cabs.size() == 3);
+    CHECK(with_word(world.trace, " is in the entry").size() == 2);
+    // The places vehicles sent to one point took on the original.
+    std::vector<std::string> places;
+    for (const game::Entity cab : cabs) places.push_back(game::text(world.registry.get<game::Position>(cab).value));
+    CHECK(places == std::vector<std::string>{"(500.00, 0.00, -782.00)", "(650.00, 150.00, -782.00)", "(350.00, 150.00, -782.00)"});
 }
 
 TEST_CASE("A person beside a vehicle goes round the end its way leads to, not through it") {

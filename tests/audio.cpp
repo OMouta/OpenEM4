@@ -1009,19 +1009,19 @@ TEST_CASE("Installed mission 01 plays its soundtrack and levels at the times its
     run.run_until(121000);
     REQUIRE(session.outcome() == game::Outcome::succeeded);
     INFO("diagnostics: " << Catch::Detail::stringify(run.player.diagnostics()));
-    CHECK(run.calls() == std::vector<std::string>{"0 Audio::PlaySoundtrack 1", "54350 Audio::SetMusicLevel 0.1",
-                                                  "55350 Audio::PlaySample mod:Audio/FX/destruction/csmission01_a.wav",
-                                                  "58100 Audio::PlaySample mod:Audio/FX/destruction/csmission01_b.wav", "58150 Mission::PlayComment SUPERV_M01_OBJ04",
-                                                  "76050 Audio::SetMusicLevel 0.5", "120600 Audio::SetMusicLevel 0.7"});
-    CHECK(run.sounds() == std::vector<std::string>{"0 mod:Audio/Soundtracks/background_05.ogg", "54350 mod:Audio/Soundtracks/action_short_08.ogg",
-                                                   "55350 mod:Audio/FX/destruction/csmission01_a.wav", "58100 mod:Audio/FX/destruction/csmission01_b.wav",
-                                                   "58150 mod:Lang/en/Supervisor/SUPERV_M01_OBJ04.mpg", "83350 mod:Audio/Soundtracks/action_04_low.ogg",
-                                                   "120600 mod:Audio/Soundtracks/mission_won.ogg"});
+    CHECK(run.calls() == std::vector<std::string>{"0 Audio::PlaySoundtrack 1", "53550 Audio::SetMusicLevel 0.1",
+                                                  "54550 Audio::PlaySample mod:Audio/FX/destruction/csmission01_a.wav",
+                                                  "57300 Audio::PlaySample mod:Audio/FX/destruction/csmission01_b.wav", "57350 Mission::PlayComment SUPERV_M01_OBJ04",
+                                                  "75750 Audio::SetMusicLevel 0.5", "120250 Audio::SetMusicLevel 0.7"});
+    CHECK(run.sounds() == std::vector<std::string>{"0 mod:Audio/Soundtracks/background_05.ogg", "53550 mod:Audio/Soundtracks/action_short_08.ogg",
+                                                   "54550 mod:Audio/FX/destruction/csmission01_a.wav", "57300 mod:Audio/FX/destruction/csmission01_b.wav",
+                                                   "57350 mod:Lang/en/Supervisor/SUPERV_M01_OBJ04.mpg", "82550 mod:Audio/Soundtracks/action_04_low.ogg",
+                                                   "120250 mod:Audio/Soundtracks/mission_won.ogg"});
     CHECK(run.player.diagnostics().empty());
     // The won piece sounds in the last tick mixed.
     CHECK(rms(run.block, 0, frames_per_tick) > 0);
     // The engine's voices: the briefing as the mission starts, each called unit's crew as it is
-    // sent and as it arrives 4 s later, and the units answering the orders that start before the
+    // sent and as it arrives from 4 s later, one after the other, and the units answering the orders that start before the
     // patients are treated, in the voices of their prototypes and of each vehicle's first
     // passenger. Then the patients scream as they are treated and carried, and a worker as it
     // flees the collapse, at times the actions decide.
@@ -1035,9 +1035,9 @@ TEST_CASE("Installed mission 01 plays its soundtrack and levels at the times its
                                                                  "0 " + lang + "man/0/command_05.wav",
                                                                  "0 " + lang + "man/0/command_06.wav",
                                                                  "4000 " + lang + "man/2/command_15.wav",
-                                                                 "4000 " + lang + "man/0/command_15.wav",
-                                                                 "4000 " + lang + "man/0/command_15.wav",
-                                                                 "4000 " + lang + "man/0/command_15.wav",
+                                                                 "5100 " + lang + "man/0/command_15.wav",
+                                                                 "6050 " + lang + "man/0/command_15.wav",
+                                                                 "7000 " + lang + "man/0/command_15.wav",
                                                                  "30000 " + lang + "man/2/command_29.wav",
                                                                  "30000 " + lang + "man/0/command_11.wav",
                                                                  "30000 " + lang + "man/0/command_17.wav",
