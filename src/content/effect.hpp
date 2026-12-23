@@ -46,7 +46,7 @@ struct EffectLayer {
 };
 
 struct Effect {
-    std::vector<EffectLayer> layers;  // Enabled layers in file order.
+    std::vector<EffectLayer> layers;  // Enabled layers in file order, without haze.
 };
 
 // Reads an Emitters/*.xml file. 2,909 of the 3,097 installed layers give speed, size and colour

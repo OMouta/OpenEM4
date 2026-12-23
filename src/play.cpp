@@ -158,7 +158,6 @@ scene::Mat4 opened(const load::Part& part, float open) {
 // What the fire objects of a prototype show while they burn, by their index in game::Fire.
 struct Flames {
     struct Point {
-        scene::Vec3 at{};  // In the model's space.
         std::vector<content::FireEffect> effects;
         bool grows = false;  // It has effects of both sizes.
         bool own = false;    // The model draws this fire's flame itself.
@@ -642,7 +641,7 @@ struct Play {
             for (std::size_t i = 0; i < fires.size(); ++i) {
                 const auto large = std::ranges::count_if(effects[i], &content::FireEffect::large);
                 const bool grows = large > 0 && large < std::ssize(effects[i]);
-                read.points.push_back({.at = fires[i].position, .effects = std::move(effects[i]), .grows = grows});
+                read.points.push_back({.effects = std::move(effects[i]), .grows = grows});
             }
         } catch (const content::Error&) {
             return read;  // The session has traced that the prototype's fires cannot be read.
@@ -687,7 +686,7 @@ struct Play {
                     const content::FireEffect& effect = point.effects[e];
                     if (point.grows && effect.large != large) continue;
                     show(identity.spawn, first + e, particles_prototype(effect.effect),
-                         entry->posed * moved(point.at) * moved(effect.position) * turned(effect.yaw * std::numbers::pi_v<float> / 180));
+                         entry->posed * moved(effect.position) * turned(effect.yaw * std::numbers::pi_v<float> / 180));
                 }
             }
         }

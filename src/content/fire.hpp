@@ -48,7 +48,7 @@ std::vector<FireChild> fire_children(const E4pFile& prototype);
 // that has just begun, or of its LargeFire ones, for one at its height.
 struct FireEffect {
     std::string effect;               // A prototype's name in Prototypes/Objects/Particles.
-    std::array<float, 3> position{};  // From the fire object, model units.
+    std::array<float, 3> position{};  // In the model, model units.
     float yaw = 0;                    // RotX: how far it turns counter-clockwise seen from above, in degrees.
     bool large = false;
 };

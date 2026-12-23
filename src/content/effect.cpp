@@ -152,6 +152,9 @@ Effect read_effect(std::span<const std::byte> data) {
         if (element.name != "layer") continue;
         const std::string context = "layer " + std::to_string(++index);
         if (!flag(child(element, "Enabled", context), "Enabled", context)) continue;
+        // Haze is the shimmer of hot air: its texture (haze_001.dds) says how to bend what is behind
+        // it. That is not drawn, and as a picture it hides the flames behind dark discs.
+        if (const XmlElement* haze = find(element, "haze"); haze && flag(*haze, "enabled", context)) continue;
         effect.layers.push_back(layer(element, context));
     }
     return effect;

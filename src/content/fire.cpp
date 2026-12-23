@@ -137,17 +137,25 @@ std::vector<std::vector<FireEffect>> fire_effects(const E4pFile& prototype) {
         for (const E4pElement& child : group.children) {
             if (child.name != "FireChild") continue;
             std::vector<FireEffect>& shown = effects.emplace_back();
+            const auto number = [](const E4pElement& from, std::string_view attribute) {
+                const E4pValue* found = from.attribute(attribute);
+                const float* real = found ? std::get_if<float>(found) : nullptr;
+                return real && std::isfinite(*real) ? *real : 0.0f;
+            };
+            // Unlinked, an effect stands where its numbers say in the model, else that far from its fire
+            // object: of the 1,479 in Data that are on their model by one of the two only, 1,461 fit.
+            const E4pValue* unlink = child.attribute("Unlink");
+            std::array<float, 3> from{};
+            if (!unlink || *unlink != E4pValue(1)) from = {number(child, "PosX"), number(child, "PosY"), number(child, "PosZ")};
             for (const E4pElement& element : child.children) {
                 if (element.name != "SmallFire" && element.name != "LargeFire") continue;
                 const E4pValue* name = element.attribute("Effect");
                 const std::string* effect = name ? std::get_if<std::string>(name) : nullptr;
                 if (!effect || effect->empty()) continue;
-                const auto value = [&](std::string_view attribute) {
-                    const E4pValue* found = element.attribute(attribute);
-                    const float* real = found ? std::get_if<float>(found) : nullptr;
-                    return real && std::isfinite(*real) ? *real : 0.0f;
-                };
-                shown.push_back({.effect = *effect, .position = {value("PosX"), value("PosY"), value("PosZ")}, .yaw = value("RotX"), .large = element.name == "LargeFire"});
+                shown.push_back({.effect = *effect,
+                                 .position = {from[0] + number(element, "PosX"), from[1] + number(element, "PosY"), from[2] + number(element, "PosZ")},
+                                 .yaw = number(element, "RotX"),
+                                 .large = element.name == "LargeFire"});
             }
         }
     }

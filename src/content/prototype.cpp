@@ -216,7 +216,10 @@ std::vector<PrototypeLight> read_lights(const E4pFile& prototype) {
                 start = comma + 1;
             }
             if (!numbers || count != light.position.size()) throw Error(context + " has no offset of three numbers: '" + offset + "'");
-            lit_polygons(element, light.lit_polygons, context);
+            // A dark light takes light away, which is not drawn: mission 19's tunnel, and with an all
+            // black texture, so to no effect, the house the tutorial has scouted.
+            const E4pValue* dark = element.attribute("darklight");
+            if (!dark || *dark != E4pValue(1)) lit_polygons(element, light.lit_polygons, context);
             lights.push_back(std::move(light));
         }
     }

@@ -1846,6 +1846,7 @@ struct FireSpec {
     std::array<float, 3> at;
     float inner, outer;
     std::string material;
+    std::int32_t unlink = 1;
 };
 
 // A prototype whose Children element holds fire children, each with a small fire effect, as the
@@ -1904,7 +1905,7 @@ std::vector<std::byte> fire_prototype(const std::vector<FireSpec>& fires, bool r
             integer("ID", fire.id);
             integer("Inhouse", 0);
         }
-        integer("Unlink", 1);
+        integer("Unlink", fire.unlink);
     }
     out.u32(0);
     out.u32(0);
@@ -1995,8 +1996,10 @@ TEST_CASE("A prototype's fire children are read with their material, place and r
 
 TEST_CASE("A fire child's effects are read with their place and size, but not one without a name") {
     const std::vector<std::vector<content::FireEffect>> effects =
-        content::fire_effects(content::read_e4p(fire_prototype({{"FireObject", 3941, {1, -2, 48}, 20, 300, "Shrub"}, {"Roof", 7, {0, 0, 420}, 150, 600, "none"}})));
+        content::fire_effects(content::read_e4p(fire_prototype({{"FireObject", 3941, {1, -2, 48}, 20, 300, "Shrub", 0}, {"Roof", 7, {0, 0, 420}, 150, 600, "none"}})));
     REQUIRE(effects.size() == 2);
+    // The first fire's stand that far from it, the second's where they say.
+    REQUIRE(effects[0][0].position == std::array{1.0f, -2.0f, 82.0f});
     REQUIRE(effects[1].size() == 2);
     REQUIRE(effects[1][0].effect == "burningobject01a");
     REQUIRE(effects[1][0].position == std::array{0.0f, 0.0f, 34.0f});
@@ -2815,20 +2818,20 @@ TEST_CASE("Blended surfaces draw after opaque ones, from the farthest to the nea
 
 namespace {
 // A prototype with three lights: a flashing blue light with a corona and a lit lens, a steady
-// night light whose only lit polygon sits outside its disabled polydata, and a light given as
-// the arguments say, for rejection tests.
+// night light whose only lit polygon sits outside its disabled polydata, and a dark light with a lit
+// polygon, given as the arguments say for rejection tests.
 Bytes beacon_prototype(std::int32_t third_type = 1, std::u16string_view third_offset = u"0,0,0") {
     Bytes file;
     file.text(u"mod:Prototypes/Props/beacon.e4p").u32(1);
     file.open(u"Prototype", 1);
     file.open(u"lights", 3);
     const auto light = [&](std::uint32_t children, std::int32_t type, std::int32_t vis, float frequency, float offset, std::int32_t corona,
-                           std::u16string_view texture, float size, std::u16string_view position) {
+                           std::u16string_view texture, float size, std::u16string_view position, std::int32_t dark = 0) {
         file.open(u"light", children);
         // Points first, as the installed files store them; they place the light map, which is not read.
         file.open(u"points", 1).open(u"point", 0).u32(3).real(u"x", -100).real(u"y", -100).real(u"z", 0).u32(0);
         return [=, &file] {
-            file.u32(9).integer(u"lighttype", type).integer(u"lightvis", vis).real(u"flashfreq", frequency).real(u"flashoffs", offset);
+            file.u32(10).integer(u"darklight", dark).integer(u"lighttype", type).integer(u"lightvis", vis).real(u"flashfreq", frequency).real(u"flashoffs", offset);
             file.integer(u"corona", corona).string(u"coronatex", texture).real(u"coronasize", size).string(u"offset", position).integer(u"billboard", 0);
         };
     };
@@ -2848,7 +2851,9 @@ Bytes beacon_prototype(std::int32_t third_type = 1, std::u16string_view third_of
     file.u32(1).integer(u"polygon", 0);
     lit(3, static_cast<std::int32_t>(0xFFFFFF00u), -1);
     lamp();
-    light(1, third_type, 0, 0, 0, 1, u"glow_b.tga", 8, third_offset)();
+    const auto third = light(2, third_type, 0, 0, 0, 1, u"glow_b.tga", 8, third_offset, 1);
+    lit(4, -1, 0);
+    third();
     file.u32(0);  // attributes of "lights"
     file.u32(1).string(u"ModelName", u"mod:Models/Props/crate.v3o");
     return file;
@@ -2883,6 +2888,7 @@ TEST_CASE("A prototype's lights read back with their type, flashing, corona and 
     REQUIRE(lamp.lit_polygons[0].points.size() == 3);
     REQUIRE(lights[2].type == content::LightType::rear);
     REQUIRE(lights[2].position == std::array<float, 3>{0, 0, 0});
+    REQUIRE(lights[2].lit_polygons.empty());
 
     REQUIRE_THROWS_WITH(content::read_lights(content::read_e4p(beacon_prototype(10).data)), ContainsSubstring("light 3 has lighttype 10"));
     REQUIRE_THROWS_WITH(content::read_lights(content::read_e4p(beacon_prototype(1, u"1, 2").data)), ContainsSubstring("light 3 has no offset"));
@@ -3029,8 +3035,8 @@ Bytes utf16(std::string_view text) {
 }
 
 // Three layers: continuous smoke given by curves, prewarmed, moving along +X at 10 units a
-// second; a burst of three sparks given by start and end values, rising and falling; and a
-// disabled layer.
+// second; a burst of three sparks given by start and end values, rising and falling; a disabled
+// layer; and one of haze, which is not drawn.
 constexpr std::string_view puffs_text = R"(<?xml version="1.0" ?>
 <effect version="0.1">
     <layer>
@@ -3079,6 +3085,7 @@ constexpr std::string_view puffs_text = R"(<?xml version="1.0" ?>
         <center x="0" y="0" z="0" />
     </layer>
     <layer><Enabled Enabled="0" /></layer>
+    <layer><Enabled Enabled="1" /><haze enabled="1" /></layer>
 </effect>
 )";
 
