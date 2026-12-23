@@ -1242,7 +1242,7 @@ struct Runtime::State {
         if (const auto* access = std::get_if<Member>(&call.callee->node)) {
             Operand object = evaluate(*access->object);
             frame().where = where;
-            return call_method(object.get(), access->name, operands, where);
+            return call_method(object.get(), access->name, operands, where, access->arrow);
         }
         fail(Fault::script, where, "this expression cannot be called");
     }
@@ -1323,11 +1323,11 @@ struct Runtime::State {
         fail(Fault::unregistered, where, [&] { return std::string() + "function '" + name.scope + "::" + name.name + spell_operands(operands) + "' is not declared or registered"; });
     }
 
-    OPENEM4_NOINLINE Value call_method(const Value& object, const std::string& name, std::vector<Operand>& operands, Location where) {
+    OPENEM4_NOINLINE Value call_method(const Value& object, const std::string& name, std::vector<Operand>& operands, Location where, bool arrow) {
         Value receiver = object;
         if (const auto* p = std::get_if<Pointer>(&receiver)) receiver = deref(*p, where).get();
         if (const auto* x = std::get_if<Object>(&receiver)) {
-            if (const auto* entries = host_method(x->type, name)) return invoke_native(*entries, host.type_name(x->type) + "::" + name, receiver, operands, where);
+            if (const auto* entries = host_method(x->type, name)) return invoke_native(*entries, host.type_name(x->type) + "::" + name, receiver, operands, where, !arrow);
             fail(Fault::unregistered, where, [&] { return std::string() + "method '" + host.type_name(x->type) + "::" + name + spell_operands(operands) + "' is not registered"; });
         }
         if (const auto* x = std::get_if<Record>(&receiver)) {
@@ -1455,7 +1455,8 @@ struct Runtime::State {
         return converted;
     }
 
-    OPENEM4_NOINLINE Value invoke_native(const std::vector<NativeEntry>& entries, const std::string& name, const Value& self, std::vector<Operand>& operands, Location where) {
+    OPENEM4_NOINLINE Value invoke_native(const std::vector<NativeEntry>& entries, const std::string& name, const Value& self, std::vector<Operand>& operands, Location where,
+                    bool by_value = false) {
         const NativeEntry* chosen = nullptr;
         for (const bool exact : {true, false}) {
             for (const NativeEntry& entry : entries) {
@@ -1476,6 +1477,10 @@ struct Runtime::State {
         if (const auto* x = std::get_if<Object>(&self); x && x->handle.type != 0 && name.ends_with("::IsValid") && !(host.alive && host.alive(x->handle))) {
             return accept_result(Value{false}, chosen->result, name, where);
         }
+        // The game's tutorial.script takes commands off a Vehicle that is set only once the vehicle
+        // has arrived (line 1261), and goes on. So an object held by value that names nothing takes
+        // an order and does nothing. Through a pointer, or where the script needs an answer, it fails.
+        if (const auto* x = std::get_if<Object>(&self); x && x->handle.type == 0 && by_value && chosen->result.of == Of::void_) return {};
         check_alive(self, where);
         build_arguments(call, *chosen, operands, where);
         Value result;

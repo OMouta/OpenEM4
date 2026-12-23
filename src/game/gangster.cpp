@@ -109,10 +109,17 @@ std::string target_refusal(const World& world, Entity target, std::string_view s
     return {};
 }
 
+// Objects are shot at as well: the kidnapper on the screen of the tutorial's last house is one.
+std::string shot_refusal(const World& world, const Action& action) {
+    const Entity target = action.object;
+    if (alive(world, target) && world.registry.get<Identity>(target).kind == Kind::object && !world.registry.all_of<Hidden>(target)) return {};
+    return target_refusal(world, target, action.object_label);
+}
+
 bool start_shooting(World& world, Entity shooter, Action& action) {
     std::string refused = shoot_refusal(world, shooter);
     if (refused.empty() && action.object == shooter) refused = "it is its own target";
-    if (refused.empty()) refused = target_refusal(world, action.object, action.object_label);
+    if (refused.empty()) refused = shot_refusal(world, action);
     if (!refused.empty()) {
         note(world, "fail " + label(world, shooter) + " action " + std::to_string(action.id) + " shoot: " + refused);
         return false;
@@ -124,7 +131,7 @@ bool start_shooting(World& world, Entity shooter, Action& action) {
 
 bool shooting_done(World& world, Entity shooter, Action& action) {
     std::string refused = shoot_refusal(world, shooter);
-    if (refused.empty()) refused = target_refusal(world, action.object, action.object_label);
+    if (refused.empty()) refused = shot_refusal(world, action);
     if (!refused.empty()) {
         note(world, "stop shooting " + label(world, shooter) + ": " + refused);
         return true;
@@ -134,8 +141,15 @@ bool shooting_done(World& world, Entity shooter, Action& action) {
     const Armed& armed = armed_or_defaults(world, shooter);
     action.remaining_ms = armed.shoot_frequency_ms;
     const Entity target = action.object;
-    const Traits& traits = world.registry.get<Traits>(target);
-    const float resistance = (traits.resistance_set >> injure_shot) & 1 ? traits.resistance[injure_shot] : 0.0f;
+    const Traits* traits = world.registry.try_get<Traits>(target);
+    // An object has no life to lose: the mission hears of the hit, and one shot is all (chosen
+    // without evidence).
+    if (!traits) {
+        note(world, "shot " + label(world, shooter) + " at " + label(world, target));
+        world.hits.push_back({shooter, target, world.registry.get<Position>(target).value});
+        return true;
+    }
+    const float resistance = (traits->resistance_set >> injure_shot) & 1 ? traits->resistance[injure_shot] : 0.0f;
     const double damage = static_cast<double>(armed.shoot_power) - resistance;
     note(world, "shot " + label(world, shooter) + " at " + label(world, target) + " for " + amount(damage > 0 ? damage : 0));
     world.hits.push_back({shooter, target, world.registry.get<Position>(target).value});

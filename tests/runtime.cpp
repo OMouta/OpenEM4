@@ -612,6 +612,24 @@ int Fresh() { GameObject* obj = Game::Find("new"); return obj->GetID(); }
     REQUIRE(fixture.integer("Fresh") == static_cast<std::int32_t>(reused.index));
 }
 
+TEST_CASE("An order to an object held by value that names nothing does nothing, and any other call on it reaches the host") {
+    Fixture fixture;
+    fixture.load(R"(
+Vehicle gNone;
+void Order() { gNone.SetName("renamed"); }
+int Ask() { return gNone.GetID(); }
+void Through(GameObject* obj) { obj->SetName("renamed"); }
+)");
+    TestHost& test = fixture.test;
+    const Handle first = test.world.make(test.vehicle, "first");
+    fixture.call("Order");
+    CHECK(test.world.slots[first.index].name == "first");
+    CHECK(fixture.integer("Ask") == 0);
+    // This host does not look at the handle, so a null one renames the object of slot 0.
+    fixture.call("Through", {script::Object{test.game_object, {}}});
+    CHECK(test.world.slots[first.index].name == "renamed");
+}
+
 TEST_CASE("Calls the host has not registered fail with their name, location and argument shapes") {
     Fixture fixture;
     fixture.load(R"(

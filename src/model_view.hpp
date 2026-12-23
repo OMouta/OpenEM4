@@ -13,7 +13,9 @@
 #include "scene/sprite.hpp"
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -65,6 +67,9 @@ public:
     // order the scene batched them in where they were placed, which decides only which of two
     // surfaces meeting at one depth shows.
     void pose(std::size_t instance, const scene::Mat4& world_from_model, bool shown);
+    // Draws what is drawn with an image file's texture with another, which outlives that, or with its
+    // own again for null: a screen that plays a video.
+    void replace_texture(const std::filesystem::path& file, SDL_GPUTexture* with);
     // Turns a part of an instance in its own space and shows or hides it, whatever pose does to the
     // whole: a door that opens, a cannon that aims, or a flame that is out.
     void pose_part(std::size_t instance, std::size_t part, const scene::Mat4& turn, bool shown);
@@ -172,7 +177,10 @@ private:
     };
 
     std::size_t place(const load::Place& place);
-    SDL_GPUTexture* texture(std::size_t number) const { return number == load::grey ? fallback_texture_ : textures_[number]; }
+    SDL_GPUTexture* texture(std::size_t number) const {
+        if (const auto found = replaced_.find(number); found != replaced_.end()) return found->second;
+        return number == load::grey ? fallback_texture_ : textures_[number];
+    }
     SDL_GPUTexture* solid_texture(const Uint8 (&rgba)[4]);
     SDL_GPUBuffer* vertex_buffer(std::size_t number) const { return number < first_figure ? buffers_[number] : figures_[number - first_figure].buffer; }
     void upload_poses(SDL_GPUCommandBuffer* commands, float seconds);
@@ -200,6 +208,8 @@ private:
     Uint32 depth_width_{}, depth_height_{};
     // The scene, by the numbers the load gave them.
     std::vector<SDL_GPUTexture*> textures_;
+    std::vector<std::filesystem::path> texture_files_;  // Of each texture, empty if it has none.
+    std::map<std::size_t, SDL_GPUTexture*> replaced_;   // By the texture's number.
     std::vector<SDL_GPUBuffer*> buffers_;
     // Textures and buffers created since the last record_uploads, with their data.
     struct Copy {

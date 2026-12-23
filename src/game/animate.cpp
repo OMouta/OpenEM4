@@ -53,7 +53,10 @@ std::vector<std::string_view> action_names(const Action& action, Tool tool, std:
     case Action::Type::pull: return {"getheavyobj"};
     case Action::Type::heal: return {"paramedictreat", "treatinjured1"};
     case Action::Type::fight: return {"fistfight"};
-    case Action::Type::throw_stone: return {"throwgrenade01"};
+    case Action::Type::throw_stone:
+    case Action::Type::throw_tool: return {"throwgrenade01"};
+    case Action::Type::press: return {"useobjmidloop"};
+    case Action::Type::scout: return {"scout_work"};
     case Action::Type::shoot:
         // It counts down to its next shot, so the time of that shot changes with each one.
         take = now_ms + action.remaining_ms;

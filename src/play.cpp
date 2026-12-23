@@ -116,6 +116,7 @@ struct Drawn {
     // other way, once it has been.
     bool laden = false;
     std::size_t other = load::none;
+    bool open = false;  // Of an open house, drawn without its ceiling.
 };
 
 constexpr std::uint32_t person_type = 16;  // Of a map's object that is a person.
@@ -401,8 +402,9 @@ struct Play {
     std::set<std::string> blinking, disabled;
     bool objectives_locked = false;
     bool navigator_shown = true;
-    // The first comment's video, and the real time played since it was last moved on.
-    std::optional<Video> supervisor;
+    // The first comment's video, the one a texture of the map shows, as the screen in the tutorial's
+    // last house does, and the real time played since they were last moved on.
+    std::optional<Video> supervisor, screen;
     std::chrono::nanoseconds spoken{};
     // The HUD as last told to the session, and the tick boundary it was told for.
     game::HudState told;
@@ -770,6 +772,21 @@ struct Play {
         for (const std::uint64_t spawn : shut) doors_shut.push_back(drawn[spawn].posed.transform_point({0, 0, 0}));
     }
 
+    // Leaves the ceiling off the open houses that show what is inside.
+    void draw_ceilings() {
+        for (const std::uint64_t spawn : bound_spawns) {
+            Drawn& entry = drawn[spawn];
+            if (entry.seen != frame_number || world().registry.get<game::Identity>(entry.entity).kind != game::Kind::open_house) continue;
+            const bool open = game::ceiling_open(world(), entry.entity);
+            if (open == entry.open) continue;
+            entry.open = open;
+            const load::Model& model = view.model(entry.instance);
+            for (std::size_t part = 0; part < model.parts.size(); ++part) {
+                if (model.parts[part].child && model.parts[part].child->group == "Ceiling") view.pose_part(entry.instance, part, {}, !open);
+            }
+        }
+    }
+
     // Follows the patient the first unit selected treats. One that dies meanwhile stays, dead, until
     // the unit has something else to do.
     void watch_patient() {
@@ -911,6 +928,7 @@ struct Play {
             entry.shown = shown;
             entry.posed_once = true;
         }
+        draw_ceilings();
         draw_doors();
         watch_patient();
         draw_flames();
@@ -1073,13 +1091,18 @@ struct Play {
     void choose(std::size_t command) {
         if (!offered(command)) return;
         const std::vector<Entity> units = selected();
-        if (session.commands()[command].self_executes()) {
-            for (const Entity unit : units) {
-                const std::vector<game::Offer> offers = session.offered(unit);
-                if (std::ranges::any_of(offers, [&](const game::Offer& offer) { return offer.command == command && offer.possible; })) issue(command, {unit}, unit);
-            }
-            return;
+        // One that takes the unit itself as its target needs no other: the tutorial says of the icons of
+        // RemoveFirehose (TUT21) and UnloadPerson (TUT33) that a click on them is enough.
+        const bool self_executes = session.commands()[command].self_executes();
+        bool given = false;
+        for (const Entity unit : units) {
+            const std::vector<game::Offer> offers = session.offered(unit);
+            if (std::ranges::none_of(offers, [&](const game::Offer& offer) { return offer.command == command && offer.possible; })) continue;
+            if (!self_executes && !session.takes(command, unit, unit)) continue;
+            issue(command, {unit}, unit);
+            given = true;
         }
+        if (self_executes || given) return;
         aim_sending.reset();
         aim_command = aim_command == command ? std::nullopt : std::optional(command);
         if (!aim_command || !fetches(command)) return;
@@ -1744,6 +1767,8 @@ struct Play {
             const std::string_view call = std::string_view(made.call).substr(std::min(made.call.find("::") + 2, made.call.size()));
             if (made.call == "Mission::PlayComment") {
                 comments.push_back(name);
+            } else if (made.call == "Audio::PlayTextureVideo") {
+                show_video(name, argument(1, std::string()), argument(2, false));
             } else if (!made.call.starts_with("ScriptInterface::")) {
                 continue;
             } else if (call == "ShowTutorialInstruction") {
@@ -1802,9 +1827,21 @@ struct Play {
         replay += " --hud " + seconds_text(told_due) + " " + in_quotes(to_text(told));
     }
 
-    // Moves the supervisor's video on, and on to the next comment once one has ended.
+    // Shows a video in place of an image file's texture. One at a time: Data has one such texture.
+    void show_video(const std::string& texture, const std::string& video, bool repeat) {
+        screen.reset();
+        try {
+            screen.emplace(gpu, options.roots, video, repeat);
+        } catch (const content::Error& error) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "%s does not play: %s", video.c_str(), error.what());
+        }
+        view.replace_texture(content::trace_logical(options.roots, texture).selected, screen ? screen->texture : nullptr);
+    }
+
+    // Moves the videos on, and the supervisor to the next comment once one has ended.
     void speak(SDL_GPUCommandBuffer* commands) {
         const double seconds = std::chrono::duration<double>(std::exchange(spoken, {})).count();
+        if (screen) screen->advance(commands, seconds);
         if (supervisor && supervisor->ended()) {
             supervisor.reset();
             comments.pop_front();
@@ -2791,7 +2828,7 @@ struct Script {
     }
 
     // A point of the view that picks the entity: its box's centre, else a point of a grid over
-    // where its box shows.
+    // where its box shows. A right click with Ctrl held picks as a left one does.
     std::array<float, 2> point_on(const Line& line, Entity entity, Uint8 button) {
         const Drawn& entry = play.drawn[play.world().registry.get<game::Identity>(entity).spawn];
         if (entry.instance == load::none || !entry.shown) throw std::runtime_error(where(line) + "'" + line.words[1] + "' is not drawn");
@@ -2810,9 +2847,10 @@ struct Script {
         for (int row = 1; row < 8; ++row) {
             for (int column = 1; column < 8; ++column) candidates.push_back({low[0] + (high[0] - low[0]) * column / 8, low[1] + (high[1] - low[1]) * row / 8});
         }
+        const bool picks_unit = button == SDL_BUTTON_LEFT || play.keys_held.contains(SDL_SCANCODE_LCTRL) || play.keys_held.contains(SDL_SCANCODE_RCTRL);
         for (const std::array<float, 2>& at : candidates) {
             if (play.over_hud(at[0], at[1])) continue;
-            if (button == SDL_BUTTON_LEFT && play.unit_at(at[0], at[1]) == entity) return at;
+            if (picks_unit && play.unit_at(at[0], at[1]) == entity) return at;
             const std::vector<Entity> under = play.entities_at(at[0], at[1]);
             if (button == SDL_BUTTON_RIGHT && !under.empty() && under.front() == entity) return at;
         }

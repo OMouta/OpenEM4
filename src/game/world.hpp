@@ -174,8 +174,13 @@ struct Action {
     // evenly over that, at the end of which it stops wherever it is. As in the third probe run.
     // appear raises its owner from under the ground at path_speed map units a second, from the tick
     // it starts until it stands on the ground, as there.
-    enum class Type : std::uint8_t { move, wait, execute, delete_owner, enter, leave, turn, equip, unequip, heal, lift, load, arrest, use, extinguish, cool, show_hide, put_in_base, pick_up, drop, unload, check_connector, pull, stop_pull, use_path, nop, interrupt_anim, shoot, aim, end_aim, draw, move_to_point, switch_anim, fight, throw_stone, appear };
-    static constexpr Type last_type = Type::appear;
+    // press works an object for remaining_ms, which the mission may change as it hears of the start;
+    // enter_house and leave_house go straight to target, on the other side of the house's door, and
+    // the owner is in the house or out of it from then on; scout looks into a house for
+    // remaining_ms, its ceiling off from the start: the tutorial sees it off before it hears that
+    // the scout is done, and waits for ever if it does not; throw_tool throws what the owner holds at target.
+    enum class Type : std::uint8_t { move, wait, execute, delete_owner, enter, leave, turn, equip, unequip, heal, lift, load, arrest, use, extinguish, cool, show_hide, put_in_base, pick_up, drop, unload, check_connector, pull, stop_pull, use_path, nop, interrupt_anim, shoot, aim, end_aim, draw, move_to_point, switch_anim, fight, throw_stone, appear, press, enter_house, leave_house, scout, throw_tool };
+    static constexpr Type last_type = Type::throw_tool;
     std::uint32_t id = 0;  // In push order, from 1.
     Type type = Type::wait;
     Vec3 target{};                 // A move's destination, or the point a move_to_point makes for.
@@ -379,8 +384,10 @@ struct Traits {
     Injury injury = Injury::other;
     // Treated to full life by a doctor who began by itself, whom no other looks for again.
     bool stabilised = false;
-    // When it last had an action, for a doctor who begins by itself.
+    // When it last had an action, for a doctor who begins by itself, and how far it looks, unless
+    // idle_doctor_reach (SetAutoHealDistance).
     std::int64_t busy_ms = 0;
+    std::optional<float> heal_reach;
     // Arrested by an officer, who leads it until it is put into a vehicle, where it stays arrested.
     bool arrested = false;
     float life = 1000, health = 1000, drain = 0, gain = 0;
@@ -388,8 +395,8 @@ struct Traits {
     // INJUREREASON_ value; resistance_set marks the reasons given one. Only the shots' is read.
     std::array<float, 8> resistance{};
     std::uint8_t resistance_set = 0;
-    // The ID of the house a script put the person in (Person::SetEnteredHouseID), -1 for none.
-    // Nothing else changes with it (chosen without evidence, probe 46).
+    // The ID of the house the person entered (enter_house) or a script put it in
+    // (Person::SetEnteredHouseID), -1 for none.
     std::int32_t house = -1;
     // How many PushIgnoreEnergy calls PopIgnoreEnergy has not undone. Nothing reads it: shots and
     // the scripts' Hurt and Injure harm the person all the same (chosen without evidence, probe
@@ -556,9 +563,11 @@ struct Emission {
 };
 
 // The doors of an open house a script opened (OpenHouse::OpenDoor), by the door child's ID in its
-// prototype. Doors start closed (chosen without evidence, probe 50).
+// prototype, and whether its ceiling is off, after a scout looked in or by a script
+// (OpenHouse::ShowCeiling). Doors start closed (chosen without evidence, probe 50).
 struct OpenDoors {
     std::vector<std::int32_t> open;
+    bool ceiling = false;
 };
 
 // The number a script keeps on an object (GameObject::SetUserData), which GetUserData answers.
@@ -1192,7 +1201,9 @@ std::optional<Entity> enclosing(const World& world, Entity person);
 // seats than persons seated or below 0.
 void set_seats(World& world, Entity vehicle, bool transport, std::int32_t seats);
 // The selection. Only a selectable person or vehicle outside any vehicle is selected, at the end
-// of the selection; one that is deleted, gets into a vehicle or is made unselectable leaves it.
+// of the selection; one that is deleted or gets into a vehicle leaves it. One made unselectable
+// stays: tutorial.script makes the scout so once it is selected, waits for its order, and
+// deselects it after that.
 // Each change is traced; select_refusal says why an object cannot be selected, or nothing.
 // Selecting a selected object leaves it where it is (all chosen without evidence, probe 31).
 std::string select_refusal(const World& world, Entity entity);
@@ -1260,6 +1271,10 @@ void release_timers(World& world);
 // reads it yet: the walkable ground leaves open houses' doors out, so a closed door stops no one.
 void set_door(World& world, Entity house, std::int32_t door, bool open);
 bool door_open(const World& world, Entity house, std::int32_t door);
+// Takes the ceiling off an open house or puts it back, traced when it changes.
+void show_ceiling(World& world, Entity house, bool shown);
+// Whether an open house shows what is inside: its ceiling is off, or squad members are in it.
+bool ceiling_open(const World& world, Entity house);
 
 // How an object placed at position starts along a path: making for the end of the segment of its
 // line nearest it, or for the first point from before an open path's start, as the persons of the

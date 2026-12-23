@@ -3297,6 +3297,20 @@ TEST_CASE("A person walks round a wall instead of through it, on a mesh that is 
     }
 }
 
+TEST_CASE("A person sent to a point far above the ground walks to the ground below it") {
+    const Root root("openem4-game-field");
+    prepare_walking(root);
+    root.write("Game/Command/field.script", "object ToField : CommandScript { ToField() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) "
+                                            "{ Caller->PushActionMove(ACTION_NEWLIST, Vector(300, 0, -282)); } };\n");
+    content::E4mMap map = walking_map({});
+    map.objects[0].commands.push_back("ToField");
+    game::Session session({root.path}, map, "field");
+    session.load_commands();
+    issue_now(session, "ToField", "walker", 0, 0);
+    session.run_until(10000);
+    CHECK(position(session, "walker") == game::Vec3{300, 0, -782});
+}
+
 // FindFreePosition's ground: a point in the middle of the wall, 100 units thick, moves to the
 // walkable ground beside it, beyond the persons' radius from its face; within 30 units there is
 // none.
@@ -4168,7 +4182,7 @@ object PickBadly : CommandScript
 )";
 }
 
-TEST_CASE("The player selects squad units, orders go to the selection, scripts read and change it, and deleted, seated or unselectable units leave it") {
+TEST_CASE("The player selects squad units, orders go to the selection, scripts read and change it, and deleted or seated units leave it") {
     const Root root("openem4-game-selection");
     prepare_car_park(root);
     root.write("Game/Command/selection.script", selection_orders);
@@ -4218,19 +4232,19 @@ TEST_CASE("The player selects squad units, orders go to the selection, scripts r
     CHECK(std::ranges::find(lines, "deselect #704 'van': Deselect") != lines.end());
     CHECK(selected() == std::vector<std::string>{"mate", "third", "car"});
 
-    // Made unselectable, seated or deleted, a unit leaves the selection.
+    // Seated or deleted, a unit leaves the selection. Made unselectable it stays.
     issue_now(session, "Shy", "driver", "mate");
     issue_now(session, "Seat", "third", "van");
     issue_now(session, "Scrap", "driver", "car");
-    CHECK(selected().empty());
+    CHECK(selected() == std::vector<std::string>{"mate"});
     CHECK(with_word(world.trace, "deselect") == std::vector<std::string>{
                 "1.500 deselect #701 'driver': Deselect",
                 "1.500 deselect #704 'van': Deselect",
-                "1.500 deselect #702 'mate': it is no longer selectable",
                 "1.500 deselect #703 'third': it got into #704 'van'",
                 "1.500 deselect #705 'car': deleted",
             });
     // An order to an empty selection goes nowhere, traced.
+    session.select({}, 1900);
     session.move("selection", 0, 0, 2000);
     session.run_until(2000);
     CHECK(world.trace.back() == "2.000 order to move to the selection: nothing is selected");
@@ -4758,6 +4772,14 @@ TEST_CASE("A vehicle with no exit for its kind fails its return and stays, and i
     session.send_home("PUMPER", 2000);
     session.run_until(2050);
     CHECK(session.world().trace.back() == "2.050 fail #802 'PUMPER' action 3 move: the map has no exit for ground vehicles of type 8");
+    // The tutorial's exit, saved without the type it is for, takes any.
+    content::E4mMap unwritten = depot();
+    unwritten.entries_and_exits.back().vehicle_type = 0xBAADF00D;
+    session.load_world({root.path}, unwritten, "mod:Maps/yard.e4m");
+    session.call("PUMPER", 500, 0, 1000);
+    session.send_home("PUMPER", 2000);
+    session.run_until(20000);
+    CHECK(with_word(session.world().trace, "delete #802 'PUMPER'").size() == 1);
     session.load_world({root.path}, depot(), "mod:Maps/yard.e4m");
     session.call("PUMPER", 500, 0, 1000);
     session.send_home("PUMPER", 2000);
@@ -9219,6 +9241,146 @@ TEST_CASE("An object moves to a frame, its speed going evenly from its own to th
     CHECK(entity_line(capture, "crate").find(" unplaced") != std::string::npos);
 }
 
+namespace {
+// Written for these tests, after the commands and the mission of Data's tutorial: looking into a
+// house, going in and out, throwing what one holds and working a switch.
+constexpr std::string_view house_orders = R"(
+bool gHGround;
+bool gHOpen;
+bool gHCeiling;
+int gHInside;
+bool gHFar;
+object Scout : CommandScript { Scout() { SetValidTargets(ACTOR_OPEN_HOUSE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionScoutHouse(ACTION_NEWLIST, Target); } };
+object GoIn : CommandScript
+{
+	GoIn() { SetValidTargets(ACTOR_OPEN_HOUSE); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		OpenHouse h(Target);
+		gHGround = h.HasGroundEntrance();
+		gHOpen = h.IsOpen();
+		Caller->PushActionMove(ACTION_NEWLIST, h.GetEntrancePosition(true));
+		Caller->PushActionEnterHouse(ACTION_APPEND, Target);
+	}
+};
+object GoOut : CommandScript { GoOut() { SetValidTargets(ACTOR_OPEN_HOUSE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionLeaveHouse(ACTION_NEWLIST, Target); } };
+object PeekIn : CommandScript { PeekIn() { SetValidTargets(ACTOR_OPEN_HOUSE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { OpenHouse h(Target); gHCeiling = h.IsCeilingOpen(); gHInside = h.NumSquadPersonsInside(); } };
+object CoverUp : CommandScript { CoverUp() { SetValidTargets(ACTOR_OPEN_HOUSE); } void PushActions(GameObject *Caller, Actor *Target, int childID) { OpenHouse h(Target); h.ShowCeiling(true, false, false); } };
+object Toss : CommandScript
+{
+	Toss() { SetValidTargets(ACTOR_FLOOR); }
+	void PushActions(GameObject *Caller, Actor *Target, int childID)
+	{
+		Vector at = Game::GetCommandPos();
+		Vector from = at;
+		Person p(Caller);
+		p.SetEquipment(EQUIP_FLASHGRENADE);
+		gHFar = p.GetThrowPosition(from);
+		if (gHFar) Caller->PushActionMove(ACTION_NEWLIST, from);
+		Caller->PushActionThrow(ACTION_APPEND, at);
+	}
+};
+object Press : CommandScript { Press() { SetValidTargets(ACTOR_OBJECT); } void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionUse(ACTION_NEWLIST, Target); } };
+)";
+constexpr const char* house_commands[]{"Scout", "GoIn", "GoOut", "PeekIn", "CoverUp", "Toss", "Press"};
+
+// Sets how long working a switch takes as it starts.
+constexpr std::string_view house_mission = R"(
+object Houses : MissionScript
+{
+	Houses() {}
+	ActionCallbackResult OnPreAction(const char *Action, ActionCallback *Data)
+	{
+		if (StrCompare(Action, "EActionUse") == 0)
+		{
+			float *time = reinterpret_cast<float*>(Data->Parameters[2].pValue);
+			*time = 1.5f;
+		}
+		return ACTION_CONTINUE;
+	}
+};
+)";
+
+// A firefighter and a switch, and a hut 800 by 600 units whose entrance is in its east side.
+content::E4mMap prepare_houses(const Root& root) {
+    prepare_units(root);
+    root.write("Game/Command/houses.script", house_orders);
+    root.write("Game/Mission/houses.script", house_mission);
+    const Element entrance{"Door", {}, {{"Entrance", 1}}};
+    const Element doors{"Doors", {{"Child", {entrance}, {{"ID", 41}, {"PosX", 400}, {"PosY", 50}}}}, {}};
+    put(root, "Prototypes/hut.e4p", element_file("mod:Prototypes/hut.e4p", {"Prototype", {doors}, {{"ModelName", std::string("mod:Models/hut.v3o")}}}));
+    put(root, "Models/hut.v3o", "[VNUM=1.43]\r\n[NUMSURFACES=1]\r\n[NUMVERTICES=3]\r\n[NUMBLENDVERTS=0]\r\n[NUMPOLYGONS=1]\r\n[NUMBONES=0]\r\n"
+                                "SRF, wall, 0, 0, 0, wall.dds, 517, 0, 0, 0, , 0, 0, 0, 76, 76, 76, 0, 0\r\n"
+                                "D, -40000, -30000, 0, 0, 0, 256, 0, 0, 0, 0, 0, 0\r\n"
+                                "D, 40000, 30000, 0, 0, 0, 256, 0, 1024, 0, 0, 0, 0\r\n"
+                                "D, 40000, -30000, 25000, 0, 0, 256, 512, 512, 0, 0, 0, 0\r\n"
+                                "P, 3, 1, 3, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0\r\n"
+                                "BOX, -400, -300, 0, 400, 300, 250\r\nN, 0, 0, 0, 3\r\nCBOX, -400.000, -300.000, 0.000, 400.000, 300.000, 250.000\r\n");
+    put(root, "Models/Persons/adult_anim.vmo", animation_file({{"BindPose", {1}}, {"ThrowGrenade01", {1000, 1000, 1}}}));
+    content::E4mMap map = fire_yard({{16, "crew", "firefighter", 1700, 3050}, {2, "switch", "crate", 2000, 3050}, {8192, "hut", "hut", 1000, 3000}});
+    for (content::E4mObject& object : map.objects) object.commands.assign(std::begin(house_commands), std::end(house_commands));
+    return map;
+}
+}
+
+TEST_CASE("A scout looks into a house, whose ceiling comes off as it starts; one goes in through the entrance and is in the house until it leaves, the same from a save") {
+    const Root root("openem4-game-house");
+    const content::E4mMap map = prepare_houses(root);
+    game::Session session({root.path}, map, "yard");
+    session.load_commands();
+    const game::World& world = session.world();
+    const game::Entity hut = session.find_object("hut");
+    session.issue("Scout", "crew", "hut", 1000);
+    session.run_until(1050);
+    CHECK(with_word(world.trace, "ceiling of") == std::vector<std::string>{"1.050 ceiling of #803 'hut' off"});
+    check_resume(session, {root.path}, map, "yard", 6100);
+    CHECK(with_word(world.trace, "finish #801 'crew'") == std::vector<std::string>{"6.050 finish #801 'crew' action 1 scout"});
+    issue_now(session, "PeekIn", "crew", "hut");
+    CHECK(global(session.capture(), "gHCeiling") == "gHCeiling = true");
+    CHECK(global(session.capture(), "gHInside") == "gHInside = int 0");
+    issue_now(session, "CoverUp", "crew", "hut");
+    CHECK_FALSE(game::ceiling_open(world, hut));
+
+    issue_now(session, "GoIn", "crew", "hut");
+    CHECK(global(session.capture(), "gHGround") == "gHGround = true");
+    CHECK(global(session.capture(), "gHOpen") == "gHOpen = false");
+    // It walks to 60 units before the entrance and on through it, as far behind it.
+    check_resume(session, {root.path}, map, "yard", 12000);
+    REQUIRE_FALSE(session.failed());
+    CHECK(with_word(world.trace, "'crew' action 2 move at").front().ends_with("at (1460.00, 3050.00, -782.00)"));
+    CHECK(position(session, "crew") == game::Vec3{1340, 3050, -782});
+    CHECK(with_word(world.trace, "is in #803 'hut'").size() == 1);
+    // A house shows what is in it while squad members are.
+    issue_now(session, "PeekIn", "crew", "hut");
+    CHECK(global(session.capture(), "gHCeiling") == "gHCeiling = true");
+    CHECK(global(session.capture(), "gHInside") == "gHInside = int 1");
+    session.issue("GoOut", "crew", "hut", 12500);
+    session.run_until(16000);
+    CHECK(position(session, "crew") == game::Vec3{1460, 3050, -782});
+    CHECK(with_word(world.trace, "is out of #803 'hut'").size() == 1);
+    CHECK_FALSE(game::ceiling_open(world, hut));
+}
+
+TEST_CASE("One throws what it holds from 500 units away, walking up to there first, and holds nothing after; working a switch takes as long as the mission says when it hears of it") {
+    const Root root("openem4-game-throw");
+    game::Session session({root.path}, prepare_houses(root), "yard");
+    session.load_commands();
+    session.load_mission("mod:Scripts/Game/Mission/houses.script");
+    const game::World& world = session.world();
+    issue_now(session, "Toss", "crew", 1700, 4050);
+    CHECK(global(session.capture(), "gHFar") == "gHFar = true");
+    CHECK(world.registry.get<game::Traits>(session.find_object("crew")).tool == game::Tool::flash_grenade);
+    session.run_until(15000);
+    CHECK(position(session, "crew") == game::Vec3{1700, 3550, -782});
+    CHECK(world.registry.get<game::Traits>(session.find_object("crew")).tool == game::Tool::none);
+    issue_now(session, "Toss", "crew", 1700, 4000);
+    CHECK(global(session.capture(), "gHFar") == "gHFar = false");
+    session.issue("Press", "crew", "switch", 20000);
+    session.run_until(23000);
+    REQUIRE_FALSE(session.failed());
+    CHECK(with_word(world.trace, " press") == std::vector<std::string>{"21.550 finish #801 'crew' action 4 press"});
+}
+
 TEST_CASE("Trains, held and animated persons, a squad, particle effects and doors give the same trace and captures serially and on any number of workers, at any frame rate") {
     const Root root("openem4-game-rails-workers");
     prepare_rails(root);
@@ -9646,6 +9808,22 @@ TEST_CASE("A doctor with nothing to do for 12 seconds treats the injured in reac
               "19.150 #962 'patient' has full life; #961 'doc' is done (action 3)",
               "28.500 #963 'faint' has full life; #961 'doc' is done (action 6)",
           });
+}
+
+TEST_CASE("A script sets how far a doctor looks for someone to treat by itself") {
+    const Root root("openem4-game-doctor-reach");
+    prepare_ward(root);
+    make_doctor(root, "mod:Prototypes/doc.e4p");
+    root.write("Game/Command/reach.script", "object Stay : CommandScript { Stay() { SetValidTargets(ACTOR_FLOOR); } void PushActions(GameObject *Caller, Actor *Target, int childID) "
+                                            "{ Person p(Caller); p.SetAutoHealDistance(350.f); } };\n");
+    content::E4mMap map = ward();
+    map.objects[0].commands.push_back("Stay");
+    game::Session session({root.path}, map, "ward");
+    session.load_commands();
+    issue_now(session, "Stay", "doc", 0, 0);
+    // The patient lies 300 units off, the other 400.
+    check_resume(session, {root.path}, map, "ward", 40000);
+    CHECK(with_word(session.world().trace, "by itself") == std::vector<std::string>{"12.000 #961 'doc' goes to treat #962 'patient' by itself"});
 }
 
 TEST_CASE("A person on a path stops at a waiting point no one has taken, faces its way for its time and goes on; an animal passes it, and only a gangster stops at a gangster's") {

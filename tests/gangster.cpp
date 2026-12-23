@@ -86,7 +86,7 @@ object Brave : CommandScript
 };
 object Fire : CommandScript
 {
-	Fire() { SetValidTargets(ACTOR_PERSON | ACTOR_VEHICLE); }
+	Fire() { SetValidTargets(ACTOR_PERSON | ACTOR_VEHICLE | ACTOR_OBJECT); }
 	void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->PushActionShoot(ACTION_NEWLIST, Target); }
 };
 object Armour : CommandScript
@@ -352,7 +352,27 @@ TEST_CASE("A script's shot takes the shoot power less the shot resistance, a per
     issue_now(session, "Fire", "sniper", "van");
     CHECK(session.failed());
     CHECK(with_word(std::vector(world.trace.begin() + static_cast<std::ptrdiff_t>(before), world.trace.end()), "error ").front() ==
-          "3.000 error mod:Scripts/Game/Command/street.script:26:92: shooting at #708 'van' is not implemented: only persons are shot at in 'GameObject::PushActionShoot'");
+          "3.000 error mod:Scripts/Game/Command/street.script:26:92: shooting at #708 'van' is not implemented: only persons and objects are shot at in 'GameObject::PushActionShoot'");
+}
+
+TEST_CASE("A shot at an object is over after one, and the mission hears what it hit") {
+    const Root root("openem4-gangster-object");
+    prepare(root);
+    content::E4mMap map = street();
+    content::E4mObject board = person(710, "board", 5000, 600, 0);
+    board.type = 2;
+    map.objects.push_back(board);
+    game::Session session({root.path}, map, "street");
+    session.load_commands();
+    session.load_mission("mod:Scripts/Game/Mission/street.script");
+    session.issue("Fire", "sniper", "board", 1000);
+    session.run_until(3000);
+    REQUIRE_FALSE(session.failed());
+    CHECK(with_word(session.world().trace, "shot #706") == std::vector<std::string>{"1.100 shot #706 'sniper' at #710 'board'"});
+    CHECK(with_word(session.world().trace, "finish #706") == std::vector<std::string>{"1.100 finish #706 'sniper' action 1 shoot"});
+    const std::string capture = session.capture();
+    CHECK(global(capture, "gHits") == "gHits = int 1");
+    CHECK(global(capture, "gTarget") == "gTarget = int 710");
 }
 
 TEST_CASE("A person draws a pistol and puts it away, a rifleman aims and stops, and one without a rifle cannot aim") {

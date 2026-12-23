@@ -33,6 +33,7 @@ struct Texture {
     Uint32 width, height;
     std::vector<Uint32> level_sizes;  // Largest level first.
     std::vector<std::byte> data;      // The levels one after another.
+    std::filesystem::path file{};     // The image it was read from, if it was.
 };
 
 struct Buffer {

@@ -158,6 +158,7 @@ SDL_GPUTexture* ModelView::solid_texture(const Uint8 (&rgba)[4]) {
     require(SDL_SubmitGPUCommandBuffer(commands), "Submit texture upload");
     SDL_GPUTexture* texture = textures_.back();
     textures_.pop_back();
+    texture_files_.pop_back();
     stats_ = {};
     return texture;
 }
@@ -174,6 +175,7 @@ std::size_t ModelView::apply(load::Item item) {
         info.num_levels = static_cast<Uint32>(texture->level_sizes.size());
         SDL_GPUTexture* created = SDL_CreateGPUTexture(device_, &info);
         require(created, "Create texture");
+        texture_files_.push_back(texture->file);
         copies_.push_back({.item = std::move(item), .number = textures_.size()});
         textures_.push_back(created);
         ++applied_.resources;
@@ -274,10 +276,27 @@ ModelView::Uploaded ModelView::record_uploads(SDL_GPUCommandBuffer* commands) {
     return std::exchange(applied_, {});
 }
 
+void ModelView::replace_texture(const std::filesystem::path& file, SDL_GPUTexture* with) {
+    // References differ in their letters' case, and so do the paths found from them.
+    const auto spelled = [](const std::filesystem::path& path) {
+        std::string text = path.generic_string();
+        std::ranges::transform(text, text.begin(), [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c; });
+        return text;
+    };
+    const std::string wanted = spelled(file);
+    for (std::size_t i = 0; i < texture_files_.size(); ++i) {
+        if (texture_files_[i].empty() || spelled(texture_files_[i]) != wanted) continue;
+        if (with) replaced_[i] = with;
+        else replaced_.erase(i);
+    }
+}
+
 void ModelView::clear() {
     for (SDL_GPUTexture* texture : textures_) SDL_ReleaseGPUTexture(device_, texture);
     for (SDL_GPUBuffer* buffer : buffers_) SDL_ReleaseGPUBuffer(device_, buffer);
     textures_.clear();
+    texture_files_.clear();
+    replaced_.clear();
     buffers_.clear();
     copies_.clear();
     applied_ = {};

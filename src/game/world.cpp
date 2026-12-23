@@ -239,13 +239,18 @@ std::string describe(const Action& action) {
         std::snprintf(speed, sizeof speed, "%.2f", action.path_speed);
         return std::string("appear from the ground at ") + speed;
     }
+    case Action::Type::press: return "use " + action.object_label + " for " + seconds(action.remaining_ms) + " s";
+    case Action::Type::enter_house: return "enter " + action.object_label + " to " + text(action.target);
+    case Action::Type::leave_house: return "leave " + action.object_label + " to " + text(action.target);
+    case Action::Type::scout: return "scout " + action.object_label + " for " + seconds(action.remaining_ms) + " s";
+    case Action::Type::throw_tool: return "throw what it holds at " + text(action.target);
     case Action::Type::delete_owner: break;
     }
     return "delete owner";
 }
 
 constexpr const char* type_names[]{"move", "wait", "execute", "delete owner", "enter", "leave", "turn", "equip", "unequip", "heal", "lift", "load", "arrest", "use", "extinguish", "cool",
-                                   "show or hide", "put in base", "pick up", "drop", "unload", "check connector", "pull", "stop pull", "use path", "nop", "interrupt anim", "shoot", "aim", "end aim", "draw", "move to point", "switch anim", "fight", "throw stone", "appear"};
+                                   "show or hide", "put in base", "pick up", "drop", "unload", "check connector", "pull", "stop pull", "use path", "nop", "interrupt anim", "shoot", "aim", "end aim", "draw", "move to point", "switch anim", "fight", "throw stone", "appear", "press", "enter house", "leave house", "scout", "throw tool"};
 static_assert(std::size(type_names) == static_cast<std::size_t>(Action::last_type) + 1);
 
 std::string queue(const std::deque<Action>& actions) {
@@ -1631,11 +1636,12 @@ void set_selectable(World& world, Entity entity, bool selectable) {
     if (selectable) world.registry.emplace_or_replace<Selectable>(entity);
     else world.registry.remove<Selectable>(entity);
     note(world, "selectable " + label(world, entity) + (selectable ? ": yes" : ": no"));
-    if (!selectable) deselect(world, entity, "it is no longer selectable");
 }
 
 const content::E4mEntryExit* gate(const World& world, bool exit, content::VehicleKind kind, std::int32_t type, Vec3 near) {
-    for (const std::uint32_t wanted : {static_cast<std::uint32_t>(type), 500u}) {
+    // 500 is any type. The tutorial's only exit was saved without one, and its ambulance goes home.
+    constexpr std::uint32_t never_written = 0xBAADF00D;
+    for (const std::uint32_t wanted : {static_cast<std::uint32_t>(type), 500u, never_written}) {
         const content::E4mEntryExit* best = nullptr;
         double best2 = 0;
         for (const content::E4mEntryExit& point : world.gates) {
@@ -1929,6 +1935,24 @@ bool rise(World& world, Entity entity, const Action& action) {
     position[2] = std::min(static_cast<float>(position[2] + up), ground);
     if (world.collision) carry(world, entity);
     return position[2] == ground;
+}
+
+// A tick of a person's way through a house's door, whatever stands in it. Returns whether it is
+// through.
+bool pass_door(World& world, Entity person, const Action& action) {
+    Vec3& position = world.registry.get<Position>(person).value;
+    const Route left = straight_route(RouteQuery{position, action.target, {}, {}, nullptr, nullptr, content::MoverClass::anything});
+    const double step = tick_distance(world, order_speed(world, person));
+    if (step >= left.length) {
+        position = action.target;
+    } else {
+        for (std::size_t i = 0; i < 3; ++i) {
+            const double moved = left.offset[i] * step / left.length;
+            position[i] = static_cast<float>(left.from[i] + moved);
+        }
+    }
+    if (world.collision) carry(world, person);
+    return step >= left.length;
 }
 
 // Turns an object to face another. An object that had no facing has one from now on.
@@ -2353,12 +2377,13 @@ void start_action(World& world, Entity entity) {
         }
         if (action.door) action.target = door_point(world, action.object, *action.door, action.from);
         if (!quiet) tell(world, entity, action, ActionEvent::What::started);
-        if (!action.home) action.target = free_target(world, entity, action);
-        // A mover ends on the ground, whatever height its order gave, unless that is far above it.
+        // One that walks or drives over the ground ends on it, whatever height its order gave: the
+        // fields the tutorial sends units to hang 500 units up. Others do if they end near it.
         if (world.navigation && !world.navigation->heights.values.empty()) {
             const float z = ground_height(world.navigation->heights, action.target[0], action.target[1]);
-            if (std::abs(action.target[2] - z) <= ground_snap) action.target[2] = z;
+            if (query_for(world, entity, action).walk || std::abs(action.target[2] - z) <= ground_snap) action.target[2] = z;
         }
+        if (!action.home) action.target = free_target(world, entity, action);
         if (!quiet) note(world, "start " + who + " move from " + text(action.from) + " to " + text(action.target));
         action.next = 0;
         action.pace = 0;
@@ -2441,7 +2466,16 @@ void start_action(World& world, Entity entity) {
     case Action::Type::fight:
         if (!start_fight(world, entity, action)) end();
         return;
-    case Action::Type::throw_stone: return;
+    case Action::Type::scout:
+        if (alive(world, action.object)) show_ceiling(world, action.object, false);
+        return;
+    case Action::Type::throw_stone:
+    case Action::Type::press:
+    case Action::Type::throw_tool: return;
+    case Action::Type::enter_house:
+    case Action::Type::leave_house:
+        if (const std::string held = held_still(); !held.empty() || !alive(world, action.object)) refuse(type_names[static_cast<int>(action.type)], by, held.empty() ? "it was deleted" : held);
+        return;
     case Action::Type::appear:
         if (rise(world, entity, action)) end();
         return;
@@ -2682,6 +2716,8 @@ bool progress(World& world, Entity entity, bool& tried) {
         done = slide(world, entity, action);
     } else if (action.type == Action::Type::appear) {
         done = rise(world, entity, action);
+    } else if (action.type == Action::Type::enter_house || action.type == Action::Type::leave_house) {
+        done = pass_door(world, entity, action);
     } else if (action.type == Action::Type::heal) {
         done = treat(world, entity, action);
         ended = ActionEvent::What::aborted;
@@ -2714,6 +2750,14 @@ bool progress(World& world, Entity entity, bool& tried) {
     if (actions->queue.empty()) world.registry.erase<Actions>(entity);
     if (finished.type == Action::Type::arrest) complete_arrest(world, entity, finished);
     if (finished.type == Action::Type::use) complete_use(world, entity, finished);
+    if (finished.type == Action::Type::throw_tool) set_tool(world, entity, Tool::none, "thrown by action " + std::to_string(finished.id));
+    if (finished.type == Action::Type::enter_house || finished.type == Action::Type::leave_house) {
+        const bool in = finished.type == Action::Type::enter_house && alive(world, finished.object);
+        touch(world, entity);
+        changed(world);
+        world.registry.get<Traits>(entity).house = in ? static_cast<std::int32_t>(world.registry.get<Identity>(finished.object).map_id) : -1;
+        note(world, label(world, entity) + (in ? " is in " : " is out of ") + finished.object_label);
+    }
     if (finished.type == Action::Type::turn) turn(world, entity, finished);
     return true;
 }
@@ -3096,13 +3140,34 @@ void set_door(World& world, Entity house, std::int32_t door, bool open) {
     std::vector<std::int32_t>& doors = world.registry.get_or_emplace<OpenDoors>(house).open;
     if (open) doors.push_back(door);
     else std::erase(doors, door);
-    if (doors.empty()) world.registry.remove<OpenDoors>(house);
+    if (doors.empty() && !world.registry.get<OpenDoors>(house).ceiling) world.registry.remove<OpenDoors>(house);
     note(world, "door " + std::to_string(door) + " of " + label(world, house) + (open ? " opens" : " closes"));
 }
 
 bool door_open(const World& world, Entity house, std::int32_t door) {
     const OpenDoors* doors = world.registry.try_get<OpenDoors>(house);
     return doors && std::ranges::contains(doors->open, door);
+}
+
+void show_ceiling(World& world, Entity house, bool shown) {
+    const OpenDoors* now = world.registry.try_get<OpenDoors>(house);
+    if (shown == !(now && now->ceiling)) return;
+    touch(world, house);
+    changed(world);
+    OpenDoors& doors = world.registry.get_or_emplace<OpenDoors>(house);
+    doors.ceiling = !shown;
+    if (shown && doors.open.empty()) world.registry.remove<OpenDoors>(house);
+    note(world, "ceiling of " + label(world, house) + (shown ? " on" : " off"));
+}
+
+bool ceiling_open(const World& world, Entity house) {
+    if (const OpenDoors* doors = world.registry.try_get<OpenDoors>(house); doors && doors->ceiling) return true;
+    constexpr std::int32_t squad_role = 2;
+    const auto id = static_cast<std::int32_t>(world.registry.get<Identity>(house).map_id);
+    for (const auto [entity, traits] : world.registry.view<Traits>().each()) {
+        if (traits.house == id && traits.role == squad_role) return true;
+    }
+    return false;
 }
 
 PathFollow join_path(const Navigation& navigation, std::uint32_t path, bool vehicle, Vec3 position, std::optional<bool> reversed) {

@@ -455,10 +455,10 @@ TEST_CASE("SetCollisionMode keeps a body from meeting anything, from being stopp
         CHECK(at[1][2] < -760);
     }
     SECTION("modes not established fail") {
-        const auto [at, trace] = run("mBox.SetCollisionMode(PHYSIC_COLLISION_NOTRACELINE);");
+        const auto [at, trace] = run("mBox.SetCollisionMode(PHYSIC_COLLISION_NOINTERNALBODIES);");
         const std::vector<std::string> errors = with_word(trace, "0.500 error mod:");
         REQUIRE(errors.size() == 1);
-        CHECK(errors[0].ends_with("PHYSIC_COLLISION_NOTRACELINE is not implemented: what it leaves out is not established in 'GameObject::SetCollisionMode'"));
+        CHECK(errors[0].ends_with("PHYSIC_COLLISION_NOINTERNALBODIES is not implemented: what it leaves out is not established in 'GameObject::SetCollisionMode'"));
     }
 }
 

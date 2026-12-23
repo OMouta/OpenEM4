@@ -177,8 +177,8 @@ void io(Archive& a, BodySettings& settings) {
 }
 
 void io(Archive& a, Traits& traits) {
-    auto& [role, tool, runs, injured, dead, classified, injury, stabilised, busy_ms, arrested, life, health, drain, gain, resistance, resistance_set, house, ignore_energy] = traits;
-    fields(a, role, tool, runs, injured, dead, classified, injury, stabilised, busy_ms, arrested, life, health, drain, gain, resistance, resistance_set, house, ignore_energy);
+    auto& [role, tool, runs, injured, dead, classified, injury, stabilised, busy_ms, heal_reach, arrested, life, health, drain, gain, resistance, resistance_set, house, ignore_energy] = traits;
+    fields(a, role, tool, runs, injured, dead, classified, injury, stabilised, busy_ms, heal_reach, arrested, life, health, drain, gain, resistance, resistance_set, house, ignore_energy);
 }
 
 void io(Archive& a, Armed& armed) {
@@ -259,7 +259,7 @@ void io(Archive& a, Emission& emission) {
     fields(a, started_ms, stopped_ms);
 }
 
-void io(Archive& a, OpenDoors& doors) { io(a, doors.open); }
+void io(Archive& a, OpenDoors& doors) { fields(a, doors.open, doors.ceiling); }
 void io(Archive& a, UserData& data) { io(a, data.value); }
 void io(Archive& a, OwnSpeed& speed) { io(a, speed.value); }
 void io(Archive& a, Animated& animated) { io(a, animated.name); }

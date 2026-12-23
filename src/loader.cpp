@@ -255,6 +255,7 @@ std::shared_ptr<DecodedTexture> decode_image(const Load& load, const std::filesy
         decoded->failed = true;
         return decoded;
     }
+    texture.file = file;
     decoded->bytes = texture.data.size();
     return decoded;
 }
@@ -406,6 +407,10 @@ void ModelDecoder::add(const Assets& source, std::string_view name, const scene:
     }
     std::vector<Group> groups;
     for (const scene::MeshGroup& group : mesh.groups) {
+        // The colour table only dummies wear, models that stand in for something's size. The one
+        // Data places, for the kidnapper in the film of the tutorial's last house, would be a plain
+        // board in the middle of its floor. Not drawing them is chosen without evidence.
+        if (assets.model.surfaces[group.surface].texture == "VColors_nos3tc.tex") continue;
         const TextureUse texture = texture_for(assets.textures[group.surface]);
         groups.push_back({.texture = texture.index,
                           .clamp = false,
